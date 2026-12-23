@@ -149,8 +149,8 @@ def _solve_two_site_free_uM(
 # 55-drug Table 4):
 #   % decrease ~ -12.36 + 10.02 * logP + 10.18 * log10(Vd_L_kg).
 # Used to quantify concurrent lipid-emulsion sequestration of non-LA lipophilic
-# drugs (amiodarone 83%, fentanyl 35%, verapamil 34% in French 2011; propofol ~35%
-# and midazolam ~22% are AnaSim extrapolations from the same regression).
+# drugs (amiodarone 83%, fentanyl 35%, verapamil 34% in French 2011; propofol ~32%
+# and midazolam ~21% are AnaSim extrapolations from the same regression).
 _LIPOPHILIC_DRUG_PROPS: dict[str, tuple[float, float]] = {
     # drug: (logP, Vd_L_kg)
     "amiodarone": (7.6, 83.0),
@@ -163,7 +163,7 @@ _LIPOPHILIC_DRUG_PROPS: dict[str, tuple[float, float]] = {
     "mepivacaine": (1.9, 1.2),
     "lidocaine": (2.3, 1.3),
 }
-MAX_CUMULATIVE_LIPID_ML_KG = 12.0  # ASRA 2018 maximum recommended 20% lipid emulsion dose
+MAX_CUMULATIVE_LIPID_ML_KG = 12.0  # ASRA maximum recommended 20% lipid emulsion dose (Neal 2018)
 
 
 def french_2011_lipid_extraction(
@@ -298,6 +298,12 @@ class LocalAnestheticToxicity:
     LIPID_DELIVERY_TAU_S = 60.0
 
     def __init__(self, weight: float, *, pregnant: bool = False, gestational_age_weeks: float = 0.0):
+        if isinstance(weight, bool):
+            raise ValueError("weight must be a number, not a boolean")
+        if not isinstance(pregnant, bool):
+            raise ValueError("pregnant must be a boolean")
+        if isinstance(gestational_age_weeks, bool):
+            raise ValueError("gestational_age_weeks must be a number, not a boolean")
         self.weight = clamp(float(weight), 1.0, 400.0) if math.isfinite(weight) else 70.0
         ga = float(gestational_age_weeks) if math.isfinite(gestational_age_weeks) else 0.0
         if ga <= 0.0 and pregnant:
@@ -314,6 +320,7 @@ class LocalAnestheticToxicity:
         self.heart_rate_increase = 0.0
         self.svr_increase = 0.0
         self.conduction_block = 0.0
+        self._non_lidocaine_conduction_block = 0.0
         self.contractility_loss = 0.0
         self.cardiac_stress = 0.0
         # Slow-unbinding myocardial Na+-channel pools (mcg/mL equivalent, Clarkson and Hondeghem 1985).
@@ -492,6 +499,7 @@ class LocalAnestheticToxicity:
             self.last_severity = 0.0
             self.prodromal_cns = 0.0
             self.dominant_agent = "none"
+            self._non_lidocaine_conduction_block = 0.0
             return
 
         if math.isfinite(
@@ -621,9 +629,11 @@ class LocalAnestheticToxicity:
             * brainstem
         )
 
-        # Substep fast coupled Na+-channel, pressor-harm, and CNS onset dynamics at <= 0.25 s.
-        substeps = max(1, math.ceil(dt / 0.25)) if dt > 0.25 else 1
-        h = dt / substeps
+        # Substep fast coupled Na+-channel, pressor-harm, and CNS onset dynamics at <= 0.25 s,
+        # capping standalone huge steps so exponential relaxation stays O(1) without OverflowError.
+        dt_eff = min(dt, 86400.0)
+        substeps = min(512, max(1, math.ceil(dt_eff / 0.25))) if dt_eff > 0.25 else 1
+        h = dt_eff / substeps
         eff_h = h * circ if h > 0.0 else 0.0
         acid_lipid_bupi = 1.0
         acid_lipid_ropi = 1.0
@@ -777,6 +787,28 @@ class LocalAnestheticToxicity:
 
         eff_cardiac_cond = cardiac_cond * (1.0 - cond_lipid_gain * eff_lipid) * bicarb_conduction_factor
         self.conduction_block = _response(eff_cardiac_cond, 18.0, 48.0)
+        non_lido_cond = (
+            _BUPI_CONDUCTION_POTENCY * bupi_eff_cv * bupi_rate_mult
+            + _ROPI_CONDUCTION_POTENCY * ropi_eff_cv * ropi_rate_mult
+        )
+        if non_lido_cond > 0.0:
+            w_bupi_nl = (_BUPI_CONDUCTION_POTENCY * bupi_eff_cv * bupi_rate_mult) / non_lido_cond
+            w_ropi_nl = 1.0 - w_bupi_nl
+            eff_lipid_nl = self.lipid_effect * (
+                w_bupi_nl * acid_lipid_bupi + w_ropi_nl * acid_lipid_ropi
+            ) * pressors_keep
+            cond_lipid_gain_nl = 0.52 * w_bupi_nl + 0.30 * w_ropi_nl
+            eff_non_lido_cond = (
+                non_lido_cond
+                * (1.0 - cond_lipid_gain_nl * eff_lipid_nl)
+                * bicarb_conduction_factor
+            )
+            self._non_lidocaine_conduction_block = min(
+                self.conduction_block,
+                _response(eff_non_lido_cond, 18.0, 48.0),
+            )
+        else:
+            self._non_lidocaine_conduction_block = 0.0
 
         # Direct cardiotonic lipid rescue strengthens once Na+-channel block drops below
         # complete channel paralysis (Neal 2018), weighted smoothly by long-acting LA share.
@@ -796,6 +828,11 @@ class LocalAnestheticToxicity:
         self.last_severity = clamp01(
             max(self.seizure_activity, self.neural_depression, self.conduction_block, self.contractility_loss)
         )
+
+    @property
+    def non_lidocaine_conduction_block(self) -> float:
+        """Continuous conduction-block contribution (0-1) from bupivacaine and ropivacaine."""
+        return self._non_lidocaine_conduction_block
 
     @property
     def electrically_silent(self) -> bool:
@@ -952,8 +989,9 @@ class OpioidToxicityModel:
             stress_mult = 0.0
         cns_intact = cortical * brainstem
 
+        dt_eff = min(dt, 86400.0)
         if (
-            dt > 0.25
+            dt_eff > 0.25
             and (
                 nal_gate > 0.0
                 or self.central_rigidity > 0.0
@@ -961,10 +999,10 @@ class OpioidToxicityModel:
                 or (cns_intact > 0.0 and eff_fast - 0.65 * min(self._adapted_fast_opioid, eff_fast) > 7.5)
             )
         ):
-            substeps = max(1, math.ceil(dt / 0.25))
+            substeps = min(1024, max(1, math.ceil(dt_eff / 0.25)))
         else:
             substeps = 1
-        h = dt / substeps
+        h = dt_eff / substeps
         eff_h = h * circ if h > 0.0 else 0.0
         for _ in range(substeps):
             if eff_h > 0.0 and eff_fast != self._adapted_fast_opioid:

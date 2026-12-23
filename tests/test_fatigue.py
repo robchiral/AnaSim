@@ -165,6 +165,7 @@ def test_fifteen_minute_rest_restores_repeat_endurance():
     assert muscle.slow_fatigue > 1.4 * slow_after_first
 
 
+@pytest.mark.invariant
 def test_hypoxia_limits_endurance_and_prevents_recovery_without_supply():
     fatigues = []
     for oxygen in (1.0, 0.5):
@@ -235,18 +236,19 @@ def test_intrinsic_peep_limits_psv_unloading_like_jubran_1995(engine_factory, ad
     """Jubran 1995 (COPD PS 5 -> 20 cmH2O: PTP/min falls ~59%) and Brochard 1989:
     non-unloadable intrinsic PEEP threshold load prevents complete PTP abolition at high PSV.
     """
+    base = engine_factory(
+        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1),
+        start=True, age=68, weight=70.0, height=170.0, sex="male", copd_severity=0.8,
+    )
+    base.set_airway_mode("ETT")
+    base.set_fgf(4.0, 6.0)
+    base.resp_mech.reference_compliance = 0.0433
+    base.set_bronchospasm(0.35)
+    base.set_vent_power(True)
     ptps = {}
     for ps in (5.0, 20.0):
-        eng = engine_factory(
-            config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1),
-            start=True, age=68, weight=70.0, height=170.0, sex="male", copd_severity=0.8,
-        )
-        eng.set_airway_mode("ETT")
-        eng.set_fgf(4.0, 6.0)
-        eng.resp_mech.reference_compliance = 0.0433
-        eng.set_bronchospasm(0.35)
+        eng = copy.deepcopy(base)
         eng.set_vent_settings(mode="PSV", rr=0, vt=0.0, peep=0.0, p_support=ps, ie="1:2")
-        eng.set_vent_power(True)
         advance_time(eng, 240.0, dt=1.0, monitors=False)
         assert eng.vent.monitors.auto_peep > 2.0
         ptp = 0.0
@@ -293,6 +295,7 @@ def test_obstructed_breathing_fatigues_and_pressure_support_restores_acute_capac
     assert engine.state.tof > 99.0
 
 
+@pytest.mark.invariant
 def test_seeded_fatigue_does_not_recover_under_severe_obstruction(engine_factory, advance_time):
     """Seeded acute fatigue under fixed 85% obstruction does not recover while the load persists."""
     obs = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)

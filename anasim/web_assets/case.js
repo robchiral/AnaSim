@@ -109,14 +109,14 @@ export class CasePanel {
   }
 
   freezeControls() {
+    setHidden($("clinical-feedback"), true);
     if (this.frozen) return;
     this.frozen = true;
-    setHidden($("clinical-feedback"), true);
     const limitsDialog = $("limits-dialog");
     if (limitsDialog?.open) limitsDialog.close();
     const monitorEl = document.querySelector?.(".monitor");
     if (monitorEl?.dataset) monitorEl.dataset.caseFrozen = "true";
-    for (const control of document.querySelectorAll('[data-panel] :is(input, select, button), #case-actions button, #case-hint, #case-end, #step-next, #nmb-measure, #nmb-mode, #nmb-repeat, #measure-nibp, #c-nibp-interval, #ecg-lead, .speed-preset, #record')) {
+    for (const control of document.querySelectorAll('[data-panel] :is(input, select, button), #case-actions button, #case-hint, #case-end, #step-next, #nmb-measure, #nmb-mode, #nmb-repeat, #measure-nibp, #c-nibp-interval, #ecg-lead, .speed-preset, #run, #record')) {
       if (!this.disabledControls.has(control)) {
         this.disabledControls.set(control, control.dataset?.actionBusy === "true" ? false : control.disabled);
       }

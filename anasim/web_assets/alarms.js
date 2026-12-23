@@ -66,11 +66,17 @@ function o2SupplyState(controls) {
   return { disconnected, flowing };
 }
 
-function isAlarmSuppressed(key, side, active, { rhythm = false, apnea = false, o2Disconnected = false, o2Flowing = true } = {}) {
+function isAlarmSuppressed(
+  key,
+  side,
+  active,
+  { rhythm = false, apnea = false, apneaBackup = false, o2Disconnected = false, o2Flowing = true } = {},
+) {
   if (!side) return true;
   if (key === "O2Pipeline" && o2Disconnected && !o2Flowing) return true;
   if ((key === "HR" || key === "HRExtreme") && rhythm) return true;
   if (apnea && side === "low" && (key === "RR" || key === "EtCO2")) return true;
+  if (apneaBackup && side === "low" && key === "RR") return true;
   if (side === "low" && active[EXTREME_ALARMS[key]?.[0]]) return true;
   return false;
 }
@@ -78,8 +84,9 @@ function isAlarmSuppressed(key, side, active, { rhythm = false, apnea = false, o
 const EMPTY_TILES = new Map();
 
 // Active alarm signatures after applying banner suppression rules so hidden child
-// alarms never cancel an active 2-minute audio silence.
-export function activeAlarmSignatures(alarms, { controls = null, vitals = null } = {}) {
+// alarms never cancel an active 2-minute audio silence. Pass includeSuppressed to
+// also capture active suppressed child signatures for clinical de-escalation tracking.
+export function activeAlarmSignatures(alarms, { controls = null, vitals = null, includeSuppressed = false } = {}) {
   const active = alarms ?? {};
   const keys = Object.keys(active);
   const o2Disconnected = controls ? controls.o2_connected === false : false;
@@ -87,11 +94,13 @@ export function activeAlarmSignatures(alarms, { controls = null, vitals = null }
   const map = new Map();
   const rhythm = Boolean(RHYTHM_ALARMS.find(([key]) => active[key]));
   const apnea = Boolean(alarmSide(active.Apnea));
+  const apneaBackup = Boolean(alarmSide(active.ApneaBackup));
   const o2 = o2SupplyState(controls);
-  const ctx = { rhythm, apnea, o2Disconnected: o2.disconnected, o2Flowing: o2.flowing };
+  const ctx = { rhythm, apnea, apneaBackup, o2Disconnected: o2.disconnected, o2Flowing: o2.flowing };
   for (const key of keys) {
     const side = alarmSide(active[key]);
-    if (isAlarmSuppressed(key, side, active, ctx)) continue;
+    if (!side) continue;
+    if (!includeSuppressed && isAlarmSuppressed(key, side, active, ctx)) continue;
     if (key === "SpO2" && side === "low") {
       map.set(key, vitals?.spo2 === null ? "low:no_signal" : "low:hypoxia");
     } else if (key === "O2Supply") {
@@ -119,11 +128,12 @@ export function describeAlarms(alarms, { controls = null, vitals = null, arteria
   const add = (key, text, priority, technical = false, timer = "") => messages.push({ key, text, priority, technical, timer });
   const rhythm = RHYTHM_ALARMS.find(([key]) => active[key]);
   const apnea = Boolean(alarmSide(active.Apnea));
+  const apneaBackup = Boolean(alarmSide(active.ApneaBackup));
   const desat = Boolean(active.SpO2Desat);
   const signalLost = vitals?.spo2 === null;
   const o2 = o2SupplyState(controls);
   const o2Supply = Boolean(alarmSide(active.O2Supply));
-  const ctx = { rhythm: Boolean(rhythm), apnea, o2Disconnected: o2.disconnected, o2Flowing: o2.flowing };
+  const ctx = { rhythm: Boolean(rhythm), apnea, apneaBackup, o2Disconnected: o2.disconnected, o2Flowing: o2.flowing };
 
   if (rhythm) add(rhythm[0], rhythm[1], "high");
   if (apnea) add("Apnea", "APNEA", "high", false, minutesSeconds(vitals?.apnea_s ?? NaN));

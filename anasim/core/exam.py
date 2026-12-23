@@ -20,7 +20,7 @@ from anasim.core.projection import (
     sync_pk_state,
 )
 from anasim.core.state import AirwayType
-from anasim.core.utils import clamp_finite
+from anasim.core.utils import clamp, clamp_finite
 from anasim.patient.pd.anesthesia import hypothermia_narcosis_fraction
 from anasim.patient.pd.nmba import magnesium_muscle_strength
 
@@ -360,6 +360,9 @@ def _exam_chest(engine: SimulationEngine) -> ExamFinding:
         else:
             status = "caution"
             parts.append("bilateral expiratory wheezing; prolonged expiration")
+    elif state.airway_obstruction >= 0.30 and not infraglottic and not any_vent and spont_effort:
+        status = "critical"
+        parts.append("silent chest; paradoxical effort (complete upper airway obstruction)")
     elif not any_vent:
         ec = engine.extracorporeal
         if ec.is_cpb and ec.state.blood_flow_l_min >= 1.5 and ec.state.sweep_gas_l_min >= 0.5:
@@ -377,7 +380,7 @@ def _exam_chest(engine: SimulationEngine) -> ExamFinding:
             else "diminished right breath sounds; reduced right expansion"
         )
     elif state.airway_obstruction >= 0.30 and not infraglottic:
-        status = "caution"
+        status = "critical" if state.airway_obstruction >= 0.85 else "caution"
         parts.append(
             "obstructed upper airway; reduced air entry"
             if assisted and not spont
@@ -422,13 +425,22 @@ def _exam_chest(engine: SimulationEngine) -> ExamFinding:
             parts.append("diaphragmatic breathing, weak cough")
 
     motor_strength = min(nmba_twitch_fraction(engine), central_muscle_strength(engine))
-    if (
+    ett_bucking = (
+        state.airway_mode == AirwayType.ETT
+        and not state.esophageal_intubation
+        and not state.cardiac_arrest
+        and _is_circulating(engine)
+        and getattr(engine, "_ett_bucking", 0.0) >= 0.10
+    )
+    awake_intubated = (
         state.airway_mode in (AirwayType.ETT, AirwayType.FONA)
         and not state.cardiac_arrest
         and _is_circulating(engine)
         and loss_of_response(engine) < 0.35
         and motor_strength >= 0.60
-    ):
+    )
+    if ett_bucking or awake_intubated:
+        status = _elevate(status, "caution")
         if state.esophageal_intubation:
             parts.append("gagging/retching on misplaced tube")
         elif state.airway_mode == AirwayType.ETT:
@@ -541,7 +553,12 @@ def _exam_circulation(engine: SimulationEngine) -> ExamFinding:
     if methb_cyanosis:
         status = "critical"
         parts.append("slate-gray cyanosis; chocolate-brown arterial blood")
-    if not harlequin_cyanosis and not methb_cyanosis and _effective_sao2(engine) < 88.0:
+    raw_sao2 = _effective_sao2(engine)
+    art_methb = clamp_finite(engine.methemoglobin.arterial_methb_fraction, 0.0, 0.95, 0.0)
+    if art_methb <= 0.0:
+        art_methb = clamp_finite(state.methb_pct / 100.0, 0.0, 0.95, 0.0)
+    func_sao2 = clamp(raw_sao2 / max(0.05, 1.0 - art_methb), 0.0, 100.0) if art_methb > 0.0 else raw_sao2
+    if not harlequin_cyanosis and not methb_cyanosis and func_sao2 < 88.0:
         status = "critical"
         parts.append("central cyanosis")
 
@@ -706,9 +723,13 @@ def _exam_cardiac(engine: SimulationEngine) -> ExamFinding:
     elif rhythm == RhythmType.VTACH:
         status = _elevate(status, "critical" if state.map < 65.0 else "caution")
         parts.append("rapid ventricular rhythm; poor filling and forward output")
-    elif ptx.pleural_pressure_mmhg >= 10.0:
+    elif ptx.pleural_pressure_mmhg >= 6.0:
         status = "critical"
-        parts.append(f"compressed, underfilled ventricles with mediastinal shift ({echo_tag})")
+        parts.append(
+            f"compressed, underfilled ventricles with mediastinal shift ({echo_tag})"
+            if ptx.pleural_pressure_mmhg >= 10.0
+            else f"compressed, underfilled ventricles ({echo_tag})"
+        )
     else:
         def _note_depressed_lv(clause: str) -> None:
             nonlocal status
@@ -717,6 +738,13 @@ def _exam_cardiac(engine: SimulationEngine) -> ExamFinding:
             if state.myocardial_ischemia >= 0.25:
                 parts.append("regional wall motion abnormality")
 
+        vasoplegic_cause = (
+            state.map < 65.0
+            or engine.sepsis.severity >= 0.35
+            or engine.anaphylaxis.severity >= 0.25
+            or ec.state.post_cpb_vasoplegia >= 0.30
+            or prot_rxn_phys
+        )
         if bv_ratio < 0.85 and state.lap < 7.5:
             status = _elevate(status, "caution")
             cavity_clause = (
@@ -727,7 +755,7 @@ def _exam_cardiac(engine: SimulationEngine) -> ExamFinding:
                 _note_depressed_lv("depressed LV contractility")
             else:
                 parts.append(f"underfilled hyperdynamic LV; {cavity_clause}")
-        elif (engine.sepsis.severity >= 0.35 or ec.state.post_cpb_vasoplegia >= 0.30) and svr_ratio < 0.72:
+        elif svr_ratio < 0.72 and vasoplegic_cause:
             if depressed_lv:
                 _note_depressed_lv("vasoplegia with depressed LV contractility")
             else:

@@ -134,7 +134,7 @@ def test_oxygenated_hypoventilation_impairs_response_and_ventilation_reverses_it
     assert state.loc > 0.6 and state.bis > 80
     assert engine.cerebral.anoxic_s == 0
     engine.set_vent_settings(mode="VCV", rr=15, vt=0.5, peep=5, ie="1:2")
-    advance_time(engine, 1200.0, dt=2.0, monitors=False)
+    advance_time(engine, 900.0, dt=2.0, monitors=False)
     assert state.pa_co2 < 50 and state.loc < 0.01
 
 
@@ -312,7 +312,6 @@ def test_hypothermic_cmro2_neuroprotection_and_isoelectric_cpr(engine_factory, a
     assert cpr_cold.cerebral.respiratory_drive < 1e-6
 
 
-@pytest.mark.clinical
 def test_chronic_hypertension_shifts_cerebral_autoregulation_right():
     """Chronic hypertension shifts the lower limit of cerebral autoregulation to higher MAP."""
     normotensive = CerebralModel(13.5, baseline_map=90.0)
@@ -339,16 +338,14 @@ def test_normoxic_normotensive_hyperthermia_preserves_cortical_function_while_hy
     assert warm_hypoxic.tissue_oxygen < normo_hypoxic.tissue_oxygen
 
 
-def test_non_drug_coma_raises_stimulus_and_extubation_tolerance(engine_factory):
-    """Severe cerebral dysfunction suppresses laryngoscopy and extubation airway reflexes."""
+@pytest.mark.invariant
+def test_non_drug_coma_projection_and_bis_baseline_sync(engine_factory):
+    """Severe cerebral dysfunction suppresses airway reflexes and initializes BIS cortical baseline."""
     coma = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1))
     coma.cerebral.dysfunction = 0.95
     assert stimulus_tolerance(coma) >= 0.94
     assert extubation_tolerance(coma) >= 0.94
 
-
-def test_sync_monitor_baselines_seeds_bis_from_cerebral_dysfunction(engine_factory):
-    """sync_monitor_baselines initializes BIS cortical function from cerebral dysfunction."""
     eng = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), age=25)
     eng.cerebral.dysfunction = 0.8
     sync_monitor_baselines(eng)

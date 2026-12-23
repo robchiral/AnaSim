@@ -4,7 +4,11 @@ import math
 from typing import ClassVar
 
 from anasim.core.utils import clamp, clamp01
+from anasim.patient.domain import finite_number
 from anasim.patient.patient import Patient
+
+_R20 = 36.0 + (20.0 ** 3) / 1400.0
+_R20_HEADROOM = 65.0 - _R20
 
 
 class LungAeration:
@@ -72,8 +76,17 @@ class LungAeration:
     PERSISTENT_CLEARANCE_TAU_S = 259200.0  # s
 
     def __init__(self, patient: Patient, recruited: float = 1.0, atelectatic: float | None = None):
-        self.recruited = recruited
-        self.atelectatic = 1.0 - recruited if atelectatic is None else atelectatic
+        recruited_val = finite_number("recruited", recruited)
+        if not 0.0 <= recruited_val <= 1.0:
+            raise ValueError("recruited must be between 0 and 1")
+        if atelectatic is None:
+            atelectatic_val = 1.0 - recruited_val
+        else:
+            atelectatic_val = finite_number("atelectatic", atelectatic)
+            if not 0.0 <= atelectatic_val <= 1.0:
+                raise ValueError("atelectatic must be between 0 and 1")
+        self.recruited = recruited_val
+        self.atelectatic = atelectatic_val
         self.persistent_share = self.PERSISTENT_ATELECTASIS_SHARE[patient.surgical_site]
         self.persistent_atelectatic = self.persistent_share * self.atelectatic
         self.inert_fraction = 0.75
@@ -85,7 +98,7 @@ class LungAeration:
         self.awake_clearance_rate = self._obesity_clearance / self.AWAKE_CLEARANCE_TAU_S[patient.surgical_site]
         self.persistent_clearance_rate = self._obesity_clearance / self.PERSISTENT_CLEARANCE_TAU_S
         self.reference_volume = patient.functional_residual_capacity()
-        self.frc = self.reference_volume * recruited
+        self.frc = self.reference_volume * recruited_val
         # Term pregnancy lowers total respiratory compliance ~16% via chest-wall stiffening
         # with unchanged static lung compliance (Gee 1967; Marx 1970); obesity adds modest
         # chest-wall elastance (~1.14-1.18x at BMI 48; Pelosi 1998; Behazin 2010) alongside
@@ -155,8 +168,13 @@ class LungAeration:
         self.pressure_area = 0.0
         self._open_comp_cache_key: tuple[float, float, float, float, float] | None = None
         self._open_comp_cache_val: float = 0.0
-        self._static_mech_cache_key: tuple[float, float, float, float, float] | None = None
-        self._static_mech_cache_val: tuple[float, float] = (0.0, 0.05)
+        self._sm_raw_c_open: float = -1.0
+        self._sm_cw_s: float = 0.0
+        self._sm_ecw_add: float = 0.0
+        self._sm_compliance: float = 0.05
+        self._sm_c_open: float = 0.05
+        self._inert_exp_frac: float = self.inert_fraction
+        self._inert_exp_val: float = math.exp(-self.INERT_GAS_PROTECTION * self.inert_fraction)
 
     @property
     def aerated(self) -> float:
@@ -203,99 +221,138 @@ class LungAeration:
 
     def advance(self, dt: float, pressure_area: float) -> bool:
         """Accumulate distending pressure; change aeration at fixed physical times."""
-        if not math.isfinite(dt) or dt <= 0.0 or not math.isfinite(pressure_area):
+        if not (dt > 0.0 and math.isfinite(dt + pressure_area)):
             return False
-        self.elapsed += dt
+        elapsed = self.elapsed + dt
+        self.elapsed = elapsed
         self.pressure_area += pressure_area
-        if self.elapsed < self.INTERVAL - 1e-12:
+        if elapsed < self.INTERVAL - 1e-12:
             return False
-        pressure = self.pressure_area / self.elapsed
-        fraction = 1.0 / (1.0 + math.exp(clamp((self.opening_midpoint - pressure) / self.OPENING_WIDTH, -700.0, 700.0)))
-        target = self.min_recruited + (1.0 - self.min_recruited) * fraction
-        opening = self.OPENING_RATE if target > self.recruited else 0.0
-        spont_w = clamp01(float(self.spontaneous_breathing)) if self.glottic_intact else 0.0
+        exp_fn = math.exp
+        pressure = self.pressure_area / elapsed
+        open_arg = (self.opening_midpoint - pressure) / self.OPENING_WIDTH
+        if open_arg > 700.0:
+            open_arg = 700.0
+        elif open_arg < -700.0:
+            open_arg = -700.0
+        fraction = 1.0 / (1.0 + exp_fn(open_arg))
+        min_rec = self.min_recruited
+        recruited = self.recruited
+        target = min_rec + (1.0 - min_rec) * fraction
+        opening = self.OPENING_RATE if target > recruited else 0.0
+        unconscious = self.unconscious
+        if self.glottic_intact:
+            sb = float(self.spontaneous_breathing)
+            spont_w = (sb if sb < 1.0 else 1.0) if sb > 0.0 else 0.0
+        else:
+            spont_w = 0.0
+        awake_spont = (1.0 - unconscious) * spont_w if (spont_w > 0.0 and unconscious < 1.0) else 0.0
         # Postoperative FRC recovery tracks site- and BMI-dependent atelectasis
         # clearance (Wahba 1975; Putensen-Himmer 1992; Eichenberger 2002).
-        spontaneous_cap = max(self.recruited, 1.0 - self.atelectatic)
-        if spont_w > 0.0 and self.recruited < spontaneous_cap - 1e-12:
-            spont_base_rate = (
-                max(self.awake_clearance_rate, 0.002 * self._obesity_clearance)
-                if self.surgical_site == "other"
-                else self.awake_clearance_rate
-            )
-            spontaneous = spont_base_rate * (1.0 - self.unconscious) * spont_w
+        if awake_spont > 0.0:
+            spontaneous_cap = 1.0 - self.atelectatic
+            if recruited > spontaneous_cap:
+                spontaneous_cap = recruited
+            if recruited < spontaneous_cap - 1e-12:
+                spont_base_rate = (
+                    max(self.awake_clearance_rate, 0.002 * self._obesity_clearance)
+                    if self.surgical_site == "other"
+                    else self.awake_clearance_rate
+                )
+                spontaneous = spont_base_rate * awake_spont
+            else:
+                spontaneous = 0.0
         else:
+            spontaneous_cap = recruited
             spontaneous = 0.0
-        closing = max(0.0, self.bulk_closing_pressure - pressure) / 300.0
-        minimum = 1.0 - (1.0 - self.min_recruited) * self.unconscious
-        if self.recruited <= minimum:
+        minimum = 1.0 - (1.0 - min_rec) * unconscious
+        if recruited > minimum and pressure < self.bulk_closing_pressure:
+            closing = (self.bulk_closing_pressure - pressure) / 300.0
+        else:
             closing = 0.0
         rate = opening + spontaneous + closing
         if rate > 0.0:
             equilibrium = (opening * target + spontaneous * spontaneous_cap + closing * minimum) / rate
-            if equilibrium != self.recruited:
-                self.recruited = equilibrium + (self.recruited - equilibrium) * math.exp(-rate * self.elapsed)
+            if equilibrium != recruited:
+                self.recruited = equilibrium + (recruited - equilibrium) * exp_fn(-rate * elapsed)
         # Low-pressure small-airway reopening/closure responds to PEEP 0-10 cmH2O
         # without clearing dense CT atelectatic shunt (Maisch 2008; Reinius 2009).
-        s_open_frac = 1.0 / (
-            1.0 + math.exp(clamp((self.small_airway_open_pressure - pressure) / self.SMALL_AIRWAY_OPEN_WIDTH, -700.0, 700.0))
-        )
-        s_open = self.SMALL_AIRWAY_OPEN_RATE * max(0.0, s_open_frac - 0.02) / 0.98
-        s_awake = 0.015 * (1.0 - self.unconscious) * spont_w if spont_w > 0.0 else 0.0
-        closing_add = max(0.0, float(self.closing_pressure_add)) if math.isfinite(self.closing_pressure_add) else 0.0
+        s_arg = (self.small_airway_open_pressure - pressure) / self.SMALL_AIRWAY_OPEN_WIDTH
+        if s_arg > 700.0:
+            s_arg = 700.0
+        elif s_arg < -700.0:
+            s_arg = -700.0
+        s_open_frac = 1.0 / (1.0 + exp_fn(s_arg))
+        s_open = self.SMALL_AIRWAY_OPEN_RATE * (s_open_frac - 0.02) / 0.98 if s_open_frac > 0.02 else 0.0
+        s_awake = 0.015 * awake_spont if awake_spont > 0.0 else 0.0
+        c_add = self.closing_pressure_add
+        closing_add = float(c_add) if (0.0 < c_add < math.inf) else 0.0
         eff_small_close = self.small_airway_close_pressure + 0.5 * closing_add
-        if pressure < eff_small_close and self.unconscious > 0.0:
+        s_min = 1.0 - unconscious
+        s_cur = self.small_airway_open
+        if pressure < eff_small_close and unconscious > 0.0 and s_cur > s_min:
             s_close = (
                 self.SMALL_AIRWAY_CLOSE_RATE
-                * self.unconscious
+                * unconscious
                 * (eff_small_close - pressure)
                 / eff_small_close
             )
         else:
             s_close = 0.0
-        s_min = 1.0 - self.unconscious
-        if self.small_airway_open <= s_min:
-            s_close = 0.0
         s_rate = s_open + s_awake + s_close
         if s_rate > 0.0:
-            s_eq = (s_open * 1.0 + s_awake * 1.0 + s_close * s_min) / s_rate
-            if s_eq != self.small_airway_open:
-                self.small_airway_open = clamp01(
-                    s_eq + (self.small_airway_open - s_eq) * math.exp(-s_rate * self.elapsed)
-                )
-            elif self.small_airway_open < 0.0:
+            s_eq = (s_open + s_awake + s_close * s_min) / s_rate
+            if s_eq != s_cur:
+                s_next = s_eq + (s_cur - s_eq) * exp_fn(-s_rate * elapsed)
+                self.small_airway_open = (s_next if s_next < 1.0 else 1.0) if s_next > 0.0 else 0.0
+            elif s_cur < 0.0:
                 self.small_airway_open = 0.0
-            elif self.small_airway_open > 1.0:
+            elif s_cur > 1.0:
                 self.small_airway_open = 1.0
         # Gas composition changes shunt separately from bulk compliance (Rothen 1995).
-        closed_target = self.max_atelectatic * (1.0 - fraction)
+        max_atel = self.max_atelectatic
+        closed_target = max_atel * (1.0 - fraction)
         s = self.persistent_share
-        reopening = self.OPENING_RATE if self.atelectatic > closed_target else 0.0
-        reopening_p = self.OPENING_RATE if self.persistent_atelectatic > s * closed_target else 0.0
-        awake_reopening = self.awake_clearance_rate * (1.0 - self.unconscious) * spont_w if spont_w > 0.0 else 0.0
-        persistent_rate = self.persistent_clearance_rate * (1.0 - self.unconscious) * spont_w if spont_w > 0.0 else 0.0
-        closed_max = self.max_atelectatic * self.unconscious
-        pulm_circ = clamp01(self.pulmonary_circulation)
+        atel = self.atelectatic
+        p_atel = self.persistent_atelectatic
+        reopening = self.OPENING_RATE if atel > closed_target else 0.0
+        reopening_p = self.OPENING_RATE if p_atel > s * closed_target else 0.0
+        if awake_spont > 0.0:
+            awake_reopening = self.awake_clearance_rate * awake_spont
+            persistent_rate = self.persistent_clearance_rate * awake_spont
+        else:
+            awake_reopening = 0.0
+            persistent_rate = 0.0
+        closed_max = max_atel * unconscious
+        pc_raw = self.pulmonary_circulation
+        pulm_circ = (pc_raw if pc_raw < 1.0 else 1.0) if pc_raw > 0.0 else 0.0
         eff_closing_p = self.closing_pressure + closing_add
-        if pressure < eff_closing_p and closed_max > 0.0 and pulm_circ > 0.0:
+        if pressure < eff_closing_p and closed_max > 0.0 and pulm_circ > 0.0 and (atel < closed_max or p_atel < s * closed_max):
+            inert_f = self.inert_fraction
+            if inert_f == self._inert_exp_frac:
+                inert_prot = self._inert_exp_val
+            else:
+                inert_prot = exp_fn(-self.INERT_GAS_PROTECTION * inert_f)
+                self._inert_exp_frac = inert_f
+                self._inert_exp_val = inert_prot
             raw_absorption = (
                 self.ABSORPTION_RATE
                 * pulm_circ
-                * math.exp(-self.INERT_GAS_PROTECTION * self.inert_fraction)
+                * inert_prot
                 * (eff_closing_p - pressure) / eff_closing_p
             )
-            absorption = raw_absorption if self.atelectatic < closed_max else 0.0
-            absorption_p = raw_absorption if self.persistent_atelectatic < s * closed_max else 0.0
+            absorption = raw_absorption if atel < closed_max else 0.0
+            absorption_p = raw_absorption if p_atel < s * closed_max else 0.0
         else:
             absorption = absorption_p = 0.0
 
-        p0 = min(self.persistent_atelectatic, self.atelectatic)
+        p0 = p_atel if p_atel < atel else atel
         p_rate = reopening_p + persistent_rate + absorption_p
         if p_rate > 0.0:
             p_eq = (reopening_p * s * closed_target + absorption_p * s * closed_max) / p_rate
             dp0 = p0 - p_eq
             if dp0 != 0.0:
-                exp_pers = math.exp(-p_rate * self.elapsed)
+                exp_pers = exp_fn(-p_rate * elapsed)
                 p_new = p_eq + dp0 * exp_pers
             else:
                 exp_pers = 1.0
@@ -309,39 +366,47 @@ class LungAeration:
         total = reopening + awake_reopening + absorption
         if total > 0.0:
             eq_const = (reopening * closed_target + absorption * closed_max + awake_reopening * p_eq) / total
-            da0 = self.atelectatic - eq_const
+            da0 = atel - eq_const
             if da0 != 0.0 or (awake_reopening > 0.0 and dp0 != 0.0):
-                exp_total = math.exp(-total * self.elapsed)
+                exp_total = exp_fn(-total * elapsed)
                 if awake_reopening > 0.0 and dp0 != 0.0:
                     if abs(total - p_rate) > 1e-12:
                         pers_term = dp0 * (awake_reopening / (total - p_rate)) * (exp_pers - exp_total)
                     else:
-                        pers_term = dp0 * awake_reopening * self.elapsed * exp_total
+                        pers_term = dp0 * awake_reopening * elapsed * exp_total
                 else:
                     pers_term = 0.0
-                self.atelectatic = eq_const + da0 * exp_total + pers_term
-        self.persistent_atelectatic = max(0.0, min(p_new, self.atelectatic))
+                atel = eq_const + da0 * exp_total + pers_term
+                self.atelectatic = atel
+        p_bound = p_new if p_new < atel else atel
+        self.persistent_atelectatic = p_bound if p_bound > 0.0 else 0.0
         if self.lung_water > self.FLOOD_ONSET:
-            flood = min(self.FLOOD_MAX, self.FLOOD_SLOPE * (self.lung_water - self.FLOOD_ONSET))
+            flood = self.FLOOD_SLOPE * (self.lung_water - self.FLOOD_ONSET)
+            if flood > self.FLOOD_MAX:
+                flood = self.FLOOD_MAX
             low, high = self.FLOOD_RELIEF_PRESSURES
-            relief = self.FLOOD_RELIEF_MAX * clamp01((pressure - low) / (high - low))
+            rel_raw = (pressure - low) / (high - low)
+            relief = self.FLOOD_RELIEF_MAX * ((rel_raw if rel_raw < 1.0 else 1.0) if rel_raw > 0.0 else 0.0)
             flood *= 1.0 - relief
-        else:
-            flood = 0.0
-        if flood != self.flooded:
-            self.flooded = flood + (self.flooded - flood) * math.exp(-self.FLOOD_RATE * self.elapsed)
-        if self.bronchospasm > 0.25:
-            sev = clamp01((self.bronchospasm - 0.25) / 0.75)
-            bronch_shunt_target = self.BRONCH_SHUNT_MAX * (sev ** 1.8) * math.exp(-5.0 * self.inert_fraction)
-        else:
-            sev = 0.0
-            bronch_shunt_target = 0.0
-        if bronch_shunt_target != self.bronch_absorption_shunt or self.bronch_absorption_shunt > 0.0:
-            recruit_rate = self.OPENING_RATE * fraction * clamp01((fraction - 0.20) / 0.15)
-            if bronch_shunt_target != self.bronch_absorption_shunt or recruit_rate > 0.0:
-                if bronch_shunt_target > self.bronch_absorption_shunt:
+            if flood != self.flooded:
+                self.flooded = flood + (self.flooded - flood) * exp_fn(-self.FLOOD_RATE * elapsed)
+        elif self.flooded != 0.0:
+            self.flooded *= exp_fn(-self.FLOOD_RATE * elapsed)
+        if self.bronchospasm > 0.25 or self.bronch_absorption_shunt > 0.0:
+            if self.bronchospasm > 0.25:
+                sev_raw = (self.bronchospasm - 0.25) / 0.75
+                sev = sev_raw if sev_raw < 1.0 else 1.0
+                bronch_shunt_target = self.BRONCH_SHUNT_MAX * (sev ** 1.8) * exp_fn(-5.0 * self.inert_fraction)
+            else:
+                sev = 0.0
+                bronch_shunt_target = 0.0
+            rec_raw = (fraction - 0.20) / 0.15
+            recruit_rate = self.OPENING_RATE * fraction * ((rec_raw if rec_raw < 1.0 else 1.0) if rec_raw > 0.0 else 0.0)
+            b_cur = self.bronch_absorption_shunt
+            if bronch_shunt_target != b_cur or recruit_rate > 0.0:
+                if bronch_shunt_target > b_cur:
                     drive_rate = (pulm_circ / self.BRONCH_SHUNT_TAU_ON) if pulm_circ > 0.0 else 0.0
-                elif bronch_shunt_target < self.bronch_absorption_shunt:
+                elif bronch_shunt_target < b_cur:
                     passive_tau = (
                         self.BRONCH_SHUNT_TAU_OFF
                         + (self.BRONCH_SHUNT_PERSIST_TAU_OFF - self.BRONCH_SHUNT_TAU_OFF) * sev
@@ -352,10 +417,7 @@ class LungAeration:
                 tot_rate = drive_rate + recruit_rate
                 if tot_rate > 0.0:
                     eq_shunt = (drive_rate * bronch_shunt_target) / tot_rate
-                    self.bronch_absorption_shunt = (
-                        eq_shunt
-                        + (self.bronch_absorption_shunt - eq_shunt) * math.exp(-self.elapsed * tot_rate)
-                    )
+                    self.bronch_absorption_shunt = eq_shunt + (b_cur - eq_shunt) * exp_fn(-elapsed * tot_rate)
         self.elapsed = self.pressure_area = 0.0
         return True
 
@@ -411,62 +473,67 @@ class LungAeration:
     def static_mechanics(self, volume: float) -> tuple[float, float]:
         """Static recoil and tangent compliance at an absolute gas volume (L)."""
         raw_c_open = self._open_compliance
-        relaxed = self.relaxed_volume
         cw_s = self.chest_wall_stiffness
         ecw_add = self.chest_wall_elastance_add
-        cache_key = (raw_c_open, relaxed, cw_s, ecw_add, volume)
-        if cache_key == self._static_mech_cache_key:
-            return self._static_mech_cache_val
-        if raw_c_open <= 0.0:
-            compliance = 1e-4
-            c_open = 1e-4
+        if (
+            raw_c_open == self._sm_raw_c_open
+            and cw_s == self._sm_cw_s
+            and ecw_add == self._sm_ecw_add
+        ):
+            compliance = self._sm_compliance
+            c_open = self._sm_c_open
         else:
-            base_stiff = (max(0.2, cw_s) if math.isfinite(cw_s) else 1.0) * self.baseline_chest_wall_stiffness
-            if not (0.0 < ecw_add < math.inf):
-                stiff = (
-                    base_stiff + raw_c_open * 1e4 * self._lean_elastance_scale
-                    if (math.isinf(ecw_add) and ecw_add > 0.0)
-                    else base_stiff
-                )
+            if raw_c_open <= 0.0:
+                compliance = 1e-4
+                c_open = 1e-4
             else:
-                stiff = base_stiff + raw_c_open * ecw_add * self._lean_elastance_scale
-            static_c = raw_c_open / stiff
-            compliance = static_c if static_c > 1e-4 else 1e-4
-            c_open = raw_c_open if raw_c_open > compliance else compliance
+                base_stiff = (
+                    (cw_s if cw_s > 0.2 else 0.2) if math.isfinite(cw_s) else 1.0
+                ) * self.baseline_chest_wall_stiffness
+                if not (0.0 < ecw_add < math.inf):
+                    stiff = (
+                        base_stiff + raw_c_open * 1e4 * self._lean_elastance_scale
+                        if (math.isinf(ecw_add) and ecw_add > 0.0)
+                        else base_stiff
+                    )
+                else:
+                    stiff = base_stiff + raw_c_open * ecw_add * self._lean_elastance_scale
+                static_c = raw_c_open / stiff
+                compliance = static_c if static_c > 1e-4 else 1e-4
+                c_open = raw_c_open if raw_c_open > compliance else compliance
+            self._sm_raw_c_open = raw_c_open
+            self._sm_cw_s = cw_s
+            self._sm_ecw_add = ecw_add
+            self._sm_compliance = compliance
+            self._sm_c_open = c_open
+        relaxed = self.relaxed_volume
         vol = volume if math.isfinite(volume) else relaxed
         dv = vol - relaxed
         inflation = dv / compliance
+        if -15.0 <= inflation <= _R20 and dv <= 16.0 * c_open:
+            return inflation, compliance
         if inflation < -15.0:
             neg_headroom = 20.0
             recoil = -15.0 - neg_headroom * math.tanh((-15.0 - inflation) / neg_headroom)
-            res = (recoil, compliance)
-            self._static_mech_cache_key = cache_key
-            self._static_mech_cache_val = res
-            return res
+            return recoil, compliance
         # Alveolar overdistension stiffening depends on transpulmonary/lung inflation
         # rather than chest-wall or pneumoperitoneum elastance (Loring 2014).
         lung_inflation = dv / c_open
-        excess = max(0.0, lung_inflation - 16.0)
-        eff_excess = min(excess, 20.0)
-        cubic = (eff_excess ** 3) / 1400.0
+        excess = lung_inflation - 16.0 if lung_inflation > 16.0 else 0.0
+        eff_excess = 20.0 if excess > 20.0 else excess
+        cubic = (eff_excess * eff_excess * eff_excess) / 1400.0
         cubic_slope = (3.0 * eff_excess * eff_excess / 1400.0) / c_open
         if excess > 20.0:
             cubic += (3.0 * 20.0 * 20.0 / 1400.0) * (excess - 20.0)
         raw_recoil = inflation + cubic
         raw_elastance = (1.0 / compliance) + cubic_slope
-        r20 = 36.0 + (20.0 ** 3) / 1400.0
-        if raw_recoil <= r20:
-            res = (raw_recoil, max(1e-4, 1.0 / raw_elastance))
-            self._static_mech_cache_key = cache_key
-            self._static_mech_cache_val = res
-            return res
+        if raw_recoil <= _R20:
+            tang = 1.0 / raw_elastance
+            return raw_recoil, (tang if tang > 1e-4 else 1e-4)
         # Bound trapped-gas recoil smoothly under severe collapse/flooding so static
         # recoil cannot diverge while maintaining stiff tangent compliance.
-        headroom = 65.0 - r20
-        recoil = r20 + headroom * math.tanh((raw_recoil - r20) / headroom)
-        cap_excess = min(excess, 40.0)
+        recoil = _R20 + _R20_HEADROOM * math.tanh((raw_recoil - _R20) / _R20_HEADROOM)
+        cap_excess = 40.0 if excess > 40.0 else excess
         elastance = (1.0 / compliance) + (3.0 * cap_excess * cap_excess / 1400.0) / c_open
-        res = (recoil, max(1e-4, 1.0 / elastance))
-        self._static_mech_cache_key = cache_key
-        self._static_mech_cache_val = res
-        return res
+        tang = 1.0 / elastance
+        return recoil, (tang if tang > 1e-4 else 1e-4)

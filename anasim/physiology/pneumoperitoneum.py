@@ -214,6 +214,7 @@ class PneumoperitoneumModel:
             return
         if not math.isfinite(dt) or dt <= 0.0:
             return
+        dt = min(dt, 3600.0)
         target = self.target_iap_mmhg if self.active else 0.0
         circ = clamp01(circulation)
         viability = clamp01(brainstem_viability)

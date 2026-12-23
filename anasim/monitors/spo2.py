@@ -255,6 +255,7 @@ class SpO2Monitor:
             self.display_saturation = target
         if dt == 0.0:
             return self.display_saturation
+        dt = min(float(dt), 3600.0)
         t_start = self._clock
         self._clock += dt
         usable = organized and perf >= 0.08 and not cpr_artifact
@@ -327,6 +328,7 @@ class SpO2Monitor:
                         self._register_pulse(self._beat_amplitude, perf, timestamp=t_reg)
                     self._beat_pending = False
                     self._pending_pulse_t = None
+                    self._has_pulse = True
             for b_off, b_rr, b_stroke in beat_events:
                 b_delay = min(self.peripheral_delay_s, 0.5 * b_rr) if (b_rr > 0.0 and math.isfinite(b_rr)) else self.peripheral_delay_s
                 t_pulse = t_start + b_off + b_delay
@@ -337,6 +339,7 @@ class SpO2Monitor:
                         self._register_pulse(b_amp, perf, timestamp=t_reg)
                     self._beat_pending = False
                     self._pending_pulse_t = None
+                    self._has_pulse = True
                 else:
                     self._beat_pending = True
                     self._pending_pulse_t = t_pulse
@@ -344,20 +347,22 @@ class SpO2Monitor:
                 self._beat_perf = perf
                 if b_rr > 0.0 and math.isfinite(b_rr):
                     self._beat_rr_s = b_rr
-                self._has_pulse = True
             if not beat_events and rr_interval_s > 0.0 and math.isfinite(rr_interval_s):
                 self._beat_amplitude = stroke_fraction
                 self._beat_perf = perf
                 self._beat_rr_s = rr_interval_s
-                self._has_pulse = True
+                delay_now = min(self.peripheral_delay_s, 0.5 * rr_interval_s)
+                el_now = float(elapsed_s) % rr_interval_s if math.isfinite(elapsed_s) else 0.0
+                if el_now + 1e-9 >= delay_now:
+                    self._has_pulse = True
         elif rr_interval_s > 0.0 and math.isfinite(rr_interval_s):
             delay_s = min(self.peripheral_delay_s, 0.5 * rr_interval_s)
             el = float(elapsed_s) % rr_interval_s if math.isfinite(elapsed_s) else 0.0
-            next_pending = el < delay_s
+            next_pending = el + 1e-9 < delay_s
             n_pulses = max(0, safe_beats + (1 if self._beat_pending else 0) - (1 if next_pending else 0))
             if n_pulses > 0:
                 if not next_pending:
-                    last_pulse = clamp(self._clock - (el - delay_s), t_start + 1e-6, self._clock)
+                    last_pulse = clamp(self._clock - max(0.0, el - delay_s), t_start + 1e-6, self._clock)
                 else:
                     prev_rr = self._beat_rr_s if (self._beat_rr_s is not None and self._beat_rr_s > 0.0) else rr_interval_s
                     last_pulse = clamp(self._clock - el - max(0.0, prev_rr - delay_s), t_start + 1e-6, self._clock)
@@ -375,7 +380,8 @@ class SpO2Monitor:
             self._beat_rr_s = rr_interval_s
             self._beat_pending = next_pending
             self._pending_pulse_t = (self._clock + (delay_s - el)) if next_pending else None
-            self._has_pulse = True
+            if n_pulses > 0 or not next_pending:
+                self._has_pulse = True
 
         norm_tau = self.response_tau_s * (1.0 + 2.0 * (1.0 - perf))
         beat_idx_cursor = 0
@@ -410,7 +416,7 @@ class SpO2Monitor:
                     cum_beats = round(safe_beats * (sub_i + 1) / n_sub)
                     self._valid_beats += max(0, cum_beats - prev_cum_beats)
                     prev_cum_beats = cum_beats
-                if (self._valid_beats >= 2 and self._valid_s >= 1.2) or self._valid_s >= 2.5:
+                if (self._valid_beats >= 2 and self._valid_s + 1e-9 >= 1.2) or self._valid_s + 1e-9 >= 2.5:
                     self.signal_valid = True
                     self._transit = transit = [min(val, target) for val in transit]
                 else:
@@ -472,15 +478,19 @@ class SpO2Monitor:
                 self._beat_pending = True
                 self._pending_pulse_t = None
             beat_rr = self._beat_rr_s
-            if beat_rr is None or (self._beat_pending and elapsed_s >= delay_s):
-                if self._beat_pending and perf >= 0.08:
+            if beat_rr is None:
+                self._beat_amplitude = stroke_fraction
+                self._beat_perf = perf
+                self._beat_rr_s = beat_rr = rr_interval_s
+            if self._beat_pending and elapsed_s + 1e-9 >= delay_s:
+                if perf >= 0.08:
                     self._register_pulse(stroke_fraction, perf)
                 self._beat_amplitude = stroke_fraction
                 self._beat_perf = perf
                 self._beat_rr_s = beat_rr = rr_interval_s
                 self._beat_pending = False
                 self._pending_pulse_t = None
-            if not self._has_pulse and elapsed_s >= delay_s:
+            if not self._has_pulse and elapsed_s + 1e-9 >= delay_s:
                 self._has_pulse = True
 
             if perf <= 0.0 or not self._has_pulse or not (beat_rr > 0.0):
@@ -493,7 +503,10 @@ class SpO2Monitor:
                     elif phase < 0.0:
                         phase = 0.0
                 else:
-                    phase = ((elapsed_s - delay_s) / beat_rr) % 1.0
+                    diff = elapsed_s - delay_s
+                    if -1e-9 <= diff < 0.0:
+                        diff = 0.0
+                    phase = (diff / beat_rr) % 1.0
                 max_idx = self._template_max_index
                 idx = int(phase * max_idx)
                 if idx < 0:
@@ -556,7 +569,7 @@ class SpO2Monitor:
             self._valid_s += dt
             if beat_started:
                 self._valid_beats += 1
-            if (self._valid_beats >= 2 and self._valid_s >= 1.2) or self._valid_s >= 2.5:
+            if (self._valid_beats >= 2 and self._valid_s + 1e-9 >= 1.2) or self._valid_s + 1e-9 >= 2.5:
                 self.signal_valid = True
                 self._transit = [min(val, target) for val in transit]
                 t3 = self._transit[3]

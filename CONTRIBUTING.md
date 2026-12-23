@@ -66,9 +66,9 @@ python scripts/build_web.py --serve
 ```
 
 The hosted preview runs at `http://localhost:8000/` and requires internet access
-to load Pyodide. Re-run `build_web.py` after Python or `web_assets/` changes. In both versions,
-check the changed controls, settings edits, CSV recordings, and starting a new
-session.
+to load Pyodide. Re-run `build_web.py` after Python or `web_assets/` changes. In
+both versions, check the changed controls, settings edits, CSV recordings, and
+starting a new session.
 
 Regenerate the README demo after interface changes that affect it.
 

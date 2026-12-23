@@ -7,6 +7,7 @@ with or without methylatropine (replayed with atropine). All are compared with t
 """
 
 import argparse
+import sys
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -228,7 +229,7 @@ def replay_sjoen(arm: SjoenArm, dt: float = 0.5) -> dict[str, float]:
             low = mid + 1
     rates = sjoen_delivery(arm, float(low), dt)
     if rates[:, 0].sum() * dt / arm.weight < arm.propofol_mg_kg:
-        raise RuntimeError(f"Sjoen delivery did not reach target propofol dose {arm.propofol_mg_kg} mg/kg")
+        raise RuntimeError(f"Sjøen delivery did not reach target propofol dose {arm.propofol_mg_kg} mg/kg")
     engine = SimulationEngine(Patient(age=arm.age, weight=arm.weight, height=arm.height, sex="female",
                                       baseline_map=(130.0 + 2.0 * 75.0) / 3.0, baseline_hr=68.0),
                               SimulationConfig(mode="awake", rng_seed=4))
@@ -263,9 +264,9 @@ def replay_billard(case: BillardCase, dt: float = 0.2) -> tuple[Reading, Reading
     circulation, and SBP, with blood gases fixed.
 
     Height was not reported; assume 165 cm and female sex for the mostly
-    female cohorts. Initial MAP reproduces baseline SBP. Eleveld and Bae PK
-    stand in for the study's predicted concentrations; fluid preload, manual
-    ventilation, and vecuronium are omitted.
+    female cohorts. Initial MAP reproduces baseline SBP. Eleveld 2018 and
+    Bae 2020 PK stand in for the study's predicted concentrations; fluid
+    preload, manual ventilation, and vecuronium are omitted.
     """
     patient = Patient(age=case.age, weight=case.weight, height=165, sex="female",
                       baseline_hr=case.baseline_hr)
@@ -298,7 +299,7 @@ def replay_billard(case: BillardCase, dt: float = 0.2) -> tuple[Reading, Reading
         fent = fentanyl.step(dt, 0.0)
         effects = stimulus.compute_average(time - intubation, time + dt - intubation)
         pressure_fraction, hr_fraction = response.cardiovascular_response_fractions(
-            prop.ce_response, 0.0, intensity=intensity, ce_fentanyl=fent.ce,
+            prop.ce, 0.0, intensity=intensity, ce_fentanyl=fent.ce,
         )
         circulation = hemo.step(
             dt, prop.c1, 0.0, 0.0, -2.0, 40.0, 95.0,
@@ -492,6 +493,7 @@ def main() -> None:
 
     print("\nSawano late HR: 3 to 10 min after intubation, bpm.")
     print(" F    HR change model/observed    HR at 10 min model/observed    Error   Late HR within SD")
+    failed = False
     for cohort, predicted in sawano_results:
         hr_change = predicted[-1].hr - predicted[4].hr
         observed_hr_change = cohort.observed[-1].hr - cohort.observed[4].hr
@@ -499,6 +501,8 @@ def main() -> None:
         within_sd = all(abs(model.hr - observed.hr) <= sd for model, observed, sd in zip(
             predicted[4:], cohort.observed[4:], cohort.hr_sd[4:], strict=True,
         ))
+        if not within_sd:
+            failed = True
         print(f"{cohort.fentanyl:2.0f} {hr_change:13.1f}/{observed_hr_change:5.1f}"
               f" {predicted[-1].hr:24.1f}/{cohort.observed[-1].hr:5.1f} {hr_error:10.1f}"
               f" {'PASS' if within_sd else 'FAIL':>19}")
@@ -518,6 +522,9 @@ def main() -> None:
                 f" {low:6.1f}..{high:5.1f}/{observed:5.1f}"
                 for low, high, observed in zip(lower, upper, observed_change, strict=True)
             ), flush=True)
+
+    if failed:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

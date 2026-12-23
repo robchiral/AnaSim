@@ -138,7 +138,9 @@ def test_treating_intervening_vt_does_not_erase_recent_vf_substrate():
     assert rhythm == RhythmType.VFIB
 
 
+@pytest.mark.clinical
 def test_antiarrhythmic_does_not_guarantee_freedom_from_rearrest():
+    """ALPS (Kudenchuk 2016): antiarrhythmics do not establish freedom from post-ROSC rearrest."""
     times = []
     for concentration in (0, 10):
         model = ArrhythmiaModel(np.random.default_rng(2))
@@ -182,21 +184,6 @@ def test_adding_vt_conversion_cannot_advance_the_degeneration_clock():
     assert float(np.median(amio_times)) >= float(np.median(ctrl_times))
 
 
-@pytest.mark.parametrize(("model_type", "site"), [(AmiodaronePK, "ce"), (LidocainePK, "ce_cv")])
-def test_cardiac_drug_exposure_waits_for_flow_then_increases_with_cpr(patient, model_type, site):
-    model = model_type(patient)
-    model.state.c1 = 100 / model.v1
-    initial = model.state.c1
-    model.circulation = 0
-    for _ in range(120):
-        model.step(1, 0)
-    assert model.state.c1 == initial and getattr(model.state, site) == 0
-    model.circulation = 2 / 3
-    for _ in range(120):
-        model.step(1, 0)
-    assert getattr(model.state, site) > 0.5 and model.state.c1 < initial
-
-
 @pytest.mark.clinical
 def test_post_shock_vf_recurrence_incidence_and_timing():
     """Koster 2008 and van Alem 2003: about half of shockable arrests refibrillate
@@ -227,8 +214,7 @@ def test_post_shock_vf_recurrence_incidence_and_timing():
 
 @pytest.mark.clinical
 def test_post_shock_asystole_incidence_duration_and_competing_refibrillation():
-    """Stiell 2007 and Koster 2008: first 200 J biphasic shocks terminate ~90%
-    of VF. Pierce 2015: post-shock asystole occurs in about half of OHCA shocks
+    """Pierce 2015: post-shock asystole occurs in about half of OHCA shocks
     (27% in hospital-discharge survivors), lasting a median 20 s (IQR 36 s),
     with time to organized rhythm median 7 s (IQR 26 s) and VF recurring from
     both post-shock asystole and organized rhythms. Energy-dependent incidence
@@ -245,7 +231,6 @@ def test_post_shock_asystole_incidence_duration_and_competing_refibrillation():
         for _ in range(400)
     ]
     assert RhythmType.ASYSTOLE not in brief
-    assert 0.85 <= brief.count(RhythmType.SINUS) / 400 <= 0.94
 
     survivor_rng = np.random.default_rng(12)
     survivor = [

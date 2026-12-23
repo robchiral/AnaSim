@@ -1,6 +1,7 @@
 """Tests for heparin and protamine PK/PD, ACT, protamine reactions, dilutional coagulopathy, blood products, ROTEM, and TXA."""
 
 import copy
+import math
 
 import pytest
 
@@ -577,6 +578,22 @@ def test_rotem_non_lytic_streaming_and_completion_continuity():
         assert ml_live == pytest.approx(ml_target, abs=0.1)
 
 
+@pytest.mark.invariant
+def test_rotem_prolonged_ct_channel_amplitude_stays_monotone_and_bounded():
+    """Severely prolonged ROTEM CT (>2000 s) keeps A5 <= A10 <= MCF without Hermite overshoot."""
+    from anasim.physiology.coagulation import ROTEMChannelResult
+
+    ch = ROTEMChannelResult(
+        ct_s=2400.0, cft_s=180.0, alpha_deg=55.0,
+        a5_mm=41.0, a10_mm=51.5, mcf_mm=55.0, li30_pct=96.0, ml_pct=5.0, tau_s=230.0,
+    )
+    a5 = ch.amplitude_at(ch.ct_s + 300.0)
+    a10 = ch.amplitude_at(ch.ct_s + 600.0)
+    assert 0.0 < a5 <= a10 <= ch.mcf_mm + 1e-6
+    samples = [ch.amplitude_at(ch.ct_s + t) for t in range(0, 781, 30)]
+    assert all(0.0 <= s <= ch.mcf_mm + 1e-6 for s in samples)
+
+
 @pytest.mark.clinical
 def test_crystalloid_hemodilution_and_unheparinized_coagulopathy_prolong_act(engine_factory, advance_time):
     """Crystalloid loading hemodilutes factors/platelets (Mittermayr 2007; Ruttmann 2002), and
@@ -700,9 +717,8 @@ def test_coagulation_mass_conservation_across_hemodilution_transfusion_and_bleed
 
 
 @pytest.mark.invariant
-def test_coagulation_circuit_reinfusion_capillary_leak_and_zero_flow_isolation():
-    """Circuit reinfusion and capillary leak conserve fibrinogen/platelet concentration,
-    zero-dt steps are idempotent, and zero-flow arrest isolates arterial heparin."""
+def test_circuit_reinfusion_and_capillary_leak_conserve_coagulation_mass():
+    """Circuit reinfusion and capillary protein leak preserve fibrinogen and platelet concentrations."""
     pt = Patient()
     hep, prot = HeparinPK(pt), ProtaminePK(pt)
     cm = CoagulationModel()
@@ -732,8 +748,15 @@ def test_coagulation_circuit_reinfusion_capillary_leak_and_zero_flow_isolation()
     )
     assert cm_leak.state.fibrinogen_g_l == pytest.approx(fib0_leak, rel=0.02)
 
+
+@pytest.mark.invariant
+def test_coagulation_zero_dt_is_idempotent_and_zero_flow_isolates_heparin():
+    """Zero-dt coagulation steps leave ACT unchanged, and zero-flow arrest isolates arterial heparin."""
+    pt = Patient()
+    hep, prot = HeparinPK(pt), ProtaminePK(pt)
+    cm = CoagulationModel()
+    cm.set_baseline_volumes(3000.0, 5000.0)
     cm.sync_circulation(0.0, heparin_pk=hep, protamine_pk=prot)
-    assert cm._circulation == 0.0
     act_before = cm.state.act_s
     cm.step(
         0.0, hep, prot, temp_c=37.0, ph=7.40,
@@ -747,7 +770,8 @@ def test_coagulation_circuit_reinfusion_capillary_leak_and_zero_flow_isolation()
         hematocrit=0.41, baseline_hct=0.41, circulation=0.0,
         ionized_calcium_mmol_l=1.18, plasma_volume_ml=3000.0, blood_volume_ml=5000.0,
     )
-    assert cm._arterial_hep_u_ml == 0.0
+    assert cm.state.heparin_u_ml == 0.0
+    assert cm.state.act_s == pytest.approx(act_before)
 
 
 @pytest.mark.clinical
@@ -919,9 +943,8 @@ def test_hemorrhage_at_blood_volume_floor_halts_fibrinogen_washout(engine_factor
 
 
 @pytest.mark.invariant
-def test_coagulation_post_physiology_refresh_and_zero_flow_continuity(engine_factory, advance_time):
-    """Acidemia NaHCO3 and del Nido cardioplegia refresh hemostasis outputs on the same step,
-    and standalone CoagulationModel.step stays continuous at circulation 0 -> 1e-6."""
+def test_acidemia_bicarbonate_and_cardioplegia_refresh_hemostasis_same_step(engine_factory, advance_time):
+    """Acidemia NaHCO3 and del Nido cardioplegia refresh hemostasis outputs on the same step."""
     acid = engine_factory(
         config=SimulationConfig(mode="awake", dt=1.0, maintenance_fluid_ml_hr=0.0, rng_seed=21),
         start=True,
@@ -951,6 +974,11 @@ def test_coagulation_post_physiology_refresh_and_zero_flow_continuity(engine_fac
     advance_time(cpg, 0.01, dt=0.01, monitors=False)
     assert cpg.state.fibrinogen_g_l == pytest.approx(fib1, abs=0.01)
 
+
+@pytest.mark.invariant
+def test_coagulation_zero_flow_act_continuity_and_refresh_monotonicity():
+    """Standalone CoagulationModel.step stays continuous across circulation 0 -> 1e-6,
+    and refresh_post_physiology preserves convex-hull monotonicity."""
     pt = Patient()
     c0, c1 = CoagulationModel(), CoagulationModel()
     h0, p0 = HeparinPK(pt), ProtaminePK(pt)
@@ -1022,25 +1050,9 @@ def test_dowd_2002_picetti_2019_txa_pk_and_hyperfibrinolysis_inhibition():
 
 
 @pytest.mark.invariant
-def test_rotem_prolonged_ct_channel_amplitude_stays_monotone_and_bounded():
-    """Severely prolonged ROTEM CT (>2000 s) keeps A5 <= A10 <= MCF without Hermite overshoot."""
-    from anasim.physiology.coagulation import ROTEMChannelResult
-
-    ch = ROTEMChannelResult(
-        ct_s=2400.0, cft_s=180.0, alpha_deg=55.0,
-        a5_mm=41.0, a10_mm=51.5, mcf_mm=55.0, li30_pct=96.0, ml_pct=5.0, tau_s=230.0,
-    )
-    a5 = ch.amplitude_at(ch.ct_s + 300.0)
-    a10 = ch.amplitude_at(ch.ct_s + 600.0)
-    assert 0.0 < a5 <= a10 <= ch.mcf_mm + 1e-6
-    samples = [ch.amplitude_at(ch.ct_s + t) for t in range(0, 781, 30)]
-    assert all(0.0 <= s <= ch.mcf_mm + 1e-6 for s in samples)
-
-
-@pytest.mark.clinical
-def test_lowenstein_1983_protamine_type_iii_heparin_complex_gating_and_resolution():
-    """Lowenstein 1983: Type III pulmonary vasoconstriction requires heparin-protamine complex formation
-    and resolves spontaneously once dosing stops."""
+def test_protamine_type_iii_heparin_complex_gating_resolution_and_dt_invariance():
+    """Type III pulmonary vasoconstriction requires heparin-protamine complex formation,
+    resolves spontaneously once dosing stops, and is dt-invariant across dt = 0.1 vs 2.0 s."""
     patient = Patient(age=40, weight=70, height=170, sex="male")
 
     no_hep = CoagulationModel()
@@ -1072,7 +1084,6 @@ def test_lowenstein_1983_protamine_type_iii_heparin_complex_gating_and_resolutio
         with_hep.step(5.0, hep_b, prot_b)
     assert with_hep.state.protamine_pvr_factor < 1.3
 
-    # Protamine Type III reaction stays dt-invariant across dt = 0.1 vs 2.0 s.
     pvr_end = []
     for dt in (0.1, 2.0):
         cm = CoagulationModel()
@@ -1089,10 +1100,9 @@ def test_lowenstein_1983_protamine_type_iii_heparin_complex_gating_and_resolutio
 
 
 @pytest.mark.invariant
-def test_ffp_factor_retention_and_sync_circulation_state(engine_factory, advance_time):
+def test_ffp_factor_retention_cannot_exceed_normal_in_esrd(engine_factory, advance_time):
     """FFP with 90% factor activity (ICU dosing basis in Chowdhury 2004) cannot concentrate factors
-    above 100% or drop INR below 1.0 in a low-urine adult (renal_function=0.05), and
-    CoagulationModel.sync_circulation refreshes state.act_s."""
+    above 100% or drop INR below 1.0 in a low-urine adult (renal_function=0.05)."""
     eng = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=19, maintenance_fluid_ml_hr=0.0),
         start=True,
@@ -1106,7 +1116,10 @@ def test_ffp_factor_retention_and_sync_circulation_state(engine_factory, advance
     assert eng.coagulation.state.factor_activity_pct <= 100.05
     assert eng.coagulation.state.inr >= 0.995
 
-    # sync_circulation refreshes public .state immediately when heparin/protamine changes while paused.
+
+@pytest.mark.invariant
+def test_sync_circulation_refreshes_act_immediately_when_paused():
+    """CoagulationModel.sync_circulation refreshes public state.act_s immediately when paused."""
     patient = Patient(age=40, weight=70, height=175, sex="male")
     cm = CoagulationModel()
     hep, prot = HeparinPK(patient), ProtaminePK(patient)
@@ -1119,9 +1132,8 @@ def test_ffp_factor_retention_and_sync_circulation_state(engine_factory, advance
 
 
 @pytest.mark.invariant
-def test_fulminant_rotem_extem_never_exceeds_aptem_and_txa_arterial_lag_is_dt_invariant():
-    """Fulminant lysis keeps EXTEM <= APTEM at every post-CT time (TXA never worsens A10/CFT),
-    and low-flow TXA arterial lag stays dt-invariant without double-committing."""
+def test_fulminant_rotem_extem_never_exceeds_aptem():
+    """Fulminant lysis keeps EXTEM <= APTEM at every post-CT time so TXA never worsens A10 or CFT."""
     c_trauma = CoagulationModel()
     c_trauma.configure_baseline(fibrinogen_g_l=0.9, platelets_10e9_l=55.0, factor_activity_pct=40.0)
     r_no = c_trauma.compute_rotem(drawn_at=0.0, ph=7.1, thrombolysis_level=1.0, txa_plasma_mg_l=0.0)
@@ -1132,6 +1144,10 @@ def test_fulminant_rotem_extem_never_exceeds_aptem_and_txa_arterial_lag_is_dt_in
     for t_post in range(0, 2701, 60):
         assert r_no.extem.amplitude_at(r_no.extem.ct_s + t_post) <= r_no.aptem.amplitude_at(r_no.aptem.ct_s + t_post) + 1e-9
 
+
+@pytest.mark.invariant
+def test_txa_arterial_lag_is_dt_invariant():
+    """Low-flow TXA arterial lag stays dt-invariant across dt = 0.1 to 15.0 s without double-committing."""
     patient = Patient(age=40, weight=70, height=170, sex="male")
     txa_art = []
     for dt in (0.1, 1.0, 5.0, 15.0):
@@ -1142,3 +1158,101 @@ def test_fulminant_rotem_extem_never_exceeds_aptem_and_txa_arterial_lag_is_dt_in
             model.step(dt, hep, prot, circulation=0.4, txa_plasma_mg_l=txa.state.c1)
         txa_art.append(model.state.txa_plasma_mg_l)
     assert max(txa_art) - min(txa_art) < 0.05
+
+
+@pytest.mark.invariant
+def test_coagulation_step_clamps_extreme_finite_inputs_and_bounds_huge_dt():
+    """Finite fast-path clamps extreme finite rates and iCa without NaN, and bounds huge dt."""
+    pt = Patient()
+
+    cm_hep = CoagulationModel()
+    hep, prot = HeparinPK(pt), ProtaminePK(pt)
+    st_hep = cm_hep.step(1.0, hep, prot, heparin_rate_u_s=1e308)
+    assert math.isfinite(st_hep.act_s)
+    assert math.isfinite(st_hep.heparin_u_ml)
+    assert math.isfinite(st_hep.bleeding_multiplier)
+    assert math.isfinite(st_hep.inr)
+
+    cm_ica, cm_ica_ref = CoagulationModel(), CoagulationModel()
+    st_ica = cm_ica.step(1.0, HeparinPK(pt), ProtaminePK(pt), ionized_calcium_mmol_l=1e308)
+    st_ica_ref = cm_ica_ref.step(1.0, HeparinPK(pt), ProtaminePK(pt), ionized_calcium_mmol_l=10.0)
+    assert math.isfinite(st_ica.act_s) and math.isfinite(st_ica.bleeding_multiplier)
+    assert st_ica.bleeding_multiplier == pytest.approx(st_ica_ref.bleeding_multiplier, abs=1e-12)
+
+    cm_env, cm_env_ref = CoagulationModel(), CoagulationModel()
+    st_env = cm_env.step(1.0, HeparinPK(pt), ProtaminePK(pt), temp_c=-1e6, ph=1e6)
+    st_env_ref = cm_env_ref.step(1.0, HeparinPK(pt), ProtaminePK(pt), temp_c=15.0, ph=8.2)
+    assert st_env.act_s == pytest.approx(st_env_ref.act_s, abs=1e-12)
+    assert st_env.bleeding_multiplier == pytest.approx(st_env_ref.bleeding_multiplier, abs=1e-12)
+
+    # Huge dt with interacting heparin and protamine is capped at 3600 s without hanging.
+    cm_huge, cm_cap = CoagulationModel(), CoagulationModel()
+    h1, p1 = HeparinPK(pt), ProtaminePK(pt)
+    h2, p2 = HeparinPK(pt), ProtaminePK(pt)
+    h1.state.c1 = h2.state.c1 = 2000.0
+    p1.state.c1 = p2.state.c1 = 10.0
+    st_huge = cm_huge.step(1e10, h1, p1, circulation=1.0)
+    st_cap = cm_cap.step(3600.0, h2, p2, circulation=1.0)
+    assert math.isfinite(st_huge.act_s)
+    assert st_huge.act_s == pytest.approx(st_cap.act_s, abs=1e-9)
+
+
+@pytest.mark.invariant
+def test_pending_transfusion_and_bolus_vaso_tail_flush_preserve_mass_at_fine_dt():
+    """Slow low-flow cryoprecipitate, FFP, and protamine at dt=0.01 s preserve mass without tail deletion."""
+    pt = Patient()
+    hep_f, prot_f = HeparinPK(pt), ProtaminePK(pt)
+    hep_c, prot_c = HeparinPK(pt), ProtaminePK(pt)
+    cm_fine = CoagulationModel()
+    cm_coarse = CoagulationModel()
+    for cm in (cm_fine, cm_coarse):
+        cm.set_baseline_volumes(3000.0, 5000.0)
+        cm.state.fibrinogen_g_l = 1.0
+        cm.state.factor_activity_pct = 40.0
+
+    # 200 steps at dt=0.01 s with 0.0005 mL/step (< 1e-3 mL old drop threshold) at low circulation.
+    pv_f = 3000.0
+    bv_f = 5000.0
+    for _ in range(200):
+        cm_fine.record_transfusion("cryoprecipitate", 0.0005, pv_f, retained_ml=0.0005, blood_volume_ml=bv_f, circulation=0.05)
+        pv_f += 0.0005
+        bv_f += 0.0005
+        cm_fine.record_transfusion("ffp", 0.0005, pv_f, retained_ml=0.0005, blood_volume_ml=bv_f, circulation=0.05)
+        pv_f += 0.0005
+        bv_f += 0.0005
+        cm_fine.step(0.01, hep_f, prot_f, circulation=0.05, plasma_volume_ml=pv_f, blood_volume_ml=bv_f)
+
+    # Flush both fine and coarse reference to complete mixing at circulation=1.0.
+    cm_coarse.record_transfusion("cryoprecipitate", 0.1, 3000.0, retained_ml=0.1, blood_volume_ml=5000.0, circulation=1.0)
+    cm_coarse.record_transfusion("ffp", 0.1, 3000.1, retained_ml=0.1, blood_volume_ml=5000.1, circulation=1.0)
+    for _ in range(180):
+        cm_fine.step(1.0, hep_f, prot_f, circulation=1.0, plasma_volume_ml=pv_f, blood_volume_ml=bv_f)
+        cm_coarse.step(1.0, hep_c, prot_c, circulation=1.0, plasma_volume_ml=3000.2, blood_volume_ml=5000.2)
+
+    assert not cm_fine._pending_transfusions
+    fib_gain_ref = cm_coarse.state.fibrinogen_g_l - 1.0
+    fac_gain_ref = cm_coarse.state.factor_activity_pct - 40.0
+    assert fib_gain_ref > 0.0 and fac_gain_ref > 0.0
+    assert (cm_fine.state.fibrinogen_g_l - 1.0) == pytest.approx(fib_gain_ref, rel=0.02)
+    assert (cm_fine.state.factor_activity_pct - 40.0) == pytest.approx(fac_gain_ref, rel=0.02)
+
+    # Slow low-flow protamine infusion at dt=0.01 s adds < 1e-6 ug/mL/step to _pending_bolus_vaso_ug_ml.
+    pv_fine, pv_coarse = CoagulationModel(), CoagulationModel()
+    hp1, pp1 = HeparinPK(pt), ProtaminePK(pt)
+    hp2, pp2 = HeparinPK(pt), ProtaminePK(pt)
+    for _ in range(200):
+        pv_fine.step(0.01, hp1, pp1, protamine_rate_mg_s=0.0001, circulation=0.05)
+    for _ in range(8):
+        pv_coarse.step(0.25, hp2, pp2, protamine_rate_mg_s=0.0001, circulation=0.05)
+    assert pv_fine._pending_bolus_vaso_ug_ml > 0.0
+    assert pv_fine._pending_bolus_vaso_ug_ml == pytest.approx(pv_coarse._pending_bolus_vaso_ug_ml, rel=0.01)
+    assert pv_fine._vaso_exposure_ug_ml == pytest.approx(pv_coarse._vaso_exposure_ug_ml, rel=0.02)
+
+    # Sub-1e-6 tail flushes completely into _vaso_exposure_ug_ml rather than dropping remainder.
+    cm_tail, cm_base = CoagulationModel(), CoagulationModel()
+    cm_tail._vaso_exposure_ug_ml = cm_base._vaso_exposure_ug_ml = 1e-4
+    cm_tail._pending_bolus_vaso_ug_ml = 5e-7
+    cm_tail.step(0.01, HeparinPK(pt), ProtaminePK(pt), protamine_rate_mg_s=0.0, circulation=1.0)
+    cm_base.step(0.01, HeparinPK(pt), ProtaminePK(pt), protamine_rate_mg_s=0.0, circulation=1.0)
+    assert cm_tail._pending_bolus_vaso_ug_ml == 0.0
+    assert (cm_tail._vaso_exposure_ug_ml - cm_base._vaso_exposure_ug_ml) == pytest.approx(5e-7, rel=1e-3)

@@ -678,6 +678,7 @@ class GlucoseModel:
         """Advance coupled glucose, endogenous insulin, counterregulation, and glycosuria."""
         if not math.isfinite(dt) or dt < 0.0:
             return self.state
+        dt = min(dt, 3600.0)
         circ = clamp01(circulation)
         exo_ins = clamp_finite(exo_insulin_cp, 0.0, 1e6, 0.0)
         prev_circ = self._circulation

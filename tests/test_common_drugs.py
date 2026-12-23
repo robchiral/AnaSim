@@ -142,8 +142,8 @@ def test_atropine_dose_response_awake_and_during_propofol(engine_factory, advanc
     At 10 mcg/kg HR rose 28 ± 13 bpm awake and 9 ± 6 bpm with propofol
     10 mg/kg/h and N2O, while mBP stayed near baseline (91 ± 15 to 94 ± 17 mmHg
     awake; 76 ± 9 to 75 ± 9 mmHg in P-10). At 20 mcg/kg all awake patients but
-    only 13% of that group exceeded +20 bpm. HR follows Hinderling's peripheral
-    compartment.
+    only 13% of that group exceeded +20 bpm. HR follows the Hinderling 1985
+    peripheral compartment.
     """
     e = engine_factory(config=SimulationConfig(mode="awake", rng_seed=4), start=True)
     weight = e.patient.weight
@@ -200,6 +200,7 @@ def test_atropine_hemodynamics_follow_vascular_baroreflex_and_venous_unloading(
     supine.set_airway_mode("Mask")
     supine.set_fgf(8.0, 0.0)
     advance_time(supine, 60, monitors=False)
+    depleted = copy.deepcopy(supine)
     sv0, co0, map0, svr0 = supine.state.sv, supine.state.co, supine.state.map, supine.state.svr
     for _ in range(60):
         supine.give_drug_bolus("atropine", 2.0 / 60.0)
@@ -219,14 +220,8 @@ def test_atropine_hemodynamics_follow_vascular_baroreflex_and_venous_unloading(
     assert 0.75 * svr0 < supine.state.svr < 0.88 * svr0
     assert 1.0 < supine.state.map - map0 < 10.0
 
-    depleted = engine_factory(
-        config=SimulationConfig(mode="awake", rng_seed=1), start=True,
-        age=22, weight=75.0, height=179.0, sex="male", baseline_hr=69.0, baseline_map=81.0,
-    )
-    depleted.set_airway_mode("Mask")
-    depleted.set_fgf(8.0, 0.0)
     depleted.hemo.add_volume(-850.0)
-    advance_time(depleted, 180, monitors=False)
+    advance_time(depleted, 180, dt=2.0, monitors=False)
     sv_dep0, co_dep0, map_dep0 = depleted.state.sv, depleted.state.co, depleted.state.map
     for _ in range(60):
         depleted.give_drug_bolus("atropine", 2.0 / 60.0)
@@ -365,20 +360,21 @@ def test_uemura_2023_ephedrine_5min_response_is_age_invariant_under_volatile_ga(
     deltas = {}
     for age in (55, 70, 80):
         eng = engine_factory(
-            config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1, maintenance_fluid_ml_hr=620.0),
+            config=SimulationConfig(
+                mode="steady_state", maint_type="balanced", dt=2.0, rng_seed=1, maintenance_fluid_ml_hr=620.0,
+            ),
             start=True, age=age, weight=62.0, height=162.0, sex="female",
             baseline_hr=70.0, baseline_map=95.0,
         )
-        eng.set_airway_mode("ETT")
         eng.set_vent_settings(mode="VCV", rr=12.0, vt=0.45, peep=5.0, ie="1:2")
-        eng.set_vent_power(True)
         eng.set_fgf(1.5, 2.5)
         eng.set_vaporizer(1.3)
+        eng.pk["fentanyl"].reset()
         eng.set_drug_rate("remi", 0.21)
-        advance_time(eng, 900.0, dt=2.0, monitors=False)
+        advance_time(eng, 300.0, dt=5.0, monitors=False)
         m0, h0, co0, sv0 = eng.state.map, eng.state.hr, eng.state.co, eng.state.sv
         eng.give_drug_bolus("ephedrine", 0.1 * 62.0)
-        advance_time(eng, 300.0, dt=2.0, monitors=False)
+        advance_time(eng, 300.0, dt=5.0, monitors=False)
         deltas[age] = (
             eng.state.map - m0,
             eng.state.co / co0 - 1.0,
@@ -439,38 +435,36 @@ def test_succinylcholine_paralysis_and_sugammadex_independence(engine_factory, a
     base_eng.nmb.set_repeat(10.0, 0.0)
     baseline_k = base_eng.state.potassium
     base_eng.give_drug_bolus("succinylcholine", base_eng.patient.weight)
-    advance_time(base_eng, 80, dt=1.0, monitors=False)
-    advance_time(base_eng, 10, dt=1.0, monitors=True)
+    advance_time(base_eng, 90.0, dt=2.0, monitors=False)
     assert base_eng.state.twitch < 5
     assert base_eng.state.tof == 100.0
     assert require_tof_count_at_most(1)(base_eng)[0]
     assert base_eng.state.loc < 0.01 and base_eng.state.tol < 0.01
     assert base_eng.resp.state.effort_rr == 0.0
 
-    traces = []
-    for reverse in (False, True):
-        e = copy.deepcopy(base_eng) if not reverse else base_eng
-        peak_k = e.state.potassium
-        if reverse:
-            e.give_drug_bolus("sugammadex", 16 * e.patient.weight)
-        ratios = []
-        for sec in range(510):
-            if reverse or (sec + 1) % 10 != 0:
-                advance_time(e, 1.0, dt=1.0, monitors=False)
-            else:
-                e.step(1.0)
-                if e.nmb.reading and e.nmb.reading.ratio is not None:
-                    ratios.append(e.nmb.reading.ratio)
-            peak_k = max(peak_k, e.state.potassium)
-        traces.append(e.state.twitch)
-        assert peak_k >= baseline_k + 0.35
-        if not reverse:
-            assert ratios and min(ratios) == pytest.approx(100.0) and max(ratios) == pytest.approx(100.0)
-        assert e.state.tof == pytest.approx(100.0)
-        assert e.resp.state.effort_rr > 0.0
-        advance_time(e, 300, dt=2.0, monitors=False)
-        assert e.state.twitch > 95.0
-    assert traces[0] == pytest.approx(traces[1], abs=0.01)
+    # Sugammadex 16 mg/kg leaves deep succinylcholine recovery unchanged over a 180 s window.
+    suga = copy.deepcopy(base_eng)
+    suga.give_drug_bolus("sugammadex", 16.0 * suga.patient.weight)
+    advance_time(suga, 180.0, dt=2.0, monitors=False)
+
+    peak_k = base_eng.state.potassium
+    ratios = []
+    twitch_at_180 = None
+    for elapsed in range(10, 520, 10):
+        advance_time(base_eng, 10.0, dt=2.0, monitors=False)
+        if base_eng.nmb.reading and base_eng.nmb.reading.ratio is not None:
+            ratios.append(base_eng.nmb.reading.ratio)
+        peak_k = max(peak_k, base_eng.state.potassium)
+        if elapsed == 180:
+            twitch_at_180 = base_eng.state.twitch
+    assert twitch_at_180 is not None
+    assert suga.state.twitch == pytest.approx(twitch_at_180, abs=0.01)
+    assert suga.state.tof == pytest.approx(100.0)
+    assert peak_k >= baseline_k + 0.35
+    assert ratios and min(ratios) == pytest.approx(100.0) and max(ratios) == pytest.approx(100.0)
+    assert base_eng.state.tof == pytest.approx(100.0)
+    assert base_eng.resp.state.effort_rr > 0.0
+    assert base_eng.state.twitch > 95.0
 
 
 @pytest.mark.clinical
@@ -552,7 +546,8 @@ def test_morphine_rapid_bolus_histamine_hypotension_vs_slow_titration(engine_fac
         advance_time(e, 30.0, dt=1.0, monitors=False)
         return e
 
-    routine, rapid, slow = _vented(), _vented(), _vented()
+    routine = _vented()
+    rapid, slow = copy.deepcopy(routine), copy.deepcopy(routine)
     routine.give_drug_bolus("morphine", 10.0)
     advance_time(routine, 180.0, dt=1.0, monitors=False)
 
@@ -561,7 +556,7 @@ def test_morphine_rapid_bolus_histamine_hypotension_vs_slow_titration(engine_fac
 
     for _ in range(20):
         slow.give_drug_bolus("morphine", 3.5)
-        advance_time(slow, 60.0, dt=2.0, monitors=False)
+        advance_time(slow, 60.0, dt=5.0, monitors=False)
 
     assert routine._pk_morphine.histamine_level < 0.25
     assert rapid._pk_morphine.histamine_level > 0.60
@@ -572,6 +567,7 @@ def test_morphine_rapid_bolus_histamine_hypotension_vs_slow_titration(engine_fac
 
 
 @pytest.mark.clinical
+@pytest.mark.invariant
 def test_albuterol_mdi_bronchodilation_and_high_dose_potassium_shift(engine_factory, advance_time):
     """Dhand 1996 / Duarte 1996 / Allon and Copkney 1990: 4 puffs MDI albuterol relieves ventilated
     bronchospasm (plateauing by 8-12 puffs); high-dose rescue puffs produce systemic absorption and

@@ -41,7 +41,7 @@ ROCURONIUM_T1_EC50 = 1.08  # mg/L
 ROCURONIUM_T1_HILL = 5.8
 # Sub-paralyzing competitive nondepolarizing occupancy right-shifts Phase I
 # succinylcholine EC50 with parallel Hill slope (Szalados 1990 measured a
-# 1.81 +/- 0.24 SEM ED50 shift after 0.05 mg/kg d-tubocurarine, extended to
+# 1.81 ± 0.24 SEM ED50 shift after 0.05 mg/kg d-tubocurarine, extended to
 # rocuronium; Kim 2014 measured progressive onset delay with priming).
 SUX_ROCURONIUM_ANTAGONISM = 2.6
 # Phase II succinylcholine fade-to-twitch coupling exponent.
@@ -266,7 +266,8 @@ class TOFModel:
         self, v_ratio: float, co_ratio: float, renal_perfusion: float,
         blood_volume_l: float | None = None, temp_c: float = 37.0,
     ) -> None:
-        self._temp_c = temp_c
+        safe_temp = clamp_finite(float(temp_c), 18.0, 45.0, 37.0)
+        self._temp_c = safe_temp
         sug, cplx = self.sugammadex, self.complex
         s_s, c_s = sug.state, cplx.state
         if not (s_s.c1 or s_s.ce or s_s.c2 or s_s.c3 or c_s.c1 or c_s.ce or c_s.c2 or c_s.c3):
@@ -277,21 +278,21 @@ class TOFModel:
                 and pending[1] == co_ratio
                 and pending[2] == renal_perfusion
                 and pending[3] == blood_volume_l
-                and pending[4] == temp_c
+                and pending[4] == safe_temp
                 and pending[5] is None
                 and pending[6] is None
             ):
                 cplx._pending_hemo = pending
             else:
-                new_pending = (v_ratio, co_ratio, renal_perfusion, blood_volume_l, temp_c, None, None)
+                new_pending = (v_ratio, co_ratio, renal_perfusion, blood_volume_l, safe_temp, None, None)
                 sug._pending_hemo = new_pending
                 cplx._pending_hemo = new_pending
             return
         sug.update_hemodynamics(
-            v_ratio, co_ratio, renal_perfusion, blood_volume_l=blood_volume_l, temp_c=temp_c,
+            v_ratio, co_ratio, renal_perfusion, blood_volume_l=blood_volume_l, temp_c=safe_temp,
         )
         cplx.update_hemodynamics(
-            v_ratio, co_ratio, renal_perfusion, blood_volume_l=blood_volume_l, temp_c=temp_c,
+            v_ratio, co_ratio, renal_perfusion, blood_volume_l=blood_volume_l, temp_c=safe_temp,
         )
 
     def give_sugammadex(self, dose_mg: float) -> None:
@@ -530,7 +531,8 @@ class TOFModel:
             if self.neostigmine_ce <= 1e-9:
                 return 100.0
             return self.compute_tof_from_ce(0.0, mac_sevo, mac_n2o)
-        dt_min = dt_sec / 60.0
+        dt_eff = min(dt_sec, 86400.0)
+        dt_min = dt_eff / 60.0
         delivery_time = dt_min * roc.circulation
         cp_before = cp
         if delivery_time > 0.0 and (sugammadex.state.c1 > 0.0 or complex_.state.c1 > 0.0):
@@ -541,10 +543,10 @@ class TOFModel:
         cp_after = cp
         if sug_active:
             sugammadex.circulation = roc.circulation
-            sugammadex.step(dt_sec, 0.0)
+            sugammadex.step(dt_eff, 0.0)
         if cplx_active:
             complex_.circulation = roc.circulation
-            complex_.step(dt_sec, 0.0)
+            complex_.step(dt_eff, 0.0)
 
         ke0 = self._effective_ke0()
         s_c1 = sugammadex.state.c1
@@ -597,7 +599,31 @@ class TOFModel:
         """Association k1 Croc Csug and dissociation k2 Ccplx in the sugammadex central volume."""
         to_um = 1000.0 / MW_ROCURONIUM
         fastest = SUGAMMADEX_K1_PER_UM_MIN * max(s_c1 * v_sug / v_roc, r_c1 * to_um) + SUGAMMADEX_K2_PER_MIN
-        substeps = max(1, min(50000, math.ceil(dt_min * fastest / 0.05)))
+        raw_steps = dt_min * fastest / 0.05
+        if not math.isfinite(raw_steps) or raw_steps > 2000.0:
+            # Reaction exceeds 100 relaxation time constants: solve exact mass-conserving 1:1 equilibrium.
+            # Scale concentrations before multiplying by volume/molecular weight so huge finite c1 cannot overflow.
+            c_scale = max(abs(r_c1), abs(s_c1), abs(c_c1), 1.0)
+            r_tot_s = max(0.0, (r_c1 / c_scale) * to_um * v_roc) + max(0.0, (c_c1 / c_scale) * v_sug)
+            s_tot_s = max(0.0, (s_c1 / c_scale) * v_sug) + max(0.0, (c_c1 / c_scale) * v_sug)
+            if r_tot_s <= 0.0 or s_tot_s <= 0.0:
+                return (r_tot_s / (v_roc * to_um)) * c_scale, (s_tot_s / v_sug) * c_scale, 0.0
+            kd_v_s = (SUGAMMADEX_KD_UM * v_roc) / c_scale
+            scale = max(r_tot_s, s_tot_s, kd_v_s)
+            rs = r_tot_s / scale
+            ss = s_tot_s / scale
+            ks = kd_v_s / scale
+            bs = rs + ss + ks
+            diff = rs - ss
+            sqrt_disc = math.sqrt(max(0.0, diff * diff + ks * (2.0 * (rs + ss) + ks)))
+            c_eq_s = scale * ((2.0 * rs * ss) / (bs + sqrt_disc))
+            c_eq_s = max(0.0, min(r_tot_s, s_tot_s, c_eq_s))
+            return (
+                ((r_tot_s - c_eq_s) / (v_roc * to_um)) * c_scale,
+                ((s_tot_s - c_eq_s) / v_sug) * c_scale,
+                (c_eq_s / v_sug) * c_scale,
+            )
+        substeps = max(1, math.ceil(raw_steps))
         h = dt_min / substeps
         for _ in range(substeps):
             free_roc_um = r_c1 * to_um

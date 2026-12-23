@@ -9,15 +9,35 @@ export async function connect(onmessage) {
     ({ backend } = await response.json());
   }
   if (backend === "pyodide") {
-    const worker = new Worker("worker.js", { type: "module" });
+    const boot = typeof window !== "undefined" ? window.__anasimWorker : null;
+    if (boot) delete window.__anasimWorker;
+    const worker = boot ? boot.w : new Worker("worker.js", { type: "module" });
     let ready = false;
-    worker.onmessage = (event) => {
+    const deliver = (event) => {
+      if (event.data.type === "_worker_error") {
+        onmessage({ data: {
+          type: ready ? "error" : "load_error", message: "The simulation worker stopped. Reload to restart.",
+        } });
+        return;
+      }
       if (event.data.type === "ready") ready = true;
       onmessage(event);
     };
-    worker.onerror = () => onmessage({ data: {
-      type: ready ? "error" : "load_error", message: "The simulation worker stopped. Reload to restart.",
-    } });
+    if (boot && boot.q.length) {
+      const queued = boot.q.splice(0);
+      worker.onmessage = (event) => queued.push(event);
+      worker.onerror = () => queued.push({ data: { type: "_worker_error" } });
+      // Wait two microtasks so `transport = await connect(...)` settles before replaying,
+      // while still flushing ahead of any later macrotask worker events.
+      queueMicrotask(() => queueMicrotask(() => {
+        worker.onmessage = deliver;
+        worker.onerror = () => deliver({ data: { type: "_worker_error" } });
+        for (const event of queued) deliver(event);
+      }));
+    } else {
+      worker.onmessage = deliver;
+      worker.onerror = () => deliver({ data: { type: "_worker_error" } });
+    }
     return worker;
   }
   if (backend !== "native") throw new Error(`Unknown runtime: ${backend}`);
@@ -53,7 +73,9 @@ class NativeTransport {
   }
 
   async request(message) {
-    if (message.type === "create") this.failed = false;
+    const isCreate = message.type === "create";
+    const wasFailed = this.failed;
+    if (isCreate) this.failed = false;
     if (this.failed) {
       if (message.type === "cmd") this.onmessage({ data: {
         type: "result", id: message.id, error: "Connection closed. Reload to reconnect.",
@@ -61,25 +83,36 @@ class NativeTransport {
       return;
     }
     clearTimeout(this.timer);
+    this.timer = null;
+    let gotResponse = false;
+    let status = 0;
     try {
       const response = await fetch("api", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...message, client: this.client }),
       });
+      gotResponse = true;
+      status = response.status ?? 0;
       const messages = await response.json();
       if (!response.ok) throw new Error(messages.error);
       let stopped = false;
       for (const data of messages) {
         if (data.type === "tick") this.running = Boolean(data.snap?.running && !data.snap?.ended);
         else if (data.type === "ready") this.running = false;
+        else if (data.type === "error") {
+          this.running = false;
+          stopped = true;
+        }
         this.onmessage({ data });
         if (data.type === "result") await Promise.resolve();
-        if (data.type === "error") stopped = true;
       }
       if (!stopped) this.timer = setTimeout(() => this.postMessage({ type: "poll" }), this.running ? 50 : 5000);
     } catch (error) {
-      const isCreate = message.type === "create";
-      if (!isCreate) this.failed = true;
+      const fatalCreate = isCreate && (wasFailed || !gotResponse || status === 409);
+      if (!isCreate || fatalCreate) {
+        this.failed = true;
+        this.running = false;
+      }
       const text = isCreate
         ? error.message
         : `${error.message}. Reload to reconnect. Local recordings remain on disk.`;

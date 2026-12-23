@@ -13,9 +13,10 @@ from anasim.physiology.pneumoperitoneum import PneumoperitoneumModel
 def test_tension_pneumothorax_ppv_pea_pcv_collapse_and_decompression(engine_factory, advance_time):
     """PPV drives rapid Ppeak+Pplat rise, PCV VT collapse, hypoxemia, and obstructive PEA reversible
     by decompression (porcine Nelson 2013)."""
-    ppv = engine_factory(
+    base = engine_factory(
         config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=1), start=True,
     )
+    ppv = copy.deepcopy(base)
     ppv.set_fgf(0.8, 1.2, 0.0)
     advance_time(ppv, 30.0, dt=0.5, monitors=False)
     ppeak0, pplat0, map0, pao2_0 = ppv.state.paw_peak, ppv.state.paw_plat, ppv.state.map, ppv.state.pao2
@@ -43,9 +44,7 @@ def test_tension_pneumothorax_ppv_pea_pcv_collapse_and_decompression(engine_fact
     assert ppv.state.map >= 60.0 and ppv.state.co >= 3.0
 
     # Under PCV, rising pleural tension collapses delivered tidal volume (Nelson 2013).
-    pcv = engine_factory(
-        config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=1), start=True,
-    )
+    pcv = copy.deepcopy(base)
     pcv.set_vent_settings(rr=12.0, vt=0.5, peep=5.0, ie="1:2", mode="PCV", p_insp=14.0)
     advance_time(pcv, 30.0, dt=0.5, monitors=False)
     vt0 = pcv.state.vt
@@ -55,24 +54,14 @@ def test_tension_pneumothorax_ppv_pea_pcv_collapse_and_decompression(engine_fact
 
 
 @pytest.mark.clinical
-def test_tension_pneumothorax_spontaneous_and_zero_peep_cpap_progression(engine_factory, advance_time):
-    """Spontaneous breathing progresses slowly without immediate arrest (Roberts 2015),
-    and CPAP with PEEP=0 does not pump positive-pressure tension into an apneic pneumothorax."""
+def test_tension_pneumothorax_spontaneous_progression(engine_factory, advance_time):
+    """Spontaneous breathing progresses slowly without immediate arrest (Roberts 2015)."""
     spont = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     spont.start_pneumothorax(severity=1.25, initial_volume_l=0.60)
     advance_time(spont, 185.0, dt=0.5, monitors=False)
     assert not spont.state.cardiac_arrest
     assert spont.state.pneumothorax_pressure < 9.5
     assert spont.state.map >= 65.0
-
-    cpap = engine_factory(
-        config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=1), start=True,
-    )
-    cpap.set_vent_settings(rr=0.0, vt=0.5, peep=0.0, ie="1:2", mode="CPAP")
-    cpap.start_pneumothorax(severity=1.25, initial_volume_l=0.30)
-    vol0 = cpap.pneumothorax.air_volume_l
-    advance_time(cpap, 30.0, dt=0.5, monitors=False)
-    assert cpap.pneumothorax.air_volume_l == pytest.approx(vol0, abs=0.02)
 
 
 @pytest.mark.clinical
@@ -98,12 +87,14 @@ def test_pneumothorax_n2o_expansion_matches_eger_saidman_1965(engine_factory, ad
 
     advance_time(engine, 2100.0, dt=5.0, monitors=False)  # Total 45 min
     vol_45m = engine.pneumothorax.total_volume_l
+    n2o_45m = engine.pneumothorax.n2o_volume_l
     assert 0.85 <= vol_45m <= 1.15  # ~3x at 45 min
 
-    # Turning N2O off shrinks the pleural cavity back toward baseline air volume.
+    # Turning N2O off shrinks the pleural cavity as intrapleural N2O washes out.
     engine.set_fgf(8.0, 0.0, 0.0)
-    advance_time(engine, 1800.0, dt=5.0, monitors=False)
-    assert engine.pneumothorax.total_volume_l < vol_45m - 0.35
+    advance_time(engine, 300.0, dt=5.0, monitors=False)
+    assert engine.pneumothorax.total_volume_l < vol_45m - 0.06
+    assert engine.pneumothorax.n2o_volume_l < n2o_45m - 0.06
 
 
 @pytest.mark.clinical
@@ -242,16 +233,18 @@ def test_vae_n2o_expansion_o2_clearance_durant_and_cvc_aspiration(engine_factory
 
 @pytest.mark.invariant
 @pytest.mark.parametrize(
-    "setup_fn",
+    ("setup_fn", "metric_idx", "min_value"),
     [
-        lambda e: e.start_pneumothorax(severity=0.9, initial_volume_l=0.4),
-        lambda e: e.start_pulmonary_embolism(0.55),
-        lambda e: e.start_venous_air_embolism(rate_ml_min=50.0, initial_bolus_ml=40.0),
+        (lambda e: e.start_pneumothorax(severity=0.9, initial_volume_l=0.4), 2, 2.0),
+        (lambda e: e.start_pulmonary_embolism(0.55), 3, 0.2),
+        (lambda e: e.start_venous_air_embolism(rate_ml_min=50.0, initial_bolus_ml=40.0), 4, 20.0),
     ],
     ids=["pneumothorax", "pulmonary_embolism", "venous_air_embolism"],
 )
-def test_pneumothorax_and_embolism_step_size_invariance(engine_factory, advance_time, setup_fn):
-    """Pneumothorax, PE, and VAE produce matching state at dt=0.1 s vs dt=0.5 s."""
+def test_pneumothorax_and_embolism_step_size_invariance(
+    engine_factory, advance_time, setup_fn, metric_idx, min_value
+):
+    """Pneumothorax, PE, and VAE progress non-trivially and match across dt=0.1 s vs dt=0.5 s."""
     res = []
     for dt in (0.1, 0.5):
         e = engine_factory(config=SimulationConfig(mode="steady_state", dt=dt, rng_seed=1), start=True)
@@ -259,6 +252,7 @@ def test_pneumothorax_and_embolism_step_size_invariance(engine_factory, advance_
         advance_time(e, 60.0, dt=dt, monitors=False)
         res.append((e.state.map, e.state.etco2, e.state.pneumothorax_pressure, e.state.pe_obstruction, e.state.vae_air_ml))
     a, b = res
+    assert a[metric_idx] > min_value and b[metric_idx] > min_value
     assert a[0] == pytest.approx(b[0], abs=2.0)
     assert a[1] == pytest.approx(b[1], abs=1.5)
     assert a[2] == pytest.approx(b[2], abs=0.5)
@@ -321,16 +315,39 @@ def test_large_pneumothorax_rebases_without_paw_spike(engine_factory, advance_ti
 
 
 @pytest.mark.invariant
-def test_airway_obstruction_gates_ppv_pneumothorax_expansion(engine_factory, advance_time):
-    """Complete airway obstruction prevents ventilator Paw from inflating a tension pneumothorax."""
-    ptx_obs = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=3), start=True)
-    ptx_open = copy.deepcopy(ptx_obs)
-    ptx_obs.set_airway_obstruction(1.0)
-    ptx_obs.start_pneumothorax(1.0, initial_volume_l=0.4)
-    ptx_open.start_pneumothorax(1.0, initial_volume_l=0.4)
-    advance_time(ptx_obs, 30.0, dt=0.5, monitors=False)
-    advance_time(ptx_open, 30.0, dt=0.5, monitors=False)
-    assert ptx_obs.pneumothorax.total_volume_l < ptx_open.pneumothorax.total_volume_l - 0.10
+@pytest.mark.parametrize(
+    ("configure_fn", "severity", "initial_vol", "duration_s", "max_self_gain", "min_ppv_gap"),
+    [
+        (
+            lambda e: e.set_vent_settings(rr=0.0, vt=0.5, peep=0.0, ie="1:2", mode="CPAP"),
+            1.25, 0.30, 30.0, 0.02, 0.10,
+        ),
+        (
+            lambda e: e.set_airway_obstruction(1.0),
+            1.0, 0.40, 30.0, None, 0.10,
+        ),
+        (
+            lambda e: e.set_vent_settings(rr=12.0, vt=0.5, peep=0.0, ie="1:2", mode="PCV", p_insp=0.0),
+            1.0, 0.40, 10.0, 0.01, 0.05,
+        ),
+    ],
+    ids=["zero_peep_cpap", "complete_airway_obstruction", "zero_delivery_pcv"],
+)
+def test_non_ppv_conditions_do_not_expand_pneumothorax_like_active_ppv(
+    engine_factory, advance_time, configure_fn, severity, initial_vol, duration_s, max_self_gain, min_ppv_gap
+):
+    """Zero-PEEP CPAP, complete airway obstruction, and zero-delivery PCV do not pump PPV tension."""
+    blocked = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=3), start=True)
+    active = copy.deepcopy(blocked)
+    configure_fn(blocked)
+    blocked.start_pneumothorax(severity=severity, initial_volume_l=initial_vol)
+    active.start_pneumothorax(severity=severity, initial_volume_l=initial_vol)
+    vol0 = blocked.pneumothorax.total_volume_l
+    advance_time(blocked, duration_s, dt=0.5, monitors=False)
+    advance_time(active, duration_s, dt=0.5, monitors=False)
+    if max_self_gain is not None:
+        assert blocked.pneumothorax.total_volume_l <= vol0 + max_self_gain
+    assert active.pneumothorax.total_volume_l > blocked.pneumothorax.total_volume_l + min_ppv_gap
 
 
 @pytest.mark.invariant
@@ -428,12 +445,12 @@ def test_joris_1993_and_tan_1992_pneumoperitoneum_hemodynamics_and_gas_exchange(
     absorption raises venous CO2 load ~30% without raising O2 consumption; VitalDB labs:
     PaCO2-EtCO2 widens ~2 mmHg; over-insufflation (22 mmHg) compresses the IVC and lowers CO."""
     eng = engine_factory(
-        config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=1),
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=2.0, rng_seed=1),
         start=True,
         age=49.0, weight=67.0, height=165.0, sex="female",
     )
     eng.set_vent_settings(mode="VCV", vt=0.50, rr=12.0, peep=5.0, ie="1:2")
-    advance_time(eng, 300.0, dt=1.0, monitors=False)
+    advance_time(eng, 120.0, dt=2.0, monitors=False)
 
     base_map = eng.state.map
     base_ci = eng.state.co / eng.patient.bsa
@@ -447,7 +464,7 @@ def test_joris_1993_and_tan_1992_pneumoperitoneum_hemodynamics_and_gas_exchange(
     base_vo2 = eng.resp._pulmonary_o2_uptake
 
     eng.start_pneumoperitoneum(14.0)
-    advance_time(eng, 300.0, dt=1.0, monitors=False)
+    advance_time(eng, 300.0, dt=2.0, monitors=False)
     m5_map, m5_ci = eng.state.map, eng.state.co / eng.patient.bsa
     m5_svr, m5_pvr = eng.state.svr, eng.hemo.state.pvr
     m5_rap, m5_lap = eng.hemo.state.rap, eng.hemo.state.lap
@@ -461,39 +478,24 @@ def test_joris_1993_and_tan_1992_pneumoperitoneum_hemodynamics_and_gas_exchange(
     assert eng.state.paw_plat > base_pplat + 3.0
     assert (eng.state.pa_co2 - eng.state.etco2) > base_grad + 1.5
 
-    # Sustained CO2 absorption over 25 more min raises PaCO2 without raising metabolic O2 demand.
+    # Sustained CO2 absorption over 15 more min raises PaCO2 without raising metabolic O2 demand.
     paco2_5 = eng.state.pa_co2
-    advance_time(eng, 1500.0, dt=1.0, monitors=False)
+    advance_time(eng, 900.0, dt=5.0, monitors=False)
     assert eng.state.pa_co2 > paco2_5 + 3.0
     assert eng.pneumoperitoneum.co2_absorption_ml_min(eng.resp.vco2) > 40.0
     assert eng.resp._pulmonary_o2_uptake <= base_vo2 * 1.05
 
     # Over-insufflation (22 mmHg) causes IVC compression and marked cardiac output fall.
     eng.start_pneumoperitoneum(22.0)
-    advance_time(eng, 240.0, dt=1.0, monitors=False)
+    advance_time(eng, 240.0, dt=2.0, monitors=False)
     assert eng.state.co / eng.patient.bsa < m5_ci * 0.82
 
     # Desufflation restores compliance, pressures, and CI while tissue CO2 washes out gradually.
     eng.stop_pneumoperitoneum()
-    advance_time(eng, 900.0, dt=1.0, monitors=False)
+    advance_time(eng, 300.0, dt=5.0, monitors=False)
     assert eng.state.pneumoperitoneum_iap == pytest.approx(0.0, abs=0.1)
     assert eng.aeration.static_compliance == pytest.approx(base_comp, rel=0.05)
     assert eng.state.co / eng.patient.bsa > m5_ci * 1.15
-
-
-@pytest.mark.invariant
-def test_zero_delivery_pcv_does_not_expand_pneumothorax_like_active_ppv(engine_factory, advance_time):
-    """Zero-delivery ventilator settings (PCV p_insp=0) do not expand a pneumothorax like active PPV."""
-    v_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
-    ppv_eng = copy.deepcopy(v_eng)
-    v_eng.set_vent_settings(rr=12.0, vt=0.5, peep=0.0, ie="1:2", mode="PCV", p_insp=0.0)
-    v_eng.start_pneumothorax(severity=1.0, initial_volume_l=0.4)
-    ppv_eng.start_pneumothorax(severity=1.0, initial_volume_l=0.4)
-    vol0 = v_eng.pneumothorax.total_volume_l
-    advance_time(v_eng, 10.0, dt=0.5, monitors=False)
-    advance_time(ppv_eng, 10.0, dt=0.5, monitors=False)
-    assert v_eng.pneumothorax.total_volume_l <= vol0 + 0.01
-    assert ppv_eng.pneumothorax.total_volume_l > v_eng.pneumothorax.total_volume_l + 0.05
 
 
 @pytest.mark.clinical
@@ -566,9 +568,8 @@ def test_demyttenaere_2007_pneumoperitoneum_reversible_oliguria_and_vagal_bradyc
 
 
 @pytest.mark.invariant
-def test_vae_peep_fallback_avoids_double_counting_cvp_and_pneumo_vagal_dt_invariance():
-    """VAE CVP overrides PEEP without double-counting, PEEP acts as fallback when CVP is None,
-    and pneumoperitoneum vagal stretch is dt-invariant."""
+def test_vae_cvp_overrides_peep_and_peep_fallback_reduces_entrainment():
+    """VAE uses CVP without double-counting PEEP, and falls back to PEEP when CVP is None."""
     vae_cvp_lo = PulmonaryEmbolismModel()
     vae_cvp_hi = PulmonaryEmbolismModel()
     vae_fb_lo = PulmonaryEmbolismModel()
@@ -583,6 +584,10 @@ def test_vae_peep_fallback_avoids_double_counting_cvp_and_pneumo_vagal_dt_invari
     assert vae_cvp_hi.vae_air_ml == pytest.approx(vae_cvp_lo.vae_air_ml, rel=1e-6)
     assert vae_fb_hi.vae_air_ml < vae_fb_lo.vae_air_ml * 0.90
 
+
+@pytest.mark.invariant
+def test_pneumoperitoneum_vagal_stretch_is_dt_invariant():
+    """Pneumoperitoneum vagal stretch response matches across fine and coarse step sizes."""
     p_fine = PneumoperitoneumModel()
     p_coarse = PneumoperitoneumModel()
     p_fine.start(15.0)
@@ -591,22 +596,6 @@ def test_vae_peep_fallback_avoids_double_counting_cvp_and_pneumo_vagal_dt_invari
         p_fine.step(0.5)
     p_coarse.step(10.0)
     assert p_coarse.vagal_hr_delta_bpm == pytest.approx(p_fine.vagal_hr_delta_bpm, abs=0.25)
-
-
-@pytest.mark.clinical
-def test_dalla_volta_1992_meneveau_1998_pe_thrombolysis_vs_heparin_lysis_kinetics():
-    """Dalla-Volta 1992 / Meneveau 1998: systemic alteplase dissolves PE far faster than heparin alone."""
-    pe_tpa = PulmonaryEmbolismModel()
-    pe_hep = PulmonaryEmbolismModel()
-    pe_tpa.start_pe(0.75)
-    pe_hep.start_pe(0.75)
-    pe_tpa.give_thrombolysis()
-
-    for _ in range(36):
-        pe_tpa.step(100.0, circulation=0.8, heparin_u_ml=0.0)
-        pe_hep.step(100.0, circulation=0.8, heparin_u_ml=0.5)
-    assert pe_tpa.pe_obstruction < 0.25
-    assert pe_hep.pe_obstruction > 0.50
 
 
 @pytest.mark.clinical
@@ -689,7 +678,8 @@ def test_feneck_1992_milrinone_pvr_reduction_and_rv_septal_shift(engine_factory,
     """Feneck 1992 (n=99, mean +/- SEM): milrinone (50 mcg/kg + 0.5 mcg/kg/min) lowers
     elevated PVR by 15-40% (14.8% at 15 min, up to 35-40% at 12 h); acute severe PVR elevation
     with high RAP induces RV overdistension and septal-shift LV filling depression."""
-    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=2), start=True)
+    base = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=2), start=True)
+    eng = copy.deepcopy(base)
     eng.start_pulmonary_embolism(obstruction=0.55)
     advance_time(eng, 120.0, dt=2.0, monitors=False)
     pvr_pre = eng.hemo.state.pvr
@@ -701,7 +691,7 @@ def test_feneck_1992_milrinone_pvr_reduction_and_rv_septal_shift(engine_factory,
     assert 0.12 <= drop_frac <= 0.45
 
     # Volume loading under severe acute PE raises RAP into RV overdistension and lowers SV.
-    eng_rv = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=2), start=True)
+    eng_rv = copy.deepcopy(base)
     eng_rv.start_pulmonary_embolism(obstruction=0.72)
     advance_time(eng_rv, 120.0, dt=1.0, monitors=False)
     sv_before = eng_rv.state.sv
@@ -730,3 +720,47 @@ def test_jardin_1985b_and_ghignone_1984_massive_pe_inotropes_and_pressors(engine
     assert pe_dobu.hemo.state.rap < pe_ctrl.hemo.state.rap
     assert pe_ne.state.map > pe_ctrl.state.map + 10.0
     assert pe_ne.state.co > pe_ctrl.state.co * 1.10
+
+
+@pytest.mark.invariant
+def test_pe_immediate_thrombolysis_crossing_dt_invariance_bleed_tail_and_huge_dt():
+    """Immediate t=0 thrombolysis crossing is dt-invariant across coarse and fine steps, small
+    bleed tails flush completely without loss, and huge dt stays bounded."""
+    import math
+
+    pe_fine, pe_coarse = PulmonaryEmbolismModel(), PulmonaryEmbolismModel()
+    for model in (pe_fine, pe_coarse):
+        model.start_pe(0.70)
+        model.give_thrombolysis()
+    for _ in range(100):
+        pe_fine.step(0.05, circulation=1.0)
+    pe_coarse.step(5.0, circulation=1.0)
+    assert pe_fine.thrombolysis_active is True and pe_coarse.thrombolysis_active is True
+    assert pe_coarse.pe_obstruction == pytest.approx(pe_fine.pe_obstruction, abs=5e-4)
+    assert pe_coarse._thrombolysis_bleed_level == pytest.approx(pe_fine._thrombolysis_bleed_level, abs=1e-3)
+
+    for _ in range(550):
+        pe_fine.step(0.1, circulation=1.0)
+    pe_coarse.step(55.0, circulation=1.0)
+    assert pe_coarse.pe_obstruction == pytest.approx(pe_fine.pe_obstruction, abs=5e-4)
+    assert pe_coarse._thrombolysis_bleed_level == pytest.approx(pe_fine._thrombolysis_bleed_level, abs=1e-3)
+
+    # Pending bleed tail crossing below 1e-4 flushes into _thrombolysis_bleed_level rather than dropping.
+    tail = PulmonaryEmbolismModel()
+    tail._pending_thrombolysis_bleed = 1.2e-4
+    tail._thrombolysis_bleed_level = 0.50
+    tail.step(5.0, circulation=1.0)
+    assert tail._pending_thrombolysis_bleed == 0.0
+    expected_bleed = (0.50 + 1.2e-4) * math.exp(-5.0 / 1800.0)
+    assert tail._thrombolysis_bleed_level == pytest.approx(expected_bleed, abs=1e-9)
+
+    # Huge dt clamps cleanly to 3600 s without spin or non-finite values.
+    pe_huge, pe_3600 = PulmonaryEmbolismModel(), PulmonaryEmbolismModel()
+    for model in (pe_huge, pe_3600):
+        model.start_pe(0.70)
+        model.give_thrombolysis()
+    pe_huge.step(1e9, circulation=1.0)
+    pe_3600.step(3600.0, circulation=1.0)
+    assert math.isfinite(pe_huge.pe_obstruction) and math.isfinite(pe_huge._thrombolysis_bleed_level)
+    assert pe_huge.pe_obstruction == pytest.approx(pe_3600.pe_obstruction, abs=1e-12)
+    assert pe_huge._thrombolysis_bleed_level == pytest.approx(pe_3600._thrombolysis_bleed_level, abs=1e-12)

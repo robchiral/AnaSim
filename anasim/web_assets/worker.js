@@ -53,14 +53,68 @@ async function load() {
   post({ type: "load_progress", stage: 1, label: "Loading runtime" });
   const fetchOpts = { mode: "cors", credentials: "same-origin" };
   const build = INLINED_BUILD ?? await (await fetchOk("build.json", { cache: "no-cache", ...fetchOpts })).json();
-  const archivePromise = fetchOk(build.package, fetchOpts).then((response) => response.arrayBuffer());
+  const rawBase = build.pyodide.endsWith("/") ? build.pyodide : `${build.pyodide}/`;
+  const pyodideBase = new URL(rawBase, self.location.href).href;
+  const archivePromise = fetchOk(build.package, { ...fetchOpts, priority: "high" }).then((response) => response.arrayBuffer());
   archivePromise.catch(() => {});
-  const { loadPyodide } = await import(`${build.pyodide}pyodide.mjs`);
-  pyodide = await loadPyodide({ indexURL: build.pyodide });
+
+  // Start all Pyodide runtime assets immediately in parallel and hand the in-flight
+  // Responses directly to loadPyodide so nothing is fetched twice.
+  const origFetch = self.fetch.bind(self);
+  const prefetched = new Map();
+  const restoreFetch = () => {
+    prefetched.clear();
+    self.fetch = origFetch;
+  };
+  const prefetch = (url, opts) => {
+    const req = origFetch(url, opts);
+    req.catch(() => {});
+    prefetched.set(url, req);
+    return req;
+  };
+  self.fetch = (input, init) => {
+    const key = typeof input === "string" ? input : (input instanceof URL ? input.href : input?.url);
+    if (key && prefetched.has(key)) {
+      const hit = prefetched.get(key);
+      prefetched.delete(key);
+      if (prefetched.size === 0) self.fetch = origFetch;
+      return hit;
+    }
+    return origFetch(input, init);
+  };
+
+  try {
+    const wasmUrl = new URL("pyodide.asm.wasm", pyodideBase).href;
+    const stdlibUrl = new URL("python_stdlib.zip", pyodideBase).href;
+    prefetch(wasmUrl, { ...fetchOpts, priority: "high" });
+    prefetch(stdlibUrl, { ...fetchOpts, priority: "high" });
+
+    const pyodideModulePromise = import(`${pyodideBase}pyodide.mjs`);
+    const asmModulePromise = import(`${pyodideBase}pyodide.asm.mjs`);
+    asmModulePromise.catch(() => {});
+    const createPyodideModule = asmModulePromise.then((mod) => mod.default);
+    createPyodideModule.catch(() => {});
+    const lockPromise = origFetch(`${pyodideBase}pyodide-lock.json`, { ...fetchOpts, priority: "high" }).then((response) => {
+      if (!response.ok) throw new Error(`Failed to fetch pyodide-lock.json (${response.status})`);
+      return response.json();
+    });
+    lockPromise.catch(() => {});
+
+    const { loadPyodide } = await pyodideModulePromise;
+    pyodide = await loadPyodide({
+      indexURL: pyodideBase,
+      lockFileContents: lockPromise,
+      packageBaseUrl: pyodideBase,
+      createPyodideModule,
+    });
+  } finally {
+    restoreFetch();
+  }
   post({ type: "load_progress", stage: 2, label: "Loading libraries" });
   const numpyPromise = pyodide.loadPackage(["numpy"], { messageCallback: () => {} });
   numpyPromise.catch(() => {});
-  await pyodide.unpackArchive(await archivePromise, "zip");
+  pyodide.FS.writeFile("/home/pyodide/anasim.zip", new Uint8Array(await archivePromise));
+  pyodide.runPython("import sys; sys.path.insert(0, '/home/pyodide/anasim.zip')");
   post({ type: "load_progress", stage: 3, label: "Preparing simulator" });
   const catalogModule = pyodide.pyimport("anasim.web_catalog");
   try {

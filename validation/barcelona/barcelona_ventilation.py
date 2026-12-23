@@ -12,7 +12,7 @@ for steady 2-minute segments with:
 No AnaSim parameters are fitted to Barcelona SICU. Matched-mechanics simulations use
 frozen AnaSim ventilator, tissue viscoelasticity (Jonson 1993), tube/valve resistance,
 airway sensor, and capnograph parameters to evaluate airway pressure and flow breath
-shapes, peak expiratory flow, Guttmann (1995) 5-slice passive expiratory time constants,
+shapes, peak expiratory flow, Guttmann 1995 5-slice passive expiratory time constants,
 and capnogram morphology out of sample.
 """
 
@@ -63,7 +63,7 @@ LEAD_SAMPLES = 5
 WINDOW_SEC = 120.0
 STRIDE_SEC = 60.0
 
-# Guttmann et al. (1995) five equal volume slices after the post-peak flow inflection point (IP)
+# Guttmann 1995 five equal volume slices after the post-peak flow inflection point (IP)
 SLICE_EDGES = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
 
 
@@ -214,10 +214,10 @@ def compute_expiratory_time_constants(
     flow_exp_l_s: np.ndarray,
     dt: float,
 ) -> dict[str, float]:
-    """Compute peak expiratory flow and Guttmann (1995) 5-slice expiratory time constants (ms).
+    """Compute peak expiratory flow and Guttmann 1995 5-slice expiratory time constants (ms).
 
     `flow_exp_l_s` is the expiratory portion of the breath template (`t >= ti`), where
-    expiratory flow is negative (`L/s`). Following Guttmann et al. (Eur Respir J 1995),
+    expiratory flow is negative (`L/s`). Following Guttmann 1995,
     early inertial expiration up to the post-peak flow inflection point (IP, maximum
     4-sample decay slope after peak expiratory flow) is excluded, and the remaining
     expired volume from IP to end-expiration is split into five equal slices (`i = 1..5`).
@@ -673,7 +673,7 @@ def _screen_candidate_window(
         if p_insp_above_peep < 4.0:
             return None, "pressure_range"
 
-    # 6. Expiratory passivity & Guttmann (1995) 5-slice time constants
+    # 6. Expiratory passivity and Guttmann 1995 5-slice time constants
     exp_flow = flow_tpl[exp_mask]
     q_exp_mag = np.maximum(0.0, -exp_flow)
     pk_e = int(np.argmax(q_exp_mag[: max(4, min(len(q_exp_mag), int(0.6 * srate)))]))

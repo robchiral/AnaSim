@@ -232,7 +232,7 @@ class Sweep {
         targetCtx.lineTo(width - 4, ty);
         targetCtx.stroke();
         const labelY = Math.min(Math.max(ty, 7), height - 7);
-        // Skip crowding an intermediate zero label onto a nearby lower bound (e.g. Paw -2 and 0).
+        // Skip crowding an intermediate zero label onto a nearby lower bound (e.g. Paw -5 and 0).
         if (t === 0 && lo < 0 && Math.abs(labelY - lastLabelY) < 11) continue;
         targetCtx.fillStyle = this.labelColor;
         targetCtx.fillText(String(t), AXIS_WIDTH - 6, labelY);
@@ -363,7 +363,9 @@ class Sweep {
         ctx.clip();
         ctx.clearRect(x0, 0, x1 - x0, height);
         if (hasBackdrop && this.gridCanvas) {
-          ctx.drawImage(this.gridCanvas, 0, 0, width, height);
+          const grid = this.gridCanvas;
+          const scaleX = grid.width / width;
+          ctx.drawImage(grid, x0 * scaleX, 0, (x1 - x0) * scaleX, grid.height, x0, 0, x1 - x0, height);
         }
         const drawStart = Math.max(0, Math.floor((x0 - AXIS_WIDTH) / step) - drawMargin);
         const drawEnd = Math.min(size - 1, Math.ceil((x1 - AXIS_WIDTH) / step) + drawMargin);
@@ -990,7 +992,7 @@ export class Monitor {
       parts.push(v.nibp_failed ? `Failed ${taken}` : taken);
     }
     if (v.nibp_next !== null && v.nibp_next !== undefined) parts.push(`next ${minutesSeconds(v.nibp_next)}`);
-    // Reading time over countdown, two short lines beside the mean.
+    // Reading time over countdown, two short lines in the top-right header of the NIBP tile.
     return parts.join("\n");
   }
 

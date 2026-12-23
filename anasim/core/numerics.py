@@ -179,11 +179,12 @@ def expm(a: np.ndarray) -> np.ndarray:
                 scale_mant, scale_exp = math.frexp(math.exp(mu))
 
     def _unbalance(mat: np.ndarray) -> np.ndarray:
-        scaled = mat * scale_mant if scale_mant != 1.0 else mat
-        if bal_exps is None:
-            return np.ldexp(scaled, scale_exp) if scale_exp != 0 else scaled
-        exp_arr = np.asarray(bal_exps, dtype=np.int64)
-        return np.ldexp(scaled, (exp_arr[:, None] - exp_arr[None, :]) + scale_exp)
+        with np.errstate(over="ignore"):
+            scaled = mat * scale_mant if scale_mant != 1.0 else mat
+            if bal_exps is None:
+                return np.ldexp(scaled, scale_exp) if scale_exp != 0 else scaled
+            exp_arr = np.asarray(bal_exps, dtype=np.int64)
+            return np.ldexp(scaled, (exp_arr[:, None] - exp_arr[None, :]) + scale_exp)
 
     if work_norm1 == 0.0:
         return _unbalance(eye)
@@ -252,18 +253,29 @@ def expm(a: np.ndarray) -> np.ndarray:
         with np.errstate(over="ignore", invalid="ignore"):
             x_next = x @ x
         if not np.all(np.isfinite(x_next)):
-            # Preserve exact zeros on decoupled/triangular blocks while finishing remaining
-            # squarings so finite blocks are not left under-squared at exp(A / 2^k).
+            # Finish all remaining squarings using finite/non-finite separation so
+            # 0 * inf or 0 * nan does not corrupt decoupled or triangular finite blocks.
             x_work = x
             for _ in range(s - step_idx):
-                nz = x_work != 0.0
-                zero_mask = ~(nz @ nz)
+                bad = ~np.isfinite(x_work)
+                x_fin = np.where(bad, 0.0, x_work)
                 with np.errstate(over="ignore", invalid="ignore"):
-                    prod = x_work @ x_work
-                x_work = np.where(zero_mask, 0.0, prod)
-                if np.any(np.isnan(x_work)):
-                    break
-                x = x_work
+                    prod = x_fin @ x_fin
+                if np.any(bad):
+                    pos = x_work > 0.0
+                    neg = x_work < 0.0
+                    pinf = np.isposinf(x_work)
+                    ninf = np.isneginf(x_work)
+                    isnan = np.isnan(x_work)
+                    nz = pos | neg | isnan
+                    has_pinf = (pinf @ pos) | (ninf @ neg) | (pos @ pinf) | (neg @ ninf) | np.isposinf(prod)
+                    has_ninf = (pinf @ neg) | (ninf @ pos) | (pos @ ninf) | (neg @ pinf) | np.isneginf(prod)
+                    has_nan = (isnan @ nz) | (nz @ isnan) | np.isnan(prod) | (has_pinf & has_ninf)
+                    prod = np.where(has_pinf, math.inf, prod)
+                    prod = np.where(has_ninf, -math.inf, prod)
+                    prod = np.where(has_nan, math.nan, prod)
+                x_work = prod
+            x = x_work
             break
         x = x_next
     out = x if x is not None else (eye + r)
@@ -417,45 +429,70 @@ def minimize_bounded(
     if n == 0:
         return x
     with np.errstate(invalid="ignore"):
-        span_all = hi - lo
-    finite_span = np.where(np.isfinite(span_all), span_all, 1.0)
+        half_span_all = 0.5 * hi - 0.5 * lo
+    finite_half = np.where(np.isfinite(half_span_all), half_span_all, 0.5)
     bound_tol = np.where(
-        np.isfinite(span_all),
-        np.minimum(1e-12 * np.maximum(1.0, finite_span), 1e-6 * finite_span),
+        np.isfinite(half_span_all),
+        np.minimum(np.maximum(1e-12, 2e-12 * finite_half), 2e-6 * finite_half),
         1e-12,
     )
 
     def _grad(pt: np.ndarray, f_pt: float) -> np.ndarray:
         g = np.zeros(n, dtype=float)
         for i in range(n):
-            span = hi[i] - lo[i]
-            if span <= 0.0:
+            lo_i = float(lo[i])
+            hi_i = float(hi[i])
+            if hi_i <= lo_i:
                 continue
-            scale_pt = max(1.0, abs(float(pt[i])))
-            if math.isfinite(span):
-                step = min(eps * scale_pt, 1e-3 * span)
-                step = max(step, min(1e-14 * scale_pt, 0.25 * span))
+            xi = float(pt[i])
+            half_span = 0.5 * hi_i - 0.5 * lo_i
+            scale_pt = max(1.0, abs(xi))
+            if math.isfinite(half_span):
+                if half_span > 0.0:
+                    step = min(eps * scale_pt, 2e-3 * half_span)
+                    # Floor scales with |pt[i]| rather than max(1, |pt[i]|) so tight boxes near zero keep small steps.
+                    step = max(step, min(1e-14 * abs(xi), 0.5 * half_span))
+                else:
+                    step = hi_i - lo_i
             else:
                 step = eps * scale_pt
-            if pt[i] + step <= hi[i]:
+            # Ensure perturbation resolves in float64 even when 0.25 * span < 0.5 * ulp(pt[i]).
+            min_step = math.ulp(xi)
+            if step < min_step:
+                step = min_step
+            x_fwd = xi + step
+            if x_fwd == xi:
+                x_fwd = math.nextafter(xi, math.inf)
+            can_fwd = math.isfinite(x_fwd) and x_fwd <= hi_i and x_fwd > xi
+            if not can_fwd and xi < hi_i and xi == lo_i and math.isfinite(hi_i):
+                x_fwd = hi_i
+                can_fwd = True
+            if can_fwd:
                 trial = pt.copy()
-                trial[i] = pt[i] + step
+                trial[i] = x_fwd
                 f_fwd = float(f(trial))
                 if math.isfinite(f_fwd):
-                    g[i] = (f_fwd - f_pt) / step
-                elif pt[i] - step >= lo[i]:
-                    trial[i] = pt[i] - step
-                    g[i] = (f_pt - float(f(trial))) / step
+                    g[i] = (f_fwd - f_pt) / (x_fwd - xi)
+                    continue
+            x_bwd = xi - step
+            if x_bwd == xi:
+                x_bwd = math.nextafter(xi, -math.inf)
+            if not math.isfinite(x_bwd) or x_bwd < lo_i:
+                if math.isfinite(lo_i) and lo_i < xi:
+                    x_bwd = lo_i
+                else:
+                    g[i] = math.nan
+                    continue
+            if x_bwd < xi:
+                trial = pt.copy()
+                trial[i] = x_bwd
+                f_bwd = float(f(trial))
+                if math.isfinite(f_bwd):
+                    g[i] = (f_pt - f_bwd) / (xi - x_bwd)
                 else:
                     g[i] = math.nan
             else:
-                trial = pt.copy()
-                trial[i] = pt[i] - step
-                f_bwd = float(f(trial))
-                if math.isfinite(f_bwd):
-                    g[i] = (f_pt - f_bwd) / step
-                else:
-                    g[i] = math.nan
+                g[i] = math.nan
         return g
 
     def _projected_grad(pt: np.ndarray, g: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -509,8 +546,19 @@ def minimize_bounded(
                         all_finite_faces = False
             if all_finite_faces and max_box_alpha > 0.0:
                 alpha = min(1.0, max_box_alpha)
+            with np.errstate(over="ignore"):
+                cand = np.clip(x + alpha * direction, lo, hi)
+            if np.array_equal(cand, x):
+                min_move = math.inf
+                for i in range(n):
+                    di = abs(float(direction[i]))
+                    if di > 0.0:
+                        min_move = min(min_move, math.ulp(float(x[i])) / di)
+                if math.isfinite(min_move) and min_move > alpha:
+                    alpha = min(min_move, max_box_alpha) if (all_finite_faces and max_box_alpha > 0.0) else min_move
             for _ in range(45):
-                x_new = np.clip(x + alpha * direction, lo, hi)
+                with np.errstate(over="ignore"):
+                    x_new = np.clip(x + alpha * direction, lo, hi)
                 step_vec = x_new - x
                 slope = float(g @ step_vec)
                 if slope >= 0.0:

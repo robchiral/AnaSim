@@ -71,13 +71,14 @@ anasim --mode headless --duration 60 --config patient_config.json \
 | `gestational_age_weeks` | 0.0 | `0` for no pregnancy, or 4 to 40 weeks for a female patient aged 55 or under |
 | `position` | `"supine"` | `"supine"` or `"left_lateral"`; relieves aortocaval compression from 20 weeks of pregnancy and provides Durant left-lateral positioning during venous air embolism |
 
-Patient ranges are inclusive, and numeric patient and runtime inputs must be finite. If you
-set `baseline_hct`, it must be within 0.12 of `0.03 * baseline_hb`, and setting
-both `renal_function` and `creatinine_clearance_ml_min` rejects grossly
-inconsistent combinations. During pregnancy, hemoglobin and hematocrit are the
-measured starting values. `engine.set_position("left_lateral")` changes position
-during a run. The [model guide](MODELS.md#supported-patient-domain) describes
-how the models represent these patient conditions.
+Patient ranges are inclusive, and numeric patient and runtime inputs must be
+finite. If you set `baseline_hct`, it must be within 0.12 of
+`0.03 * baseline_hb`, and setting both `renal_function` and
+`creatinine_clearance_ml_min` rejects grossly inconsistent combinations. During
+pregnancy, hemoglobin and hematocrit are the measured starting values.
+`engine.set_position("left_lateral")` changes position during a run. The
+[model guide](MODELS.md#supported-patient-domain) describes how the models
+represent these patient conditions.
 
 ### Initialization and runtime
 
@@ -103,10 +104,9 @@ how the models represent these patient conditions.
 [`SimulationState`](../anasim/core/state.py) values. `time` is the elapsed
 simulation time in seconds. The default interval is 1 second (must be `0` or a
 finite value of at least `1e-6` seconds), and each engine step records at most
-one row. An interval
-shorter than `dt` still produces one row per step, headless runs flush a final
-row before stopping on irreversible arrest, and restarting a recording creates a
-new CSV file.
+one row. An interval shorter than `dt` still produces one row per step,
+headless runs flush a final row before stopping on irreversible arrest or at the
+12-hour runtime limit, and restarting a recording creates a new CSV file.
 
 `pa_co2` is arterial CO₂. `display_etco2` is the end-tidal CO₂ measurement with
 sensor effects, and `etco2_signal_valid` reports whether it is valid. When
@@ -148,8 +148,10 @@ print(state.time, state.pa_co2, state.display_etco2)
 ```
 
 Read results through `engine.state` or `get_latest_state()`, and apply controls
-through engine methods. `engine.output_buffer` holds 20 seconds of monitor
-waveform samples, spaced 10 ms apart or less at any `dt`.
+through engine methods. `engine.step(dt)` stops at `43200` s (12 simulated
+hours), sets `engine.running = False`, and forces a final CSV row if recording
+is active. `engine.output_buffer` holds 20 seconds of monitor waveform samples,
+spaced 10 ms apart or less at any `dt`.
 
 | Method | Notes |
 |--------|-------|
@@ -171,8 +173,7 @@ waveform samples, spaced 10 ms apart or less at any `dt`.
 | `give_blood(volume_ml=300.0, hematocrit=0.55, *, storage_days=21.0)` | Queues packed red cells at 75 mL/min on the blood channel; donor hematocrit must be 0.01 to 0.70 and storage age 1 to 42 days. Repeated fluid, blood-product, lipid, bolus dextrose, or bicarbonate orders drain sequentially on their own channel rather than multiplying delivery rate |
 | `give_ffp(volume_ml=250.0)`, `give_platelets(volume_ml=250.0)`, `give_cryoprecipitate(volume_ml=100.0)` | Queues citrated plasma blood products on the blood channel to restore clotting factors, platelets, and fibrinogen |
 | `give_d5w(volume_ml=250.0)`, `give_d10w(volume_ml=100.0)`, `give_d50w(volume_ml=50.0)` | Queues 5%, 10%, or 50% intravenous dextrose (D5W on the fluid channel; D10W at 50 mL/min and D50W at 25 mL/min on a separate bolus dextrose channel) |
-| `give_lipid_emulsion(volume_ml)` | Gives up to 3,000 mL of 20% lipid emulsion over 2.5 simulated minutes |
-| `set_lipid_infusion(ml_min)` | Sets a 20% lipid emulsion infusion from 0 to 200 mL/min |
+| `give_lipid_emulsion(volume_ml)`, `set_lipid_infusion(ml_min)` | Gives up to 3,000 mL of 20% lipid emulsion over 2.5 simulated minutes or sets a continuous infusion (0 to 200 mL/min) |
 | `give_calcium_chloride(mg)` | Gives calcium chloride dihydrate up to 10,000 mg; 1 g contains 6.8 mmol calcium |
 | `give_magnesium_sulfate(grams)`, `set_magnesium_infusion(g_hr)` | Gives IV magnesium sulfate heptahydrate (up to 30 g; 1 g contains 4.057 mmol Mg²⁺) or sets a continuous infusion (0 to 10 g/hr) |
 | `give_sodium_bicarbonate(meq=50.0)` | Queues 8.4% sodium bicarbonate (1 mEq/mL, up to 500 mEq) at 100 mL/min on its own intravenous channel |

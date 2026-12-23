@@ -25,9 +25,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from validation.vitaldb.vitaldb_data import (  # noqa: E402
-    REMI_RATES,
     REMI_UG_PER_ML,
-    VASOACTIVE,
     Excluded,
     amount,
     delivered_volume,
@@ -51,6 +49,8 @@ from validation.vitaldb.vitaldb_replay import (  # noqa: E402
     hemo_summary_table_lines,
     induction_only_mode,
     induction_ventilation_profile,
+    is_base_hemo_case,
+    is_tiva_anesthetic,
     maint_open_supine_only,
     mean_ci,
     pre_induction,
@@ -75,17 +75,7 @@ INTUBATION_S = 240.0
 
 def eligible(case: dict[str, str], tracks: dict[str, str]) -> bool:
     """Adults in AnaSim's domain under TIVA (ASA 1-3, +/- HTN) without vasoactive infusions or transfusion."""
-    return (
-        any(name in tracks for name in REMI_RATES)
-        and not any(f"Orchestra/{drug}_RATE" in tracks for drug in (*VASOACTIVE, "DEX2", "DEX4"))
-        and all(
-            amount(case, key) == 0
-            for key in ("intraop_ppf", "intraop_mdz", "intraop_ftn", "intraop_epi", "intraop_rbc", "intraop_ffp")
-        )
-        and amount(case, "intraop_ebl") <= 500
-        and case["asa"] in ("1", "2", "3")
-        and case["preop_htn"] in ("0", "1")
-    )
+    return is_base_hemo_case(case, tracks) and is_tiva_anesthetic(case, tracks, require_tracks=False)
 
 
 def peak(series: np.ndarray, samples: int = 15) -> float:
@@ -153,7 +143,12 @@ def prepare_tiva_case(
     }
 
 
-def evaluate(candidate, dt: float) -> dict[str, Any]:
+def evaluate(
+    candidate,
+    dt: float,
+    *,
+    track_loader: Callable[[str], tuple[np.ndarray, np.ndarray]] | None = None,
+) -> dict[str, Any]:
     case, tracks = candidate
     row: dict[str, Any] = dict(
         caseid=int(case["caseid"]),
@@ -165,7 +160,7 @@ def evaluate(candidate, dt: float) -> dict[str, Any]:
         hypertensive=case["preop_htn"] == "1",
         legacy_core=is_legacy_hemo_core(case),
     )
-    load = functools.cache(numeric_track)
+    load = functools.cache(numeric_track) if track_loader is None else track_loader
     try:
         prep = prepare_tiva_case(case, tracks, dt=dt, induction_only=induction_only_mode(), track_loader=load)
         onset = prep["onset"]

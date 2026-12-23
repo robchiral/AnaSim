@@ -6,7 +6,6 @@ from itertools import pairwise
 
 import pytest
 
-from anasim.core.runtime import step_simulation
 from anasim.core.state import AirwayType, SimulationConfig
 from anasim.machine.ventilator import AnesthesiaVentilator
 from anasim.patient.patient import Patient
@@ -15,17 +14,16 @@ from anasim.physiology.resp_mech import ExpiratorySegment, RespiratoryMechanics
 from anasim.physiology.respiration import RespiratoryModel
 
 
-def _run(engine, dt, seconds):
-    for _ in range(round(seconds / dt)):
-        step_simulation(engine, dt, update_monitors=False)
-        engine.state.time = round(engine.state.time + dt, 9)
-    aeration = engine.aeration
-    return (aeration.recruited, aeration.frc, engine.resp_mech.compliance,
-            engine.state.vt, engine.state.pao2)
-
-
 @pytest.mark.invariant
-def test_recruitment_changes_mechanics_and_oxygenation_across_step_sizes(engine_factory):
+def test_recruitment_changes_mechanics_and_oxygenation_across_step_sizes(engine_factory, advance_time):
+    def _snapshot(engine, dt, seconds):
+        advance_time(engine, float(seconds), dt=dt, monitors=False)
+        aeration = engine.aeration
+        return (
+            aeration.recruited, aeration.frc, engine.resp_mech.compliance,
+            engine.state.vt, engine.state.pao2,
+        )
+
     base = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=123), start=True)
     traces = []
     for dt in (0.2, 1.0):
@@ -34,13 +32,13 @@ def test_recruitment_changes_mechanics_and_oxygenation_across_step_sizes(engine_
         engine.set_fgf(10.0, 0.0)
 
         engine.set_vent_settings(mode="VCV", vt=0.5, rr=12, peep=0, ie="1:2")
-        collapsed = _run(engine, dt, 240)
+        collapsed = _snapshot(engine, dt, 240)
         engine.set_vent_settings(mode="PCV", vt=0.5, rr=3, peep=5, ie="1:1", p_insp=35)
-        recruited = _run(engine, dt, 40)
+        recruited = _snapshot(engine, dt, 40)
         engine.set_vent_settings(mode="VCV", vt=0.5, rr=12, peep=5, ie="1:2")
-        maintained = _run(engine, dt, 120)
+        maintained = _snapshot(engine, dt, 120)
         engine.set_vent_settings(mode="VCV", vt=0.5, rr=12, peep=0, ie="1:2")
-        withdrawn = _run(engine, dt, 240)
+        withdrawn = _snapshot(engine, dt, 240)
 
         assert collapsed[0] < 0.75 and recruited[0] > 0.95
         assert maintained[0] > 0.95 and withdrawn[0] < 0.75
@@ -309,17 +307,12 @@ def test_patient_lung_volume_sets_apnea_reserve_and_shunt_limits_oxygen_rescue()
     assert saturation[0] > 99.0 and saturation[1] < 95.0
 
 
-@pytest.mark.clinical
 @pytest.mark.invariant
-def test_awake_postoperative_atelectasis_clearance_by_site_and_bmi_across_step_sizes(engine_factory, advance_time):
-    """Strandberg 1986 Table 4 (~42% and ~11% left at 1 h and 24 h after hernia
-    repair vs ~64% and ~19% after cholecystectomy), Putensen-Himmer 1992 (6 h),
-    Eichenberger 2002 (24 h clearance at BMI 24 vs persistence at BMI 46.5), and
-    Östberg 2019 (preserved ~40-min PaO2/FiO2 after nonabdominal surgery).
-    """
+def test_awake_atelectasis_clearance_gating_and_step_size_invariance():
+    """Postoperative atelectasis does not clear while unconscious, apneic, or intubated,
+    and awake clearance is invariant across step sizes."""
     traces = []
     for dt in (0.05, 0.2, 1.0):
-        # No clearance while unconscious, apneic, or intubated bypassing the glottis.
         for unconscious, breathing, glottis in (
             (1.0, True, True),
             (0.0, False, True),
@@ -346,6 +339,12 @@ def test_awake_postoperative_atelectasis_clearance_by_site_and_bmi_across_step_s
     for trace in traces[1:]:
         assert trace == pytest.approx(traces[0], abs=1e-10)
 
+
+@pytest.mark.clinical
+def test_strandberg_1986_and_eichenberger_2002_postoperative_atelectasis_clearance():
+    """Strandberg 1986 Table 2 and Table 4 (~42% and ~11% left at 1 h and 24 h after hernia
+    repair vs ~64% and ~19% after cholecystectomy), Putensen-Himmer 1992 (6 h), and
+    Eichenberger 2002 (24 h persistence at BMI 46.5)."""
     site_1h, site_6h, site_24h = {}, {}, {}
     for site in ("other", "lower_abdominal", "upper_abdominal"):
         aeration = LungAeration(Patient(weight=70.0, height=170.0, surgical_site=site),
@@ -361,15 +360,11 @@ def test_awake_postoperative_atelectasis_clearance_by_site_and_bmi_across_step_s
             aeration.advance(60.0, 0.0)
         site_24h[site] = aeration.atelectatic
 
-    # Strandberg 1986 Table 4: hernia repair retained ~42% at 1 h vs ~64%
-    # after cholecystectomy.
     assert 0.34 * 0.30 < site_1h["other"] < 0.48 * 0.30
     assert 0.60 * 0.30 < site_1h["upper_abdominal"] < 0.78 * 0.30
     assert site_1h["other"] < site_1h["lower_abdominal"] < site_1h["upper_abdominal"]
     assert site_6h["other"] < site_6h["lower_abdominal"] < site_6h["upper_abdominal"] < 0.10
 
-    # Strandberg 1986 Table 4 at 24 h: ~11% remaining after hernia repair and
-    # ~19% after cholecystectomy; recruiting pressure still reopens this residual.
     assert site_24h["other"] / 0.30 == pytest.approx(0.11, abs=0.04)
     assert site_24h["upper_abdominal"] / 0.30 == pytest.approx(0.19, abs=0.05)
     assert site_24h["other"] < site_24h["lower_abdominal"] < site_24h["upper_abdominal"]
@@ -381,9 +376,8 @@ def test_awake_postoperative_atelectasis_clearance_by_site_and_bmi_across_step_s
         recruited_residual.advance(1.0, 45.0)
     assert recruited_residual.atelectatic < 0.02
 
-    # Strandberg 1986 Table 2: collapse formed from an aerated baseline during
-    # spontaneous unintubated anesthesia populates the same 24-h persistent
-    # component as intubated paralyzed anesthesia.
+    # Strandberg 1986 Table 2: collapse formed during spontaneous unintubated anesthesia
+    # populates the same 24-h persistent component as intubated paralyzed anesthesia.
     retained_24h = []
     for spont, glottis in ((False, False), (True, True)):
         formed = LungAeration(Patient(surgical_site="upper_abdominal"), recruited=1.0, atelectatic=0.0)
@@ -413,8 +407,11 @@ def test_awake_postoperative_atelectasis_clearance_by_site_and_bmi_across_step_s
         obese.advance(60.0, 0.0)
     assert obese.atelectatic == pytest.approx(0.30, abs=1e-6)
 
-    # Östberg 2019: nonabdominal surgery with intraoperative PEEP 7 (BMI < 25)
-    # preserves ~40-min room-air PaO2/FiO2 near awake baseline despite 100% O2 emergence.
+
+@pytest.mark.clinical
+def test_ostberg_2019_nonabdominal_peep7_preserves_postop_oxygenation(engine_factory, advance_time):
+    """Östberg 2019: nonabdominal surgery with intraoperative PEEP 7 (BMI < 25)
+    preserves ~40-min room-air PaO2/FiO2 near awake baseline despite 100% O2 emergence."""
     awake = engine_factory(
         config=SimulationConfig(mode="awake", rng_seed=1),
         start=True, age=50, weight=74, height=175, surgical_site="other",
@@ -442,6 +439,7 @@ def test_awake_postoperative_atelectasis_clearance_by_site_and_bmi_across_step_s
     assert postop.state.pao2 / 0.21 == pytest.approx(awake_pf, abs=45.0)
 
 
+@pytest.mark.invariant
 def test_disconnected_spontaneous_effort_transmits_distending_pressure_to_aeration():
     """Unconnected spontaneous breathing transmits negative-pressure distension into LungAeration."""
     recruited = []
@@ -627,6 +625,7 @@ def test_low_pressure_peep_reopening_separates_small_airway_compliance_from_dens
     assert fine.static_compliance == pytest.approx(coarse.static_compliance, rel=1e-4)
 
 
+@pytest.mark.invariant
 def test_chest_wall_stiffening_does_not_reopen_small_airways(engine_factory, advance_time):
     """Chest-wall stiffening (pneumoperitoneum, MH, opioid rigidity) must not reopen small airways."""
     base_v = engine_factory(
@@ -651,6 +650,7 @@ def test_chest_wall_stiffening_does_not_reopen_small_airways(engine_factory, adv
         assert ce.aeration.recruited <= rec0 + 0.01, f"{label} recruited atelectasis"
 
 
+@pytest.mark.invariant
 def test_obstructed_expiration_is_scooped_and_flow_limited():
     # Negative expiratory pressure increases flow through a fixed resistance,
     # but cannot increase flow once the expiratory ceiling is reached.
@@ -768,10 +768,10 @@ def test_copd_mechanics_match_lourens_2000_time_constants_and_passive_flow_limit
 
 
 @pytest.mark.clinical
-def test_pregnancy_and_obesity_chest_wall_separation_and_pneumoperitoneum_elastance_scaling(engine_factory, advance_time):
+def test_pregnancy_and_obesity_chest_wall_separation(engine_factory, advance_time):
     """Term pregnancy stiffens chest wall with unchanged static lung compliance (Gee 1967; Marx 1970);
     severe obesity preserves total reference_compliance while scaling distending recoil (Pelosi 1998;
-    Behazin 2010); pneumoperitoneum adds chest-wall elastance rather than inflating ZEEP opening."""
+    Behazin 2010)."""
     norm = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1),
         start=True, sex="female", weight=65.0, height=165.0,
@@ -796,13 +796,6 @@ def test_pregnancy_and_obesity_chest_wall_separation_and_pneumoperitoneum_elasta
         advance_time(e, 90.0, dt=2.0, monitors=False)
     assert preg.aeration.small_airway_open <= norm.aeration.small_airway_open + 0.05
 
-    # Pneumoperitoneum adds chest-wall elastance (chest_wall_elastance_add > 0) and lowers static compliance.
-    c_before = norm.aeration.static_compliance
-    norm.start_pneumoperitoneum(15.0)
-    advance_time(norm, 30.0, dt=2.0, monitors=False)
-    assert norm.aeration.chest_wall_elastance_add > 1.0
-    assert norm.aeration.static_compliance < c_before * 0.85
-
 
 @pytest.mark.clinical
 def test_loring_2014_and_fahy_1995_additive_pneumoperitoneum_elastance_across_bmi(engine_factory, advance_time):
@@ -821,6 +814,7 @@ def test_loring_2014_and_fahy_1995_additive_pneumoperitoneum_elastance_across_bm
         c0 = eng.aeration.static_compliance
         eng.start_pneumoperitoneum(15.0)
         advance_time(eng, 240.0, dt=2.0, monitors=False)
+        assert eng.aeration.chest_wall_elastance_add > 1.0
         c1 = eng.aeration.static_compliance
         deltas_e.append((1.0 / c1) - (1.0 / c0))
         rel_c.append(c1 / c0)

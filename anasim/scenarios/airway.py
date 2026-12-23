@@ -19,7 +19,7 @@ from .base import (
     CaseOutcome,
     Scenario,
     ScenarioStep,
-    infusion_running,
+    anesthetics_stopped,
     is_circulating,
     monitor_value,
     neuromuscular_response,
@@ -85,16 +85,7 @@ def _sugammadex_wakeup_met(engine) -> bool:
     """Valid ASA 2022 alternative: stop hypnotics, reverse block, and confirm awake spontaneous breathing."""
     s = engine.state
     resp = engine.resp.state
-    anesthetics_stopped = (
-        not infusion_running(
-            engine,
-            "propofol", "remi", "fentanyl", "morphine", "hydromorphone",
-            "midazolam", "ketamine", "dexmedetomidine",
-        )
-        and (not engine.circuit.vaporizer_on or engine.circuit.vaporizer_setting < 0.1)
-        and engine.circuit.fgf_n2o < 0.1
-        and not (engine.extracorporeal.is_active and engine.extracorporeal.state.sweep_sevo_percent >= 0.1)
-    )
+    anesthetics_off = anesthetics_stopped(engine, agent_threshold=0.1)
     ga_loc = loss_of_response(engine, dex_sedation=False)
     awake = math.isfinite(ga_loc) and ga_loc < 0.20
     min_vt_ml = 5.0 * engine.patient.predicted_body_weight()
@@ -109,7 +100,7 @@ def _sugammadex_wakeup_met(engine) -> bool:
     )
     _, nm_response = neuromuscular_response(engine)
     return (
-        anesthetics_stopped
+        anesthetics_off
         and awake
         and breathing
         and nm_response >= 90.0

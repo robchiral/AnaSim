@@ -1,4 +1,5 @@
 
+import copy
 import math
 from itertools import pairwise
 
@@ -7,7 +8,7 @@ import pytest
 
 from anasim.core.enums import RhythmType
 from anasim.core.state import SimulationConfig
-from anasim.monitors.capno import Capnograph, EtCO2Readout
+from anasim.monitors.capno import Capnograph, EtCO2Readout, step_capno_batch
 from anasim.monitors.nibp import NIBPMonitor
 
 
@@ -148,13 +149,21 @@ class TestNIBP:
             t += 5.0
         assert valid >= 20
 
+    def test_reset_clears_failure_flags_and_timestamp(self):
+        """NIBPMonitor.reset() clears failure flags and timestamp cleanly."""
+        monitor = NIBPMonitor()
+        monitor.measurement_failed = True
+        monitor.failed_timestamp = 123.0
+        monitor.reset()
+        assert monitor.measurement_failed is False
+        assert monitor.failed_timestamp is None
+
 
 class TestCapnography:
     def test_obstruction_keeps_impedance_effort_and_expires_end_tidal_reading(self, awake_engine, advance_time):
         engine = awake_engine
         engine.set_airway_mode("ETT")
-        for _ in range(60):
-            engine.step(0.5)
+        advance_time(engine, 30.0, dt=0.5, monitors=True)
         last_endpoint = engine.state.display_etco2
         assert engine.state.etco2_signal_valid and last_endpoint > 20.0
 
@@ -163,8 +172,7 @@ class TestCapnography:
         assert engine.state.capno_co2 == 0.0
         assert engine.state.etco2_signal_valid
         assert engine.state.display_etco2 == last_endpoint
-        for _ in range(160):
-            engine.step(0.1)
+        advance_time(engine, 16.0, dt=0.1, monitors=True)
         assert not engine.state.etco2_signal_valid and engine.state.display_etco2 == 0.0
 
         engine.set_airway_mode("None")
@@ -261,17 +269,15 @@ class TestCapnography:
 
     @pytest.mark.parametrize(("mode", "p_insp"), [("VCV", 0.0), ("PSV", 10.0), ("CPAP", 0.0)])
     def test_capnogram_follows_spontaneous_breaths_over_backup_and_after_stop(
-        self, engine_factory, mode, p_insp
+        self, engine_factory, advance_time, mode, p_insp
     ):
         engine = engine_factory(config=SimulationConfig(mode="awake"), start=True)
         engine.set_airway_mode("ETT")
-        for _ in range(50):
-            engine.step(0.1)
+        advance_time(engine, 5.0, dt=0.1, monitors=True)
 
         engine.set_vent_settings(rr=6.0, vt=0.5, peep=5.0, ie="1:2", mode=mode, p_insp=p_insp)
         engine.set_vent_power(True)
-        for _ in range(20):
-            engine.step(0.1)
+        advance_time(engine, 2.0, dt=0.1, monitors=True)
         assert engine.state.rr > 8.0
 
         capno_rr = self._capnogram_rate(engine)
@@ -305,8 +311,7 @@ class TestCapnography:
         engine.set_airway_mode("ETT")
         engine.step(0.1)
         assert not engine.state.etco2_signal_valid  # A fresh exhalation is required.
-        for _ in range(round((engine.vent.apnea_backup_s + 10.0) / 0.1)):
-            engine.step(0.1)
+        advance_time(engine, engine.vent.apnea_backup_s + 10.0, dt=0.1, monitors=True)
         assert engine.state.etco2_signal_valid
 
     def test_first_breath_capnography_after_apneic_intubation(self, engine_factory, advance_time):
@@ -589,41 +594,133 @@ def test_light_to_full_mid_breath_resync_preserves_capno_and_apnea_timer(engine_
     assert eng2.state.capno_co2 == 0.0 and not eng2.state.etco2_signal_valid
 
 
-def test_nibp_regular_vvi_paced_afib_does_not_latch_afib_artifact(engine_factory, advance_time):
-    """Regularly captured VVI pacing during AFib avoids AFib cuff jitter, unlike unpaced AFib."""
+def test_nibp_regular_vvi_paced_afib_avoids_afib_oscillometric_scatter(engine_factory, advance_time):
+    """Regularly captured VVI pacing during AFib produces consistent NIBP readings without AFib scatter."""
     eng = engine_factory(
-        config=SimulationConfig(mode="steady_state", arterial_line_enabled=False, dt=0.2, rng_seed=16),
+        config=SimulationConfig(mode="steady_state", arterial_line_enabled=False, dt=0.5, rng_seed=16),
         start=True,
     )
     eng.set_rhythm("AFIB")
-    unpaced = engine_factory(
-        config=SimulationConfig(mode="steady_state", arterial_line_enabled=False, dt=0.2, rng_seed=16),
-        start=True,
-    )
-    unpaced.set_rhythm("AFIB")
+    unpaced = copy.deepcopy(eng)
     eng.set_pacing(mode="vvi", route="epicardial", rate_bpm=130.0, output_ma=15.0)
-    eng.measure_nibp()
-    unpaced.measure_nibp()
-    advance_time(eng, 10.0, dt=0.2)
-    advance_time(unpaced, 10.0, dt=0.2)
-    assert eng.nibp.is_cycling is True
-    assert eng.hemo.state.paced_capture is True
-    assert eng.nibp._saw_afib is False
-    assert unpaced.nibp._saw_afib is True
 
-    # NIBPMonitor.reset() clears failure flags and timestamp cleanly.
-    unpaced.nibp.measurement_failed = True
-    unpaced.nibp.failed_timestamp = 123.0
-    unpaced.nibp.reset()
-    assert unpaced.nibp.measurement_failed is False
-    assert unpaced.nibp.failed_timestamp is None
+    paced_errs: list[float] = []
+    unpaced_errs: list[float] = []
+    paced_fails = 0
+    unpaced_fails = 0
+    for _ in range(8):
+        eng.measure_nibp()
+        unpaced.measure_nibp()
+        advance_time(eng, 16.0, dt=0.5, monitors=True)
+        advance_time(unpaced, 16.0, dt=0.5, monitors=True)
+        assert not eng.nibp.is_cycling and not unpaced.nibp.is_cycling
+        if eng.state.nibp_measurement_failed:
+            paced_fails += 1
+        else:
+            paced_errs.append(eng.state.nibp_map - eng.state.map)
+        if unpaced.state.nibp_measurement_failed:
+            unpaced_fails += 1
+        else:
+            unpaced_errs.append(unpaced.state.nibp_map - unpaced.state.map)
+
+    assert eng.hemo.state.paced_capture is True
+    assert paced_fails == 0 and len(paced_errs) == 8
+    assert max(abs(err) for err in paced_errs) < 2.0
+    assert float(np.std(paced_errs)) < 1.2
+    assert unpaced_fails >= 1 or (
+        float(np.std(unpaced_errs)) > float(np.std(paced_errs)) + 1.5
+        and max(abs(err) for err in unpaced_errs) > 3.0
+    )
+
+
+@pytest.mark.invariant
+def test_nibp_and_capno_nonfinite_guards_and_light_breath_index_resync(engine_factory, advance_time):
+    """NIBP and step_capno_batch sanitize non-finite inputs, and light-to-full resync keeps breath_index aligned."""
+    nibp = NIBPMonitor()
+    nibp.trigger()
+    nibp.step(1.0, math.nan, 75.0, true_sys=95.0, true_dia=65.0, rhythm_type=RhythmType.SINUS)
+    nibp.step(25.0, 26.0, 75.0, true_sys=95.0, true_dia=65.0, rhythm_type=RhythmType.SINUS)
+    assert not nibp.measurement_failed and nibp.latest_reading is not None
+    assert nibp.latest_reading.timestamp is not None and math.isfinite(nibp.latest_reading.timestamp)
+
+    cap, ro = Capnograph(0.15), EtCO2Readout()
+    waves = step_capno_batch(
+        cap, ro,
+        [(math.nan, 0.1, 0.0, 0.0, 0.0), (0.5, 0.4, 0.0, 0.0, 0.0), (0.5, -0.4, 0.0, 0.0, 0.0)],
+        dt=1.0, substeps=2, port_share=1.0, end_tidal=38.0,
+    )
+    assert len(waves) == 2 and all(math.isfinite(w) for w in waves)
+
+    sync_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=46), start=True)
+    advance_time(sync_eng, 12.0, dt=0.5, monitors=False)
+    sync_eng.step(0.1)
+    assert sync_eng.capno.breath_index == sync_eng.etco2_readout._last_breath_index
+    assert sync_eng.state.display_etco2 > 30.0
+
+
+@pytest.mark.invariant
+def test_capno_batch_gas_expiry_parity_subpicosecond_exhale_and_esophageal_cpr_resync(engine_factory, advance_time):
+    """step_capno_batch matches single-step gas timeout expiry, active sub-picosecond exhalation
+    keeps exhaling True, and light-to-full resync preserves esophageal and CPR capnography."""
+    c_ref, r_ref = Capnograph(0.15), EtCO2Readout()
+    c_bat, r_bat = Capnograph(0.15), EtCO2Readout()
+    gases = (80.0, 1.0, 0.0, 0.5)
+    for dt_s, dv in ((1.0, 0.5), (1.0, -0.5), (0.5, 0.0), (13.5, 0.0)):
+        v = c_ref.step(dt_s, dv, 40.0, 0.0)
+        r_ref.update(
+            dt_s, c_ref.exhaling, v, inhaled_l=c_ref._inhaled,
+            dead_space_l=c_ref.dead_space, breath_index=c_ref.breath_index, et_gases=gases,
+        )
+        step_capno_batch(
+            c_bat, r_bat, [(dt_s, dv, 0.0, 0.0, 0.0)], dt=dt_s, substeps=1,
+            end_tidal=40.0, obstruction=0.0, port_share=1.0, et_gases=gases,
+        )
+    for dt_s, dv in ((1.0, 0.0), (1.0, 0.5)):
+        v = c_ref.step(dt_s, dv, 40.0, 0.0)
+        r_ref.update(
+            dt_s, c_ref.exhaling, v, inhaled_l=c_ref._inhaled,
+            dead_space_l=c_ref.dead_space, breath_index=c_ref.breath_index, et_gases=gases,
+        )
+    step_capno_batch(
+        c_bat, r_bat, [(1.0, 0.0, 0.0, 0.0, 0.0), (1.0, 0.5, 0.0, 0.0, 0.0)],
+        dt=2.0, substeps=2, end_tidal=40.0, obstruction=0.0, port_share=1.0, et_gases=gases,
+    )
+    assert r_bat._gas_age_s == pytest.approx(r_ref._gas_age_s, abs=1e-9)
+    assert r_bat.gas_valid is False and r_ref.gas_valid is False
+
+    # Sub-picosecond active exhalation slice (0.5 L/s over 1e-13 s) keeps exhaling True.
+    c_sliver = Capnograph(0.15)
+    c_sliver.step(1.0, 0.5, 40.0, 0.0)
+    c_sliver.step(0.4, -0.2, 40.0, 0.0)
+    assert c_sliver.exhaling is True
+    c_sliver.step(1e-13, -5e-14, 40.0, 0.0)
+    assert c_sliver.exhaling is True
+
+    # Light-to-full monitor resync during esophageal intubation tracks continuous full-monitor EtCO2.
+    eng_es = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=47), start=True)
+    eng_es.set_esophageal_intubation(True)
+    eng_ref = copy.deepcopy(eng_es)
+    advance_time(eng_es, 20.0, dt=0.5, monitors=False)
+    advance_time(eng_ref, 20.0, dt=0.5, monitors=True)
+    eng_es.step(0.5)
+    eng_ref.step(0.5)
+    assert eng_es.state.etco2_signal_valid is True
+    assert eng_es.state.display_etco2 == pytest.approx(eng_ref.state.display_etco2, abs=0.3)
+
+    # Light-vs-full parity for active CPR capnography.
+    cpr_l = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=49), start=True)
+    cpr_l.set_rhythm("VFIB")
+    cpr_l.set_chest_compressions(True)
+    cpr_f = copy.deepcopy(cpr_l)
+    advance_time(cpr_l, 25.0, dt=0.5, monitors=False)
+    advance_time(cpr_f, 25.0, dt=0.5, monitors=True)
+    assert cpr_l.state.display_etco2 == pytest.approx(cpr_f.state.display_etco2, abs=1.0)
+    assert abs(cpr_l.state.apnea_s - cpr_f.state.apnea_s) < 1.0
 
 
 @pytest.mark.invariant
 def test_capno_sub_deadspace_washout_and_obstructive_phase_ii_batch_parity():
     """Capnograph.step and step_capno_batch match across sub-dead-space reversals and obstructive Phase II widening."""
-    from anasim.monitors.capno import Capnograph, EtCO2Readout, step_capno_batch
-
     # 1. Exact step vs step_capno_batch parity across exhalation, tiny 2 mL puff, 45 mL curare cleft, and re-exhalation.
     schedule = (
         [(0.01, 0.005)] * 100   # 0.50 L inspiration
@@ -667,23 +764,21 @@ def test_capno_sub_deadspace_washout_and_obstructive_phase_ii_batch_parity():
     assert rise_times[1] > rise_times[0] + 0.12
 
 
-@pytest.mark.clinical
-def test_cardiogenic_oscillations_scale_with_pulsatile_pbf_and_preserve_light_step_parity(
-    engine_factory, advance_time,
-):
-    """Late-expiratory cardiogenic flow/pressure oscillations match Tusman 2009 (~2 L/min, ~0.9 cmH2O p-p),
-    vanish in pulseless arrest, and preserve physiological parity against update_monitors=False."""
-    import copy
-
+def _setup_cos_engine(engine_factory, advance_time):
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.01, rng_seed=21), start=True)
     eng.give_drug_bolus("roc", 0.9 * eng.patient.weight)
     eng.set_vent_settings(mode="VCV", rr=8.0, vt=0.50, peep=5.0, ie="1:3", pause=20.0)
     eng.set_vent_power(True)
     advance_time(eng, 30.0, dt=0.5, monitors=False)
     advance_time(eng, 7.5, dt=0.05, monitors=True)
+    return eng
 
-    # Clone before 15 s window to verify monitor-only COS does not alter underlying physiology.
-    eng_light = copy.deepcopy(eng)
+
+@pytest.mark.clinical
+def test_cardiogenic_oscillations_match_tusman_2009_and_vanish_in_vfib(engine_factory, advance_time):
+    """Late-expiratory cardiogenic flow/pressure oscillations match Tusman 2009 (~2 L/min, ~0.9 cmH2O p-p),
+    keep zero-mean volume displacement, and vanish in pulseless VFIB."""
+    eng = _setup_cos_engine(engine_factory, advance_time)
     late_exp_flows = []
     late_exp_paws = []
     late_exp_cos_vols = []
@@ -708,12 +803,7 @@ def test_cardiogenic_oscillations_scale_with_pulsatile_pbf_and_preserve_light_st
         elif b is not None and b.inspiring and b.kind == "VC" and b.t > b.flow_end + 0.12:
             ihold_paws.append(eng.state.paw)
 
-    advance_time(eng_light, 15.0, dt=0.01, monitors=False)
-    assert eng.state.pa_co2 == pytest.approx(eng_light.state.pa_co2, abs=1e-11)
-    assert eng.state.pao2 == pytest.approx(eng_light.state.pao2, abs=1e-11)
-    assert eng.state.map == pytest.approx(eng_light.state.map, abs=1e-11)
     assert integrated_v == pytest.approx(eng.state.volume - vol0, abs=0.002)
-    # Strictly zero-mean COS volume displacement (no negative DC drift or breath-onset discharge spike).
     assert abs(sum(late_exp_cos_vols) / len(late_exp_cos_vols)) < 0.001
     assert max(abs(v) for v in late_exp_cos_vols) < 0.006
     assert onset_flows and max(onset_flows) < 28.0
@@ -725,30 +815,6 @@ def test_cardiogenic_oscillations_scale_with_pulsatile_pbf_and_preserve_light_st
     assert 0.5 < cos_paw_exp_pp < 1.3
     assert 0.5 < cos_paw_ihold_pp < 1.3
 
-    # Partial facemask seal (0.80) scales eff_peep with seal_scale so COS remains active.
-    mask_eng = copy.deepcopy(eng)
-    mask_eng.set_airway_mode("Mask")
-    mask_eng.set_mask_seal(0.80)
-    advance_time(mask_eng, 8.0, dt=0.05, monitors=True)
-    mask_flows = []
-    for _ in range(750):
-        mask_eng.step(0.01)
-        if not mask_eng.vent.inspiring and mask_eng.vent._since_exhalation > 3.8:
-            mask_flows.append(mask_eng.state.flow)
-    assert max(mask_flows) - min(mask_flows) > 0.4
-
-    # Esophageal intubation immediately zeroes COS state with no phantom discharge.
-    esoph_eng = copy.deepcopy(eng)
-    esoph_eng._cos_prev_vol_l = 0.0025
-    esoph_eng._cos_co2_frac = 0.06
-    esoph_eng.set_esophageal_intubation(True)
-    assert esoph_eng._cos_prev_vol_l == 0.0
-    assert esoph_eng._cos_co2_frac == 0.0
-    esoph_eng.step(0.01)
-    assert esoph_eng._cos_prev_vol_l == 0.0
-    assert esoph_eng._cos_co2_frac == 0.0
-
-    # Pulseless VFIB eliminates cardiogenic oscillations, leaving strictly monotonic passive decay.
     sinus_diffs = [late_exp_flows[i + 1] - late_exp_flows[i] for i in range(len(late_exp_flows) - 1)]
     sinus_reversals = sum(
         1 for i in range(len(sinus_diffs) - 1) if sinus_diffs[i] * sinus_diffs[i + 1] < -1e-9
@@ -765,7 +831,43 @@ def test_cardiogenic_oscillations_scale_with_pulsatile_pbf_and_preserve_light_st
     assert all(arrest_flows[i + 1] >= arrest_flows[i] - 1e-7 for i in range(len(arrest_flows) - 1))
 
 
-@pytest.mark.clinical
+@pytest.mark.invariant
+def test_cardiogenic_oscillations_preserve_light_parity_mask_seal_and_esophageal_reset(
+    engine_factory, advance_time,
+):
+    """Monitor-only COS preserves physiological parity against update_monitors=False,
+    remains active at partial mask seal (0.80), and zeroes immediately on esophageal intubation."""
+    eng = _setup_cos_engine(engine_factory, advance_time)
+    eng_light = copy.deepcopy(eng)
+    mask_eng = copy.deepcopy(eng)
+    esoph_eng = copy.deepcopy(eng)
+
+    advance_time(eng, 7.5, dt=0.01, monitors=True)
+    advance_time(eng_light, 7.5, dt=0.01, monitors=False)
+    assert eng.state.pa_co2 == pytest.approx(eng_light.state.pa_co2, abs=1e-11)
+    assert eng.state.pao2 == pytest.approx(eng_light.state.pao2, abs=1e-11)
+    assert eng.state.map == pytest.approx(eng_light.state.map, abs=1e-11)
+
+    mask_eng.set_airway_mode("Mask")
+    mask_eng.set_mask_seal(0.80)
+    advance_time(mask_eng, 8.0, dt=0.05, monitors=True)
+    mask_flows = []
+    for _ in range(750):
+        mask_eng.step(0.01)
+        if not mask_eng.vent.inspiring and mask_eng.vent._since_exhalation > 3.8:
+            mask_flows.append(mask_eng.state.flow)
+    assert max(mask_flows) - min(mask_flows) > 0.4
+
+    esoph_eng._cos_prev_vol_l = 0.0025
+    esoph_eng._cos_co2_frac = 0.06
+    esoph_eng.set_esophageal_intubation(True)
+    assert esoph_eng._cos_prev_vol_l == 0.0
+    assert esoph_eng._cos_co2_frac == 0.0
+    esoph_eng.step(0.01)
+    assert esoph_eng._cos_prev_vol_l == 0.0
+    assert esoph_eng._cos_co2_frac == 0.0
+
+
 def test_late_phase_iii_curare_cleft_rebounds_cleanly_to_plateau():
     """A sub-dead-space late Phase III diaphragmatic cleft dips crisply and rebounds back to EtCO2."""
     capno = Capnograph(0.15)

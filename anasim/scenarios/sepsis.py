@@ -98,7 +98,7 @@ def create_sepsis_response() -> Scenario:
         threshold = 65.0 if start_map.value is None else min(65.0, start_map.value - 10.0)
         return engine.state.map < threshold
 
-    def mark_hypotension(engine) -> None:
+    def mark_hypotension(_engine) -> None:
         nonlocal hypotension_noted, observe_done
         hypotension_noted = True
         observe_done = True
@@ -227,7 +227,7 @@ def create_sepsis_response() -> Scenario:
         outcomes=(
             CaseOutcome("volume", "Volume replacement started", lambda engine: fluids(engine)[0],
                         "Replace circulating volume while treating septic shock.", milestone=True),
-            CaseOutcome("vasopressor", "Norepinephrine started",
+            CaseOutcome("vasopressor", "Vasopressor started or MAP stabilized",
                         lambda engine: vasopressor(engine)[0] or (
                             decompensation_started and hypotension_noted and require_map_at_least(65)(engine)[0]
                         ),

@@ -21,12 +21,12 @@ function bagBreathBlocked(c) {
   );
 }
 
-function setValue(input, value) {
+function setValue(input, value, { force = false } = {}) {
   if (editors.has(input)) {
     editors.get(input).sync(input, value);
     return;
   }
-  if (document.activeElement === input) return;
+  if (!force && document.activeElement === input) return;
   const text = String(value);
   if (input.value !== text) input.value = text;
 }
@@ -368,8 +368,9 @@ export class Controls {
     this._paceModeIsEpicardial = null;
     this.time = 0;
     this.weight = info.patient.weight;
+    this.isCase = Boolean(info.scenario);
     this.send = async (name, args) => {
-      if (this.destroyed || this.ended) return undefined;
+      if (this.destroyed || (this.ended && name !== "dismiss_feedback")) return undefined;
       const result = await send(name, args);
       if (!this.destroyed && result && "feedback" in result) this.showClinicalFeedback(result.feedback);
       if (!this.destroyed && result?.medication) {
@@ -401,7 +402,7 @@ export class Controls {
     this.bindEvents(info);
     this.bindLines();
     // Cases start their own events.
-    this.tabs.find((tab) => tab.dataset.tab === "Events").hidden = Boolean(info.scenario);
+    this.tabs.find((tab) => tab.dataset.tab === "Events").hidden = this.isCase;
     this.showMedicationHistory();
   }
 
@@ -465,6 +466,15 @@ export class Controls {
       element.hidden = true;
       this.feedbackTimers.delete(key);
     }, ms));
+  }
+
+  async sendSelect(el, name, args, getCurrent) {
+    const result = await this.send(name, args);
+    if (!this.destroyed && (result === undefined || result?.feedback?.level === "blocked")) {
+      const current = getCurrent();
+      if (current !== undefined) setValue(el, current, { force: true });
+    }
+    return result;
   }
 
   async performAction(button, name, args) {
@@ -563,17 +573,21 @@ export class Controls {
         this.onViewChanged?.();
       };
     }
-    $("c-bair").onchange = () => this.send("bair_hugger", { target_c: Number($("c-bair").value) });
+    const bair = $("c-bair");
+    bair.onchange = () => this.sendSelect(
+      bair, "bair_hugger", { target_c: Number(bair.value) },
+      () => (this.state?.bair_hugger !== undefined ? String(this.state.bair_hugger) : undefined),
+    );
     $("c-fluid-warmer").onclick = () => this.send("fluid_warmer", { enabled: !this.state.fluid_warmer });
     $("c-cooling").onclick = () => this.send("surface_cooling", { on: !this.state.surface_cooling });
     this.airwayButtons = [...$("c-airway").querySelectorAll("button")];
     for (const button of this.airwayButtons) {
       button.onclick = () => {
         const mode = button.dataset.value;
-        if (mode === "ETT" && $("c-airway-technique")) {
-          return this.send("airway", { mode, technique: $("c-airway-technique").value });
-        }
-        return this.send("airway", { mode });
+        const args = mode === "ETT" && $("c-airway-technique")
+          ? { mode, technique: $("c-airway-technique").value }
+          : { mode };
+        return this.performAction(button, "airway", args);
       };
     }
     this.maskSealEditor = this.editSettings(
@@ -665,7 +679,13 @@ export class Controls {
     module.open = false;
     module.ontoggle = () => this.onViewChanged?.();
     const drive = this.el("c-vent-drive");
-    if (drive) drive.onchange = () => this.send("vent_drive", { mode: drive.value });
+    if (drive) {
+      setDisabled(drive, this.isCase);
+      drive.onchange = () => this.sendSelect(
+        drive, "vent_drive", { mode: drive.value },
+        () => this.state?.gas_supply?.vent_drive_mode,
+      );
+    }
     this.gasCylEntries = [];
     for (const [gas, label] of [["o2", "O₂"], ["air", "Air"], ["n2o", "N₂O"]]) {
       const valve = this.el(`c-${gas}-cyl-valve`);
@@ -721,7 +741,10 @@ export class Controls {
     const driveFlow = gs.vent_drive_l_min ?? 0;
     setText(this.el("c-vent-drive-flow"), driveFlow > 0 ? `${driveFlow.toFixed(1)} L/min` : "");
     const drive = this.el("c-vent-drive");
-    if (drive && gs.vent_drive_mode) setValue(drive, gs.vent_drive_mode);
+    if (drive) {
+      if (gs.vent_drive_mode) setValue(drive, gs.vent_drive_mode);
+      setDisabled(drive, Boolean(this.ended || this.isCase));
+    }
     for (const [gas, label, valve] of this.gasCylEntries ?? []) {
       const open = Boolean(gs[`${gas}_cylinder_open`]);
       setPressed(valve, open, open ? "Close" : "Open");
@@ -1218,7 +1241,10 @@ export class Controls {
     }
     const defibEnergy = $("c-defib-energy");
     if (defibEnergy) {
-      defibEnergy.onchange = () => this.send("defib_energy", { energy_j: Number(defibEnergy.value) });
+      defibEnergy.onchange = () => this.sendSelect(
+        defibEnergy, "defib_energy", { energy_j: Number(defibEnergy.value) },
+        () => (this.state?.defibrillator?.energy_j !== undefined ? String(this.state.defibrillator.energy_j) : undefined),
+      );
     }
     this.synchronized = false;
     this.lastShockTime = null;
@@ -1263,15 +1289,28 @@ export class Controls {
       paceOut.max = "200";
       if (paceOut.dataset) paceOut.dataset.step = "5";
     }
-    if (mode) mode.onchange = () => this.send("pacing", { mode: mode.value });
+    if (mode) {
+      mode.onchange = () => this.sendSelect(
+        mode, "pacing", { mode: mode.value },
+        () => this.state?.pacemaker?.mode,
+      );
+    }
     if (route) {
-      route.onchange = () => {
-        const isEpi = route.value === "epicardial";
+      route.onchange = async () => {
+        const nextRoute = route.value;
+        const result = await this.send("pacing", { route: nextRoute });
+        if (this.destroyed) return result;
+        if (result === undefined || result?.feedback?.level === "blocked") {
+          const prevRoute = this.state?.pacemaker?.route;
+          if (prevRoute !== undefined) setValue(route, prevRoute, { force: true });
+          return result;
+        }
+        const isEpi = nextRoute === "epicardial";
         if (paceOut) {
           paceOut.max = isEpi ? "25" : "200";
           if (paceOut.dataset) paceOut.dataset.step = isEpi ? "0.5" : "5";
         }
-        return this.send("pacing", { route: route.value });
+        return result;
       };
     }
     const box = this.el("c-pace-settings");
@@ -1539,7 +1578,12 @@ export class Controls {
       setText(summary, "");
     }
     const tech = $("c-airway-technique");
-    if (tech) tech.onchange = () => this.send("airway_technique", { technique: tech.value });
+    if (tech) {
+      tech.onchange = () => this.sendSelect(
+        tech, "airway_technique", { technique: tech.value },
+        () => this.state?.airway_crisis?.technique,
+      );
+    }
     const opa = $("c-opa");
     if (opa) opa.onclick = () => this.send("oral_airway", { placed: !this.state?.airway_crisis?.oral_airway });
     const twoHand = $("c-two-hand");
@@ -1574,7 +1618,9 @@ export class Controls {
     if (fonaBtn) {
       const fonaActive = airwayMode === "FONA";
       setText(fonaBtn, fonaActive ? "eFONA airway active" : "Perform cricothyrotomy (eFONA)");
-      setDisabled(fonaBtn, Boolean(this.ended || fonaActive));
+      if (fonaBtn.dataset?.actionBusy !== "true") {
+        setDisabled(fonaBtn, Boolean(this.ended || fonaActive));
+      }
     }
     const view = this.el("c-airway-view");
     if (view) {
@@ -1657,7 +1703,9 @@ export class Controls {
         const isRopi = epiDrug.value === "ropivacaine";
         const opts = isLido
           ? [["2", "2%"], ["1.5", "1.5%"], ["1", "1%"], ["0.5", "0.5%"]]
-          : [["0.5", "0.5%"], ["0.25", "0.25%"], ["0.2", "0.2%"], ["0.125", "0.125%"]];
+          : isRopi
+            ? [["0.75", "0.75%"], ["0.5", "0.5%"], ["0.2", "0.2%"], ["0.125", "0.125%"]]
+            : [["0.5", "0.5%"], ["0.25", "0.25%"], ["0.2", "0.2%"], ["0.125", "0.125%"]];
         if (epiConc.replaceChildren) {
           epiConc.replaceChildren(...opts.map(([val, label]) => {
             const opt = document.createElement("option");
@@ -1718,8 +1766,11 @@ export class Controls {
           drug,
           concentration_pct: drug === "lidocaine" ? 0.5 : drug === "ropivacaine" ? 0.2 : 0.125,
         });
-        if (!this.destroyed && result !== undefined && result?.feedback?.level !== "blocked") {
+        if (!this.destroyed && result !== undefined) {
           this.epiduralRateDraft = false;
+          if (result?.feedback?.level === "blocked" && epiRate && this.state?.neuraxial) {
+            setValue(epiRate, round(this.state.neuraxial.epidural_rate ?? 0, 1), { force: true });
+          }
         }
       };
     }
@@ -1728,8 +1779,11 @@ export class Controls {
       epiStop.hidden = true;
       epiStop.onclick = async () => {
         const result = await this.performAction(epiStop, "neuraxial_epidural_rate", { ml_hr: 0 });
-        if (!this.destroyed && result !== undefined && result?.feedback?.level !== "blocked") {
+        if (!this.destroyed && result !== undefined) {
           this.epiduralRateDraft = false;
+          if (result?.feedback?.level === "blocked" && epiRate && this.state?.neuraxial) {
+            setValue(epiRate, round(this.state.neuraxial.epidural_rate ?? 0, 1), { force: true });
+          }
         }
       };
     }
@@ -1738,8 +1792,11 @@ export class Controls {
       epiRemove.hidden = true;
       epiRemove.onclick = async () => {
         const result = await this.performAction(epiRemove, "neuraxial_epidural_catheter", { placed: false });
-        if (!this.destroyed && result !== undefined && result?.feedback?.level !== "blocked") {
+        if (!this.destroyed && result !== undefined) {
           this.epiduralRateDraft = false;
+          if (result?.feedback?.level === "blocked" && epiRate && this.state?.neuraxial) {
+            setValue(epiRate, round(this.state.neuraxial.epidural_rate ?? 0, 1), { force: true });
+          }
         }
       };
     }
@@ -2494,7 +2551,10 @@ export class Controls {
     const profiles = $("c-disturbance");
     profiles.replaceChildren(new Option("Off", ""));
     for (const { key, label } of info.disturbances) profiles.append(new Option(label, key));
-    profiles.onchange = () => this.send("disturbance_profile", { profile: profiles.value || null });
+    profiles.onchange = () => this.sendSelect(
+      profiles, "disturbance_profile", { profile: profiles.value || null },
+      () => (this.state?.disturbance ? (this.state.disturbance.profile ?? "") : undefined),
+    );
     $("c-disturb").onclick = () => this.send("disturbance", { active: !this.state.disturbance.active });
 
     const obstruction = $("c-obstruction"), bronchospasm = $("c-bronchospasm"), ardsShunt = $("c-ards-shunt");
@@ -2516,7 +2576,14 @@ export class Controls {
       }
       return true;
     }, obstruction.closest(".vent-settings"));
-    $("c-auto-laryngo").onchange = () => this.send("auto_laryngospasm", { enabled: $("c-auto-laryngo").checked });
+    const autoLaryngo = $("c-auto-laryngo");
+    autoLaryngo.onchange = async () => {
+      const result = await this.send("auto_laryngospasm", { enabled: autoLaryngo.checked });
+      if (!this.destroyed && (result === undefined || result?.feedback?.level === "blocked") && this.state?.auto_laryngospasm !== undefined) {
+        setChecked(autoLaryngo, this.state.auto_laryngospasm);
+      }
+      return result;
+    };
 
     const hemRate = $("c-hem-rate");
     for (const opt of Array.from(hemRate.querySelectorAll?.("option[data-observed]") ?? [])) opt.remove();
@@ -2529,9 +2596,19 @@ export class Controls {
     const rhythms = $("c-rhythm");
     rhythms.replaceChildren(...info.rhythms.map((name) => new Option(name, name)));
     this.observedRhythm = null;
-    rhythms.onchange = () => this.send("rhythm", { name: rhythms.value });
+    rhythms.onchange = async () => {
+      const result = await this.send("rhythm", { name: rhythms.value });
+      if (!this.destroyed && (result === undefined || result?.feedback?.level === "blocked") && this.state?.ecg_rhythm !== undefined) {
+        this.syncRhythm(this.state.ecg_rhythm);
+      }
+      return result;
+    };
     $("c-position-row").hidden = info.patient.gestational_age_weeks === 0;
-    $("c-position").onchange = () => this.send("position", { position: $("c-position").value });
+    const posSelect = $("c-position");
+    posSelect.onchange = () => this.sendSelect(
+      posSelect, "position", { position: posSelect.value },
+      () => this.state?.position,
+    );
     $("c-anaphylaxis").onclick = () => this.send("anaphylaxis", { active: !this.state.anaphylaxis });
     $("c-sepsis").onclick = () => this.send("sepsis", { active: !this.state.sepsis });
     const protReaction = $("c-protamine-reaction");
@@ -2540,7 +2617,10 @@ export class Controls {
     }
     const diffAirway = $("c-difficult-airway");
     if (diffAirway) {
-      diffAirway.onchange = () => this.send("difficult_airway", { profile: diffAirway.value });
+      diffAirway.onchange = () => this.sendSelect(
+        diffAirway, "difficult_airway", { profile: diffAirway.value },
+        () => this.state?.airway_crisis?.difficult_profile,
+      );
     }
     const armEsoph = $("c-arm-esophageal");
     if (armEsoph) {
@@ -2570,7 +2650,12 @@ export class Controls {
     if (pneumoIap) {
       pneumoIap.onchange = () => {
         if (this.state?.pneumoperitoneum?.active) {
-          this.send("pneumoperitoneum", { active: true, iap_mmhg: Number(pneumoIap.value) });
+          return this.sendSelect(
+            pneumoIap, "pneumoperitoneum", { active: true, iap_mmhg: Number(pneumoIap.value) },
+            () => (this.state?.pneumoperitoneum?.target_iap !== undefined
+              ? String(round(this.state.pneumoperitoneum.target_iap, 0))
+              : undefined),
+          );
         }
       };
     }
@@ -2657,9 +2742,22 @@ export class Controls {
 
   showClinicalFeedback(feedback) {
     const panel = this.el("clinical-feedback");
-    setHidden(panel, !feedback);
-    setData(panel, "level", feedback?.level ?? "");
-    setText(this.el("clinical-feedback-text"), feedback?.message ?? "");
+    const visible = Boolean(feedback) && !this.ended;
+    setHidden(panel, !visible);
+    setData(panel, "level", visible ? (feedback?.level ?? "") : "");
+    setText(this.el("clinical-feedback-text"), visible ? (feedback?.message ?? "") : "");
+  }
+
+  isResusUrgent(c, alarms) {
+    const defibStatus = c.defibrillator?.status ?? "idle";
+    return Boolean(
+      c.compressions?.active
+      || defibStatus !== "idle"
+      || ARREST_RHYTHMS.has(c.ecg_rhythm)
+      || alarms?.Asystole
+      || alarms?.VFIB
+      || alarms?.VTACH,
+    );
   }
 
   syncResusSummary(c, time) {
@@ -2679,14 +2777,12 @@ export class Controls {
     const c = this.state;
     if (!c) return;
     const isEnded = Boolean(ended);
-    const urgentAlarm = Boolean(
-      alarms?.Asystole || alarms?.VFIB || alarms?.VTACH,
-    );
-    if (isEnded !== this.ended || (urgentAlarm && !this.resusWasUrgent)) {
+    const urgent = this.isResusUrgent(c, alarms);
+    if (isEnded !== this.ended || (urgent && !this.resusWasUrgent)) {
       this.sync(c, time, isEnded, alarms);
       return;
     }
-    if (!urgentAlarm) this.resusWasUrgent = false;
+    if (!urgent) this.resusWasUrgent = false;
     const prevTime = this.time;
     this.time = time;
     if (c.compressions?.active) {
@@ -2695,10 +2791,12 @@ export class Controls {
       this.syncResusSummary(c, time);
     }
     const hasPending = (list) => list?.some?.((item) => item.ready_at > prevTime - 1e-6) ?? false;
+    const rotemCompleteOf = (r) => r.complete_at ?? ((r.started_at ?? r.ready_at ?? ((r.drawn_at ?? 0) + 60)) + ROTEM_RUN_DURATION_S);
+    const hasStreamingRotem = this.rotems?.some?.((item) => rotemCompleteOf(item) >= prevTime - 1e-6) ?? false;
     if (hasPending(this.bloodGases)) this.showBloodGases(false);
     if (hasPending(this.acts)) this.showActs(false);
     if (hasPending(this.coagPanels)) this.showCoagPanels(false);
-    if (this.currentTab === "Labs" && hasPending(this.rotems)) this.showRotems(false);
+    if (this.currentTab === "Labs" && hasStreamingRotem) this.showRotems(false);
     if (hasPending(this.glucoses)) this.showGlucoses(false);
   }
 
@@ -2832,15 +2930,7 @@ export class Controls {
     this.syncDefibrillator(c.defibrillator);
     const resusMod = this.el("resus-module");
     if (resusMod) {
-      const defibStatus = c.defibrillator?.status ?? "idle";
-      const urgent = Boolean(
-        compressions.active
-        || defibStatus !== "idle"
-        || ARREST_RHYTHMS.has(c.ecg_rhythm)
-        || alarms?.Asystole
-        || alarms?.VFIB
-        || alarms?.VTACH,
-      );
+      const urgent = this.isResusUrgent(c, alarms);
       if (urgent && !this.resusWasUrgent) resusMod.open = true;
       this.resusWasUrgent = urgent;
       this.syncResusSummary(c, time);

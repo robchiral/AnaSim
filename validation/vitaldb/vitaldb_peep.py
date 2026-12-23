@@ -36,6 +36,7 @@ from validation.vitaldb.vitaldb_data import (  # noqa: E402
     CM_PER_MBAR,
     WAVE_DT,
     domain_cases,
+    is_track_cached,
     load_track,
     patient_from_case,
     pft_group,
@@ -168,7 +169,7 @@ def audit(cache: Path = CACHE, *, fetch_missing: bool = False, workers: int = 16
     for case, tracks in eligible:
         counts["eligible_cases"] += 1
         peep_tid = tracks["Primus/SET_INTER_PEEP"]
-        if not fetch_missing and not all((cache / (tracks[name] + ".csv")).exists() for name in required):
+        if not fetch_missing and not all(is_track_cached(tracks[name], cache=cache) for name in required):
             continue
         if not fetch_missing:
             counts["cached_complete_cases"] += 1
@@ -216,7 +217,7 @@ def audit(cache: Path = CACHE, *, fetch_missing: bool = False, workers: int = 16
             if wave_name not in tracks:
                 rejected["pressure_waveform_missing"] += 1
                 continue
-            if not fetch_missing and not (cache / (tracks[wave_name] + ".csv")).exists():
+            if not fetch_missing and not is_track_cached(tracks[wave_name], cache=cache):
                 rejected["pressure_waveform_not_cached"] += 1
                 continue
             if wave is None:

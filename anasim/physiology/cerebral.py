@@ -179,6 +179,7 @@ class CerebralModel:
     ) -> None:
         if not math.isfinite(dt) or dt <= 0.0:
             return
+        dt = min(dt, 86400.0)
         if not math.isfinite(pa_co2 + map_mmhg + venous_pressure + hb + saturation + ph + temp_c + glucose_mg_dl):
             pa_co2 = clamp_finite(float(pa_co2), 15.0, 200.0, self.csf_paco2)
             map_mmhg = clamp_finite(float(map_mmhg), 0.0, 300.0, 0.0)
@@ -275,7 +276,7 @@ class CerebralModel:
         # collapses cortical function, LOC, or BIS faster than untreated zero-flow arrest.
         elec_target = min(supply_ratio, cpr_cap * oxygen) if cpr_cap is not None else supply_ratio
         n_sub = (
-            max(1, math.ceil(dt / 0.25))
+            min(10000, max(1, math.ceil(dt / 0.25)))
             if (
                 dt > 0.25
                 and (
@@ -381,7 +382,7 @@ class CerebralModel:
             or self.co2_narcosis >= 0.5
             or self.hypercapnic_coma_s > 0.0
         ):
-            n_co2 = max(1, math.ceil(dt / 0.25)) if dt > 0.25 else 1
+            n_co2 = min(10000, max(1, math.ceil(dt / 0.25))) if dt > 0.25 else 1
             co2_sub_dt = dt / n_co2
             for _ in range(n_co2):
                 prolonged = (

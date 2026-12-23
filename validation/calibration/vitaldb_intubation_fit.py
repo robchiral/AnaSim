@@ -52,7 +52,7 @@ from validation.vitaldb.vitaldb_data import (  # noqa: E402
 RESULTS_DIR = SCRIPT_DIR / "results"
 OUT_DIR = RESULTS_DIR / "vitaldb_fit"
 SEVO_REQUIRED_NO_BIS = [t for t in vs.REQUIRED if t != "BIS/BIS"]
-ANCHOR_INTERVAL_S = 202.0  # median propofol-to-ventilator interval, BIS-timed cases (refreshed in `run`)
+ANCHOR_INTERVAL_S = 202.0  # median propofol-to-ventilator interval, BIS-timed cases (overridable via --anchor-interval)
 POST_BINS = tuple(range(1, 8))
 ALL_BINS = tuple(range(-2, 9))
 

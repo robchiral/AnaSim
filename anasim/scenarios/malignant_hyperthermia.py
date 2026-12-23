@@ -45,10 +45,10 @@ def _require_dantrolene(engine) -> tuple[bool, str]:
 
 
 def _require_vaporizer_off(engine) -> tuple[bool, str]:
-    if engine.circuit.vaporizer_on:
+    if engine.circuit.vaporizer_on and engine.circuit.vaporizer_setting > 1e-6:
         return False, "Turn off sevoflurane"
     ec = engine.extracorporeal
-    if ec.is_active and ec.state.sweep_sevo_percent > 0.0:
+    if ec.is_active and ec.state.sweep_sevo_percent > 1e-6:
         return False, "Turn off sevoflurane in the oxygenator sweep gas"
     return True, ""
 
@@ -246,8 +246,8 @@ def create_malignant_hyperthermia() -> Scenario:
                 ),
                 "Increase minute ventilation to 2-3 times baseline and follow EtCO₂.", milestone=True,
             ),
-            CaseOutcome("anesthesia", "Propofol anesthesia started", lambda engine: propofol(engine)[0],
-                        "Maintain anesthesia with propofol after stopping the volatile agent."),
+            CaseOutcome("anesthesia", "Trigger-free IV anesthesia started", lambda engine: propofol(engine)[0],
+                        "Maintain anesthesia with propofol or another non-triggering IV anesthetic after stopping the volatile agent."),
             CaseOutcome("dantrolene", "Dantrolene given", lambda engine: _require_dantrolene(engine)[0],
                         "Give dantrolene 2.5 mg/kg IV promptly and repeat until signs improve.", milestone=True),
             CaseOutcome("controlled", "Hypermetabolism controlled", lambda engine: controlled(engine)[0],

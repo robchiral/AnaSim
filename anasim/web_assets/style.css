@@ -1562,7 +1562,6 @@ kbd {
   line-height: 1.2;
 }
 
-.inline { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--sp-2); font-size: var(--text-base); color: var(--text-secondary); }
 .choice-status-row {
   display: flex;
   align-items: center;

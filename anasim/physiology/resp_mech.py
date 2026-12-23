@@ -69,10 +69,6 @@ class RespiratoryMechanics:
         self._time_triggered_fraction = 0.0
         self.p2 = 0.0  # cmH2O
         self.effort = PatientEffort(max_inspiratory_pressure=max_inspiratory_pressure)
-        self._pseg_eigen_cache: dict[
-            tuple[float, float, float, float],
-            tuple[float, float, float, float, float, float, float, float, float],
-        ] = {}
 
     def note_volume(self, volume: float) -> None:
         """Record the lowest lung volume reached during the current expiratory phase."""
@@ -127,27 +123,38 @@ class RespiratoryMechanics:
                 return 0.0
         peep = 0.0 if peep < 0.0 else float(peep)
         pressure_area = float(pressure_area) if math.isfinite(pressure_area) else 0.0
-        absorbed = self._clamp_absorption()
-        absolute = self._absolute_volume(peep)
+        absorbed = self._clamp_absorption() if self._unrefilled_absorption_l > 0.0 else 0.0
+        absolute = aeration.reference_volume + self.volume_offset + self.compliance * peep + self.volume
         if not cpr_active:
-            aeration.frc = min(aeration.frc, absolute + absorbed)
+            frc_cap = absolute + absorbed
+            if frc_cap < aeration.frc:
+                aeration.frc = frc_cap
         if self._prev_ee_excess_l is not None:
-            self._prev_ee_excess_l = min(self._prev_ee_excess_l, max(0.0, self.volume))
+            vol_pos = self.volume if self.volume > 0.0 else 0.0
+            if vol_pos < self._prev_ee_excess_l:
+                self._prev_ee_excess_l = vol_pos
         if not aeration.advance(dt, pressure_area):
             return 0.0
         recoil, compliance = aeration.static_mechanics(absolute)
         volume = compliance * (recoil - peep)
         shift = volume - self.volume
         self.compliance, self.volume = compliance, volume
-        self.sync_viscoelastic_tau()
+        if (
+            aeration.extra_shunt > 0.0
+            or aeration.flooded > 0.0
+            or self.viscoelastic_tau != self._base_viscoelastic_tau
+        ):
+            self.sync_viscoelastic_tau()
         self.volume_offset = absolute - aeration.reference_volume - compliance * peep - volume
-        self._clamp_absorption()
+        if self._unrefilled_absorption_l > 0.0:
+            self._clamp_absorption()
         if cpr_active:
             static_frc = aeration.reference_volume + self.volume_offset + self.compliance * peep + self._unrefilled_absorption_l
             aeration.frc = min(aeration.frc, static_frc)
         if self._exp_trough_vol is not None:
             self._exp_trough_vol += shift
-        self.effort.shift_volume_reference(shift)
+        if shift != 0.0:
+            self.effort.shift_volume_reference(shift)
         return shift
 
     def sync_viscoelastic_tau(self) -> None:
@@ -618,38 +625,36 @@ class PressureSegment:
         self.d0 = self.p0 + pmus[0] - recoil_offset - cpr_pressure[0]
         self.d1 = self.p1 + pmus[1] - cpr_pressure[1]
         self.rs = series_resistance
-        base_elastance = 1.0 / lung.compliance
-        e = base_elastance if elastance is None else elastance
+        if elastance is None:
+            inv_e = lung.compliance
+            e = base_elastance = 1.0 / inv_e
+        else:
+            base_elastance = 1.0 / lung.compliance
+            e = elastance
+            inv_e = 1.0 / e
         tau = lung.viscoelastic_tau
         e2 = lung.viscoelastic_ratio * base_elastance
         r_aw = lung.resistance if airway_resistance is None else airway_resistance
         rt = self.rt = r_aw + series_resistance
-        eigen_key = (e, e2, tau, rt)
-        eigen_cache = lung._pseg_eigen_cache
-        cached = eigen_cache.get(eigen_key)
-        if cached is not None:
-            a11, a12, a21, a22, s, w, spw, smw, half_inv_w = cached
-        else:
-            a11, a12 = -e / rt, -1.0 / rt
-            a21, a22 = -e2 * e / rt, -e2 / rt - 1.0 / tau
-            s = 0.5 * (a11 + a22)
-            determinant = e / (rt * tau)
-            w = math.sqrt(max(0.0, s * s - determinant))
-            spw = s + w
-            smw = s - w
-            half_inv_w = 0.5 / w if w > 0.0 else 0.0
-            if len(eigen_cache) >= 8:
-                eigen_cache.clear()
-            eigen_cache[eigen_key] = (a11, a12, a21, a22, s, w, spw, smw, half_inv_w)
+        inv_rt = 1.0 / rt
+        inv_tau = 1.0 / tau
+        a11 = -e * inv_rt
+        a12 = -inv_rt
+        a21 = e2 * a11
+        a22 = -e2 * inv_rt - inv_tau
+        s = 0.5 * (a11 + a22)
+        disc = s * s - e * inv_rt * inv_tau
+        w = math.sqrt(disc) if disc > 0.0 else 0.0
         self.s = s
         self.w = w
-        self._spw = spw
-        self._smw = smw
-        self._half_inv_w = half_inv_w
+        self._spw = s + w
+        self._smw = s - w
+        self._half_inv_w = 0.5 / w if w > 0.0 else 0.0
         # Slow drive changes leave V lagging by (R + R2) / E behind D/E.
-        self.slope = self.d1 / e
-        self.pv = self.d0 / e - (rt + e2 * tau) * self.d1 / (e * e)
-        self.pp = e2 * tau * self.d1 / e
+        e2_tau = e2 * tau
+        slope = self.slope = self.d1 * inv_e
+        self.pv = self.d0 * inv_e - (rt + e2_tau) * slope * inv_e
+        self.pp = e2_tau * slope
         y1 = self.y1 = v0 - self.pv
         y2 = self.y2 = p20 - self.pp
         z1 = self.z1 = a11 * y1 + a12 * y2

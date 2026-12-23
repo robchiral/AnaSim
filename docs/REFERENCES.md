@@ -106,7 +106,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Win et al. (2005). *Anesth Analg*. [Hemodynamic and heart-rate variability effects of propofol and midazolam sedation](https://pubmed.ncbi.nlm.nih.gov/15976213/).
 - Win et al. (2007). *Anaesthesia*. [Hemodynamics and heart-rate variability during midazolam-propofol co-induction](https://pubmed.ncbi.nlm.nih.gov/17506733/).
 - Frölich et al. (2011). *J Clin Anesth*. [Hemodynamic characteristics of midazolam, propofol, and dexmedetomidine in healthy volunteers](https://pubmed.ncbi.nlm.nih.gov/21570617/).
-- Koh et al. (2017). *Medicine (Baltimore)*. [Remifentanil with or without midazolam pretreatment on propofol ED95](https://pubmed.ncbi.nlm.nih.gov/29245361/).
+- Koh et al. (2017). *Medicine (Baltimore)*. [Remifentanil with or without midazolam pretreatment on propofol ED₉₅](https://pubmed.ncbi.nlm.nih.gov/29245361/).
 - Roncari et al. (1986). *Br J Clin Pharmacol*. [Intravenous and oral flumazenil PK in healthy volunteers](https://pubmed.ncbi.nlm.nih.gov/3094572/).
 - Klotz and Kanto (1988). *Clin Pharmacokinet*. [Clinical pharmacokinetics and pharmacodynamics of flumazenil](https://pubmed.ncbi.nlm.nih.gov/3127102/).
 - Arden et al. (1986). *Anesthesiology*. [Etomidate PK/PD and age](https://pubmed.ncbi.nlm.nih.gov/3729056/).
@@ -374,6 +374,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - de Wit et al. (2016). *Br J Anaesth*. [Propofol, stressed volume, and resistance to venous return](https://pubmed.ncbi.nlm.nih.gov/27199311/).
 - Zucker et al. (2022). *BMC Anesthesiol*. [Mean systemic filling pressure during propofol induction](https://pubmed.ncbi.nlm.nih.gov/35869445/).
 - Fairfield et al. (1991). *Br J Anaesth*. [Echocardiographic hemodynamics after propofol 2.5 mg/kg](https://pubmed.ncbi.nlm.nih.gov/1751277/).
+- Dalla et al. (2019). *Cardiovasc Ultrasound*. [General anesthesia and positive-pressure ventilation effects on ventricular myocardial shortening](https://pubmed.ncbi.nlm.nih.gov/31400770/).
 - Grounds et al. (1985). *Anaesthesia*. [Hemodynamic effects of intravenous propofol versus thiopental induction](https://pubmed.ncbi.nlm.nih.gov/3876040/).
 - Morley et al. (2010). *Anesth Analg*. [Fasting, baseline pressure, and hypotension during propofol induction](https://pubmed.ncbi.nlm.nih.gov/20861421/).
 - Malan et al. (1995). *Anesthesiology*. [Sevoflurane cardiac output and vascular resistance in volunteers](https://pubmed.ncbi.nlm.nih.gov/7486177/).
@@ -387,7 +388,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - van Limmen et al. (2020). *BMC Anesthesiol*. [Propofol versus sevoflurane hemodynamics, vasopressor need, and hepatic blood flow](https://pubmed.ncbi.nlm.nih.gov/32962657/).
 - Lepage et al. (1991). *Anesth Analg*. [Left ventricular performance during propofol versus methohexital anesthesia](https://pubmed.ncbi.nlm.nih.gov/1858989/).
 - Robinson et al. (1997). *Anesthesiology*. [Sympathoinhibition and direct vasodilation during propofol infusion in humans](https://pubmed.ncbi.nlm.nih.gov/9009941/).
-- Van Aken et al. (1988). *Anesthesiology*. [Influence of fentanyl and tracheal intubation on propofol/N2O induction hemodynamics](https://pubmed.ncbi.nlm.nih.gov/3257362/).
+- Van Aken et al. (1988). *Anesthesiology*. [Influence of fentanyl and tracheal intubation on propofol/N₂O induction hemodynamics](https://pubmed.ncbi.nlm.nih.gov/3257362/).
 - Stanley and Webster (1978). *Anesth Analg*. [Anesthetic requirements and cardiovascular effects of fentanyl-oxygen anesthesia](https://pubmed.ncbi.nlm.nih.gov/568401/).
 - Komatsu et al. (2007). *Anaesthesia*. [Remifentanil versus other short-acting opioids in general anesthesia](https://pubmed.ncbi.nlm.nih.gov/17991265/).
 - Vettorello et al. (2008). *Acta Anaesthesiol Scand*. [Effect of low-dose fentanyl on heart rate variability during spontaneous and paced breathing](https://pubmed.ncbi.nlm.nih.gov/18840105/).
@@ -497,6 +498,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Dings et al. (2026). *Pharmaceutics*. [Pharmacometric analysis of cafedrine/theodrenaline versus ephedrine during cesarean section](https://pubmed.ncbi.nlm.nih.gov/41900782/).
 - Michelsen et al. (1998). *Anesth Analg*. [Prophylactic ephedrine during propofol induction](https://pubmed.ncbi.nlm.nih.gov/9495396/).
 - Rådström et al. (1995). *Acta Anaesthesiol Scand*. [Ephedrine effects on oxygen consumption and cardiac output](https://pubmed.ncbi.nlm.nih.gov/8607315/).
+- Uemura et al. (2023). *BMC Anesthesiol*. [Hemodynamic impact of ephedrine during general anesthesia in middle-aged and older patients](https://pubmed.ncbi.nlm.nih.gov/37608253/).
 - Sjøen et al. (2026). *Acta Anaesthesiol Scand*. [Vasopressor boluses during propofol-remifentanil induction](https://pubmed.ncbi.nlm.nih.gov/41144827/) and [correction](https://pubmed.ncbi.nlm.nih.gov/41326972/).
 
 ### Other vasoactive drugs
@@ -687,6 +689,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Reiz et al. (1989). *Acta Anaesthesiol Scand*. [Intracoronary cardiotoxicity of S-ropivacaine, bupivacaine, and lidocaine in pigs](https://pubmed.ncbi.nlm.nih.gov/2922986/).
 - Morishima et al. (1985). *Anesthesiology*. [Bupivacaine toxicity in pregnant and nonpregnant ewes](https://pubmed.ncbi.nlm.nih.gov/4025863/).
 - Santos et al. (1995). *Anesthesiology*. [Blinded comparison of ropivacaine and bupivacaine toxicity in pregnant and nonpregnant ewes](https://pubmed.ncbi.nlm.nih.gov/7879941/).
+- Routledge et al. (1980). *Clin Pharmacol Ther*. [Lidocaine plasma protein binding](https://pubmed.ncbi.nlm.nih.gov/7357791/).
 - McNamara et al. (1981). *Anesth Analg*. [Human serum protein binding and pH effects on lidocaine free fraction](https://pubmed.ncbi.nlm.nih.gov/6165258/).
 - Denson et al. (1984). *Clin Pharmacol Ther*. [Alpha-1-acid glycoprotein and albumin binding of bupivacaine in human serum](https://pubmed.ncbi.nlm.nih.gov/6697648/).
 - Coyle et al. (1984). *Anesthesiology*. [Lactic acidemia and concentration-dependent human serum binding of bupivacaine](https://pubmed.ncbi.nlm.nih.gov/6431850/).
@@ -1007,7 +1010,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Yaron et al. (1996). *Ann Emerg Med*. [Capnographic slope and airway obstruction in asthma](https://pubmed.ncbi.nlm.nih.gov/8839525/).
 - DuBois et al. (1952). *J Appl Physiol*. [Alveolar CO₂ during the respiratory cycle](https://pubmed.ncbi.nlm.nih.gov/14907569/).
 - Bhavani-Shankar et al. (1992). *Can J Anaesth*. [Capnometry and anaesthesia](https://pubmed.ncbi.nlm.nih.gov/1643689/).
-- Verscheure et al. (2016). *Crit Care*. [Volumetric capnography: lessons from the past and current clinical applications](https://doi.org/10.1186/s13054-016-1377-3).
+- Verscheure et al. (2016). *Crit Care*. [Volumetric capnography: lessons from the past and current clinical applications](https://pubmed.ncbi.nlm.nih.gov/27334879/).
 - Blanch et al. (1999). *Eur Respir J*. [Volumetric capnography and Phase III slope in acute lung injury](https://pubmed.ncbi.nlm.nih.gov/10414403/).
 - Kim et al. (2019). *Am J Emerg Med*. [Arterial to end-tidal CO₂ gap after cardiac arrest](https://pubmed.ncbi.nlm.nih.gov/29685358/).
 - Tusman et al. (2009). *Respir Physiol Neurobiol*. [Pulmonary blood flow generation of cardiogenic oscillations](https://pubmed.ncbi.nlm.nih.gov/19439200/).

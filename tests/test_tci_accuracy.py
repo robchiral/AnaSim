@@ -5,7 +5,6 @@ import numpy as np
 import pytest
 
 from anasim.core.drug_registry import get_drug_spec
-from anasim.core.runtime import step_simulation
 from anasim.core.state import SimulationConfig
 from anasim.core.tci import (
     PREDICTION_GRID_S,
@@ -103,6 +102,7 @@ def test_norepinephrine_tci_includes_secretion_and_propofol_clearance(patient_fa
     assert pk.state.c1 == pytest.approx(pk.endogenous_ug_min / pk.elimination_clearance, rel=0.005)
 
 
+@pytest.mark.invariant
 def test_norepinephrine_tci_tracks_target_under_reduced_circulation(patient_factory):
     """Reduced circulation scales both norepinephrine clearance and endogenous spillover in TCI."""
     rates = {}
@@ -160,6 +160,7 @@ def test_prediction_tables_match_stepwise_propagation(patient_factory, drug_key)
 class TestEngineTCI:
     """Pump-limited TCI inside the engine."""
 
+    @pytest.mark.invariant
     def test_rocuronium_plasma_target_and_reversal_prediction(self, engine_factory, advance_time):
         engine = engine_factory(
             config=SimulationConfig(mode="steady_state", maint_type="balanced", tci_enabled=True), start=True,
@@ -191,8 +192,7 @@ class TestEngineTCI:
             assert model.state_vector() == pytest.approx(initial)
         target = before.roc_ce / 2.0
         while engine.state.roc_ce > target and engine.state.time < before.time + 600.0:
-            step_simulation(engine, 1.0, update_monitors=False)
-            engine.state.time += 1.0
+            advance_time(engine, 1.0, dt=1.0, monitors=False)
         observed = (engine.state.time - before.time) / 60.0
         assert engine.state.roc_ce <= target
         assert predicted == pytest.approx(observed, abs=2.0 / 60.0)
@@ -209,8 +209,7 @@ class TestEngineTCI:
         bis = engine.state.bis
         engine.start_hemorrhage(100.0)
         while engine.hemo.total_blood_out_ml < 0.3 * engine.hemo.blood_volume_0:
-            step_simulation(engine, 2.0, update_monitors=False)
-            engine.state.time += 2.0
+            advance_time(engine, 2.0, dt=2.0, monitors=False)
         engine.stop_hemorrhage()
         advance_time(engine, 600.0, dt=2.0, monitors=False)
         for key, target in targets.items():
@@ -228,13 +227,12 @@ class TestEngineTCI:
         engine.give_drug_bolus("midazolam", 3.0)
         peak = 0.0
         for _ in range(300):
-            step_simulation(engine, 2.0, update_monitors=False)
-            engine.state.time += 2.0
+            advance_time(engine, 2.0, dt=2.0, monitors=False)
             peak = max(peak, engine.state.propofol_ce)
         assert engine.prediction_model("propofol").state.ce == pytest.approx(2.0, rel=0.03)
         assert peak > 1.05 * 2.0
 
-    def test_effect_site_induction_reaches_hypnosis_without_overshoot(self, engine_factory):
+    def test_effect_site_induction_reaches_hypnosis_without_overshoot(self, engine_factory, advance_time):
         """Engine-level effect-site TCI induction achieves BIS hypnosis without overshooting Ce."""
         engine = engine_factory(config=SimulationConfig(mode="awake", tci_enabled=True, dt=1.0, rng_seed=123), start=True)
         engine.set_airway_mode("Mask")
@@ -242,8 +240,7 @@ class TestEngineTCI:
         engine.enable_tci("propofol", 4.0)
         peak = 0.0
         for _ in range(300):
-            step_simulation(engine, 1.0, update_monitors=False)
-            engine.state.time += 1.0
+            advance_time(engine, 1.0, dt=1.0, monitors=False)
             peak = max(peak, engine.state.propofol_ce)
         assert peak < 4.0 * 1.03
         assert engine.state.propofol_ce == pytest.approx(4.0, rel=0.03)
@@ -260,8 +257,7 @@ class TestEngineTCI:
         target = engine.tci["nore"].target
         peak = 0.0
         for _ in range(120):
-            step_simulation(engine, 1.0, update_monitors=False)
-            engine.state.time += 1.0
+            advance_time(engine, 1.0, dt=1.0, monitors=False)
             peak = max(peak, engine.pk["nore"].state.c1)
         assert peak < target * 1.03
         assert engine.pk["nore"].state.c1 == pytest.approx(target, rel=0.03)
@@ -288,78 +284,79 @@ class TestEngineTCI:
         return engine
 
     @staticmethod
-    def _peak_propofol_ce(engine, seconds, dt=2.0):
+    def _peak_propofol_ce(engine, advance_time, seconds, dt=2.0):
         peak = 0.0
         for _ in range(round(seconds / dt)):
-            step_simulation(engine, dt, update_monitors=False)
-            engine.state.time += dt
+            advance_time(engine, dt, dt=dt, monitors=False)
             peak = max(peak, engine.state.propofol_ce)
         return peak
 
     @pytest.mark.parametrize("induction", ["hand bolus", "manual rate"])
-    def test_new_tci_program_assumes_no_drug_on_board(self, engine_factory, induction):
+    def test_new_tci_program_assumes_no_drug_on_board(self, engine_factory, advance_time, induction):
         """The pump does not see hand boluses, and a TCI program started after a
         manual rate begins from zero. Either way TCI loads again after induction."""
         engine = self._ventilated(engine_factory)
         if induction == "hand bolus":
             engine.give_drug_bolus("propofol", 2.0 * engine.patient.weight)
-            self._peak_propofol_ce(engine, 120)
+            self._peak_propofol_ce(engine, advance_time, 120)
         else:
             engine.set_drug_rate("propofol", 200.0)
-            self._peak_propofol_ce(engine, 360)
+            self._peak_propofol_ce(engine, advance_time, 360)
         engine.enable_tci("propofol", 3.0)
-        assert self._peak_propofol_ce(engine, 300) > 1.5 * 3.0
+        assert self._peak_propofol_ce(engine, advance_time, 300) > 1.5 * 3.0
         assert engine.prediction_model("propofol").state.ce == pytest.approx(3.0, rel=0.03)
 
-    def test_stopped_tci_program_resumes_without_reloading(self, engine_factory):
+    def test_stopped_tci_program_resumes_without_reloading(self, engine_factory, advance_time):
         engine = self._ventilated(engine_factory)
         engine.enable_tci("propofol", 3.0)
-        self._peak_propofol_ce(engine, 360)
+        self._peak_propofol_ce(engine, advance_time, 360)
         engine.set_drug_rate("propofol", 0.0)
-        self._peak_propofol_ce(engine, 240)
+        self._peak_propofol_ce(engine, advance_time, 240)
         engine.enable_tci("propofol", 3.0)
-        assert self._peak_propofol_ce(engine, 300) < 1.03 * 3.0
+        assert self._peak_propofol_ce(engine, advance_time, 300) < 1.03 * 3.0
 
     @pytest.mark.invariant
-    def test_steady_state_tci_smooth_maintenance_and_obese_targets(self, engine_factory, advance_time):
+    @pytest.mark.parametrize(
+        "patient_kwargs",
+        [
+            pytest.param({}, id="standard"),
+            pytest.param({"age": 40, "weight": 150.0, "height": 168.0, "sex": "female"}, id="obese"),
+        ],
+    )
+    def test_steady_state_tci_smooth_maintenance_and_obese_targets(
+        self, engine_factory, advance_time, patient_kwargs
+    ):
         """Maintenance TCI holds nonzero infusion rates without bang-bang oscillation,
         including in obese steady-state startup and rocuronium/phenylephrine TCI.
         """
-        for kwargs in ({}, {"age": 40, "weight": 150.0, "height": 168.0, "sex": "female"}):
-            engine = engine_factory(
-                config=SimulationConfig(mode="steady_state", tci_enabled=True, dt=1.0, rng_seed=1),
-                start=True,
-                **kwargs,
-            )
-            prop_rates, remi_rates = [], []
-            for _ in range(120):
-                step_simulation(engine, 1.0, update_monitors=False)
-                engine.state.time += 1.0
-                prop_rates.append(engine.infusion_rates["propofol"])
-                remi_rates.append(engine.infusion_rates["remi"])
-            assert min(prop_rates) > 0.0 and min(remi_rates) > 0.0
-            assert max(prop_rates) < 2.5 * min(prop_rates)
-            assert max(remi_rates) < 2.5 * min(remi_rates)
-            if kwargs:
-                engine.enable_tci("roc", 4.5)
-                engine.enable_tci("phenyl", 100.0)
-                advance_time(engine, 210.0, dt=1.0, monitors=False)
-                assert engine.state.tof < 5.0
-                assert engine.pk["phenyl"].state.c1 > 90.0
+        engine = engine_factory(
+            config=SimulationConfig(mode="steady_state", tci_enabled=True, dt=1.0, rng_seed=1),
+            start=True,
+            **patient_kwargs,
+        )
+        prop_rates, remi_rates = [], []
+        for _ in range(120):
+            advance_time(engine, 1.0, dt=1.0, monitors=False)
+            prop_rates.append(engine.infusion_rates["propofol"])
+            remi_rates.append(engine.infusion_rates["remi"])
+        assert min(prop_rates) > 0.0 and min(remi_rates) > 0.0
+        assert max(prop_rates) < 2.5 * min(prop_rates)
+        assert max(remi_rates) < 2.5 * min(remi_rates)
+        if patient_kwargs:
+            engine.enable_tci("roc", 4.5)
+            engine.enable_tci("phenyl", 100.0)
+            advance_time(engine, 210.0, dt=1.0, monitors=False)
+            assert engine.state.tof < 5.0
+            assert engine.pk["phenyl"].state.c1 > 90.0
 
     @pytest.mark.invariant
-    def test_tci_induction_is_step_size_invariant(self, engine_factory):
+    def test_tci_induction_is_step_size_invariant(self, engine_factory, advance_time):
         """Propofol TCI induction plasma and effect-site trajectories match across divisor and non-divisor dt."""
         endpoints = []
         for step_dt in (0.05, 0.10, 1.9):
             eng = engine_factory(config=SimulationConfig(mode="awake", tci_enabled=True, dt=0.1, rng_seed=1), start=True)
             eng.enable_tci("propofol", 4.0)
-            elapsed = 0.0
-            while elapsed < 12.0 - 1e-9:
-                step = min(step_dt, 12.0 - elapsed)
-                step_simulation(eng, step, update_monitors=False)
-                eng.state.time += step
-                elapsed += step
+            advance_time(eng, 12.0, dt=step_dt, monitors=False)
             endpoints.append((eng.pk["propofol"].state.c1, eng.state.propofol_ce))
         assert endpoints[1][0] == pytest.approx(endpoints[0][0], abs=0.01)
         assert endpoints[2][0] == pytest.approx(endpoints[1][0], rel=1e-3)
@@ -389,8 +386,8 @@ class TestEngineTCI:
         ctrl_eng.enable_tci("fentanyl", 2.0)
         assert ctrl_eng.pump_pk["fentanyl"].k10 == pytest.approx(k10_ref, rel=1e-9)
 
-    def test_manual_tiva_and_balanced_steady_state_startup(self, engine_factory, advance_time):
-        """Manual TIVA steady-state holds propofol Ce; balanced startup leaves fentanyl pump_pk empty."""
+    def test_manual_tiva_steady_state_holds_propofol_ce(self, engine_factory, advance_time):
+        """Manual TIVA steady-state startup holds propofol Ce across 30 min."""
         manual_tiva = engine_factory(
             config=SimulationConfig(mode="steady_state", maint_type="tiva", tci_enabled=False, rng_seed=1),
             start=True,
@@ -401,10 +398,13 @@ class TestEngineTCI:
         advance_time(manual_tiva, 60.0, dt=2.0, monitors=False)
         assert manual_tiva.state.propofol_ce == pytest.approx(ce_start, rel=0.10)
 
+    def test_balanced_steady_state_startup_leaves_fentanyl_pump_pk_empty(self, engine_factory):
+        """Balanced steady-state startup leaves fentanyl pump_pk empty."""
         bal = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=1))
         assert bal.pump_pk["fentanyl"].state.c1 == 0.0 and bal.pump_pk["fentanyl"].state.ce == 0.0
 
 
+@pytest.mark.invariant
 def test_controller_rebuilds_on_pk_drift(patient):
     """TCIController tracks target on fractional control intervals and rebuilds only on PK or temperature drift."""
     pk_prop = PropofolPKEleveld(patient)

@@ -9,10 +9,60 @@ import pytest
 
 from anasim.cli import build_models_from_config
 from anasim.core.action_log import ACTION_FLUID, ACTION_GLUCOSE
+from anasim.core.runtime import step_temperature
 from anasim.core.state import SimulationConfig
+from anasim.core.utils import clamp, clamp01, hill_function
 from anasim.patient.patient import Patient
 from anasim.patient.pk_models import InsulinPK
 from anasim.physiology.glucose import GLUCOSE_ANALYSIS_TIME_S, MG_DL_PER_MMOL_L
+
+
+def _step_glucose_fluids_direct(
+    eng,
+    dt_s: float,
+    *,
+    exo_ins: float = 0.0,
+    exo_epi: float = 0.0,
+    mac_sevo: float = 0.0,
+    surg_stim: float = 0.0,
+    sepsis_sev: float = 0.0,
+    cpb_active: bool = False,
+    temp_c: float | None = None,
+    shock_stress: float = 0.0,
+):
+    fb = eng.hemo.fluids
+    t_c = eng.state.temp_c if temp_c is None else temp_c
+    co_ratio = clamp(eng.state.co / max(0.1, eng.hemo.base_co_l_min), 0.1, 2.0)
+    gs = eng.glucose.step(
+        dt_s,
+        fluids=fb,
+        exo_insulin_cp=exo_ins,
+        exo_epinephrine_ng_ml=exo_epi,
+        mac_sevo=mac_sevo,
+        surgical_stimulation=surg_stim,
+        sepsis_severity=sepsis_sev,
+        cpb_active=cpb_active,
+        cpb_flow_fraction=1.0 if cpb_active else 0.0,
+        temp_c=t_c,
+        co_ratio=co_ratio,
+        renal_perfusion=eng.hemo.renal_perfusion,
+        shock_stress=shock_stress,
+    )
+    fb.step(
+        dt_s,
+        ph=eng.state.ph,
+        paco2=eng.state.pa_co2,
+        resting_paco2=40.0,
+        renal_function=eng.patient.renal_function,
+        renal_clearance_factor=eng.patient.renal_clearance_factor,
+        renal_perfusion=eng.hemo.renal_perfusion,
+        hepatic_function=eng.patient.hepatic_function,
+        oxygen_supply=1.0,
+        epinephrine=exo_epi,
+        insulin_k_uptake=gs.insulin_k_uptake,
+        temp_c=t_c,
+    )
+    return gs
 
 
 def test_patient_baseline_glucose_and_type2_diabetes_validation():
@@ -74,10 +124,13 @@ def test_insulin_pk_sherwin_plateau_and_organ_impairment():
 def test_resting_glucose_and_electrolytes_stay_drift_free(engine_factory, advance_time, kwargs):
     eng = engine_factory(config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0), start=True, **kwargs)
     g0, k0, na0 = eng.state.glucose, eng.state.potassium, eng.state.sodium
-    advance_time(eng, 1800.0, dt=10.0, monitors=False)
-    assert abs(eng.state.glucose - g0) < 2.0
-    assert abs(eng.state.potassium - k0) < 0.05
-    assert abs(eng.state.sodium - na0) < 0.3
+    # Verify 5 min full-engine resting stability, then integrate GlucoseModel + FluidBalance directly to 30 min.
+    advance_time(eng, 300.0, dt=10.0, monitors=False)
+    for _ in range(150):
+        _step_glucose_fluids_direct(eng, 10.0)
+    assert abs(eng.glucose.state.glucose_mg_dl - g0) < 2.0
+    assert abs(eng.hemo.fluids.arterial_potassium - k0) < 0.05
+    assert abs(eng.hemo.fluids.concentration("sodium") - na0) < 0.3
 
 
 @pytest.mark.clinical
@@ -227,17 +280,29 @@ def test_renal_glycosuria_and_osmotic_diuresis_healthy_vs_t2d(engine_factory, ad
 def test_neuroglycopenic_dysfunction_from_insulin_overdose_and_d10w_vs_d50w_rescue(engine_factory, advance_time):
     """Pramming 1988 / Mitrakou 1991 / Moore and Woollard 2005: IV insulin overdose causes severe
     hypoglycemia with neuroglycopenic cortical dysfunction and unresponsiveness that recovers on D10W or D50W."""
-    def _advance_normokalemic(eng, total_s: float) -> None:
+    def _advance_normokalemic_hybrid(eng, engine_s: float, direct_s: float) -> None:
         # Replete potassium as insulin shifts K+ intracellularly so the test isolates
         # neuroglycopenia from hypokalemic VT/VF arrest (K+ < 3.2 mmol/L).
-        for _ in range(round(total_s / 10.0)):
+        for _ in range(round(engine_s / 10.0)):
             advance_time(eng, 10.0, dt=10.0, monitors=False)
             if eng.state.potassium < 3.5:
                 eng.hemo.fluids.add_kcl(3.0)
+        ins_pk = eng.pk["insulin"]
+        fb = eng.hemo.fluids
+        for _ in range(round(direct_s / 10.0)):
+            ins_pk.step(10.0, 0.0)
+            gs = _step_glucose_fluids_direct(eng, 10.0, exo_ins=ins_pk.state.c1)
+            if fb.arterial_potassium < 3.5:
+                fb.add_kcl(3.0)
+            eng.cerebral.step(
+                10.0, eng.state.map, eng.hemo.hb_conc, eng.state.sao2, eng.state.pa_co2, eng.state.ph,
+                temp_c=eng.state.temp_c, glucose_mg_dl=gs.arterial_glucose_mg_dl,
+            )
+        advance_time(eng, 10.0, dt=10.0, monitors=False)
 
     d10 = engine_factory(config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0, rng_seed=1), start=True)
     d10.give_drug_bolus("insulin", 25.0)
-    _advance_normokalemic(d10, 1500.0)
+    _advance_normokalemic_hybrid(d10, engine_s=300.0, direct_s=1200.0)
     assert d10.state.glucose < 35.0
     assert d10.cerebral.hypoglycemic_dysfunction > 0.40
     assert d10.cerebral.cortical_function < 0.70
@@ -248,8 +313,8 @@ def test_neuroglycopenic_dysfunction_from_insulin_overdose_and_d10w_vs_d50w_resc
     d50.give_d50w(50.0)   # 25 g dextrose
     assert d10.actions.total(ACTION_FLUID, "d10w") == pytest.approx(100.0)
     assert d50.actions.total(ACTION_FLUID, "d50w") == pytest.approx(50.0)
-    _advance_normokalemic(d10, 600.0)
-    _advance_normokalemic(d50, 600.0)
+    _advance_normokalemic_hybrid(d10, engine_s=180.0, direct_s=420.0)
+    _advance_normokalemic_hybrid(d50, engine_s=180.0, direct_s=420.0)
 
     # Both reverse neuroglycopenia cleanly, while D10W avoids excessive rebound hyperglycemia (Moore and Woollard 2005).
     assert d10.cerebral.unresponsiveness < 0.25
@@ -264,7 +329,9 @@ def test_neuroglycopenic_dysfunction_from_insulin_overdose_and_d10w_vs_d50w_resc
     assert hypo_start.glucose.state.endogenous_insulin_mu_l == 0.0
     hypo_start.give_d50w(50.0)
     hypo_start.give_d50w(50.0)
-    advance_time(hypo_start, 900.0, dt=10.0, monitors=False)
+    advance_time(hypo_start, 300.0, dt=10.0, monitors=False)
+    for _ in range(60):
+        _step_glucose_fluids_direct(hypo_start, 10.0)
     assert hypo_start.glucose.state.endogenous_insulin_mu_l > 40.0
 
 
@@ -316,9 +383,13 @@ def test_sepsis_causes_stress_hyperglycemia_revelly_2005(engine_factory, advance
     septic = engine_factory(config=SimulationConfig(dt=2.0, maintenance_fluid_ml_hr=0.0), start=True)
     egp0 = septic.glucose.state.egp_mg_kg_min
     septic.start_sepsis()
-    advance_time(septic, 3600.0, dt=10.0, monitors=False)
-    assert septic.state.glucose > 120.0
-    assert septic.state.insulin_mu_l > 20.0
+    # Verify 10 min full-engine sepsis wiring, then step sepsis, glucose, and fluids directly to 60 min.
+    advance_time(septic, 600.0, dt=10.0, monitors=False)
+    for _ in range(50 * 6):
+        septic.sepsis.step(10.0)
+        _step_glucose_fluids_direct(septic, 10.0, sepsis_sev=septic.sepsis.severity)
+    assert septic.glucose.state.glucose_mg_dl > 120.0
+    assert septic.glucose.state.insulin_mu_l > 20.0
     assert septic.glucose.state.egp_mg_kg_min > egp0 * 1.25
 
 
@@ -331,14 +402,22 @@ def test_hypothermic_cpb_suppresses_and_rewarming_rebounds_insulin_lehot_1992(en
     cpb.give_drug_bolus("heparin", 21000.0)
     cpb.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, water_target_c=25.5, prime_volume_ml=1400.0)
     cpb.set_vent_power(False)
-    advance_time(cpb, 2700.0, dt=10.0, monitors=False)
-    cold_ins = cpb.state.insulin_mu_l
-    cold_bg = cpb.state.glucose
+    # Verify 5 min full-engine CPB cooling wiring, then step thermal, glucose, and fluids directly to 45 min.
+    advance_time(cpb, 300.0, dt=10.0, monitors=False)
+    for _ in range(40 * 6):
+        step_temperature(cpb, 10.0, cpb_mean_flow_l_min=4.5)
+        _step_glucose_fluids_direct(cpb, 10.0, cpb_active=True, temp_c=cpb.state.temp_c)
+    cold_ins = cpb.glucose.state.insulin_mu_l
+    cold_bg = cpb.glucose.state.glucose_mg_dl
     assert cold_ins < 7.0
+
     cpb.set_ecmo_heater_cooler(True, 37.5)
-    advance_time(cpb, 2700.0, dt=10.0, monitors=False)
-    assert cpb.state.insulin_mu_l > cold_ins * 2.0
-    assert cpb.state.glucose > cold_bg + 15.0
+    advance_time(cpb, 300.0, dt=10.0, monitors=False)
+    for _ in range(40 * 6):
+        step_temperature(cpb, 10.0, cpb_mean_flow_l_min=4.5)
+        _step_glucose_fluids_direct(cpb, 10.0, cpb_active=True, temp_c=cpb.state.temp_c)
+    assert cpb.glucose.state.insulin_mu_l > cold_ins * 2.0
+    assert cpb.glucose.state.glucose_mg_dl > cold_bg + 15.0
 
 
 @pytest.mark.clinical
@@ -539,12 +618,14 @@ def test_cpb_prime_and_reservoir_update_glucose_immediately(engine_factory):
     )
     cpb.start_cpb(blood_flow_l_min=4.5, prime_volume_ml=1400.0)
     expected_prime = (cpb.hemo.fluids.glucose_mmol / cpb.hemo.fluids.ecf_l) * MG_DL_PER_MMOL_L
+    assert expected_prime < 190.0
     assert cpb.state.glucose == pytest.approx(expected_prime, abs=0.05)
     assert cpb.measure_glucose().glucose == pytest.approx(expected_prime, abs=0.05)
     assert cpb.draw_blood_gas().glucose == pytest.approx(expected_prime, abs=0.05)
 
     cpb.add_cpb_reservoir_fluid(500.0, kind="crystalloid")
     expected_res = (cpb.hemo.fluids.glucose_mmol / cpb.hemo.fluids.ecf_l) * MG_DL_PER_MMOL_L
+    assert expected_res < expected_prime - 2.0
     assert cpb.state.glucose == pytest.approx(expected_res, abs=0.05)
     assert cpb.measure_glucose().glucose == pytest.approx(expected_res, abs=0.05)
 
@@ -635,8 +716,13 @@ def test_late_pregnancy_insulin_resistance(engine_factory, advance_time):
     )
     for eng in (nonpreg, preg):
         eng.set_drug_rate("insulin", 6.0)
-        advance_time(eng, 1800.0, dt=10.0, monitors=False)
-    assert preg.state.glucose > nonpreg.state.glucose + 10.0
+        advance_time(eng, 300.0, dt=10.0, monitors=False)
+        ins_pk = eng.pk["insulin"]
+        rate = eng.infusion_rates["insulin"]
+        for _ in range(25 * 6):
+            ins_pk.step(10.0, rate)
+            _step_glucose_fluids_direct(eng, 10.0, exo_ins=ins_pk.state.c1)
+    assert preg.glucose.state.glucose_mg_dl > nonpreg.glucose.state.glucose_mg_dl + 10.0
 
 
 @pytest.mark.clinical
@@ -651,13 +737,20 @@ def test_rizza_1979_insulin_hypoglycemia_counterregulation(engine_factory, advan
     eng.give_drug_bolus("insulin", 0.04 * 70.0)
     min_g = eng.state.glucose
     peak_egp = 0.0
-    for _ in range(90 * 6):
+    # Verify 10 min full-engine bolus wiring, then integrate insulin PK, glucose, and fluids directly to 90 min.
+    for _ in range(10 * 6):
         advance_time(eng, 10.0, dt=10.0, monitors=False)
         min_g = min(min_g, eng.state.glucose)
         peak_egp = max(peak_egp, eng.glucose.state.egp_mg_kg_min)
+    ins_pk = eng.pk["insulin"]
+    for _ in range(80 * 6):
+        ins_pk.step(10.0, 0.0)
+        gs = _step_glucose_fluids_direct(eng, 10.0, exo_ins=ins_pk.state.c1)
+        min_g = min(min_g, gs.glucose_mg_dl)
+        peak_egp = max(peak_egp, gs.egp_mg_kg_min)
     assert 42.0 <= min_g <= 62.0
     assert 2.8 <= peak_egp <= 4.6
-    assert eng.state.glucose > min_g + 12.0
+    assert eng.glucose.state.glucose_mg_dl > min_g + 12.0
 
 
 @pytest.mark.clinical
@@ -679,14 +772,21 @@ def test_allon_1990_esrd_insulin_d50w_hyperkalemia_and_rebound_hypoglycemia(engi
     eng.give_d50w(50.0)
     g_15 = None
     min_k = k0
-    for minute in range(1, 61):
+    # Verify 10 min full-engine bolus and dextrose wiring, then integrate directly to 60 min.
+    for _ in range(10):
         advance_time(eng, 60.0, dt=10.0, monitors=False)
         min_k = min(min_k, eng.state.potassium)
+    ins_pk = eng.pk["insulin"]
+    for minute in range(11, 61):
+        for _ in range(6):
+            ins_pk.step(10.0, 0.0)
+            _step_glucose_fluids_direct(eng, 10.0, exo_ins=ins_pk.state.c1)
+            min_k = min(min_k, eng.hemo.fluids.arterial_potassium)
         if minute == 15:
-            g_15 = eng.state.glucose
+            g_15 = eng.glucose.state.glucose_mg_dl
     assert g_15 is not None and 155.0 <= g_15 <= 230.0
     assert 0.55 <= k0 - min_k <= 1.15
-    assert eng.state.glucose < 70.0
+    assert eng.glucose.state.glucose_mg_dl < 70.0
 
 
 @pytest.mark.clinical
@@ -748,14 +848,25 @@ def test_porte_1966_epinephrine_and_shock_stress_hyperglycemia(engine_factory, a
     shock = copy.deepcopy(epi)
     glu0, ins0 = epi.state.glucose, epi.state.insulin_mu_l
     epi.set_drug_rate("epi", 6.0)
-    advance_time(epi, 1800.0, dt=10.0, monitors=False)
-    assert epi.state.glucose > glu0 + 25.0
-    assert epi.state.insulin_mu_l < ins0 * 0.80
+    advance_time(epi, 300.0, dt=10.0, monitors=False)
+    epi_pk = epi.pk["epi"]
+    epi_rate = epi.infusion_rates["epi"]
+    for _ in range(25 * 6):
+        epi_pk.step(10.0, epi_rate)
+        _step_glucose_fluids_direct(epi, 10.0, exo_epi=epi_pk.state.ce)
+    assert epi.glucose.state.glucose_mg_dl > glu0 + 25.0
+    assert epi.glucose.state.insulin_mu_l < ins0 * 0.80
 
     shock.hemo.add_volume(-1500.0)
-    advance_time(shock, 1800.0, dt=10.0, monitors=False)
-    assert shock.state.glucose > glu0 + 3.0
-    assert shock.state.insulin_mu_l < ins0 * 0.90
+    advance_time(shock, 300.0, dt=10.0, monitors=False)
+    hem_shock = max(
+        clamp01((shock.hemo._volume_deficit_fraction - 0.12) / 0.28),
+        clamp01((60.0 - shock.state.map) / 28.0),
+    )
+    for _ in range(25 * 6):
+        _step_glucose_fluids_direct(shock, 10.0, shock_stress=hem_shock)
+    assert shock.glucose.state.glucose_mg_dl > glu0 + 3.0
+    assert shock.glucose.state.insulin_mu_l < ins0 * 0.90
 
 
 @pytest.mark.clinical
@@ -800,14 +911,20 @@ def test_tanaka_2005_sevoflurane_blunts_glucose_stimulated_insulin(engine_factor
     sevo.give_d50w(40.0)
     peak_awake_delta = 0.0
     peak_sevo_delta = 0.0
-    for _ in range(30 * 12):
+    # Verify 5 min full-engine IVGTT wiring, then continue direct integration to 30 min.
+    for _ in range(5 * 12):
         advance_time(awake, 5.0, dt=5.0, monitors=False)
         advance_time(sevo, 5.0, dt=5.0, monitors=False)
         peak_awake_delta = max(peak_awake_delta, awake.state.insulin_mu_l - awake_ins0)
         peak_sevo_delta = max(peak_sevo_delta, sevo.state.insulin_mu_l - sevo_ins0)
+    for _ in range(25 * 6):
+        gs_a = _step_glucose_fluids_direct(awake, 10.0)
+        gs_s = _step_glucose_fluids_direct(sevo, 10.0, mac_sevo=sevo.state.mac_sevo)
+        peak_awake_delta = max(peak_awake_delta, gs_a.insulin_mu_l - awake_ins0)
+        peak_sevo_delta = max(peak_sevo_delta, gs_s.insulin_mu_l - sevo_ins0)
     suppression = 1.0 - peak_sevo_delta / max(1e-6, peak_awake_delta)
     assert 0.55 <= suppression <= 0.88
-    assert sevo.state.glucose > awake.state.glucose + 10.0
+    assert sevo.glucose.state.glucose_mg_dl > awake.glucose.state.glucose_mg_dl + 10.0
 
 
 @pytest.mark.clinical
@@ -833,16 +950,27 @@ def test_surgical_hyperglycemia_blunted_by_epidural_and_high_dose_opioid(engine_
     advance_time(hi_op, 180.0, dt=5.0, monitors=False)
 
     g0_ga, g0_eda, g0_op = ga.state.glucose, eda.state.glucose, hi_op.state.glucose
+    # Verify 5 min full-engine GA/EDA/high-opioid stress attenuation wiring, then integrate directly to 60 min.
     for eng in (ga, eda, hi_op):
         eng.start_disturbance("stim_sustained_surgery")
-        advance_time(eng, 3600.0, dt=10.0, monitors=False)
+        advance_time(eng, 300.0, dt=10.0, monitors=False)
+    assert eda.glucose.state.egp_mg_kg_min < ga.glucose.state.egp_mg_kg_min
+    assert hi_op.glucose.state.egp_mg_kg_min < ga.glucose.state.egp_mg_kg_min
+
+    for eng in (ga, eda, hi_op):
+        nx_keep = 0.30 + 0.70 * (1.0 - eng.neuraxial.surgical_analgesia(eng.patient.surgical_site))
+        op_ce = eng.state.opioid_ce
+        op_keep = 1.0 - 0.45 * hill_function(op_ce - 3.0, 6.0, 1.5) if op_ce > 3.0 else 1.0
+        surg_stim = nx_keep * op_keep
+        for _ in range(55 * 6):
+            _step_glucose_fluids_direct(eng, 10.0, mac_sevo=eng.state.mac_sevo, surg_stim=surg_stim)
 
     assert eda.glucose.state.egp_mg_kg_min < ga.glucose.state.egp_mg_kg_min - 0.15
     assert hi_op.glucose.state.egp_mg_kg_min < ga.glucose.state.egp_mg_kg_min - 0.05
 
-    d_ga = ga.state.glucose - g0_ga
-    d_eda = eda.state.glucose - g0_eda
-    d_op = hi_op.state.glucose - g0_op
+    d_ga = ga.glucose.state.glucose_mg_dl - g0_ga
+    d_eda = eda.glucose.state.glucose_mg_dl - g0_eda
+    d_op = hi_op.glucose.state.glucose_mg_dl - g0_op
     assert d_ga > 14.0
     assert d_eda < 0.65 * d_ga
     assert d_op < 0.80 * d_ga

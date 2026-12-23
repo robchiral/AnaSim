@@ -145,6 +145,14 @@ class ArterialWaveformRenderer:
         self.config = ArterialWaveformConfig() if config is None else config
         if not isinstance(self.config, ArterialWaveformConfig):
             raise TypeError("config must be an ArterialWaveformConfig instance")
+        for param_name, param_val in (
+            ("age", age),
+            ("bsa", bsa),
+            ("bmi", bmi),
+            ("baseline_map", baseline_map),
+        ):
+            if isinstance(param_val, bool):
+                raise ValueError(f"{param_name} must be a number, not a boolean")
         safe_age = clamp_finite(age, 0.0, 200.0, self.config.compliance_age_ref)
         age_factor = 1.0 - self.config.compliance_age_slope * (
             safe_age - self.config.compliance_age_ref
@@ -212,6 +220,7 @@ class ArterialWaveformRenderer:
         self._beat_pending = False
         self._pressure = 0.0
         self._shape_mean_cache: tuple[float, float, float] | None = None
+        self._ref_pp_cache: tuple[float, float, float, float, float, float] | None = None
 
     def _diastolic_normalized_integral(self) -> float:
         cfg = self.config
@@ -264,10 +273,6 @@ class ArterialWaveformRenderer:
         exp = cfg.compliance_pressure_exponent
         return self.arterial_compliance * (math.sqrt(ratio) if exp == 0.5 else ratio**exp)
 
-    def steady_pressures(self, map_value: float, stroke_volume_ml: float, hr: float) -> tuple[float, float]:
-        """Steady-state (systolic, diastolic) pressures (mmHg) at fixed MAP, SV, and HR."""
-        return self.reference_pressures(map_value, stroke_volume_ml, hr)
-
     def _shape_mean(self, rr_interval_s: float, hr: float) -> float:
         rr = float(rr_interval_s)
         hr_f = float(hr)
@@ -298,7 +303,7 @@ class ArterialWaveformRenderer:
         hr: float,
         pulse_pressure_factor: float,
     ) -> tuple[float, float]:
-        """Return (steady pulse pressure, shape mean) matching _update_reference()."""
+        """Return (steady pulse pressure, shape mean) matching _update_reference_raw()."""
         hr_f = float(hr)
         mean_frac = self._shape_mean(60.0 / hr_f, hr_f)
         compliance = self.compliance_at(max(mean_pressure, floor_p))
@@ -315,17 +320,29 @@ class ArterialWaveformRenderer:
         pulse_pressure_factor: float = 1.0,
         static_pressure: float = 0.0,
     ) -> float:
-        """Expected steady pulse pressure (mmHg) matching _update_reference()."""
+        """Expected steady pulse pressure (mmHg) matching _update_reference_raw()."""
+        cached = self._ref_pp_cache
+        if (
+            cached is not None
+            and cached[0] == map_value
+            and cached[1] == stroke_volume_ml
+            and cached[2] == hr
+            and cached[3] == pulse_pressure_factor
+            and cached[4] == static_pressure
+        ):
+            return cached[5]
         mean_pressure = clamp_finite(map_value, 0.0, 1e4, 0.0)
         sv_ml = clamp_finite(stroke_volume_ml, 0.0, 1e4, 0.0)
         hr_val = clamp_finite(hr, 0.0, 400.0, 0.0)
         if mean_pressure <= 0.0 or sv_ml <= 0.0 or hr_val <= 0.0:
-            return 0.0
-        floor_p = clamp_finite(static_pressure, 0.0, 1e4, 0.0)
-        ppf = clamp_finite(pulse_pressure_factor, 0.0, 100.0, 1.0)
-        pp, _ = self._steady_pp_and_shape(
-            mean_pressure, floor_p, sv_ml, hr_val, ppf,
-        )
+            pp = 0.0
+        else:
+            floor_p = clamp_finite(static_pressure, 0.0, 1e4, 0.0)
+            ppf = clamp_finite(pulse_pressure_factor, 0.0, 100.0, 1.0)
+            pp, _ = self._steady_pp_and_shape(
+                mean_pressure, floor_p, sv_ml, hr_val, ppf,
+            )
+        self._ref_pp_cache = (map_value, stroke_volume_ml, hr, pulse_pressure_factor, static_pressure, pp)
         return pp
 
     def reference_pressures(
@@ -337,17 +354,19 @@ class ArterialWaveformRenderer:
         pulse_pressure_factor: float = 1.0,
         static_pressure: float = 0.0,
     ) -> tuple[float, float]:
-        """Expected steady (systolic, diastolic) pressures (mmHg) matching _update_reference()."""
+        """Expected steady (systolic, diastolic) pressures (mmHg) matching _update_reference_raw()."""
         floor_p = clamp_finite(static_pressure, 0.0, 1e4, 0.0)
         mean_pressure = clamp_finite(map_value, 0.0, 1e4, 0.0)
         sv_ml = clamp_finite(stroke_volume_ml, 0.0, 1e4, 0.0)
         hr_val = clamp_finite(hr, 0.0, 400.0, 0.0)
         if mean_pressure <= 0.0 or sv_ml <= 0.0 or hr_val <= 0.0:
+            self._ref_pp_cache = (map_value, stroke_volume_ml, hr, pulse_pressure_factor, static_pressure, 0.0)
             return floor_p, floor_p
         ppf = clamp_finite(pulse_pressure_factor, 0.0, 100.0, 1.0)
         pp, shape_mean = self._steady_pp_and_shape(
             mean_pressure, floor_p, sv_ml, hr_val, ppf,
         )
+        self._ref_pp_cache = (map_value, stroke_volume_ml, hr, pulse_pressure_factor, static_pressure, pp)
         diastolic = max(floor_p, mean_pressure - pp * shape_mean)
         return diastolic + pp, diastolic
 
@@ -380,25 +399,6 @@ class ArterialWaveformRenderer:
         driving_p = max(0.0, mean_pressure - floor_p)
         raw_tau = driving_p / flow_ml_s * compliance if flow_ml_s > 1e-6 and driving_p > 0.5 else NO_FLOW_TAU_S
         self._runoff_tau_s = clamp(raw_tau, 0.25, 6.0)
-
-    def _update_reference(
-        self,
-        map_value: float,
-        stroke_volume_ml: float,
-        sample: CardiacCycleSample,
-        pulse_pressure_factor: float,
-        static_pressure: float = 0.0,
-    ) -> None:
-        self._update_reference_raw(
-            max(0.0, float(map_value)),
-            float(stroke_volume_ml),
-            sample.organized,
-            sample.rr_interval_s,
-            sample.mean_rr_s,
-            sample.measured_hr,
-            pulse_pressure_factor,
-            max(0.0, float(static_pressure)),
-        )
 
     def _start_beat_raw(self, rr_interval_s: float, stroke_fraction: float, floor_p: float) -> None:
         """Rise from the previous beat's end pressure by this beat's stroke volume,
@@ -433,9 +433,6 @@ class ArterialWaveformRenderer:
             + above_floor * math.exp(runoff_exponent)
             + self._windkessel_offset,
         )
-
-    def _start_beat(self, sample: CardiacCycleSample, static_pressure: float = 0.0) -> None:
-        self._start_beat_raw(sample.rr_interval_s, sample.stroke_fraction, max(0.0, float(static_pressure)))
 
     def _waveform_pressure_at(self, elapsed_s: float) -> float:
         delay_s = self._em_delay_s
@@ -474,9 +471,6 @@ class ArterialWaveformRenderer:
         )
         return p if p > 0.0 else 0.0
 
-    def _waveform_pressure(self, sample: CardiacCycleSample) -> float:
-        return self._waveform_pressure_at(sample.elapsed_s)
-
     def seed(
         self,
         sample: CardiacCycleSample,
@@ -506,14 +500,21 @@ class ArterialWaveformRenderer:
                 static_pressure=static_p,
                 pulse_pressure_factor=pp_f,
             )
-        self._update_reference(
-            map_v, sv_v, sample, pp_f, static_pressure=static_p
+        self._update_reference_raw(
+            map_v,
+            sv_v,
+            True,
+            sample.rr_interval_s,
+            sample.mean_rr_s,
+            sample.measured_hr,
+            pp_f,
+            static_p,
         )
-        self._start_beat(sample, static_pressure=static_p)
+        self._start_beat_raw(sample.rr_interval_s, sample.stroke_fraction, static_p)
         delay_s = self.config.electromechanical_delay_s
         self._beat_pending = sample.elapsed_s < delay_s
         self._initialized = True
-        self._pressure = pressure = float(self._waveform_pressure(sample))
+        self._pressure = pressure = float(self._waveform_pressure_at(sample.elapsed_s))
         return ArterialPressureSample(
             pressure=pressure,
             systolic=float(self._systolic),
@@ -817,7 +818,7 @@ class ArterialLineMonitor:
             self._pending_duration += self._beat_duration
 
     def _complete_beat(self, next_rr_s: float) -> None:
-        if self._beat_duration < MIN_BEAT_DURATION_S:
+        if self._beat_duration + 1e-9 < MIN_BEAT_DURATION_S:
             self._stash_pending_beat()
             return
         if not self._pulse_confirmed:
@@ -835,7 +836,7 @@ class ArterialLineMonitor:
         self._beats_sbp_weighted += beat_sbp * total_duration
         self._beats_dbp_weighted += beat_dbp * total_duration
         self._beats_map_integral += total_integral
-        while len(beats) > 1 and self._beats_duration - beats[0][3] >= self.numeric_window_s:
+        while len(beats) > 1 and self._beats_duration - beats[0][3] + 1e-9 >= self.numeric_window_s:
             old_sbp, old_dbp, old_int, old_dur = beats.popleft()
             self._beats_duration -= old_dur
             self._beats_sbp_weighted -= old_sbp * old_dur
@@ -955,7 +956,7 @@ class ArterialLineMonitor:
                 timeout_s = t_cand
         else:
             timeout_s = NO_PULSE_TIMEOUT_S
-        if self._since_last_pulse_s >= timeout_s:
+        if self._since_last_pulse_s + 1e-9 >= timeout_s:
             self._recent_beats.clear()
             self._beats_duration = 0.0
             self._beats_sbp_weighted = 0.0

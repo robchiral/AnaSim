@@ -9,7 +9,13 @@ from typing import Any
 
 import pytest
 
-from anasim.cli import build_models_from_config, main, run_headless
+from anasim.cli import (
+    MAX_HEADLESS_DURATION_S,
+    build_models_from_config,
+    main,
+    run_headless,
+)
+from anasim.core.constants import MAX_SIMULATION_TIME_S, MIN_DT_S
 from anasim.core.engine import SimulationEngine
 from anasim.core.recorder import DataRecorder, RecordingError
 from anasim.core.state import SimulationConfig
@@ -177,6 +183,7 @@ def test_recording_keeps_its_schedule_and_restart_uses_new_file(awake_engine, tm
     assert Path(first.file_path).read_bytes() == original
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("failure", ["header", "write", "close"])
 def test_engine_propagates_recording_failures_and_releases_file(
     awake_engine, tmp_path, inject_file, failure
@@ -211,6 +218,7 @@ def test_headless_recording_failure_exits_unsuccessfully(tmp_path, inject_file, 
     assert "Simulation completed" not in output.out
 
 
+@pytest.mark.invariant
 def test_deepcopy_during_active_recording_and_json_alarm_serialization(awake_engine, tmp_path):
     """Deepcopying an active recording engine detaches the copy's recorder,
     and CSV alarm dictionaries serialize as valid JSON.
@@ -237,18 +245,21 @@ def test_deepcopy_during_active_recording_and_json_alarm_serialization(awake_eng
 
 
 @pytest.mark.invariant
-@pytest.mark.parametrize("interval", [float("nan"), -1.0])
-def test_recorder_rejects_invalid_sample_interval(tmp_path, interval):
-    with pytest.raises(ValueError, match="sample_interval_sec"):
-        DataRecorder(output_dir=str(tmp_path), sample_interval_sec=interval)
-
-
-@pytest.mark.invariant
-@pytest.mark.parametrize("bad_dir", ["", "   "])
-def test_data_recorder_rejects_empty_or_whitespace_output_dir(bad_dir):
-    """DataRecorder rejects empty or whitespace-only output_dir."""
-    with pytest.raises(ValueError, match="output_dir"):
-        DataRecorder(output_dir=bad_dir)
+@pytest.mark.parametrize(
+    ("output_dir", "sample_interval_sec", "match"),
+    [
+        (None, float("nan"), "sample_interval_sec"),
+        (None, -1.0, "sample_interval_sec"),
+        ("", 1.0, "output_dir"),
+        ("   ", 1.0, "output_dir"),
+    ],
+)
+def test_data_recorder_rejects_invalid_configuration(tmp_path, output_dir, sample_interval_sec, match):
+    with pytest.raises(ValueError, match=match):
+        DataRecorder(
+            output_dir=str(tmp_path) if output_dir is None else output_dir,
+            sample_interval_sec=sample_interval_sec,
+        )
 
 
 def test_cli_headless_writes_final_arrest_row_on_irreversible_arrest(tmp_path, monkeypatch):
@@ -361,16 +372,38 @@ def test_cli_zero_duration_record_logs_initial_row(tmp_path):
 
 
 @pytest.mark.invariant
-def test_cli_enforces_12h_max_duration(monkeypatch, capsys):
-    """CLI --duration matches the 12-hour MAX_SIMULATION_TIME_S cap and rejects longer runs."""
-    import sys
-
-    from anasim.cli import MAX_HEADLESS_DURATION_S, main
-    from anasim.core.constants import MAX_SIMULATION_TIME_S
-
+@pytest.mark.parametrize(
+    ("argv", "expected_error"),
+    [
+        (["--port", "-1"], "error: --port must be between 0 and 65535"),
+        (["--port", "65536"], "error: --port must be between 0 and 65535"),
+        (["--mode", "headless", "--duration", "-1"], "error: --duration must be a non-negative finite number"),
+        (["--mode", "headless", "--duration", "nan"], "error: --duration must be a non-negative finite number"),
+        (["--mode", "headless", "--duration", "inf"], "error: --duration must be a non-negative finite number"),
+        (
+            ["--mode", "headless", "--duration", str(int(MAX_SIMULATION_TIME_S) + 1)],
+            "error: --duration must be at most 43200 seconds",
+        ),
+        (["--mode", "headless", "--duration", str(MIN_DT_S / 10)], "error: --duration must be 0 or at least"),
+        (
+            ["--mode", "headless", "--record-interval", "-0.5"],
+            "error: --record-interval must be a non-negative finite number",
+        ),
+        (
+            ["--mode", "headless", "--record-interval", "nan"],
+            "error: --record-interval must be a non-negative finite number",
+        ),
+        (
+            ["--mode", "headless", "--record-interval", str(MIN_DT_S / 10)],
+            "error: --record-interval must be 0 or at least",
+        ),
+    ],
+)
+def test_cli_rejects_invalid_arguments(monkeypatch, capsys, argv, expected_error):
+    """CLI main() enforces port, duration (including the 12-hour cap), and record-interval bounds."""
     assert MAX_HEADLESS_DURATION_S == MAX_SIMULATION_TIME_S == 43200.0
-    monkeypatch.setattr(sys, "argv", ["anasim", "--headless", "--duration", str(int(MAX_SIMULATION_TIME_S) + 1)])
+    monkeypatch.setattr(sys, "argv", ["anasim", *argv])
     with pytest.raises(SystemExit) as err:
         main()
-    assert err.value.code != 0
-    assert "duration" in capsys.readouterr().err.lower()
+    assert err.value.code == 2
+    assert expected_error in capsys.readouterr().err

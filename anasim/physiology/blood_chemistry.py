@@ -393,8 +393,7 @@ class BloodChemistry:
                 new_pco2 = pco2 - pressure_change
                 if 5.0 <= new_ph <= 10.0 and new_pco2 > 0.0:
                     if -2e-6 < ph_change < 2e-6 and -2e-4 < pressure_change < 2e-4:
-                        fin_co2, fin_base, _, _, _, _, _ = eval_newton(new_ph, new_pco2, sat)
-                        return new_ph, new_pco2, fin_co2, fin_base
+                        return new_ph, new_pco2, co2, base
                     ph, pco2 = new_ph, new_pco2
                 else:
                     fraction = step_fraction(ph, ph_change, pco2, pressure_change)
@@ -421,8 +420,12 @@ class BloodChemistry:
             new_pco2 = pco2 - pressure_change
             if 5.0 <= new_ph <= 10.0 and new_pco2 > 0.0:
                 if -2e-6 < ph_change < 2e-6 and -2e-4 < pressure_change < 2e-4:
-                    fin_co2, fin_base, _, _, _, _, _ = eval_newton(new_ph, new_pco2, sat)
-                    return new_ph, new_pco2, fin_co2, fin_base
+                    return (
+                        new_ph,
+                        new_pco2,
+                        total_co2 - cc_ph * ph_change - cc_p * pressure_change,
+                        buffer_base - bb_ph * ph_change - bb_p * pressure_change,
+                    )
                 ph, pco2 = new_ph, new_pco2
             else:
                 fraction = step_fraction(ph, ph_change, pco2, pressure_change)
@@ -542,108 +545,25 @@ class BloodChemistry:
 
     def evaluate(self, ph: float, pco2: float, saturation: float) -> Equilibrium:
         """Concentrations and pH and PCO2 derivatives at a given pH, without input checks."""
+        total_co2, buffer_base, base_ph, base_co2, content_ph, content_co2, bicarbonate_plasma = (
+            self._evaluate_newton(ph, pco2, saturation)
+        )
         # Fig. 1, Eq. 24r: desaturation shifts the plasma/red-cell pH relation.
         rbc_ph = 7.19 + 0.77 * (ph - 7.4) + 0.031 * (1.0 - saturation)
-        co2_plasma = _PLASMA_CO2_SOLUBILITY * pco2
-        co2_rbc = _RBC_CO2_SOLUBILITY * pco2
-        exp_fn = _EXP
         if -200.0 <= ph <= 200.0:
-            plasma_ratio = exp_fn(_LN_10 * (ph - 6.1))
-            rbc_ratio = exp_fn(_LN_10 * (rbc_ph - 6.1))
+            rbc_ratio = _EXP(_LN_10 * (rbc_ph - 6.1))
+        else:
+            r_arg = _LN_10 * (rbc_ph - 6.1)
+            rbc_ratio = _EXP(-600.0 if r_arg < -600.0 else (600.0 if r_arg > 600.0 else r_arg))
+        bicarbonate_rbc = _RBC_CO2_SOLUBILITY * pco2 * rbc_ratio
+        if self.plasma_buffers is not None:
+            weak_base, _ = self.plasma_buffers.contents(ph)
         else:
             p_arg = _LN_10 * (ph - 6.1)
-            r_arg = _LN_10 * (rbc_ph - 6.1)
-            plasma_ratio = exp_fn(-600.0 if p_arg < -600.0 else (600.0 if p_arg > 600.0 else p_arg))
-            rbc_ratio = exp_fn(-600.0 if r_arg < -600.0 else (600.0 if r_arg > 600.0 else r_arg))
-        bicarbonate_plasma = co2_plasma * plasma_ratio
-        bicarbonate_rbc = co2_rbc * rbc_ratio
-        if self._pb_fast and 5.0 <= ph < 10.0:
-            scaled = (ph - 5.0) * 250.0
-            idx = int(scaled)
-            t = scaled - idx
-            a0, a1, a2, a3, p0, p1, p2, p3 = _HERMITE_TABLE[idx]
-            alb = ((a3 * t + a2) * t + a1) * t + a0
-            alb_ph = ((3.0 * a3 * t + 2.0 * a2) * t + a1) * 250.0
-            pi = ((p3 * t + p2) * t + p1) * t + p0
-            pi_ph = ((3.0 * p3 * t + 2.0 * p2) * t + p1) * 250.0
-            pb_alb = self._pb_alb
-            pb_phos = self._pb_phos
-            weak_base = pb_alb * alb + pb_phos * pi
-            weak_ph = pb_alb * alb_ph + pb_phos * pi_ph
-        elif self.plasma_buffers is not None:
-            weak_base, weak_ph = self.plasma_buffers.contents(ph)
-        else:
-            weak_ratio = _PLASMA_BUFFER_RATIO / plasma_ratio
-            inv_weak = 1.0 / (1.0 + weak_ratio)
-            weak_base = self.plasma_buffer_mmol_l * inv_weak
-            weak_ph = _LN_10 * weak_base * weak_ratio * inv_weak
-
-        hb_rbc = self._hb_rbc
-        # Oxygenated and deoxygenated Hb have different H+ and CO2 affinities.
-        # The carbamino equilibrium uses dissolved CO2 in mol/L.
-        dissolved_rbc = co2_rbc * 0.001 * rbc_ratio
-        inv_rbc_ratio = 1.0 / rbc_ratio
-        oxy_hb = hb_rbc * saturation
-        oxy_proton = _OXY_AMINO_RATIO * inv_rbc_ratio
-        oxy_carbamino = dissolved_rbc * _OXY_CARBAMINO_RATIO
-        inv_oxy_den = 1.0 / (1.0 + oxy_proton + oxy_carbamino)
-        oxy_amino = oxy_hb * inv_oxy_den
-        oxy_carb = oxy_amino * oxy_carbamino
-        inv_oxy_p = 1.0 / (1.0 + oxy_proton)
-        oxy_side = oxy_hb * inv_oxy_p
-        deoxy_hb = hb_rbc * (1.0 - saturation)
-        deoxy_proton = _DEOXY_AMINO_RATIO * inv_rbc_ratio
-        deoxy_carbamino = dissolved_rbc * _DEOXY_CARBAMINO_RATIO
-        inv_deoxy_den = 1.0 / (1.0 + deoxy_proton + deoxy_carbamino)
-        deoxy_amino = deoxy_hb * inv_deoxy_den
-        deoxy_carb = deoxy_amino * deoxy_carbamino
-        inv_deoxy_p = 1.0 / (1.0 + deoxy_proton)
-        deoxy_side = deoxy_hb * inv_deoxy_p
-
-        amino_base = oxy_amino + deoxy_amino
-        carbamino = oxy_carb + deoxy_carb
-        side_chain_base = oxy_side + deoxy_side
-        oxy_carb_den = oxy_carb * inv_oxy_den
-        deoxy_carb_den = deoxy_carb * inv_deoxy_den
-        amino_ph = _RBC_PH_GRADIENT * (
-            oxy_amino * (oxy_proton - oxy_carbamino) * inv_oxy_den
-            + deoxy_amino * (deoxy_proton - deoxy_carbamino) * inv_deoxy_den
-        )
-        carb_base_term = oxy_carb_den * (1.0 + 2.0 * oxy_proton) + deoxy_carb_den * (1.0 + 2.0 * deoxy_proton)
-        carbamino_ph = _RBC_PH_GRADIENT * carb_base_term
-        side_chain_ph = _RBC_PH_GRADIENT * (
-            oxy_side * oxy_proton * inv_oxy_p + deoxy_side * deoxy_proton * inv_deoxy_p
-        )
-        inv_pco2 = 1.0 / pco2
-        carbamino_co2 = (
-            oxy_carb_den * (1.0 + oxy_proton) + deoxy_carb_den * (1.0 + deoxy_proton)
-        ) * inv_pco2
-
+            plasma_ratio = _EXP(-600.0 if p_arg < -600.0 else (600.0 if p_arg > 600.0 else p_arg))
+            weak_base = self.plasma_buffer_mmol_l / (1.0 + _PLASMA_BUFFER_RATIO / plasma_ratio)
         plasma_base = bicarbonate_plasma + weak_base
-        # Eq. 4br: each carbamino group contributes two buffer-base equivalents.
-        rbc_base = bicarbonate_rbc + 4.27 * side_chain_base + amino_base + 2.0 * carbamino
-        hct = self.hematocrit
-        plasma = self._plasma
-        buffer_base = plasma * plasma_base + hct * rbc_base
-        total_co2 = (
-            plasma * (co2_plasma + bicarbonate_plasma)
-            + hct * (co2_rbc + bicarbonate_rbc + carbamino)
-        )
-        bicarb_p_ph = _LN_10 * bicarbonate_plasma
-        bicarb_r_ph = _RBC_PH_GRADIENT * bicarbonate_rbc
-        base_ph = (
-            plasma * (bicarb_p_ph + weak_ph)
-            + hct * (bicarb_r_ph + 4.27 * side_chain_ph + amino_ph + 2.0 * carbamino_ph)
-        )
-        base_co2 = (
-            plasma * (_PLASMA_CO2_SOLUBILITY * plasma_ratio)
-            + hct * (_RBC_CO2_SOLUBILITY * rbc_ratio + carb_base_term * inv_pco2)
-        )
-        content_ph = plasma * bicarb_p_ph + hct * (bicarb_r_ph + carbamino_ph)
-        content_co2 = (
-            plasma * (_PLASMA_CO2_SOLUBILITY * (1.0 + plasma_ratio))
-            + hct * (_RBC_CO2_SOLUBILITY * (1.0 + rbc_ratio) + carbamino_co2)
-        )
+        rbc_base = (buffer_base - self._plasma * plasma_base) / self.hematocrit
         return Equilibrium(
             ph, rbc_ph, bicarbonate_plasma, bicarbonate_rbc, plasma_base, rbc_base,
             buffer_base, total_co2, base_ph, base_co2, content_ph, content_co2,

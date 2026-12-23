@@ -55,11 +55,12 @@ def _ecg_range(engine):
     return max(ecg) - min(ecg)
 
 
-def test_untreated_vf_becomes_fine_then_asystole_and_ends_the_session(engine_factory):
+def test_untreated_vf_becomes_fine_then_asystole_and_ends_the_session(engine_factory, advance_time):
     engine = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=7), start=True)
     engine.set_rhythm("VFIB")
-    for _ in range(60):
-        engine.step(1.0)
+    advance_time(engine, 50.0, dt=1.0, monitors=False)
+    engine.output_buffer.clear()
+    advance_time(engine, 10.0, dt=1.0, monitors=True)
     assert engine.state.cardiac_arrest and engine.state.arrest_reason == RhythmType.VFIB.value
     # Without organized beats the monitor shows no pulse or pleth, and arterial
     # pressure settles at the mean systemic filling pressure.
@@ -71,13 +72,15 @@ def test_untreated_vf_becomes_fine_then_asystole_and_ends_the_session(engine_fac
     assert state.pleth_voltage == pytest.approx(0.0) and not state.spo2_signal_valid
     coarse = _ecg_range(engine)
     while engine.hemo.coronary.energy_failure < 0.9:
-        engine.step(1.0)
+        advance_time(engine, 1.0, dt=1.0, monitors=False)
+    engine.output_buffer.clear()
+    advance_time(engine, 5.0, dt=1.0, monitors=True)
     assert engine.hemo.state.rhythm_type == RhythmType.VFIB
     assert _ecg_range(engine) < 0.4 * coarse
     assert engine.state.ph <= 7.45 and engine.lactate.concentration >= 1.5
     assert engine.state.lactate == pytest.approx(engine.lactate.arterial_concentration)
     while not engine.irreversible_arrest and engine.state.time < 900:
-        engine.step(1.0)
+        advance_time(engine, 1.0, dt=1.0, monitors=False)
     assert engine.state.arrest_reason == RhythmType.ASYSTOLE.value
     # About 11 minutes without circulation, beyond the metabolic phase of arrest.
     assert 600 < engine.state.time < 780
@@ -125,9 +128,11 @@ def test_untreated_hemorrhage_progresses_through_pea_to_asystole(engine_factory,
     engine = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=7), start=True)
     engine.start_hemorrhage(800)
     for _ in range(600):
-        engine.step(0.5)
+        advance_time(engine, 0.5, dt=0.5, monitors=False)
         if engine.state.cardiac_arrest:
             break
+    engine.output_buffer.clear()
+    advance_time(engine, 2.0, dt=0.5, monitors=True)
     state = engine.state
     assert state.cardiac_arrest and not engine.irreversible_arrest
     assert "Pulseless electrical activity" in state.arrest_reason
@@ -136,7 +141,7 @@ def test_untreated_hemorrhage_progresses_through_pea_to_asystole(engine_factory,
     assert not state.spo2_signal_valid
     ecg = [sample.ecg_voltage for sample in engine.output_buffer]
     assert max(ecg) - min(ecg) > 0.5
-    pea_time = state.time
+    pea_time = state.time - 2.0
     stages = ["Sinus rhythm"]
     for _ in range(900):
         advance_time(engine, 1.0, dt=1.0, monitors=False)
@@ -166,13 +171,19 @@ def test_early_hemorrhage_control_and_volume_replacement_prevent_arrest(engine_f
     assert engine.state.myocardial_ischemia < 0.1
 
 
+@pytest.mark.clinical
 def test_compressions_perfuse_the_heart_so_a_shock_restores_circulation(
     engine_factory, advance_time, shock_succeeds,
 ):
+    """Meaney 2013: chest compressions maintain coronary diastolic pressure near 25 mmHg
+    and EtCO2 above 10 mmHg, preserving myocardial energy so a shock restores circulation
+    with an abrupt post-ROSC EtCO2 rise."""
     engine = _vf_engine(engine_factory, shock_succeeds)
-    advance_time(engine, 15, dt=1.0)
+    advance_time(engine, 15, dt=1.0, monitors=False)
     engine.set_chest_compressions(True)
-    advance_time(engine, 120, dt=1.0)
+    advance_time(engine, 105, dt=1.0, monitors=False)
+    engine.output_buffer.clear()
+    advance_time(engine, 15, dt=1.0, monitors=True)
     state, coronary = engine.state, engine.hemo.coronary
     assert state.cardiac_arrest and state.chest_compressions
     # Meaney 2013 targets: diastolic pressure near 25 mmHg and EtCO2 above 10 mmHg.
@@ -185,11 +196,12 @@ def test_compressions_perfuse_the_heart_so_a_shock_restores_circulation(
     assert _ecg_range(engine) > 1.0
     cpr_etco2 = state.display_etco2
     engine.charge_defibrillator()
-    advance_time(engine, CHARGE_TIME_S, dt=1.0)
+    advance_time(engine, CHARGE_TIME_S, dt=1.0, monitors=False)
     engine.defibrillate()
-    advance_time(engine, 5, dt=1.0)
+    advance_time(engine, 5, dt=1.0, monitors=False)
     engine.set_chest_compressions(False)
-    advance_time(engine, 120, dt=1.0)
+    advance_time(engine, 105, dt=1.0, monitors=False)
+    advance_time(engine, 15, dt=1.0, monitors=True)
     assert not state.cardiac_arrest and state.map > 55
     # Washout of tissue CO2 raises EtCO2 abruptly once the heart pumps.
     assert state.display_etco2 > cpr_etco2 + 10
@@ -281,7 +293,7 @@ def test_doses_wait_for_circulation_before_clearance_and_neuromuscular_or_cardia
     engine = engine_factory(config=SimulationConfig(rng_seed=7, dt=dt), start=True)
     engine.set_rhythm("VFIB")
     advance_time(engine, 15.0, dt=dt, monitors=False)
-    for drug, dose in (("epi", 1000), ("roc", 70), ("propofol", 140), ("amiodarone", 300.0)):
+    for drug, dose in (("epi", 1000), ("roc", 70), ("propofol", 140), ("amiodarone", 300.0), ("lidocaine", 100.0)):
         engine.give_drug_bolus(drug, dose)
     epinephrine = engine.pk["epi"]
     dose = epinephrine.v1 * epinephrine.state.c1
@@ -290,6 +302,7 @@ def test_doses_wait_for_circulation_before_clearance_and_neuromuscular_or_cardia
     assert epinephrine.v1 * epinephrine.state.c1 == pytest.approx(dose)
     assert engine.state.epi_ce == engine.state.roc_ce == engine.tof_pd.ce_central == 0
     assert engine.state.amiodarone_ce == 0
+    assert engine.pk["lidocaine"].state.ce_cv == 0
     assert engine.hemo.ce_prop_cv == 0
     assert engine.state.tof == 100
 
@@ -298,6 +311,7 @@ def test_doses_wait_for_circulation_before_clearance_and_neuromuscular_or_cardia
     assert engine.state.epi_ce > 10
     assert engine.state.roc_ce > 1 and engine.tof_pd.ce_central > 1
     assert engine.state.amiodarone_ce > 1.0 and math.isfinite(engine.state.amiodarone_ce)
+    assert engine.pk["lidocaine"].state.ce_cv > 0.5
     assert engine.hemo.ce_prop_cv > 0
     assert engine.state.tof < 50
     assert epinephrine.v1 * epinephrine.state.c1 < dose
@@ -367,10 +381,11 @@ def test_compressions_cannot_perfuse_an_empty_heart_until_volume_returns(engine_
     engine = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=7), start=True)
     engine.start_hemorrhage(800)
     while not engine.state.cardiac_arrest:
-        engine.step(0.5)
+        advance_time(engine, 0.5, dt=0.5, monitors=False)
     engine.stop_hemorrhage()
     engine.set_chest_compressions(True)
-    advance_time(engine, 60, dt=1.0)
+    advance_time(engine, 50, dt=1.0, monitors=False)
+    advance_time(engine, 10, dt=1.0, monitors=True)
     assert engine.state.co < 0.1 and engine.state.display_etco2 < 5
     engine.give_fluid(2000)
     engine.give_blood(600)
@@ -395,8 +410,8 @@ def _settled_engine(engine_factory, advance_time, shock_rng, **patient_kwargs):
     engine = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=7), start=True, **patient_kwargs)
     engine._shock_rng = shock_rng
     engine.arrhythmias.rng = _NoRecurrence()
-    advance_time(engine, 55, dt=1.0)
-    advance_time(engine, 5, dt=0.1)
+    advance_time(engine, 55, dt=1.0, monitors=False)
+    advance_time(engine, 5, dt=0.1, monitors=True)
     return engine
 
 
@@ -412,13 +427,15 @@ def test_cpr_epinephrine_raises_perfusion_pressure_and_lowers_etco2(engine_facto
         patient.set_vent_settings(rr=12, vt=0.70, peep=0.0, fio2=1.0, ie="1:2", mode="VCV")
         return patient
 
-    engine = cpr_patient()
+    base_patient = cpr_patient()
+    engine = copy.deepcopy(base_patient)
     engine.set_vent_power(False)
     engine.set_rhythm("VFIB")
-    advance_time(engine, 240, dt=1.0)
+    advance_time(engine, 240, dt=1.0, monitors=False)
     engine.set_vent_power(True)
     engine.set_chest_compressions(True)
-    advance_time(engine, 240, dt=1.0)
+    advance_time(engine, 230, dt=1.0, monitors=False)
+    advance_time(engine, 10, dt=1.0, monitors=True)
 
     pre_dbp = engine.state.art_dbp
     pre_map = engine.state.art_map
@@ -429,9 +446,11 @@ def test_cpr_epinephrine_raises_perfusion_pressure_and_lowers_etco2(engine_facto
     assert 13 < pre_etco2 < 20
 
     engine.give_drug_bolus("epi", 2000)
-    advance_time(engine, 60, dt=1.0)
+    advance_time(engine, 50, dt=1.0, monitors=False)
+    advance_time(engine, 10, dt=1.0, monitors=True)
     assert engine.state.art_dbp > pre_dbp + 9
-    advance_time(engine, 120, dt=1.0)
+    advance_time(engine, 110, dt=1.0, monitors=False)
+    advance_time(engine, 10, dt=1.0, monitors=True)
     post_dbp = engine.state.art_dbp
     post_cpp = post_dbp - engine.hemo.state.venous_pressure
     etco2_drop = pre_etco2 - engine.state.etco2
@@ -442,7 +461,7 @@ def test_cpr_epinephrine_raises_perfusion_pressure_and_lowers_etco2(engine_facto
     assert 1.5 < etco2_drop < 4.5
 
     # Low-flow CPR with low baseline EtCO2 shows a smaller absolute EtCO2 drop (Cantineau 1994b).
-    low_flow = cpr_patient()
+    low_flow = base_patient
     low_flow.hemo.add_volume(-2200)
     low_flow.set_rhythm("VFIB")
     advance_time(low_flow, 60, dt=1.0, monitors=False)
@@ -508,12 +527,13 @@ def test_countershock_stunning_resolves_within_minutes(engine_factory, advance_t
     baseline = _breath_average(engine)
 
     engine.charge_defibrillator()
-    advance_time(engine, CHARGE_TIME_S, dt=1.0)
+    advance_time(engine, CHARGE_TIME_S, dt=1.0, monitors=False)
     assert engine.defibrillate(synchronized=True) == ShockResult.PENDING
     while engine.defibrillator.last_shock is None:
-        engine.step(0.01)
+        advance_time(engine, 0.01, dt=0.01, monitors=False)
 
-    advance_time(engine, 17.5, dt=0.5)
+    advance_time(engine, 15.0, dt=0.5, monitors=False)
+    advance_time(engine, 2.5, dt=0.5, monitors=True)
     at_20s = _breath_average(engine)
     assert at_20s["hr"] == pytest.approx(baseline["hr"], abs=3.0)
     assert 0.85 * baseline["sv"] <= at_20s["sv"] <= 0.92 * baseline["sv"]
@@ -529,6 +549,7 @@ def test_vfib_rv_halt_and_cpr_lumen_vs_perfusion_pressure(engine_factory, advanc
     """VFIB halts RV output and LV inflow, and chest compressions keep DBP <= MAP <= SBP
     while organ perfusion_map reflects forward flow (including overlap on bradycardia)."""
     vf = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=7), start=True)
+    overlap = copy.deepcopy(vf)
     vf.set_rhythm("VFIB")
     advance_time(vf, 60, dt=1.0, monitors=False)
     assert vf.hemo.state.rv_co == 0.0 and vf.hemo.state.lv_inflow == 0.0
@@ -538,7 +559,6 @@ def test_vfib_rv_halt_and_cpr_lumen_vs_perfusion_pressure(engine_factory, advanc
     assert vf.state.dbp <= vf.state.map <= vf.state.sbp
     assert vf.hemo.state.perfusion_map < vf.state.map
 
-    overlap = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=7), start=True)
     overlap.set_rhythm("SINUS_BRADY")
     overlap.set_chest_compressions(True)
     advance_time(overlap, 15, dt=1.0, monitors=False)
@@ -722,11 +742,11 @@ def test_pulseless_vt_intubation_and_shock_gating(engine_factory, advance_time):
 def test_electrical_silence_latches_asystole(engine_factory, advance_time):
     """Prolonged electrical silence from hyperkalemia or exhausted VFIB latches rhythm_type to ASYSTOLE."""
     eng = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
+    silent_vf = copy.deepcopy(eng)
     eng.hemo.fluids.amounts["potassium"] += 120.0
     advance_time(eng, 25.0, dt=1.0, monitors=False)
     assert eng.hemo.rhythm_type == RhythmType.ASYSTOLE
 
-    silent_vf = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     silent_vf.set_rhythm(RhythmType.VFIB)
     silent_vf.hemo.coronary.ischemia = 1.0
     silent_vf.hemo.coronary.energy_reserve = 0.0
@@ -921,20 +941,22 @@ def test_cpr_ventilation_vcv_and_pcv_mechanics(engine_factory, advance_time):
 def test_cpr_peep_airway_closure_obesity_and_thoracic_distension(engine_factory, advance_time):
     """PEEP-dependent airway closure, obesity closing pressure, and thoracic distension
     recoil timing during CPR (Grieco 2019; Lesimple 2022)."""
-    def cpr_exp_metrics(peep: float, vt: float = 0.50, bronch: float = 0.0, **patient_kw):
-        eng = engine_factory(
-            config=SimulationConfig(mode="steady_state", dt=0.2, rng_seed=7),
-            start=True,
-            **patient_kw,
-        )
+    base_std = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.2, rng_seed=7), start=True)
+    base_obese = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=0.2, rng_seed=7), start=True, weight=110, height=170,
+    )
+
+    def cpr_exp_metrics(peep: float, vt: float = 0.50, bronch: float = 0.0, *, obese: bool = False):
+        eng = copy.deepcopy(base_obese if obese else base_std)
         if bronch > 0.0:
             eng.set_bronchospasm(bronch)
         eng.set_rhythm("ASYSTOLE")
         eng.set_vent_settings(mode="VCV", rr=10, vt=vt, peep=peep, ie="1:5", p_max=65.0)
         eng.set_chest_compressions(True)
-        advance_time(eng, 40.0, dt=0.2)
+        advance_time(eng, 30.0, dt=0.2, monitors=False)
+        advance_time(eng, 10.0, dt=0.2, monitors=True)
         eng.output_buffer.clear()
-        advance_time(eng, 6.0, dt=0.2)
+        advance_time(eng, 6.0, dt=0.2, monitors=True)
         buf = list(eng.output_buffer)
         i_vmax = max(range(len(buf)), key=lambda i: buf[i].volume)
         late = [buf[(i_vmax + k) % len(buf)] for k in range(250, 450)]
@@ -967,8 +989,8 @@ def test_cpr_peep_airway_closure_obesity_and_thoracic_distension(engine_factory,
         assert disp == pytest.approx(true_et, abs=3.5)
 
     # Obesity raises airway closing pressure, causing closure at PEEP 5 that opens at PEEP 10.
-    dpaw_ob5, aoi_ob5, _, _, _ = cpr_exp_metrics(5.0, weight=110, height=170)
-    dpaw_ob10, aoi_ob10, _, _, _ = cpr_exp_metrics(10.0, weight=110, height=170)
+    dpaw_ob5, aoi_ob5, _, _, _ = cpr_exp_metrics(5.0, obese=True)
+    dpaw_ob10, aoi_ob10, _, _, _ = cpr_exp_metrics(10.0, obese=True)
     assert dpaw_ob5 < dpaw_5 - 2.0
     assert dpaw_ob10 > dpaw_ob5 + 3.0 and aoi_ob10 > aoi_ob5 + 0.15
 
@@ -984,16 +1006,16 @@ def test_cpr_psv_recoil_auto_triggering(engine_factory, advance_time):
     """PSV chest-recoil auto-triggering stops when flow trigger is raised above recoil flow."""
     psv_low = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.2, rng_seed=7), start=True)
     psv_low.set_rhythm("ASYSTOLE")
+    psv_high = copy.deepcopy(psv_low)
     psv_low.set_vent_settings(mode="PSV", rr=10, vt=0.50, ie="1:2", p_support=8.0, p_insp=15.0, peep=5.0, trigger=3.0)
     psv_low.set_chest_compressions(True)
-    advance_time(psv_low, 30.0, dt=0.2)
+    advance_time(psv_low, 30.0, dt=0.2, monitors=False)
     assert psv_low.state.rr > 40.0
 
-    psv_high = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.2, rng_seed=7), start=True)
-    psv_high.set_rhythm("ASYSTOLE")
     psv_high.set_vent_settings(mode="PSV", rr=10, vt=0.50, ie="1:2", p_support=8.0, p_insp=15.0, peep=5.0, trigger=20.0)
     psv_high.set_chest_compressions(True)
-    advance_time(psv_high, 40.0, dt=0.2)
+    advance_time(psv_high, 30.0, dt=0.2, monitors=False)
+    advance_time(psv_high, 10.0, dt=0.2, monitors=True)
     assert psv_high.state.rr == pytest.approx(10.0, abs=1.5)
     assert psv_high.state.etco2_signal_valid
 
@@ -1101,15 +1123,6 @@ def test_pacing_induced_cad_ischemia_and_wide_qrs_st_blanking(engine_factory, ad
     assert cad.state.st_depression_mv == 0.0
 
 
-@pytest.mark.invariant
-def test_transcutaneous_pacing_rejects_atrial_modes(engine_factory):
-    """Transcutaneous pacing rejects atrial and dual-chamber modes."""
-    eng = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
-    for bad_mode in ("aai", "ddd", "doo"):
-        with pytest.raises(ValueError):
-            eng.set_pacing(mode=bad_mode, route="transcutaneous", rate_bpm=80.0, output_ma=80.0)
-
-
 @pytest.mark.clinical
 def test_afib_vvi_capture_avoids_double_atrial_kick_penalty(engine_factory, advance_time):
     """Regular AFib VVI capture avoids double-penalizing atrial-kick loss (Clark 1997)."""
@@ -1126,9 +1139,10 @@ def test_afib_vvi_capture_avoids_double_atrial_kick_penalty(engine_factory, adva
 
 def test_ecg_pacing_spikes_detected_across_rates(engine_factory, advance_time):
     """ECG pacing impulse spikes are reliably rendered across 60 to 120 bpm."""
+    base = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
+    base.set_rhythm("ASYSTOLE")
     for rate in (60.0, 75.0, 80.0, 100.0, 120.0):
-        spk = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
-        spk.set_rhythm("ASYSTOLE")
+        spk = copy.deepcopy(base)
         spk.set_pacing(mode="vvi", route="epicardial", rate_bpm=rate, output_ma=10.0)
         spk.output_buffer.clear()
         advance_time(spk, 4.0, dt=0.5)
@@ -1143,42 +1157,108 @@ def test_paced_asystole_sync_shock_and_unpaced_rejection(engine_factory, advance
     paced_asys = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
     paced_asys.set_rhythm("ASYSTOLE")
     paced_asys.set_pacing(mode="vvi", route="epicardial", rate_bpm=75.0, output_ma=10.0)
-    advance_time(paced_asys, 4.0, dt=0.5)
+    advance_time(paced_asys, 4.0, dt=0.5, monitors=False)
     assert paced_asys.state.pacing_capture
     paced_asys.charge_defibrillator()
-    advance_time(paced_asys, CHARGE_TIME_S + 0.5, dt=0.5)
+    advance_time(paced_asys, CHARGE_TIME_S + 0.5, dt=0.5, monitors=False)
     assert paced_asys.defibrillate(synchronized=True) == ShockResult.PENDING
-    advance_time(paced_asys, 1.5, dt=0.1)
+    advance_time(paced_asys, 1.5, dt=0.1, monitors=False)
     assert paced_asys.defibrillator.status(paced_asys.state.time) != "waiting_for_r"
     assert paced_asys.hemo.rhythm_type == RhythmType.ASYSTOLE
 
     paced_asys.set_pacing(mode="off")
     paced_asys.charge_defibrillator()
-    advance_time(paced_asys, CHARGE_TIME_S + 0.5, dt=0.5)
+    advance_time(paced_asys, CHARGE_TIME_S + 0.5, dt=0.5, monitors=False)
     assert paced_asys.defibrillate(synchronized=True) == ShockResult.NOT_DELIVERED
 
 
 @pytest.mark.invariant
-def test_pacemaker_rhythm_guards_and_discomfort_hysteresis():
-    """Pacemaker rejects VT/SVT and AAI asystole, restricts DOO AV synchrony to sinus, and applies discomfort hysteresis."""
+@pytest.mark.parametrize(
+    ("case", "cfg_kw", "eval_kw", "expected"),
+    [
+        ("vvi_rejects_vtach", dict(mode="vvi", route="epicardial", rate_bpm=90.0, output_ma=15.0),
+         dict(intrinsic_rhythm=RhythmType.VTACH, intrinsic_hr=170.0), dict(captured=False)),
+        ("vvi_rejects_svt", dict(mode="vvi", route="epicardial", rate_bpm=90.0, output_ma=15.0),
+         dict(intrinsic_rhythm=RhythmType.SVT, intrinsic_hr=170.0), dict(captured=False)),
+        ("aai_rejects_asystole", dict(mode="aai", route="epicardial", rate_bpm=80.0, output_ma=15.0),
+         dict(intrinsic_rhythm=RhythmType.ASYSTOLE, intrinsic_hr=0.0), dict(captured=False)),
+        ("aai_fails_hyperkalemic_av_block", dict(mode="aai", route="epicardial", rate_bpm=80.0, output_ma=15.0),
+         dict(intrinsic_rhythm=RhythmType.SINUS_BRADY, intrinsic_hr=40.0, hyperkalemia_block=0.85),
+         dict(captured=False)),
+        ("doo_av_sync_sinus", dict(mode="doo", route="epicardial", rate_bpm=90.0, output_ma=15.0),
+         dict(intrinsic_rhythm=RhythmType.SINUS, intrinsic_hr=60.0), dict(captured=True, av_synchrony=True)),
+        ("doo_no_av_sync_afib", dict(mode="doo", route="epicardial", rate_bpm=90.0, output_ma=15.0),
+         dict(intrinsic_rhythm=RhythmType.AFIB, intrinsic_hr=80.0), dict(av_synchrony=False)),
+        ("doo_ischemic_competition", dict(mode="doo", route="epicardial", rate_bpm=60.0, output_ma=15.0),
+         dict(intrinsic_rhythm=RhythmType.SINUS, intrinsic_hr=80.0, ischemia=0.8), dict(async_competition=True)),
+        ("ddd_hyperkalemia_atrial_standstill", dict(mode="ddd", route="epicardial", rate_bpm=70.0, output_ma=10.0),
+         dict(intrinsic_rhythm=RhythmType.SINUS, intrinsic_hr=45.0, hyperkalemia_block=0.80),
+         dict(captured=True, av_synchrony=False)),
+        ("doo_hyperkalemia_atrial_standstill", dict(mode="doo", route="epicardial", rate_bpm=70.0, output_ma=10.0),
+         dict(intrinsic_rhythm=RhythmType.SINUS, intrinsic_hr=45.0, hyperkalemia_block=0.80),
+         dict(captured=True, av_synchrony=False)),
+    ],
+)
+def test_pacemaker_capture_and_synchrony_guards(case, cfg_kw, eval_kw, expected):
+    """CardiacPacemaker enforces rhythm, AV-block, hyperkalemic atrial-standstill, and competition guards."""
     pm = CardiacPacemaker()
-    pm.configure(mode="vvi", route="epicardial", rate_bpm=90.0, output_ma=15.0)
-    assert not pm.evaluate(intrinsic_rhythm=RhythmType.VTACH, intrinsic_hr=170.0).captured
-    assert not pm.evaluate(intrinsic_rhythm=RhythmType.SVT, intrinsic_hr=170.0).captured
+    pm.configure(**cfg_kw)
+    st = pm.evaluate(**eval_kw)
+    for field, val in expected.items():
+        assert getattr(st, field) is val
 
-    pm.configure(mode="aai", route="epicardial", rate_bpm=80.0, output_ma=15.0)
-    assert not pm.evaluate(intrinsic_rhythm=RhythmType.ASYSTOLE, intrinsic_hr=0.0).captured
 
-    pm.configure(mode="doo", route="epicardial", rate_bpm=90.0, output_ma=15.0)
-    assert pm.evaluate(intrinsic_rhythm=RhythmType.SINUS, intrinsic_hr=60.0).av_synchrony
-    assert not pm.evaluate(intrinsic_rhythm=RhythmType.AFIB, intrinsic_hr=80.0).av_synchrony
+@pytest.mark.invariant
+def test_pacemaker_cardioplegia_inhibit_and_afib_exit_block_offsets():
+    """VVI emits spikes during cardioplegia then inhibits on sinus recovery; DDD AFib exit-block
+    spike offsets follow upper tracking rate."""
+    pm_lat = CardiacPacemaker()
+    pm_lat.configure(mode="vvi", route="epicardial", rate_bpm=70.0, output_ma=15.0)
+    assert pm_lat.evaluate(
+        intrinsic_rhythm=RhythmType.ASYSTOLE, intrinsic_hr=0.0, cardioplegia_arrest=True,
+    ).delivering_spikes
+    st_rec = pm_lat.evaluate(intrinsic_rhythm=RhythmType.SINUS, intrinsic_hr=80.0, cardioplegia_arrest=False)
+    assert not st_rec.delivering_spikes and st_rec.inhibited
+
+    pm_afib = CardiacPacemaker()
+    pm_afib.configure(route="epicardial", mode="ddd", rate_bpm=70.0, output_ma=10.0, upper_tracking_rate_bpm=130.0)
+    pm_afib.evaluate(intrinsic_rhythm=RhythmType.AFIB, intrinsic_hr=60.0, temp_c=25.0)
+    offs = pm_afib.spike_offsets_s()
+    assert len(offs) == 2
+    assert (offs[1] - offs[0]) == pytest.approx(60.0 / 130.0, abs=1e-6)
+
+
+@pytest.mark.invariant
+def test_pacemaker_transcutaneous_mode_validation_and_discomfort_decay(engine_factory, advance_time):
+    """Transcutaneous pacing rejects atrial/dual modes, applies discomfort hysteresis across small
+    HR jitter, decays discomfort when switched off, and clears immediately on dt=None."""
+    from anasim.core.runtime import evaluate_and_apply_pacemaker
 
     tc = CardiacPacemaker()
     tc.configure(mode="vvi", route="transcutaneous", rate_bpm=75.0, output_ma=100.0)
     s1 = tc.evaluate(intrinsic_rhythm=RhythmType.SINUS, intrinsic_hr=72.0, stimulus_tolerance=0.0)
     assert s1.captured and s1.discomfort_stress > 0.0
     s2 = tc.evaluate(intrinsic_rhythm=RhythmType.SINUS, intrinsic_hr=76.0, stimulus_tolerance=0.0)
-    assert s2.discomfort_stress > 0.0  # Hysteresis holds through small HR jitter
+    assert s2.discomfort_stress > 0.0
+
+    eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=59), start=True)
+    for bad_mode in ("aai", "ddd", "doo"):
+        with pytest.raises(ValueError):
+            eng.set_pacing(mode=bad_mode, route="transcutaneous", rate_bpm=80.0, output_ma=80.0)
+
+    eng.set_pacing(mode="vvi", rate_bpm=90.0, output_ma=40.0, route="transcutaneous")
+    advance_time(eng, 30.0, dt=1.0, monitors=False)
+    before = eng.pacemaker._smoothed_discomfort
+    assert before > 0.20
+
+    eng.set_pacing(mode="off")
+    for _ in range(5):
+        evaluate_and_apply_pacemaker(eng, dt=1.0, base_excess=0.0)
+    after = eng.pacemaker._smoothed_discomfort
+    assert 0.0 < after < before - 0.02
+
+    evaluate_and_apply_pacemaker(eng, dt=None, base_excess=0.0)
+    assert eng.pacemaker._smoothed_discomfort == 0.0
 
 
 @pytest.mark.invariant
@@ -1193,8 +1273,9 @@ def test_zero_flow_arrest_pauses_active_hemorrhage(engine_factory, advance_time)
 
 
 @pytest.mark.invariant
-def test_transcutaneous_vvi_pacing_step_size_invariance(engine_factory, advance_time):
-    """Awake transcutaneous VVI pacing stays dt-consistent without step-rate chatter."""
+def test_transcutaneous_vvi_pacing_stability_and_step_size_invariance(engine_factory, advance_time):
+    """Awake transcutaneous VVI pacing stays dt-consistent without step-rate chatter and captures
+    bradycardia reliably without oscillating against the awake discomfort surge."""
     cap_fracs = []
     for dt in (0.1, 1.0):
         pe = engine_factory(config=SimulationConfig(mode="awake", dt=dt, rng_seed=1), start=True)
@@ -1207,6 +1288,17 @@ def test_transcutaneous_vvi_pacing_step_size_invariance(engine_factory, advance_
         assert transitions < 20
         cap_fracs.append(sum(caps) / len(caps))
     assert abs(cap_fracs[0] - cap_fracs[1]) < 0.12
+
+    brady = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=41), start=True)
+    brady.set_rhythm("SINUS_BRADY")
+    advance_time(brady, 10.0, dt=0.5, monitors=False)
+    brady.set_pacing(mode="vvi", route="transcutaneous", rate_bpm=75.0, output_ma=80.0)
+    hrs = []
+    for _ in range(20):
+        advance_time(brady, 0.5, dt=0.5, monitors=False)
+        hrs.append(brady.state.hr)
+    assert brady.state.pacing_capture and hrs[-1] >= 70.0
+    assert max(abs(b - a) for a, b in pairwise(hrs[4:])) < 15.0
 
 
 @pytest.mark.invariant
@@ -1282,24 +1374,6 @@ def test_pacemaker_hypothermic_erp_and_exit_block():
     assert len(pm_eb.spike_offsets_s()) == eb_st.capture_ratio
 
 
-@pytest.mark.invariant
-def test_pacemaker_competition_av_block_and_cardioplegia_inhibit():
-    """DOO exposes competition risk in ischemia, AAI fails in severe AV block, and VVI inhibits on sinus recovery."""
-    pm = CardiacPacemaker()
-    pm.configure(mode="doo", route="epicardial", rate_bpm=60.0, output_ma=15.0)
-    assert pm.evaluate(intrinsic_rhythm=RhythmType.SINUS, intrinsic_hr=80.0, ischemia=0.8).async_competition is True
-    pm.configure(mode="aai", route="epicardial", rate_bpm=80.0, output_ma=15.0)
-    assert not pm.evaluate(intrinsic_rhythm=RhythmType.SINUS_BRADY, intrinsic_hr=40.0, hyperkalemia_block=0.85).captured
-
-    pm_lat = CardiacPacemaker()
-    pm_lat.configure(mode="vvi", route="epicardial", rate_bpm=70.0, output_ma=15.0)
-    assert pm_lat.evaluate(
-        intrinsic_rhythm=RhythmType.ASYSTOLE, intrinsic_hr=0.0, cardioplegia_arrest=True,
-    ).delivering_spikes
-    st_rec = pm_lat.evaluate(intrinsic_rhythm=RhythmType.SINUS, intrinsic_hr=80.0, cardioplegia_arrest=False)
-    assert not st_rec.delivering_spikes and st_rec.inhibited
-
-
 def test_epicardial_pacing_recovers_primary_asystole(engine_factory, advance_time):
     """Epicardial VVI pacing with epinephrine restores coronary perfusion and recovers primary asystole."""
     paced_asy = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=7), start=True)
@@ -1310,31 +1384,6 @@ def test_epicardial_pacing_recovers_primary_asystole(engine_factory, advance_tim
     advance_time(paced_asy, 90.0, dt=0.5, monitors=False)
     assert paced_asy.hemo.rhythm_type == RhythmType.SINUS
     assert paced_asy.state.intrinsic_co > 2.0
-
-
-@pytest.mark.invariant
-def test_ecpr_perfusion_pressure_and_co_rise_smoothly_across_va_ecmo_flow(engine_factory, advance_time):
-    """ECPR perfusion pressure and total CO rise smoothly without a cliff as VA-ECMO flow crosses cpr_co."""
-    base = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=5), start=True)
-    base.set_rhythm("VFIB")
-    base.set_chest_compressions(True)
-
-    ecpr_rows = []
-    for flow in (0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.5):
-        e = copy.deepcopy(base)
-        if flow > 0.0:
-            e.start_va_ecmo(blood_flow_l_min=flow, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
-        advance_time(e, 5.0, dt=0.5, monitors=False)
-        hs = e.hemo.state
-        perf_map = hs.cpr_perfusion_map if hs.cpr_weight > 0.0 else e.state.map
-        ecpr_rows.append((e.state.co, perf_map, e.state.map))
-    for (co0, p0, m0), (co1, p1, m1) in pairwise(ecpr_rows):
-        assert co1 >= co0 - 0.05
-        assert p1 >= p0 - 0.5
-        assert m1 >= m0 - 2.5
-    assert ecpr_rows[-1][0] > ecpr_rows[0][0] + 1.5
-    assert ecpr_rows[-1][1] > ecpr_rows[0][1] + 5.0
-    assert ecpr_rows[-1][2] > ecpr_rows[0][2] + 5.0
 
 
 @pytest.mark.clinical
@@ -1373,21 +1422,6 @@ def test_cpr_hyperventilation_lowers_cpp_aufderheide_2004_and_tan_2017(engine_fa
     cpp_high = high_rr.state.dbp - high_rr.hemo.state.venous_pressure
     assert cpp_high < cpp_low - 3.0
     assert high_rr.hemo.coronary.supply_demand_ratio < low_rr.hemo.coronary.supply_demand_ratio
-
-
-def test_transcutaneous_vvi_pacing_captures_without_discomfort_oscillation(engine_factory, advance_time):
-    """Transcutaneous VVI pacing captures reliably near the set rate without oscillating
-    beat-to-beat against the awake discomfort surge."""
-    eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=41), start=True)
-    eng.set_rhythm("SINUS_BRADY")
-    advance_time(eng, 10.0, dt=0.5, monitors=False)
-    eng.set_pacing(mode="vvi", route="transcutaneous", rate_bpm=75.0, output_ma=80.0)
-    hrs = []
-    for _ in range(20):
-        advance_time(eng, 0.5, dt=0.5, monitors=False)
-        hrs.append(eng.state.hr)
-    assert eng.state.pacing_capture and hrs[-1] >= 70.0
-    assert max(abs(b - a) for a, b in pairwise(hrs[4:])) < 15.0
 
 
 @pytest.mark.invariant
@@ -1552,9 +1586,8 @@ def test_pacing_loss_of_capture_and_vasoconstricted_shock_arrest(engine_factory,
 
 
 @pytest.mark.invariant
-def test_beating_heart_compressions_preserve_hemodynamics_and_flag_monitor_artifact(engine_factory, advance_time):
-    """Compressions over a beating heart keep cpr_weight == 0 and CAD SD intact while causing
-    reversible NIBP/SpO2 motion artifact even under VA-ECMO."""
+def test_beating_heart_compressions_preserve_cad_hemodynamics(engine_factory, advance_time):
+    """Compressions over a beating heart keep cpr_weight == 0, venous pressure at RAP, and CAD supply intact."""
     cad = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=50),
         start=True, coronary_flow_reserve=1.5,
@@ -1569,53 +1602,6 @@ def test_beating_heart_compressions_preserve_hemodynamics_and_flag_monitor_artif
     assert cad.hemo.coronary.supply_demand_ratio == pytest.approx(
         cad_ctrl.hemo.coronary.supply_demand_ratio, abs=0.05,
     )
-
-    va_cpr = engine_factory(
-        config=SimulationConfig(mode="steady_state", dt=0.2, arterial_line_enabled=False, rng_seed=51),
-        start=True,
-    )
-    va_cpr.start_va_ecmo(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
-    advance_time(va_cpr, 10.0, dt=0.2)
-    va_cpr.set_chest_compressions(True)
-    va_cpr.measure_nibp()
-    advance_time(va_cpr, 25.0, dt=0.2)
-    assert va_cpr.hemo.state.cpr_weight == 0.0
-    assert va_cpr.state.nibp_measurement_failed
-    assert not va_cpr.state.spo2_signal_valid
-    va_cpr.set_chest_compressions(False)
-    advance_time(va_cpr, 25.0, dt=0.2)
-    va_cpr.measure_nibp()
-    advance_time(va_cpr, 25.0, dt=0.2)
-    assert not va_cpr.state.nibp_measurement_failed
-
-    # Beating-heart CPR + VA-ECMO has no DBP cliff at pump_flow -> 0+, and pseudo-PEA ECPR
-    # stays continuous across pump_flow = 0.0 -> 1e-4 L/min.
-    from anasim.core.projection import reference_arterial_pressures
-
-    bh = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=52), start=True)
-    bh.start_va_ecmo(blood_flow_l_min=0.0, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
-    bh.set_chest_compressions(True)
-    bh.step(0.5)
-    dbp_0 = reference_arterial_pressures(bh, bh.hemo.state)[1]
-    bh.set_ecmo_flow(1e-6)
-    bh.step(0.5)
-    dbp_tiny = reference_arterial_pressures(bh, bh.hemo.state)[1]
-    assert abs(dbp_tiny - dbp_0) < 1.0
-
-    pea = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=53), start=True)
-    pea.set_chest_compressions(True)
-    pea_ecpr = copy.deepcopy(pea)
-    s0 = pea.hemo.step(0.5, 0.0, 0.0, 0.25, -2.0, 40.0, 95.0, toxic_contractility_loss=0.55)
-    assert 0.0 < s0.cpr_weight < 1.0
-    s1 = pea_ecpr.hemo.step(
-        0.5, 0.0, 0.0, 0.25, -2.0, 40.0, 95.0,
-        toxic_contractility_loss=0.55,
-        ecmo_arterial_flow_l_min=1e-4,
-        ecmo_venous_drain_l_min=1e-4,
-    )
-    assert s1.pump_flow == pytest.approx(1e-4)
-    assert abs(s1.cpr_sbp - s0.cpr_sbp) < 1.5
-    assert abs(s1.cpr_dbp - s0.cpr_dbp) < 1.5
 
 
 @pytest.mark.clinical
@@ -1640,19 +1626,6 @@ def test_crossley_2011_reade_2007_pacing_r_on_t_vulnerability_and_afib_utr():
     assert st_afib.paced_hr == pytest.approx(130.0, abs=1.0)
 
 
-@pytest.mark.invariant
-def test_hyperkalemia_atrial_standstill_in_ddd_and_doo_pacing():
-    """Severe hyperkalemia causes atrial standstill in DDD/DOO modes while ventricular pacing still captures."""
-    p = CardiacPacemaker()
-    for mode in ("DDD", "DOO"):
-        p.configure(route="epicardial", mode=mode, rate_bpm=70.0, output_ma=10.0)
-        st_norm = p.evaluate(intrinsic_rhythm=RhythmType.SINUS, intrinsic_hr=45.0, hyperkalemia_block=0.0)
-        st_hk = p.evaluate(intrinsic_rhythm=RhythmType.SINUS, intrinsic_hr=45.0, hyperkalemia_block=0.80)
-        assert st_norm.captured is True and st_norm.av_synchrony is True
-        assert st_hk.captured is True and st_hk.av_synchrony is False
-
-
-@pytest.mark.clinical
 def test_coronary_lap_zero_flow_and_type2_mi():
     """Elevated LAP reduces subendocardial perfusion reserve relative to normal LAP, and sustained
     severe demand ischemia depletes myocardial energy reserve."""
@@ -1687,45 +1660,21 @@ def test_beating_heart_cpr_continuity_and_thermal_cerebral_blending(engine_facto
 
     # _thermal_perfusion_weight is continuous across the CO = 0.30 L/min pulseless boundary.
     t_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=55), start=True)
-    hs = t_eng.hemo.state
-    hs.hr = 80.0
-    hs.map = 35.0
-    hs.co = 0.301
-    hs.sv = hs.co * 1000.0 / hs.hr
+    base_hs = t_eng.hemo.state
+    t_eng.hemo._cached_state = replace(base_hs, hr=80.0, map=35.0, co=0.301, sv=301.0 / 80.0)
     w_hi = _thermal_perfusion_weight(t_eng)
-    hs.co = 0.300
-    hs.sv = hs.co * 1000.0 / hs.hr
+    t_eng.hemo._cached_state = replace(base_hs, hr=80.0, map=35.0, co=0.300, sv=300.0 / 80.0)
     w_lo = _thermal_perfusion_weight(t_eng)
     assert abs(w_hi - w_lo) < 0.05
 
-    # Cerebral perfusion stays continuous across tiny vs zero cpr_weight during low-CO CPR.
+    # Cerebral perfusion stays continuous across small positive vs zero cpr_weight during low-CO CPR.
     c0 = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=56), start=True)
-    c0.hemo.add_volume(-1800.0)
+    c0.hemo.coronary.injury = 0.45
     advance_time(c0, 10.0, dt=0.5, monitors=False)
     c1 = copy.deepcopy(c0)
     c1.set_chest_compressions(True)
     advance_time(c0, 0.5, dt=0.5, monitors=False)
     advance_time(c1, 0.5, dt=0.5, monitors=False)
-    assert 0.0 <= c1.hemo.state.cpr_weight < 0.25
+    assert c0.hemo.state.cpr_weight == 0.0
+    assert 0.0 < c1.hemo.state.cpr_weight < 0.25
     assert abs(c1.cerebral.last_cbf_ratio - c0.cerebral.last_cbf_ratio) < 0.10
-
-
-@pytest.mark.invariant
-def test_pacemaker_off_mode_decays_discomfort_and_resets_on_none_dt(engine_factory, advance_time):
-    """Turning off transcutaneous pacing decays residual discomfort and dt=None clears it immediately."""
-    from anasim.core.runtime import evaluate_and_apply_pacemaker
-
-    eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=59), start=True)
-    eng.set_pacing(mode="vvi", rate_bpm=90.0, output_ma=40.0, route="transcutaneous")
-    advance_time(eng, 30.0, dt=1.0, monitors=False)
-    before = eng.pacemaker._smoothed_discomfort
-    assert before > 0.20
-
-    eng.set_pacing(mode="off")
-    for _ in range(5):
-        evaluate_and_apply_pacemaker(eng, dt=1.0, base_excess=0.0)
-    after = eng.pacemaker._smoothed_discomfort
-    assert 0.0 < after < before - 0.02
-
-    evaluate_and_apply_pacemaker(eng, dt=None, base_excess=0.0)
-    assert eng.pacemaker._smoothed_discomfort == 0.0

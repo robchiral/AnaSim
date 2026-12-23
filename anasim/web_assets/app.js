@@ -160,17 +160,28 @@ function onMessage({ data }) {
       else request.resolve(data.value);
       break;
     }
-    case "error":
+    case "error": {
       audio.resetSession(info?.sample_interval);
       for (const request of pending.values()) request.reject(data.message);
       pending.clear();
-      if (controls) controls.ended = true;
-      if (last) {
-        last = { ...last, running: false, ended: true, recording: false };
-        updateBar(last);
+      const applyErrorFreeze = () => {
+        audio.resetSession(info?.sample_interval);
+        if (controls) controls.ended = true;
+        if (last) {
+          last = { ...last, running: false, ended: true, recording: false };
+          updateBar(last);
+        }
+        casePanel?.freezeControls();
+        limits?.setDisabled(true);
+      };
+      if (controls && casePanel && limits) {
+        applyErrorFreeze();
+      } else {
+        const gen = sessionGen;
+        sessionStartChain.then(() => {
+          if (gen === sessionGen) applyErrorFreeze();
+        });
       }
-      casePanel?.freezeControls();
-      limits?.setDisabled(true);
       if (!$("setup")?.hidden && $("setup-start")?.disabled) {
         setupError(data.message);
       } else {
@@ -178,6 +189,7 @@ function onMessage({ data }) {
         alertDialog("Simulation stopped", data.message);
       }
       break;
+    }
   }
 }
 
@@ -278,6 +290,10 @@ function buildSetup() {
   for (const radio of form.elements.mode) radio.onchange = syncMaintenance;
   syncMaintenance();
 
+  const arterialLine = form.elements.arterial_line_enabled;
+  let arterialLineChoice = arterialLine.checked;
+  arterialLine.addEventListener("change", () => { arterialLineChoice = arterialLine.checked; });
+
   const centralLine = form.elements.central_line_enabled;
   let centralLineChoice = centralLine.checked;
   centralLine.addEventListener("change", () => { centralLineChoice = centralLine.checked; });
@@ -291,6 +307,9 @@ function buildSetup() {
     const selectedId = form.elements.scenario_id.value;
     const scenario = catalog.scenarios.find((s) => s.id === selectedId) ?? catalog.scenarios[0];
     if (scenario) setText($("case-summary"), scenario.summary);
+    const artInPlace = isCase && Boolean(scenario?.arterial_line);
+    arterialLine.checked = artInPlace || arterialLineChoice;
+    arterialLine.disabled = artInPlace;
     const lineInPlace = isCase && Boolean(scenario?.central_line);
     centralLine.checked = lineInPlace || centralLineChoice;
     centralLine.disabled = lineInPlace;

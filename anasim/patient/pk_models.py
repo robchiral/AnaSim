@@ -1,4 +1,4 @@
-"""Linear mammillary pharmacokinetic models.
+"""Mammillary pharmacokinetic models, nonlinear HeparinPK, and inhaled AlbuterolPK.
 
 Sources are cited on each model and in docs/REFERENCES.md.
 
@@ -8,7 +8,8 @@ lidocaine, bupivacaine, ropivacaine, amiodarone, dantrolene, rocuronium,
 succinylcholine, esmolol, protamine, methylene blue, and tranexamic acid,
 ng/mL for opioids, midazolam, dexmedetomidine, naloxone, flumazenil,
 vasoactive drugs other than vasopressin, atropine, labetalol, glycopyrrolate,
-and neostigmine, mU/L for vasopressin and insulin, and U/L for heparin.
+and neostigmine, mU/L for vasopressin and insulin, U/L for saturable
+HeparinPK, and effective delivered MDI puffs for airway-depot AlbuterolPK.
 """
 
 import math
@@ -48,6 +49,9 @@ class PKState:
     ce_central: float = 0.0  # Faster central/laryngeal effect site (succinylcholine)
     ce_nmj: float = 0.0  # Neuromuscular junction effect site (neostigmine)
     ce_vasc: float = 0.0  # Peripheral vascular alpha-2B effect site (dexmedetomidine)
+
+
+_MAX_PK_STEP_SEC = 86400.0
 
 
 def _pow(base: float, exp: float) -> float:
@@ -132,11 +136,6 @@ class MammillaryPK:
         self._extra_0 = attrgetter(self._extra_site_names[0]) if n_extra == 2 else None
         self._extra_1 = attrgetter(self._extra_site_names[1]) if n_extra == 2 else None
         self._has_peripheral_cl = bool(cl2 or cl3)
-        self._uses_co = bool(
-            cl1_co_exponent != 0.0
-            or (self._has_peripheral_cl and distribution_co_exponent != 0.0)
-        )
-        self._uses_renal = renal_fraction != 0.0
         self._uses_deficit = bool(
             cl1_deficit_exponent != 0.0
             or (self._has_peripheral_cl and distribution_deficit_exponent != 0.0)
@@ -360,12 +359,14 @@ class MammillaryPK:
         temp_dist = 0.05 if temp_dist < 0.05 else (5.0 if temp_dist > 5.0 else temp_dist)
         self._temp_met_scale = temp_met
         self._temp_dist_scale = temp_dist
-        nonrenal = (1.0 - self.renal_fraction) * _pow(co_r, self.cl1_co_exponent) * temp_met
+        cl1_co_scale = _pow(co_r, self.cl1_co_exponent) if self.cl1_co_exponent != 0.0 else 1.0
+        nonrenal = (1.0 - self.renal_fraction) * cl1_co_scale * temp_met
         self._cl1 = self.cl1_base * (nonrenal + self.renal_fraction * renal_p)
         if deficit < 1.0 and self.cl1_deficit_exponent:
             self._cl1 *= _pow(deficit, self.cl1_deficit_exponent)
         if self._has_peripheral_cl:
-            distribution_scale = _pow(co_r, self.distribution_co_exponent) * temp_dist
+            dist_co_scale = _pow(co_r, self.distribution_co_exponent) if self.distribution_co_exponent != 0.0 else 1.0
+            distribution_scale = dist_co_scale * temp_dist
             if deficit < 1.0 and self.distribution_deficit_exponent:
                 distribution_scale *= _pow(deficit, self.distribution_deficit_exponent)
             self._cl2 = self.cl2_base * distribution_scale * self.cl2_scale
@@ -402,6 +403,8 @@ class MammillaryPK:
             return s
         if input_rate_per_sec < 0.0:
             input_rate_per_sec = 0.0
+        elif input_rate_per_sec > 1e12:
+            input_rate_per_sec = 1e12
         if self.basal_input_rate > 0.0:
             input_rate_per_sec += self.effective_basal_input_rate
         if not (input_rate_per_sec or s.c1 or s.ce or s.c2 or s.c3 or (not self._single_site and self.has_mass())):
@@ -421,14 +424,38 @@ class MammillaryPK:
             cl3 * inv_v3,
             self._max_effect_rate * effect_transport,
         )
+        # Cap standalone huge steps to 24 h so callers get finite decayed or steady-state
+        # concentrations without OverflowError or unbounded substep loops.
+        dt_eff = min(dt_sec, _MAX_PK_STEP_SEC)
         # At most 0.25 s and 2% turnover per midpoint step, including after
         # blood-volume scaling. Equal flux terms preserve compartment mass.
-        if dt_sec <= 0.25 and fastest_rate <= 4.8:
+        if dt_eff <= 0.25 and fastest_rate <= 4.8:
             substeps = 1
-            dt_min = dt_sec / 60.0
+            dt_min = dt_eff / 60.0
         else:
-            substeps = max(1, math.ceil(dt_sec * max(4.0, fastest_rate / 1.2)))
-            dt_min = dt_sec / (60.0 * substeps)
+            raw_steps = dt_eff * max(4.0, fastest_rate / 1.2)
+            if raw_steps <= 512.0:
+                substeps = max(1, math.ceil(raw_steps))
+                dt_min = dt_eff / (60.0 * substeps)
+            else:
+                dt_eff_min = dt_eff / 60.0
+                input_per_min = input_rate_per_sec * 60.0
+                a_mat, b_mat = self.get_ss_matrices()
+                x = self.state_vector()
+                if input_per_min > 0.0 and math.isfinite(input_per_min):
+                    n_dim = a_mat.shape[0]
+                    aug = np.zeros((n_dim + 1, n_dim + 1), dtype=float)
+                    aug[:n_dim, :n_dim] = a_mat * dt_eff_min
+                    aug[:n_dim, n_dim:] = b_mat * dt_eff_min
+                    x_aug = np.empty(n_dim + 1, dtype=float)
+                    x_aug[:n_dim] = x
+                    x_aug[n_dim] = input_per_min
+                    x_new = (expm(aug) @ x_aug)[:n_dim]
+                else:
+                    x_new = expm(a_mat * dt_eff_min) @ x
+                if np.all(np.isfinite(x_new)):
+                    self.set_state_vector(x_new)
+                return s
         half_dt_min = 0.5 * dt_min
         inv_v1_h = inv_v1 * half_dt_min
         inv_v1_f = inv_v1 * dt_min
@@ -988,7 +1015,7 @@ class RemifentanilPKEleveld(MammillaryPK):
         )
 
 
-# Fentanyl, midazolam, etomidate, ketamine, and lidocaine ----------------------
+# Opioids (fentanyl, morphine, hydromorphone) ----------------------------------
 
 def _fentanyl_pk_mass(weight_kg: float) -> float:
     """Shibutani 2004 pharmacokinetic mass (kg) for fentanyl in lean and obese adults."""
@@ -1220,7 +1247,7 @@ class MorphinePK(MammillaryPK):
         if dt_sec > 0.0 and (state.c1 > 0.0 or self._m6g_actual > 0.0 or self._m6g_normal > 0.0
                              or self._m6g_ce_actual > 0.0 or self._m6g_ce_normal > 0.0):
             # Hepatic glucuronidation produces M6G proportional to hepatic clearance;
-            # M6G clears almost entirely by GFR (Osborne 1993: normal t1/2 2.6 +/- 0.7 h SD;
+            # M6G clears almost entirely by GFR (Osborne 1993: normal t1/2 2.6 ± 0.7 h SD;
             # modeled with a calibrated 2 h reference half-life and ~3.5 h BBB t1/2).
             factors = self._m6g_step_factors(dt_sec / 60.0)
             self._m6g_normal, self._m6g_actual, self._m6g_ce_normal, self._m6g_ce_actual = self._advance_m6g(
@@ -1315,6 +1342,8 @@ class HydromorphonePK(MammillaryPK):
             ),
         )
 
+
+# Autonomic adjuncts and succinylcholine ---------------------------------------
 
 class AtropinePK(MammillaryPK):
     """Hinderling 1985 I Table I plasma PK (CL 1.175 L/min, V1 19.1 L, k12 0.56 and
@@ -1472,9 +1501,10 @@ class SuccinylcholinePK(MammillaryPK):
             cl2 * inv_v2,
             self._max_effect_rate * effect_transport,
         )
-        substeps = max(1, math.ceil(dt_sec * max(4.0, fastest_rate / 1.2)))
-        dt_min = dt_sec / (60.0 * substeps)
-        half_dt_min = 0.5 * dt_min
+        dt_eff = min(dt_sec, _MAX_PK_STEP_SEC)
+        raw_steps = dt_eff * max(4.0, fastest_rate / 1.2)
+        if input_rate_per_sec > 1e12:
+            input_rate_per_sec = 1e12
         input_per_min = input_rate_per_sec * 60.0
         effect_frac = self.effect_input_fraction
         washout = self._ce_washout_scale
@@ -1488,32 +1518,72 @@ class SuccinylcholinePK(MammillaryPK):
 
         c1, c2 = s.c1, s.c2
         tr, cen, ce = s.ce_transit, s.ce_central, s.ce
-        for _ in range(substeps):
-            flux2_0 = cl2 * (c1 - c2)
-            elim_0 = elimination_cl * c1
-            c1_mid = c1 + (input_per_min - elim_0 - flux2_0) * inv_v1 * half_dt_min
-            c2_mid = c2 + flux2_0 * inv_v2 * half_dt_min if v2 > 0 else 0.0
-            c1_eff_0 = c1 * effect_frac
-            c1_eff_mid = c1_mid * effect_frac
+        if raw_steps <= 4096.0:
+            substeps = max(1, math.ceil(raw_steps))
+            dt_min = dt_eff / (60.0 * substeps)
+            half_dt_min = 0.5 * dt_min
+            for _ in range(substeps):
+                flux2_0 = cl2 * (c1 - c2)
+                elim_0 = elimination_cl * c1
+                c1_mid = c1 + (input_per_min - elim_0 - flux2_0) * inv_v1 * half_dt_min
+                c2_mid = c2 + flux2_0 * inv_v2 * half_dt_min if v2 > 0 else 0.0
+                c1_eff_0 = c1 * effect_frac
+                c1_eff_mid = c1_mid * effect_frac
 
-            tr_mid = tr + r_tr * half_dt_min * (c1_eff_0 - tr)
-            tr = tr + r_tr * dt_min * (c1_eff_mid - tr_mid)
+                tr_mid = tr + r_tr * half_dt_min * (c1_eff_0 - tr)
+                tr = tr + r_tr * dt_min * (c1_eff_mid - tr_mid)
 
-            k_cen_0 = r_cen_in if c1_eff_0 >= cen else r_cen_out
-            cen_mid = cen + k_cen_0 * half_dt_min * (c1_eff_0 - cen)
-            k_cen_m = r_cen_in if c1_eff_mid >= cen_mid else r_cen_out
-            cen = cen + k_cen_m * dt_min * (c1_eff_mid - cen_mid)
+                k_cen_0 = r_cen_in if c1_eff_0 >= cen else r_cen_out
+                cen_mid = cen + k_cen_0 * half_dt_min * (c1_eff_0 - cen)
+                k_cen_m = r_cen_in if c1_eff_mid >= cen_mid else r_cen_out
+                cen = cen + k_cen_m * dt_min * (c1_eff_mid - cen_mid)
 
-            k_ce_0 = r_ce_in if tr >= ce else r_ce_out
-            ce_mid = ce + k_ce_0 * half_dt_min * (tr - ce)
-            k_ce_m = r_ce_in if tr_mid >= ce_mid else r_ce_out
-            ce = ce + k_ce_m * dt_min * (tr_mid - ce_mid)
+                k_ce_0 = r_ce_in if tr >= ce else r_ce_out
+                ce_mid = ce + k_ce_0 * half_dt_min * (tr - ce)
+                k_ce_m = r_ce_in if tr_mid >= ce_mid else r_ce_out
+                ce = ce + k_ce_m * dt_min * (tr_mid - ce_mid)
 
-            flux2_mid = cl2 * (c1_mid - c2_mid)
-            elim_mid = elimination_cl * c1_mid
-            c1 = c1 + (input_per_min - elim_mid - flux2_mid) * inv_v1 * dt_min
+                flux2_mid = cl2 * (c1_mid - c2_mid)
+                elim_mid = elimination_cl * c1_mid
+                c1 = c1 + (input_per_min - elim_mid - flux2_mid) * inv_v1 * dt_min
+                if v2 > 0:
+                    c2 = c2 + flux2_mid * inv_v2 * dt_min
+        else:
+            # Unconditionally stable coarse exponential stepping for huge standalone dt.
+            n_coarse = 256
+            h_min = dt_eff / (60.0 * n_coarse)
+            n_comp = 2 if v2 > 0 else 1
+            aug = np.zeros((n_comp + 1, n_comp + 1), dtype=float)
+            aug[0, 0] = -(elimination_cl + cl2) * inv_v1 * h_min
             if v2 > 0:
-                c2 = c2 + flux2_mid * inv_v2 * dt_min
+                aug[0, 1] = cl2 * inv_v1 * h_min
+                k21 = cl2 * inv_v2 * h_min
+                aug[1, 0] = k21
+                aug[1, 1] = -k21
+            aug[0, n_comp] = inv_v1 * h_min
+            trans = expm(aug)
+            u_in = input_per_min if math.isfinite(input_per_min) else 0.0
+            a_tr = -math.expm1(-r_tr * h_min)
+            a_cen_in = -math.expm1(-r_cen_in * h_min)
+            a_cen_out = -math.expm1(-r_cen_out * h_min)
+            a_ce_in = -math.expm1(-r_ce_in * h_min)
+            a_ce_out = -math.expm1(-r_ce_out * h_min)
+            t00 = float(trans[0, 0])
+            t01 = float(trans[0, 1]) if v2 > 0 else 0.0
+            t0u = float(trans[0, n_comp])
+            t10 = float(trans[1, 0]) if v2 > 0 else 0.0
+            t11 = float(trans[1, 1]) if v2 > 0 else 0.0
+            t1u = float(trans[1, n_comp]) if v2 > 0 else 0.0
+            for _ in range(n_coarse):
+                c1_new = max(0.0, t00 * c1 + t01 * c2 + t0u * u_in)
+                c2_new = max(0.0, t10 * c1 + t11 * c2 + t1u * u_in) if v2 > 0 else 0.0
+                c1_eff = 0.5 * (c1 + c1_new) * effect_frac
+                tr_prev = tr
+                tr += (c1_eff - tr) * a_tr
+                tr_mid = 0.5 * (tr_prev + tr)
+                cen += (c1_eff - cen) * (a_cen_in if c1_eff >= cen else a_cen_out)
+                ce += (tr_mid - ce) * (a_ce_in if tr_mid >= ce else a_ce_out)
+                c1, c2 = c1_new, c2_new
 
         s.c1 = c1
         if v2 > 0:
@@ -1534,11 +1604,13 @@ class SuccinylcholinePK(MammillaryPK):
         else:
             state = self._step_asymmetric_washout(dt_sec, input_rate_per_sec)
         if self.circulation > 0.0 and (ce_prev > 0.0 or state.ce > 0.0 or self.phase2_exposure > 0.0):
-            dt_eff_min = (dt_sec / 60.0) * self.circulation
-            decay = math.exp(-math.log(2.0) * dt_eff_min / 30.0)
+            dt_eff_min = (min(dt_sec, _MAX_PK_STEP_SEC) / 60.0) * self.circulation
+            k_p2 = math.log(2.0) / 30.0
+            decay = math.exp(-k_p2 * dt_eff_min)
             p2_scale = math.sqrt(self.cl1_scale) * self._ce_washout_scale
             ce_mid = 0.5 * (ce_prev + state.ce)
-            self.phase2_exposure = self.phase2_exposure * decay + ce_mid * p2_scale * dt_eff_min
+            eff_dt_p2 = -math.expm1(-k_p2 * dt_eff_min) / k_p2 if k_p2 * dt_eff_min > 1e-3 else dt_eff_min
+            self.phase2_exposure = self.phase2_exposure * decay + ce_mid * p2_scale * eff_dt_p2
             if ce_mid <= 0.0 and self.phase2_exposure < 1e-12:
                 self.phase2_exposure = 0.0
         return state
@@ -1549,6 +1621,8 @@ class SuccinylcholinePK(MammillaryPK):
             return super().simulate_decay(target_fraction=target_fraction, max_seconds=max_seconds)
         return self._simulate_decay_stepping(target_fraction, max_seconds)
 
+
+# Sedatives and non-propofol hypnotics -----------------------------------------
 
 class MidazolamPK(MammillaryPK):
     """Albrecht 1999 three-compartment model (ng/mL).
@@ -1710,6 +1784,8 @@ class DexmedetomidinePK(MammillaryPK):
         )
 
 
+# Emergency and antiarrhythmic agents ------------------------------------------
+
 class DantrolenePK(MammillaryPK):
     """Two-compartment model from the Ryanodex label (DailyMed 2024; mcg/mL).
 
@@ -1750,6 +1826,8 @@ class AmiodaronePK(MammillaryPK):
             cl1_co_exponent=0.2,
         )
 
+
+# Local anesthetics ------------------------------------------------------------
 
 class _EpiduralAbsorptionPK(MammillaryPK):
     """Mammillary local anesthetic PK with dual fast/slow extravascular epidural depots.
@@ -1969,6 +2047,8 @@ class RopivacainePK(_EpiduralAbsorptionPK):
         )
 
 
+# Reversal agents and crisis adjuncts ------------------------------------------
+
 class NaloxonePK(MammillaryPK):
     """Yassen 2007b arterial two-compartment naloxone PK (ng/mL, input mcg).
 
@@ -2019,7 +2099,7 @@ class MethyleneBluePK(MammillaryPK):
 
     Calibrated to Guay 2009 (1-2 mg/kg IV reducing methemoglobin over 1-2 h),
     Peter 2000 (whole-blood multi-hour terminal elimination t1/2 ~5.25 h), and
-    Kirov 2001 (1 h plasma 1.18 +/- 0.68 mcg/mL after 2 mg/kg IV). Effect-site
+    Kirov 2001 (1 h plasma 1.18 ± 0.68 mcg/mL, mean ± SD, after 2 mg/kg IV). Effect-site
     equilibration (ke0 = 0.06 /min, t1/2 ~11.5 min) reflects tissue guanylate-
     cyclase/CNS uptake across 15-60 min (Leyh 2003; Licker 2008).
     """
@@ -2297,8 +2377,8 @@ class DobutaminePK(MammillaryPK):
 
 class MilrinonePK(MammillaryPK):
     """Calibrated two-compartment IV milrinone PK (ng/mL) matching DailyMed 2026
-    Vdss (0.45 L/kg) and CL (0.13 L/kg/h) and Baim 1983 bolus levels (mean +/- SEM:
-    392 +/- 23 ng/mL at 5 min, 180 +/- 19 ng/mL at 30 min; reported t1/2 136 min).
+    Vdss (0.45 L/kg) and CL (0.13 L/kg/h) and Baim 1983 bolus levels (mean ± SEM:
+    392 ± 23 ng/mL at 5 min, 180 ± 19 ng/mL at 30 min; reported t1/2 136 min).
     """
 
     def __init__(self, patient: Patient):
@@ -2503,13 +2583,16 @@ class HeparinPK(MammillaryPK):
             return self.state
         if input_rate_per_sec < 0.0:
             input_rate_per_sec = 0.0
+        elif input_rate_per_sec > 1e12:
+            input_rate_per_sec = 1e12
         if not (input_rate_per_sec or self.has_mass()):
             return self.state
-        if dt_sec <= 10.0:
+        dt_eff = min(dt_sec, _MAX_PK_STEP_SEC)
+        if dt_eff <= 10.0:
             self.update_nonlinear_clearance()
-            return super().step(dt_sec, input_rate_per_sec)
-        n_steps = max(1, math.ceil(dt_sec / 10.0))
-        sub_dt = dt_sec / n_steps
+            return super().step(dt_eff, input_rate_per_sec)
+        n_steps = min(240, max(1, math.ceil(dt_eff / 10.0)))
+        sub_dt = dt_eff / n_steps
         for _ in range(n_steps):
             self.update_nonlinear_clearance()
             super().step(sub_dt, input_rate_per_sec)
@@ -2718,7 +2801,7 @@ class AlbuterolPK:
         """Advance airway biophase and systemic spillover by dt_sec; return airway Ce."""
         if not math.isfinite(dt_sec) or dt_sec <= 0.0 or not self.has_mass():
             return self.ce
-        dt_min = dt_sec / 60.0
+        dt_min = min(dt_sec, _MAX_PK_STEP_SEC) / 60.0
         sys_circ = clamp01(self.circulation)
         pulm_circ = clamp01(self.pulmonary_circulation)
         # Local airway equilibration proceeds via mucosal diffusion; bronchial depot

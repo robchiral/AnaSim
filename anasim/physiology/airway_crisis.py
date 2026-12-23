@@ -15,6 +15,7 @@ import math
 from dataclasses import dataclass
 
 from anasim.core.utils import clamp, clamp01
+from anasim.patient.domain import finite_number
 from anasim.physiology.resp_mech import RespiratoryMechanics
 
 DIFFICULT_AIRWAY_PROFILES = ("none", "anterior_dl", "severe_cico")
@@ -287,15 +288,19 @@ class AirwayCrisisModel:
         gastric_co2_mmhg: float = ESOPHAGEAL_DEFAULT_CO2_MMHG,
         vent_breath_count: int = 0,
     ) -> None:
-        if not math.isfinite(gastric_co2_mmhg):
-            raise ValueError("gastric_co2_mmhg must be finite")
+        gastric_co2 = finite_number("gastric_co2_mmhg", gastric_co2_mmhg)
+        if isinstance(vent_breath_count, bool):
+            raise ValueError("vent_breath_count must be an integer")
         self.esophageal_intubation = True
-        self.esophageal_co2_mmhg = clamp(float(gastric_co2_mmhg), 0.0, 40.0)
+        self.esophageal_co2_mmhg = clamp(gastric_co2, 0.0, 40.0)
         self.esophageal_breaths_delivered = 0
         self._last_vent_breath_count = int(vent_breath_count)
         self.esophageal_mech.volume = 0.0
         self.esophageal_mech.p2 = 0.0
         self.esophageal_mech.peep = 0.0
+        self.esophageal_mech._exp_trough_vol = None
+        self.esophageal_mech._unrefilled_absorption_l = 0.0
+        self.esophageal_mech._prev_ee_excess_l = None
         self.esophageal_mech.effort.set_drive(0.0, 0.0)
 
     def clear_esophageal(self) -> None:

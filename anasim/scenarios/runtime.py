@@ -26,6 +26,7 @@ from anasim.core.action_log import (
     ACTION_GLUCOSE,
     ACTION_INFUSION_RATE,
     ACTION_INTUBATION_ATTEMPT,
+    ACTION_LINE,
     ACTION_LIPID_INFUSION,
     ACTION_MAGNESIUM_INFUSION,
     ACTION_NEURAXIAL,
@@ -71,6 +72,7 @@ SAFETY_REVIEW = {
     "lipid_on_extracorporeal": "When administering 20% lipid emulsion during ECMO or CPB, limit cumulative doses (>10 mL/kg increases circuit-fouling risk), prefer a separate IV line, and monitor circuit pressures, ACT, and triglycerides.",
     "cpb_low_act": "Verify therapeutic heparin anticoagulation (ACT ≥ 400–480 s) before initiating cardiopulmonary bypass.",
     "cpb_stop_while_clamped": "Release the aortic cross-clamp and confirm organized native cardiac recovery before stopping cardiopulmonary bypass.",
+    "cpb_stop_during_washout": "Wait for residual cardioplegia to wash out and confirm organized native cardiac recovery before separating from cardiopulmonary bypass.",
     "pmp_volatile_delivery": "Polymethylpentene (PMP) oxygenators strongly limit volatile diffusion; maintain IV sedation to prevent awareness.",
     "insulin_in_hypoglycemia": "Check blood glucose and treat hypoglycemia before giving insulin.",
     "insulin_in_hypokalemia": "Check and replete low serum potassium before administering insulin.",
@@ -226,8 +228,11 @@ class CaseRun:
         silent_events = [event for event in self.scenario.events if not event.cue]
         if silent_events:
             silent_onset = min(event.at for event in silent_events)
+            passive_ids = ("ventilation", "stability", "stabilized", "avoided_contraindicated")
             early_treatment = bool(self.used_actions) or any(
-                o.milestone and o.id in self.achieved_at and self.achieved_at[o.id] >= silent_onset
+                (o.milestone or o.id not in passive_ids)
+                and o.id in self.achieved_at
+                and self.achieved_at[o.id] >= silent_onset
                 for o in self.scenario.outcomes
             )
             awaiting_onset = (
@@ -451,7 +456,15 @@ def _describe(record: ActionRecord) -> str | None:
             return f"Cardioplegia started ({desc}, {amount:g} mL)" if amount > 0 else f"Cardioplegia ({desc})"
         if label.startswith("reservoir_"):
             kind = label.removeprefix("reservoir_")
-            return f"Added {amount:g} mL {kind} to CPB reservoir"
+            reservoir_fluid = {
+                "crystalloid": "lactated Ringer's",
+                "plasmalyte": "Plasma-Lyte",
+                "saline": "0.9% saline",
+                "colloid": "5% albumin",
+                "albumin": "5% albumin",
+                "blood": "PRBC",
+            }.get(kind, kind)
+            return f"Added {amount:g} mL {reservoir_fluid} to CPB reservoir"
         return f"Extracorporeal: {label}"
     if action == ACTION_VAPORIZER:
         return f"{label} {amount:g}%" if amount > 0 else f"{label} off"
@@ -503,7 +516,11 @@ def _describe(record: ActionRecord) -> str | None:
             bar = parts[2] if len(parts) > 2 else "hyperbaric"
             return f"Spinal {bar} {drug} {amount:g} mg administered"
         if label.startswith("epidural_bolus:"):
-            drug = label.split(":", 1)[1].replace("_epi", " + epinephrine")
+            drug = (
+                label.split(":", 1)[1]
+                .replace("_epi", " + epinephrine")
+                .replace("_it", " (intrathecal)")
+            )
             return f"Epidural bolus {amount:g} mL {drug}"
         if label.startswith("epidural_rate:"):
             return f"Epidural infusion {amount:g} mL/hr" if amount > 0 else "Epidural infusion stopped"
@@ -516,7 +533,15 @@ def _describe(record: ActionRecord) -> str | None:
             return f"Neuraxial block level checked ({lvl})"
         return f"Neuraxial: {label}"
     if action == ACTION_AIRWAY and label not in {"ETT", "FONA"}:  # Placement appears as the intubation or eFONA action.
-        return f"Airway connection: {label}"
+        return "Airway disconnected" if label == "None" else f"Airway connection: {label}"
+    if action == ACTION_LINE:
+        line_labels = {
+            "arterial_on": "Arterial line placed",
+            "arterial_off": "Arterial line removed",
+            "central_on": "Central line placed",
+            "central_off": "Central line removed",
+        }
+        return line_labels.get(label, f"Line: {label}")
     if action == ACTION_BAG_MASK and label == "breath":
         return "Manual breath delivered"
     if action in {ACTION_BAG_MASK, ACTION_VENTILATION}:

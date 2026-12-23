@@ -53,6 +53,9 @@ class DrugControllerMixin:
     _pump_needs_reset: set[str]
     _tci_accumulators: dict[str, float]
 
+    def _activate_pk_key(self, key: str) -> None:
+        raise NotImplementedError
+
     def _note_last_propofol_exposure(
         self,
         *,
@@ -118,6 +121,7 @@ class DrugControllerMixin:
             self._pump_needs_reset.discard(spec.key)
             self.pump_pk[spec.key].reset()
             self.pump_pk[spec.key].update_hemodynamics(1.0, population_tci_reference_co(spec.key))
+        self._activate_pk_key(spec.key)
         pk_model = self.prediction_model(spec.key)
         if controller is None or controller.target_compartment != target_compartment:
             # Waveform-rate controller updates add cost without improving control.

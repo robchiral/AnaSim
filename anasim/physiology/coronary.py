@@ -147,6 +147,7 @@ class CoronaryModel:
         """
         if not math.isfinite(dt) or dt < 0.0:
             return
+        dt = min(dt, 86400.0)
         if math.isfinite(hr + lap + hb + saturation + venous_pressure + cardioplegia_protection + temp_c):
             hr = clamp(hr, 0.0, 400.0)
             lap = clamp(lap, 0.0, 100.0)
@@ -278,7 +279,7 @@ class CoronaryModel:
             else 0.0
         )
         oxygen = hb * clamp(saturation / 98.0, 0.0, 1.05) + dissolved_excess_hb_eq
-        n_sub = max(1, math.ceil(dt / 0.25)) if dt > 0.25 else 1
+        n_sub = min(10000, max(1, math.ceil(dt / 0.25))) if dt > 0.25 else 1
         sub_dt = dt / n_sub
         for _ in range(n_sub):
             if fibrillating and not cardioplegia_arrest:

@@ -115,9 +115,21 @@ def replay_propofol(patient, grid: np.ndarray, volume: np.ndarray) -> np.ndarray
     return predicted
 
 
-def replay_sevo(patient, grid: np.ndarray, inspired: np.ndarray, tidal_volume: np.ndarray, rr: np.ndarray, cardiac_output: float) -> np.ndarray:
+def replay_sevo(
+    patient,
+    grid: np.ndarray,
+    inspired: np.ndarray,
+    tidal_volume: np.ndarray,
+    rr: np.ndarray,
+    cardiac_output: float,
+    *,
+    resp: RespiratoryModel | None = None,
+    va: np.ndarray | None = None,
+    alv_ds: float | None = None,
+) -> np.ndarray:
     """Use production uptake parameters, patient FRC, and PBW-based plus PPV alveolar dead space."""
-    resp = RespiratoryModel(patient)
+    if resp is None:
+        resp = RespiratoryModel(patient)
     pk = VolatilePK(
         patient,
         "Sevoflurane",
@@ -129,9 +141,11 @@ def replay_sevo(patient, grid: np.ndarray, inspired: np.ndarray, tidal_volume: n
         hepatic_clearance_l_min=0.055,
     )
     pk.frc = resp.gas_volume_l
-    dead_space = 1000.0 * resp.vd_deadspace  # mL.
-    alv_ds = 1.0 - (1.0 - resp.copd_alveolar_deadspace) * (1.0 - resp.ppv_alveolar_deadspace)
-    va = rr * np.maximum(0.0, tidal_volume - dead_space) / 1000.0 * (1.0 - alv_ds)
+    if alv_ds is None:
+        alv_ds = 1.0 - (1.0 - resp.copd_alveolar_deadspace) * (1.0 - resp.ppv_alveolar_deadspace)
+    if va is None:
+        dead_space = 1000.0 * resp.vd_deadspace  # mL.
+        va = rr * np.maximum(0.0, tidal_volume - dead_space) / 1000.0 * (1.0 - alv_ds)
     predicted = np.zeros(len(grid))
     for i, dt in enumerate(np.diff(grid), start=1):
         pk.step(float(dt), float(inspired[i - 1] / 100.0), float(va[i - 1]), cardiac_output, alveolar_deadspace=alv_ds)
@@ -251,10 +265,18 @@ def evaluate_sevo(case: dict[str, Any], tracks: dict[str, str], dt: float) -> di
     baseline = held(fi, sample, 15.0)
     valid &= np.isfinite(baseline)
     patient = patient_for(case)
+    resp = RespiratoryModel(patient)
+    dead_space = 1000.0 * resp.vd_deadspace  # mL.
+    alv_ds = 1.0 - (1.0 - resp.copd_alveolar_deadspace) * (1.0 - resp.ppv_alveolar_deadspace)
+    va = rr * np.maximum(0.0, vt - dead_space) / 1000.0 * (1.0 - alv_ds)
     co_bsa = max(2.5, 2.6 * patient.bsa)
     co_specs = (("3.0", 3.0), ("bsa", co_bsa), ("5.0", 5.0), ("7.0", 7.0))
     predictions = {
-        label: np.interp(sample, grid, replay_sevo(patient, grid, inspired, vt, rr, co))
+        label: np.interp(
+            sample,
+            grid,
+            replay_sevo(patient, grid, inspired, vt, rr, co, resp=resp, va=va, alv_ds=alv_ds),
+        )
         for label, co in co_specs
     }
     metrics = phase_metrics(sample, observed, predictions["5.0"], baseline, valid, intervals)

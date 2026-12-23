@@ -61,6 +61,8 @@ class CardiacPacemaker:
     """Temporary external pacemaker supporting transcutaneous and epicardial modes."""
 
     def __init__(self, bmi: float = 24.0) -> None:
+        if isinstance(bmi, bool):
+            raise ValueError("bmi must be a number, not a boolean")
         self.bmi = clamp_finite(float(bmi), 12.0, 80.0, 24.0)
         self.mode: str = "off"
         self.route: str = "transcutaneous"
@@ -408,13 +410,14 @@ class CardiacPacemaker:
                 eff_paced_hr = utr_target
             self._unpaced_rate_bpm = utr_target
         else:
+            utr_target = self.rate_bpm
             self._unpaced_rate_bpm = self.rate_bpm
         inhibited = (
             mode in DEMAND_MODES
             and not afib_tracked
             and eff_intrinsic_hr >= self.rate_bpm + inhibit_margin
         ) or (
-            afib_tracked and eff_intrinsic_hr >= eff_paced_hr + inhibit_margin
+            afib_tracked and eff_intrinsic_hr >= utr_target + inhibit_margin
         )
         delivering_spikes = (not inhibited) and self.output_ma > 0.0
 

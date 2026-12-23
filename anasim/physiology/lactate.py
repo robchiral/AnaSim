@@ -75,8 +75,8 @@ class LactateModel:
             raise ValueError("volume_l must be finite and positive")
         weight_kg = float(weight_kg)
         hepatic_function = float(hepatic_function)
-        if weight_kg <= 0.0 or hepatic_function < 0.0:
-            raise ValueError("weight_kg must be positive and hepatic_function non-negative")
+        if weight_kg <= 0.0 or not (0.0 <= hepatic_function <= 2.0):
+            raise ValueError("weight_kg must be positive and hepatic_function must be between 0 and 2")
         self._lean_mass_kg = weight_kg if lean_mass_kg is None else float(lean_mass_kg)
         self.volume_l = DISTRIBUTION_L_PER_KG * self._lean_mass_kg if volume_l is None else float(volume_l)
         self._base_volume_l = self.volume_l
@@ -86,9 +86,24 @@ class LactateModel:
         self.vmax_mmol_min = CLEARANCE_L_KG_MIN * self._lean_mass_kg * (CLEARANCE_KM_MMOL_L + RESTING_MMOL_L)
         self.basal_mmol_min = CLEARANCE_L_KG_MIN * self._lean_mass_kg * RESTING_MMOL_L
         capacity = self.vmax_mmol_min * (1.0 - HEPATIC_SHARE + HEPATIC_SHARE * hepatic_function)
+        if not (
+            math.isfinite(self.km_mmol)
+            and math.isfinite(self.vmax_mmol_min)
+            and math.isfinite(self.basal_mmol_min)
+            and math.isfinite(capacity)
+            and capacity > self.basal_mmol_min
+        ):
+            raise ValueError("LactateModel kinetic parameters must be finite with capacity exceeding basal production")
         self._normoxic_capacity = capacity
         self.resting_mmol = self.basal_mmol_min * self.km_mmol / (capacity - self.basal_mmol_min)
         self._resting_conc = self.resting_mmol / self.volume_l
+        if not (
+            math.isfinite(self.resting_mmol)
+            and self.resting_mmol > 0.0
+            and math.isfinite(self._resting_conc)
+            and self._resting_conc > 0.0
+        ):
+            raise ValueError("LactateModel resting lactate pool must be finite and positive")
         self._arterial_conc = self._resting_conc
         self._circulation = 1.0
         self._resting_pool_mmol = self.resting_mmol

@@ -709,9 +709,16 @@ def reconstruct_waveform_times(block_dt: np.ndarray, block_len: np.ndarray, srat
     """Expand `(block_dt, block_len, srate)` into per-sample timestamps in seconds."""
     if len(block_dt) == 0 or srate <= 0:
         return np.empty(0, dtype=np.float64)
-    dt_step = 1.0 / float(srate)
-    parts = [t0 + np.arange(int(n), dtype=np.float64) * dt_step for t0, n in zip(block_dt, block_len, strict=True)]
-    return np.concatenate(parts) if parts else np.empty(0, dtype=np.float64)
+    dts = np.asarray(block_dt, dtype=np.float64)
+    lens = np.asarray(block_len, dtype=np.int64)
+    if len(dts) != len(lens):
+        raise ValueError("block_dt and block_len must have the same length")
+    total = int(lens.sum())
+    if total == 0:
+        return np.empty(0, dtype=np.float64)
+    starts = np.cumsum(lens) - lens
+    offsets = (np.arange(total, dtype=np.int64) - np.repeat(starts, lens)).astype(np.float64)
+    return np.repeat(dts, lens) + offsets * (1.0 / float(srate))
 
 
 # --- Session `.npz` serialization -------------------------------------------

@@ -58,7 +58,6 @@ from validation.mover.mover_induction import (
     inspired_sevo_grid,
 )
 from validation.mover.mover_sevo_uptake import _simulate_sevo_case
-from validation.vitaldb.vitaldb_replay import RecordedSevo
 
 _HAS_EXTERNAL_SIMULATORS = (
     (PAS_SRC / "python_anesthesia_simulator").is_dir()
@@ -256,24 +255,6 @@ def test_mover_sevo_timing_sensitivity_preserves_gaps_and_sample_times():
     np.testing.assert_array_equal(linear, [0, 0, 0, 2, 4, 4, 4, 4, 3, 2, 1, 1, 1])
     single = inspired_sevo_grid(times[1:2], values[1:2], grid, interpolate=True)
     np.testing.assert_array_equal(single, (grid >= 120) * 4)
-
-
-def test_recorded_sevo_updates_inspired_state_and_drives_uptake(engine_factory, advance_time):
-    engine = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
-    engine.set_airway_mode("Mask")
-    engine.set_fgf(6.0, 0.0)
-    engine.give_drug_bolus("propofol", 150)
-    engine.give_drug_bolus("roc", 60)
-    advance_time(engine, 70, monitors=False)
-    source = RecordedSevo(engine)
-    source.fi_pct = 3.0
-    engine.set_bag_mask_ventilation(True, rr=12, vt=0.30, p_max=20)
-    advance_time(engine, 30, dt=0.5, monitors=False)
-    s = engine.state
-    lung = engine.pk_sevo.state.p_et * 100
-    assert s.fi_sevo == 3.0
-    assert 0 < s.et_sevo <= lung < s.fi_sevo
-    assert s.et_mac == pytest.approx(s.et_sevo / engine.pk_sevo.mac_age_monitor)
 
 
 def test_mover_causal_sevo_hold_and_vent_schedule():
@@ -500,8 +481,11 @@ def test_ares_intubation_and_incision_stimuli_modes():
         assert 40.0 < res["map"][-1] < 130.0
 
 
-def test_barcelona_vital_stream_parser_and_five_slice_time_constants(tmp_path):
-    """Verify multi-member gzip .vital parsing and Guttmann 1995 5-slice expiratory time constants."""
+# Barcelona ICU validation helpers ---------------------------------------------
+
+
+def test_barcelona_vital_stream_parser_and_cache(tmp_path):
+    """Multi-member gzip .vital parsing extracts respiratory tracks and round-trips through .npz cache."""
     import gzip
     import struct
 
@@ -513,9 +497,6 @@ def test_barcelona_vital_stream_parser_and_five_slice_time_constants(tmp_path):
         VitalStreamParser,
         load_cached_session,
         save_cached_session,
-    )
-    from validation.barcelona.barcelona_ventilation import (
-        compute_expiratory_time_constants,
     )
 
     fmt_float = 1
@@ -578,7 +559,13 @@ def test_barcelona_vital_stream_parser_and_five_slice_time_constants(tmp_path):
     assert reloaded["rel_path"] == "vitals/00/sess.vital"
     np.testing.assert_allclose(reloaded["waveforms"]["FLOW_WAV"]["values"], [0.0, 30.0, -30.0, 0.0], atol=1e-5)
 
-    # Analytical single-compartment RC = 0.50 s passive expiration gives 500 ms across all 5 Guttmann slices.
+
+def test_barcelona_five_slice_expiratory_time_constants():
+    """Guttmann 1995 5-slice tauE recovers linear RC, Rohrer nonlinearity, and ignores trailing pauses."""
+    from validation.barcelona.barcelona_ventilation import (
+        compute_expiratory_time_constants,
+    )
+
     dt = 1.0 / 125.0
     t = np.arange(0.0, 3.0, dt)
     tau_true = 0.50
@@ -607,12 +594,16 @@ def test_barcelona_vital_stream_parser_and_five_slice_time_constants(tmp_path):
     for k in range(1, 6):
         assert m_pause[f"tau_e_s{k}_ms"] == pytest.approx(500.0, rel=0.02)
 
-    # _capnogram_metrics recovers identical Phase III slope across arbitrary cyclic phase shifts.
+
+def test_barcelona_capnogram_metrics_and_screen_session_guard(tmp_path):
+    """_capnogram_metrics recovers analytical slope/rise/fall across phase shifts, and screen_session handles unequal lengths."""
+    from validation.barcelona.barcelona_data import save_cached_session
     from validation.barcelona.barcelona_ventilation import (
         _capnogram_metrics,
         screen_session,
     )
 
+    dt = 1.0 / 125.0
     n_b = 375  # 3.0 s breath at 125 Hz
     tb = np.arange(n_b) * dt
     co2_b = np.full(n_b, 12.0)
@@ -625,6 +616,9 @@ def test_barcelona_vital_stream_parser_and_five_slice_time_constants(tmp_path):
     co2_b[fall_m] = (50.0 + 1.6 * 1.80) * (1.0 - (tb[fall_m] - 2.50) / 0.10) + 12.0 * ((tb[fall_m] - 2.50) / 0.10)
     base_m = _capnogram_metrics(co2_b, dt)
     assert base_m is not None
+    assert base_m["slope_pct_s"] == pytest.approx(4.0, abs=0.2)
+    assert base_m["rise_s"] == pytest.approx(0.17, abs=0.04)
+    assert base_m["fall_s"] == pytest.approx(0.08, abs=0.03)
     for shift in (0, 60, 175, 290):
         rot_m = _capnogram_metrics(np.roll(co2_b, shift), dt)
         assert rot_m is not None
@@ -634,12 +628,92 @@ def test_barcelona_vital_stream_parser_and_five_slice_time_constants(tmp_path):
 
     # screen_session must not crash if AWP_WAV and FLOW_WAV have unequal lengths.
     unequal_parsed = {
-        **parsed,
+        "t_origin_unix": 0.0,
+        "tzbias_min": 0,
+        "all_tracks": [],
+        "numerics": {},
+        "strings": {},
         "waveforms": {
-            "AWP_WAV": {**parsed["waveforms"]["FLOW_WAV"], "name": "AWP_WAV", "unit": "cmH2O", "values": np.full(200, 10.0, dtype=np.float32), "t0": np.array([0.0]), "lengths": np.array([200], dtype=np.int64)},
-            "FLOW_WAV": {**parsed["waveforms"]["FLOW_WAV"], "values": np.full(150, 0.0, dtype=np.float32), "t0": np.array([0.0]), "lengths": np.array([150], dtype=np.int64)},
+            "AWP_WAV": {
+                "name": "AWP_WAV", "full_name": "AWP_WAV", "unit": "cmH2O", "srate": 125.0,
+                "block_dt": np.array([1000.0]), "block_len": np.array([200], dtype=np.int64),
+                "values": np.full(200, 10.0, dtype=np.float32),
+            },
+            "FLOW_WAV": {
+                "name": "FLOW_WAV", "full_name": "FLOW_WAV", "unit": "L/min", "srate": 125.0,
+                "block_dt": np.array([1000.0]), "block_len": np.array([150], dtype=np.int64),
+                "values": np.full(150, 0.0, dtype=np.float32),
+            },
         },
     }
     unequal_npz = save_cached_session("vitals/00/unequal.vital", unequal_parsed, cache_dir=tmp_path)
     screened = screen_session(unequal_npz)
     assert screened["category"] == "disconnected_or_short"
+
+
+def test_iiv_vpc_replicate_sharding_exact_equivalence():
+    """Sharded IIV VPC execution matches single-case execution bit-for-bit across seeds and residual noise."""
+    from validation.comparison import iiv_vpc
+
+    assert iiv_vpc._shard_batch_size(600, 1) == 1
+    assert iiv_vpc._shard_batch_size(600, 20) == 20
+    assert iiv_vpc._shard_batch_size(600, 40, target_steps=12_000, max_batch=25) == 20
+    assert iiv_vpc._shard_batch_size(100, 40, target_steps=12_000, max_batch=25) == 25
+    assert iiv_vpc._shard_batch_size(20_000, 10, target_steps=12_000) == 1
+
+    grid = np.arange(0.0, 100.0, 1.0)
+    assert iiv_vpc._trim_grid_len(grid, 60.0) == 61
+    assert iiv_vpc._trim_grid_len(grid, 60.4) == 62
+    assert iiv_vpc._trim_grid_len(grid, 500.0) == 100
+
+    payload = {
+        "row": {
+            "log_id": "synthetic_tiva_1",
+            "age": 52.0,
+            "weight_kg": 76.0,
+            "height_cm": 173.0,
+            "sex": "female",
+            "dm": 0,
+            "preop_hb": 13.0,
+            "preop_cr": 0.85,
+            "preop_glucose": 98.0,
+        },
+        "meds": [
+            {"t_s": 0.0, "drug": "propofol", "kind": "bolus", "val": 140.0, "unit": "mg"},
+            {"t_s": 0.0, "drug": "propofol", "kind": "infusion", "val": 100.0, "unit": "mcg/kg/min"},
+            {"t_s": 0.0, "drug": "remifentanil", "kind": "infusion", "val": 0.15, "unit": "mcg/kg/min"},
+        ],
+        "bp_t": [60.0, 120.0, 180.0, 240.0],
+        "bp_map": [88.0, 80.0, 76.0, 74.0],
+        "is_aline": False,
+        "t_intub_s": 120.0,
+        "t_eval_end": 240.0,
+        "first_pressor_s": None,
+        "baseline_map": 95.0,
+        "baseline_hr": 72.0,
+    }
+
+    prev_sd = iiv_vpc.RESIDUAL_SD
+    try:
+        iiv_vpc._set_residual_sd(8.5)
+        n_reps = 5
+        unsharded = iiv_vpc._eval_mover_vpc_case((payload, n_reps, True))
+        assert unsharded is not None
+
+        prep = iiv_vpc._prepare_mover_vpc_case(payload)
+        assert prep is not None
+        reps: list[dict[str, float]] = [{} for _ in range(n_reps)]
+        reps_nn: list[dict[str, float]] = [{} for _ in range(n_reps)]
+        for rep_start, rep_end in ((0, 2), (2, 4), (4, 5)):
+            _, got_start, chunk, chunk_nn = iiv_vpc._run_mover_rep_shard((0, prep, rep_start, rep_end, True))
+            assert got_start == rep_start
+            reps[rep_start:rep_end] = chunk
+            reps_nn[rep_start:rep_end] = chunk_nn
+
+        assert prep["obs"] == unsharded["obs"]
+        assert prep["typ"] == unsharded["typ"]
+        assert reps == unsharded["reps"]
+        assert reps_nn == unsharded["reps_no_noise"]
+        assert reps != reps_nn
+    finally:
+        iiv_vpc._set_residual_sd(prev_sd)

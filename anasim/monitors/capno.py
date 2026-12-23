@@ -79,7 +79,7 @@ class Capnograph:
             return False
         if not cpr_oscillating:
             return True
-        return self._inhaled > 1.35 * self.dead_space or self._inhale_dur_s >= 0.45
+        return self._inhaled > 1.35 * self.dead_space or self._inhale_dur_s + 1e-9 >= 0.45
 
     def step(
         self,
@@ -110,6 +110,7 @@ class Capnograph:
         flow_floor = self.PASSIVE_CREEP_L_S * dt if passive_creep else self.MIN_FLOW_L_S * dt
         active_flow = abs(exhaled) > flow_floor and abs(exhaled) > 1e-15
         self.exhaling = active_flow and exhaled > 0.0
+        prev_no_flow_s = self._no_flow_s
         if active_flow:
             self._no_flow_s = 0.0
         else:
@@ -135,9 +136,9 @@ class Capnograph:
                 # returning gas crosses a narrow front only until the cleft volume clears.
                 if (
                     0.0 < self._inhaled <= 0.75 * self.dead_space
-                    and self._inhale_dur_s <= 0.65
+                    and self._inhale_dur_s <= 0.65 + 1e-9
                     and self._exhaled_alveolar > self.dead_space
-                    and self._no_flow_s <= 1.5
+                    and prev_no_flow_s <= 1.5 + 1e-9
                 ):
                     self._cleft_reentry_rem = self._inhaled + self.PHASE_II_CLEFT_VOLUME
                 self._exhaled_alveolar = max(0.0, self._exhaled_alveolar - self._inhaled)
@@ -222,7 +223,7 @@ class Capnograph:
                 sample = 0.0
             else:
                 # Sub-dead-space inward flow (curare cleft, pre-trigger draw, or CPR recoil):
-                # fresh circuit gas washes the Y-piece port proportionally to inward volume over PORT_WASH_VOL.
+                # fresh circuit gas washes the Y-piece port exponentially over PORT_WASH_VOL (CPR) or PORT_WASH_LAMINAR_VOL.
                 wash_vol = self.PORT_WASH_VOL if cpr_oscillating else self.PORT_WASH_LAMINAR_VOL
                 xw = inhaled / wash_vol
                 avg_wash = -math.expm1(-xw) / xw if xw > 1e-6 else 1.0 - 0.5 * xw
@@ -582,7 +583,7 @@ class EtCO2Readout:
             if self._has_gas_sample and self._gas_age_s > cap_age:
                 self._gas_age_s = cap_age
         if breath_index is not None and breath_index != self._last_breath_index:
-            cpr_sustained = not cpr_oscillating or self._exhale_dur_s >= 0.45
+            cpr_sustained = not cpr_oscillating or self._exhale_dur_s + 1e-9 >= 0.45
             if self._peak > 1.0 and not self._latched:
                 if cpr_sustained:
                     self._latch_peak(
@@ -632,7 +633,7 @@ class EtCO2Readout:
             not exhaling
             and dead_space_l > 0.0
             and (
-                (inhaled_l > 1.35 * dead_space_l or (inhaled_l > dead_space_l and self._inhale_dur_s >= 0.45))
+                (inhaled_l > 1.35 * dead_space_l or (inhaled_l > dead_space_l and self._inhale_dur_s + 1e-9 >= 0.45))
                 if cpr_oscillating
                 else inhaled_l > dead_space_l
             )
@@ -644,7 +645,7 @@ class EtCO2Readout:
         # half-cycles (Leturiondo 2018); wait for full alveolar plateau development
         # (>= 1.2 s cumulative exhalation) before latching on an expiratory pause.
         eff_end_pause = end_pause and (
-            not cpr_oscillating or (breath_is_full and self._exhale_dur_s >= 1.2)
+            not cpr_oscillating or (breath_is_full and self._exhale_dur_s + 1e-9 >= 1.2)
         )
         # Shallow breaths that move less than dead_space_l past the port (e.g. partial
         # mask leak or shallow ETT breaths) still cycle a measurable capnogram (> 3 mmHg);
@@ -681,7 +682,7 @@ class EtCO2Readout:
                     self.et_gases = et_gases
             self._latched = False
         if (eff_end_pause or new_inspiration or full_transition or shallow_cycle) and not self._latched:
-            cpr_sustained = not cpr_oscillating or self._exhale_dur_s >= 0.45
+            cpr_sustained = not cpr_oscillating or self._exhale_dur_s + 1e-9 >= 0.45
             if self._peak > 1.0 and cpr_sustained and (not cpr_oscillating or breath_is_full or eff_end_pause or new_inspiration):
                 if not cpr_oscillating or breath_is_full or new_inspiration or not (dead_space_l > 0.0 and eff_end_pause and not self._breath_was_full):
                     self._latch_peak(breath_index, shallow=shallow_cycle, accept_decaying=accept_decaying)
@@ -795,46 +796,6 @@ def step_capno_batch(
     next_t = substep_dt - 1e-9
     max_hold = substeps - 1
 
-    # Coalesce adjacent flow-class-matched sub-samples per output bin when not oscillating under CPR.
-    work_items: list[tuple[float, float]] | None = None
-    if not cpr_oscillating:
-        work_items = []
-        work_append = work_items.append
-        acc_d = 0.0
-        acc_c = 0.0
-        acc_cls = 9
-        bin_end = substep_dt
-        tot_t = 0.0
-        for duration, change, _, _, _ in samples:
-            if not (0.0 < duration < _inf and -_inf < change < _inf):
-                continue
-            rate = -change * port_share / duration
-            if rate > passive_creep_rate:
-                cls = 2
-            elif rate > min_flow_rate:
-                cls = 1
-            elif rate < -min_flow_rate:
-                cls = -2
-            else:
-                cls = 0
-            if acc_d > 0.0 and (cls != acc_cls or tot_t + duration > bin_end + 1e-9):
-                work_append((acc_d, acc_c))
-                acc_d = duration
-                acc_c = change
-                acc_cls = cls
-                while bin_end <= tot_t + 1e-9:
-                    bin_end += substep_dt
-            else:
-                acc_d += duration
-                acc_c += change
-                if acc_cls == 9:
-                    acc_cls = cls
-            tot_t += duration
-        if acc_d > 0.0:
-            work_append((acc_d, acc_c))
-    else:
-        work_items = None  # Iterate samples directly without allocating an intermediate list.
-
     c_inhaled = capno._inhaled
     c_inhale_dur_s = capno._inhale_dur_s
     c_exhaled_alv = capno._exhaled_alveolar
@@ -871,12 +832,59 @@ def step_capno_batch(
     r_insp_max_l = readout._insp_max_l
     r_value = readout.value
 
-    iterable = work_items if work_items is not None else samples
-    for item in iterable:
+    # Coalesce adjacent flow-class-matched sub-samples per output bin on the fly when not oscillating under CPR.
+    n_samples = len(samples)
+    s_idx = 0
+    bin_end = substep_dt
+    tot_t = 0.0
+    while s_idx < n_samples:
+        item = samples[s_idx]
+        s_idx += 1
         d = item[0]
         raw_change = item[1]
-        if work_items is None and not (0.0 < d < _inf and -_inf < raw_change < _inf):
+        if not (0.0 < d < _inf and -_inf < raw_change < _inf):
             continue
+        if not cpr_oscillating:
+            tot_t += d
+            if s_idx < n_samples and tot_t < bin_end + 1e-9:
+                nxt0 = samples[s_idx]
+                nd0 = nxt0[0]
+                if tot_t + nd0 <= bin_end + 1e-9 or not (0.0 < nd0 < _inf and -_inf < nxt0[1] < _inf):
+                    rate = -raw_change * port_share / d
+                    if rate > passive_creep_rate:
+                        acc_cls = 2
+                    elif rate > min_flow_rate:
+                        acc_cls = 1
+                    elif rate < -min_flow_rate:
+                        acc_cls = -2
+                    else:
+                        acc_cls = 0
+                    while s_idx < n_samples:
+                        nxt = samples[s_idx]
+                        nd = nxt[0]
+                        nc = nxt[1]
+                        if not (0.0 < nd < _inf and -_inf < nc < _inf):
+                            s_idx += 1
+                            continue
+                        if tot_t + nd > bin_end + 1e-9:
+                            break
+                        nrate = -nc * port_share / nd
+                        if nrate > passive_creep_rate:
+                            ncls = 2
+                        elif nrate > min_flow_rate:
+                            ncls = 1
+                        elif nrate < -min_flow_rate:
+                            ncls = -2
+                        else:
+                            ncls = 0
+                        if ncls != acc_cls:
+                            break
+                        d += nd
+                        raw_change += nc
+                        tot_t += nd
+                        s_idx += 1
+            while bin_end <= tot_t + 1e-9:
+                bin_end += substep_dt
         vol_change = raw_change * port_share
         if -_inf < vol_change < _inf:
             exhaled = -vol_change
@@ -889,6 +897,7 @@ def step_capno_batch(
             abs_exh = exhaled if exhaled >= 0.0 else -exhaled
             active_flow = abs_exh > flow_floor and abs_exh > 1e-15
             c_exhaling = active_flow and exhaled > 0.0
+            prev_no_flow_s = c_no_flow_s
             if active_flow:
                 c_no_flow_s = 0.0
             else:
@@ -896,7 +905,7 @@ def step_capno_batch(
             if c_exhaling:
                 is_fresh = (
                     c_inhaled > dead_space
-                    and (not cpr_oscillating or c_inhaled > dead_space_cpr or c_inhale_dur_s >= 0.45)
+                    and (not cpr_oscillating or c_inhaled > dead_space_cpr or c_inhale_dur_s + 1e-9 >= 0.45)
                 )
                 if is_fresh:
                     c_breath_vol = c_inhaled
@@ -914,9 +923,9 @@ def step_capno_batch(
                 else:
                     if (
                         0.0 < c_inhaled <= 0.75 * dead_space
-                        and c_inhale_dur_s <= 0.65
+                        and c_inhale_dur_s <= 0.65 + 1e-9
                         and c_exhaled_alv > dead_space
-                        and c_no_flow_s <= 1.5
+                        and prev_no_flow_s <= 1.5 + 1e-9
                     ):
                         c_cleft_rem = c_inhaled + capno.PHASE_II_CLEFT_VOLUME
                     exh_alv = c_exhaled_alv - c_inhaled
@@ -992,7 +1001,7 @@ def step_capno_batch(
                 inh_before = c_inhaled
                 was_fresh = (
                     inh_before > dead_space
-                    and (not cpr_oscillating or inh_before > dead_space_cpr or c_inhale_dur_s >= 0.45)
+                    and (not cpr_oscillating or inh_before > dead_space_cpr or c_inhale_dur_s + 1e-9 >= 0.45)
                 )
                 inh_after = inh_before + inhaled
                 c_inhaled = inh_after
@@ -1002,7 +1011,7 @@ def step_capno_batch(
                     c_exhaled_alv = exh_alv if exh_alv > 0.0 else 0.0
                 now_fresh = (
                     inh_after > dead_space
-                    and (not cpr_oscillating or inh_after > dead_space_cpr or c_inhale_dur_s >= 0.45)
+                    and (not cpr_oscillating or inh_after > dead_space_cpr or c_inhale_dur_s + 1e-9 >= 0.45)
                 )
                 if now_fresh:
                     if cpr_oscillating and not was_fresh:
@@ -1102,7 +1111,7 @@ def step_capno_batch(
             if r_has_gas_sample and r_gas_age_s > cap_age:
                 r_gas_age_s = cap_age
         if breath_idx != r_last_breath_idx:
-            cpr_sustained = not cpr_oscillating or r_exhale_dur_s >= 0.45
+            cpr_sustained = not cpr_oscillating or r_exhale_dur_s + 1e-9 >= 0.45
             if r_peak > 1.0 and not r_latched:
                 if cpr_sustained:
                     readout._clock = r_clock
@@ -1180,7 +1189,7 @@ def step_capno_batch(
         new_inspiration = (
             not exhaling_r
             and (
-                (inhaled_r > dead_space_cpr or (inhaled_r > dead_space and r_inhale_dur_s >= 0.45))
+                (inhaled_r > dead_space_cpr or (inhaled_r > dead_space and r_inhale_dur_s + 1e-9 >= 0.45))
                 if cpr_oscillating
                 else inhaled_r > dead_space
             )
@@ -1189,7 +1198,7 @@ def step_capno_batch(
         end_pause = exhalation_ended and inhaled_r <= 0.0
         breath_is_full = r_breath_was_full
         eff_end_pause = end_pause and (
-            not cpr_oscillating or (breath_is_full and r_exhale_dur_s >= 1.2)
+            not cpr_oscillating or (breath_is_full and r_exhale_dur_s + 1e-9 >= 1.2)
         )
         shallow_cycle = (
             not cpr_oscillating
@@ -1222,7 +1231,7 @@ def step_capno_batch(
                     readout.et_gases = et_gases
             r_latched = False
         if (eff_end_pause or new_inspiration or full_transition or shallow_cycle) and not r_latched:
-            cpr_sustained = not cpr_oscillating or r_exhale_dur_s >= 0.45
+            cpr_sustained = not cpr_oscillating or r_exhale_dur_s + 1e-9 >= 0.45
             if r_peak > 1.0 and cpr_sustained and (
                 not cpr_oscillating or breath_is_full or eff_end_pause or new_inspiration
             ):

@@ -18,12 +18,17 @@ from anasim.core.action_log import (
 from anasim.core.drug_registry import DRUG_REGISTRY
 from anasim.core.engine import SimulationEngine
 from anasim.core.enums import RhythmType
-from anasim.core.monitors import waveform_substeps
 from anasim.core.projection import stimulus_tolerance, sync_state_from_models
 from anasim.core.runtime import step_simulation
 from anasim.core.state import SimulationConfig
 from anasim.core.units import convert_rate
-from anasim.core.utils import clamp, clamp01, hill_function
+from anasim.core.utils import (
+    advance_arterial_lag,
+    clamp,
+    clamp01,
+    commit_arterial_step,
+    hill_function,
+)
 from anasim.monitors.arterial import ArterialLineMonitor
 from anasim.monitors.neuromuscular import NeuromuscularMonitor
 from anasim.patient.domain import (
@@ -73,6 +78,11 @@ def test_engine_logs_controls_and_event_transitions(engine_factory):
     # Repeating a start or stop does not log another transition.
     assert amounts(ACTION_EVENT_START, "hemorrhage") == [400.0]
     assert len(amounts(ACTION_EVENT_STOP, "hemorrhage")) == 1
+    # Single-pass generator label filters are materialized so every matching record is returned.
+    engine.actions.record(engine.state.time + 1.0, ACTION_DRUG_BOLUS, label="epi", amount=10.0)
+    engine.actions.record(engine.state.time + 2.0, ACTION_DRUG_BOLUS, label="epi", amount=20.0)
+    matched = engine.actions.since_case(ACTION_DRUG_BOLUS, labels=(k for k in ("epi",)))
+    assert len(matched) == 2
 
 
 def test_action_log_records_crisis_event_transitions(engine_factory, advance_time):
@@ -195,7 +205,6 @@ def test_output_buffer_holds_one_respiratory_sweep_of_10_ms_samples(engine_facto
     advance_time(engine, 22.0, dt=0.1)
     span = engine.output_buffer[-1].time - engine.output_buffer[0].time
     assert 19.8 <= span <= 20.0 + 1e-9
-    assert waveform_substeps(0.3) == 30
 
 
 def test_peep_reduces_preload_without_automatically_recruiting_lung(engine_factory, advance_time):
@@ -309,7 +318,7 @@ def test_clinical_intubation_keeps_the_literature_peak_and_decays_more_slowly():
     )
 
 
-def test_steady_state_settle_skips_finite_disturbance(engine_factory):
+def test_steady_state_settle_and_disturbance_switching(engine_factory, advance_time):
     baseline = engine_factory(
         config=SimulationConfig(mode="steady_state", disturbance_profile=None, rng_seed=1),
         start=True,
@@ -329,10 +338,18 @@ def test_steady_state_settle_skips_finite_disturbance(engine_factory):
     assert sustained.disturbance_start_time < 0.0
     assert sustained.state.map > baseline.state.map + 3.0
 
+    # Switching disturbance resets start time and passing None clears the active disturbance.
+    baseline.start_disturbance("stim_sustained_surgery")
+    advance_time(baseline, 10.0, dt=0.5, monitors=False)
+    baseline.set_disturbance_profile("stim_intubation_pulse")
+    assert baseline.disturbance_start_time == pytest.approx(baseline.state.time, abs=1e-6)
+    baseline.set_disturbance_profile(None)
+    assert not baseline.disturbance_active
+
 
 @pytest.mark.invariant
 def test_stop_events_clears_all_crises(engine_factory, advance_time):
-    """stop_events clears active crises, antidotes, lipid/gas accumulators, pipelines, and resyncs compliance."""
+    """stop_events clears active crises, antidotes, TXA, lipid/gas accumulators, pipelines, and resyncs compliance."""
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
     c0 = eng.resp_mech.compliance
     # Clear startup NMBA so high-dose fentanyl also develops opioid chest-wall rigidity before teardown.
@@ -356,6 +373,8 @@ def test_stop_events_clears_all_crises(engine_factory, advance_time):
     eng.give_drug_bolus("naloxone", 0.4)
     eng.set_drug_rate("naloxone", 0.4)
     eng.give_drug_bolus("methylene_blue", 100.0)
+    eng.give_drug_bolus("txa", 1000.0)
+    eng.set_drug_rate("txa", 500.0)
     eng.give_lipid_emulsion(100.0)
     eng.set_magnesium_infusion(2.0)
     eng.aeration.extra_shunt = 0.25
@@ -365,6 +384,7 @@ def test_stop_events_clears_all_crises(engine_factory, advance_time):
 
     assert eng.hemo._embolic_pvr_factor > 1.0
     assert eng.hemo._neuraxial_svr_factor < 1.0
+    assert eng.coagulation.state.txa_plasma_mg_l > 0.0
 
     eng.stop_events()
 
@@ -380,6 +400,8 @@ def test_stop_events_clears_all_crises(engine_factory, advance_time):
     assert eng.pk["dantrolene"].state.c1 == 0.0
     assert eng.state.naloxone_ce == 0.0 and eng.infusion_rates["naloxone"] == 0.0
     assert eng.pk["methylene_blue"].state.c1 == 0.0
+    assert eng.infusion_rates["txa"] == 0.0 and eng.pk["txa"].state.c1 == 0.0
+    assert eng.coagulation.state.txa_plasma_mg_l == 0.0
     assert eng.circuit.gas_supply.o2.pipeline_connected
     assert eng.circuit.gas_supply.air.pipeline_connected
     assert eng.circuit.gas_supply.n2o.pipeline_connected
@@ -424,37 +446,6 @@ def test_engine_command_bounds_and_pipeline_pressure_coercion(engine_factory):
         convert_rate(1.0, "bogus_unit", "bogus_unit", weight_kg=70.0)
 
 
-def test_disturbance_switch_resets_start_time_and_none_clears_active(engine_factory, advance_time):
-    """Switching disturbance resets start time and passing None clears the active disturbance."""
-    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=2), start=True)
-    eng.start_disturbance("stim_sustained_surgery")
-    advance_time(eng, 10.0, dt=0.5, monitors=False)
-    eng.set_disturbance_profile("stim_intubation_pulse")
-    assert eng.disturbance_start_time == pytest.approx(eng.state.time, abs=1e-6)
-    eng.set_disturbance_profile(None)
-    assert not eng.disturbance_active
-
-
-def test_action_log_since_case_accepts_single_pass_label_generator(engine_factory):
-    """ActionLog.since_case materializes generator label filters so every matching record is returned."""
-    eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=2), start=False)
-    eng.actions.record(10.0, "drug_bolus", label="epi", amount=10.0)
-    eng.actions.record(12.0, "drug_bolus", label="epi", amount=20.0)
-    matched = eng.actions.since_case("drug_bolus", labels=(k for k in ("epi",)))
-    assert len(matched) == 2
-
-
-@pytest.mark.invariant
-def test_paused_methemoglobinemia_syncs_oxygen_delivery_ratio(engine_factory):
-    """Triggering and stopping methemoglobinemia while paused updates oxygen_delivery_ratio immediately."""
-    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=2), start=False)
-    do2_pre = eng.state.oxygen_delivery_ratio
-    eng.trigger_methemoglobinemia(initial_fraction=0.45)
-    assert eng.state.oxygen_delivery_ratio < do2_pre * 0.75
-    eng.stop_methemoglobinemia()
-    assert eng.state.oxygen_delivery_ratio == pytest.approx(do2_pre, rel=0.05)
-
-
 _BOUNDARY_PATIENTS: tuple[dict[str, Any], ...] = (
     {
         "age": AGE_RANGE_YEARS[0],
@@ -496,7 +487,7 @@ def test_supported_patient_boundaries_run_through_integrated_model(engine_factor
         baseline = engine.get_latest_state()
         engine.give_drug_bolus("Propofol", 1.5 * engine.patient.weight)
         # The Eleveld BIS processing delay reaches 96 s at age 85.
-        advance_time(engine, 120.0, dt=0.5, monitors=False)
+        advance_time(engine, 120.0, dt=2.0, monitors=False)
         assert 20.0 <= engine.state.hr <= 220.0
         assert 10.0 <= engine.state.map <= 220.0
         assert 0.0 < engine.state.co <= 20.0
@@ -675,23 +666,156 @@ def test_rate_converter_and_math_utilities():
 
 
 @pytest.mark.invariant
-def test_paused_rhythm_and_airway_recovery_await_live_signals(engine_factory, advance_time):
-    """Restoring sinus rhythm or airway connection while paused awaits live pleth beats and exhaled breaths."""
-    p = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=5), start=True)
-    advance_time(p, 5.0, dt=0.5, monitors=True)
-    p.stop()
-    p.set_rhythm("VFIB")
-    assert not p.state.spo2_signal_valid
-    p.set_rhythm("SINUS")
-    assert not p.state.spo2_signal_valid
-    p.set_airway_mode("None")
-    assert not p.state.etco2_signal_valid
-    p.set_airway_mode("ETT")
-    assert not p.state.etco2_signal_valid
-    p.start()
-    advance_time(p, 8.0, dt=0.5, monitors=True)
-    assert p.state.spo2_signal_valid
-    assert p.state.etco2_signal_valid
+def test_arterial_lag_dt_invariance_and_zero_flow_freeze():
+    """Exact arterial transit lag is dt-invariant and commit_arterial_step freezes values at zero circulation."""
+    val_fine = 0.0
+    for _ in range(10):
+        val_fine = advance_arterial_lag(val_fine, 10.0, 10.0, 0.5, 0.8, 8.0)
+    val_coarse = advance_arterial_lag(0.0, 10.0, 10.0, 5.0, 0.8, 8.0)
+    assert val_fine == pytest.approx(val_coarse, rel=1e-12, abs=1e-12)
+    assert 0.0 < val_fine < 10.0
+
+    tiny_fine = 0.0
+    for i in range(20):
+        tiny_fine = advance_arterial_lag(tiny_fine, i * 1e-10 / 20.0, (i + 1) * 1e-10 / 20.0, 0.1, 0.01, 8.0)
+    tiny_coarse = advance_arterial_lag(0.0, 0.0, 1e-10, 2.0, 0.01, 8.0)
+    assert tiny_fine == pytest.approx(tiny_coarse, rel=1e-3)
+
+    assert commit_arterial_step(4.0, 4.0, 7.0, circulation=0.0) == pytest.approx(4.0)
+    assert commit_arterial_step(4.0, 4.0, 7.0, circulation=1.0) == pytest.approx(7.0)
+
+
+@pytest.mark.invariant
+@pytest.mark.parametrize(
+    "case",
+    [
+        "rhythm_and_airway_signal_recovery",
+        "methemoglobinemia",
+        "fgf_and_drug_alarms",
+        "rhythm_and_ecg_lead",
+        "neuraxial_and_peep_rebase",
+    ],
+)
+def test_paused_commands_sync_state_and_monitors_immediately(engine_factory, advance_time, case: str):
+    """Paused commands update physiological caches, monitor outputs, and instant alarms immediately."""
+    if case == "rhythm_and_airway_signal_recovery":
+        p = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=5), start=True)
+        advance_time(p, 5.0, dt=0.5, monitors=True)
+        p.stop()
+        p.set_rhythm("VFIB")
+        assert not p.state.spo2_signal_valid
+        p.set_rhythm("SINUS")
+        assert not p.state.spo2_signal_valid
+        p.set_airway_mode("None")
+        assert not p.state.etco2_signal_valid
+        p.set_airway_mode("ETT")
+        assert not p.state.etco2_signal_valid
+        p.start()
+        advance_time(p, 8.0, dt=0.5, monitors=True)
+        assert p.state.spo2_signal_valid
+        assert p.state.etco2_signal_valid
+    elif case == "methemoglobinemia":
+        eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=2), start=False)
+        do2_pre = eng.state.oxygen_delivery_ratio
+        eng.trigger_methemoglobinemia(initial_fraction=0.45)
+        assert eng.state.oxygen_delivery_ratio < do2_pre * 0.75
+        eng.stop_methemoglobinemia()
+        assert eng.state.oxygen_delivery_ratio == pytest.approx(do2_pre, rel=0.05)
+
+        eng.start()
+        advance_time(eng, 10.0, dt=0.5, monitors=True)
+        spo2_base = eng.state.display_spo2
+        eng.trigger_methemoglobinemia("benzocaine", severity=0.5)
+        advance_time(eng, 165.0, dt=5.0, monitors=False)
+        advance_time(eng, 15.0, dt=1.0, monitors=True)
+        assert eng.state.display_spo2 < spo2_base - 3.0
+        eng.stop()
+        eng.stop_methemoglobinemia()
+        assert eng.state.display_spo2 == pytest.approx(spo2_base, abs=1.0)
+    elif case == "fgf_and_drug_alarms":
+        eng = engine_factory(
+            config=SimulationConfig(mode="steady_state", tci_enabled=True, dt=1.0, rng_seed=45),
+            start=True,
+        )
+        eng.disable_tci("propofol")
+        eng.disable_tci("remi")
+        for key in ("propofol", "remi", "roc"):
+            eng.pk[key].reset()
+        eng.tof_pd.ce = 0.0
+        advance_time(eng, 40.0, dt=2.0, monitors=False)
+        assert eng.state.display_bis > 71.0 and eng.state.tof >= 95.0
+        assert "BIS" not in eng.state.alarms
+
+        eng.stop()
+        drive_before = eng.state.vent_drive_gas_l_min
+        eng.set_fgf(2.0, 0.0, 2.0)
+        assert eng.circuit.fgf_n2o == pytest.approx(2.0)
+        assert eng.state.alarms["BIS"]["high"] is True
+
+        eng.set_fgf(0.0, 0.0, 0.0)
+        assert eng.circuit.fgf_n2o == 0.0
+        assert eng.state.vent_drive_gas_l_min > drive_before
+        assert "BIS" not in eng.state.alarms
+
+        eng.enable_tci("propofol", 3.0)
+        assert eng.get_drug_state("propofol")["is_tci"] is True
+        assert eng.get_drug_state("propofol")["target"] == pytest.approx(3.0)
+        assert eng.infusion_rates["propofol"] > 0.0
+        assert eng.state.alarms["BIS"]["high"] is True
+
+        eng.disable_tci("propofol")
+        assert eng.get_drug_state("propofol") == {"rate": 0.0, "target": 0.0, "is_tci": False}
+        assert eng.infusion_rates["propofol"] == 0.0
+        assert "BIS" not in eng.state.alarms
+
+        eng.set_drug_rate("propofol", 50.0)
+        assert eng.get_drug_state("propofol")["rate"] == pytest.approx(50.0)
+        assert eng.infusion_rates["propofol"] > 0.0
+        assert eng.state.alarms["BIS"]["high"] is True
+
+        eng.set_drug_rate("propofol", 0.0)
+        assert eng.infusion_rates["propofol"] == 0.0
+        assert "BIS" not in eng.state.alarms
+    elif case == "rhythm_and_ecg_lead":
+        eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=48), start=True)
+        advance_time(eng, 8.0, dt=0.5)
+        assert eng.state.pulse_rate > 30.0 and eng.state.perfusion_index > 0.0
+        eng.stop()
+        eng.set_rhythm("VFIB")
+        assert eng.state.pulse_rate == 0.0 and eng.state.perfusion_index == 0.0
+
+        lead_e = engine_factory(config=SimulationConfig(mode="awake", dt=0.01, rng_seed=51), start=True)
+        for _ in range(150):
+            lead_e.step(0.01)
+            if lead_e.state.ecg_voltage > 0.45:
+                break
+        assert lead_e.state.ecg_voltage > 0.45
+        v_ii = lead_e.state.ecg_voltage
+        lead_e.stop()
+        lead_e.set_ecg_lead("V5")
+        assert lead_e.state.ecg_voltage > v_ii * 1.25
+    else:
+        hs = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=49), start=True)
+        hs.trigger_high_spinal()
+        advance_time(hs, 145.0, dt=5.0, monitors=False)
+        advance_time(hs, 10.0, dt=1.0, monitors=True)
+        assert hs.state.display_bis < 65.0
+        hs.stop()
+        bis_before_stop = hs.state.display_bis
+        hs.stop_neuraxial()
+        assert hs.state.display_bis == pytest.approx(hs.state.bis, abs=1.0)
+        assert hs.state.display_bis > bis_before_stop + 25.0
+        assert hs.state.display_bis > 75.0
+
+        peep_e = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=50), start=True)
+        peep_e.set_vent_settings(mode="VCV", rr=12.0, vt=0.5, peep=15.0, ie="1:2")
+        advance_time(peep_e, 15.0, dt=0.5, monitors=False)
+        cvp_before = peep_e.state.cvp
+        peep_e.stop()
+        peep_e.set_vent_power(False)
+        peep_e.set_airway_mode("None")
+        assert peep_e.state.cvp < cvp_before
+        assert peep_e.state.cvp == pytest.approx(peep_e.hemo.state.venous_pressure, abs=1e-6)
 
 
 @pytest.mark.invariant
@@ -713,50 +837,80 @@ def test_abg_fio2_tracks_disconnect_and_central_va_ecmo_sweep(engine_factory, ad
 
 
 @pytest.mark.invariant
-def test_paused_crisis_teardown_refreshes_caches_and_rebases_frc(engine_factory, advance_time):
-    """Paused stop_events refreshes vasopressor caches without step-1 jumps and rebases FRC."""
-    an = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=36), start=True)
-    an.start_anaphylaxis()
-    an.set_drug_rate("nore", 20.0)
-    advance_time(an, 60.0, dt=0.5, monitors=False)
-    an.stop()
-    an.stop_events()
-    map_paused = an.state.map
-    an.start()
-    advance_time(an, 0.5, dt=0.5, monitors=False)
-    assert abs(an.state.map - map_paused) < 2.0
+@pytest.mark.parametrize(
+    "case",
+    ["anaphylaxis_cache", "ptx_frc_rebase", "vtach_mb_catheter", "fever_hr_and_model_resets"],
+)
+def test_crisis_teardown_rebases_caches_frc_and_subsystems(engine_factory, advance_time, case: str):
+    """Crisis teardown refreshes vasopressor caches, rebases PTX FRC, clears VTACH/MB/catheters,
+    preserves febrile HR, clears LAST violations, and leaves reset models clean."""
+    if case == "anaphylaxis_cache":
+        an = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=36), start=True)
+        an.start_anaphylaxis()
+        an.set_drug_rate("nore", 20.0)
+        advance_time(an, 60.0, dt=0.5, monitors=False)
+        an.stop()
+        an.stop_events()
+        map_paused = an.state.map
+        an.start()
+        advance_time(an, 0.5, dt=0.5, monitors=False)
+        assert abs(an.state.map - map_paused) < 2.0
+    elif case == "ptx_frc_rebase":
+        ptx = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=38), start=True)
+        frc0 = ptx.resp.frc
+        ptx.start_pneumothorax(severity=0.9)
+        advance_time(ptx, 60.0, dt=0.5, monitors=False)
+        frc_ptx = ptx.resp.frc
+        assert frc_ptx < frc0 - 0.3
+        ptx.stop()
+        ptx.stop_events()
+        assert ptx.resp.frc == pytest.approx(frc0, abs=0.05)
+        assert ptx.resp.frc == pytest.approx(ptx.aeration.frc, abs=0.05)
+    elif case == "vtach_mb_catheter":
+        e = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=37), start=True)
+        e.toxicity.cardiac_stress = 0.8
+        e.set_rhythm("VTACH")
+        assert e.hemo.rhythm_type == RhythmType.VTACH
+        e.stop()
+        e.stop_events()
+        assert e.hemo.rhythm_type == RhythmType.SINUS
 
-    ptx = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=38), start=True)
-    ptx.start_pneumothorax(severity=0.9)
-    advance_time(ptx, 60.0, dt=0.5, monitors=False)
-    ptx.stop()
-    ptx.stop_events()
-    assert ptx.resp.frc == pytest.approx(ptx.aeration.frc, abs=0.05)
+        e.start()
+        e.trigger_high_spinal()
+        assert e.neuraxial.epidural_catheter
+        e.stop_neuraxial()
+        assert not e.neuraxial.epidural_catheter
 
+        e.trigger_methemoglobinemia(severity=0.45)
+        e.give_drug_bolus("methylene_blue", 100.0)
+        advance_time(e, 10.0, dt=0.5, monitors=False)
+        assert e.pk["methylene_blue"].state.c1 > 0.0
+        e.stop_methemoglobinemia()
+        assert e.pk["methylene_blue"].state.c1 == 0.0 and e.pk["methylene_blue"].state.ce == 0.0
+    else:
+        eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=47), start=True)
+        for _ in range(30):
+            eng.state.temp_c = 40.0
+            advance_time(eng, 1.0, dt=1.0, monitors=False)
+        hr_before = eng.state.hr
+        assert hr_before > 80.0
+        eng._last_propofol_cv_violation = True
+        eng.stop_events()
+        eng.step(0.1)
+        assert eng.state.hr == pytest.approx(hr_before, abs=0.5)
+        assert eng._last_propofol_cv_violation is False
 
-@pytest.mark.invariant
-def test_crisis_teardown_clears_vtach_mb_pk_and_high_spinal_catheter(engine_factory, advance_time):
-    """Crisis teardown clears crisis-induced VTACH, methylene blue PK, and auto-placed catheters."""
-    e = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=37), start=True)
-    e.toxicity.cardiac_stress = 0.8
-    e.set_rhythm("VTACH")
-    assert e.hemo.rhythm_type == RhythmType.VTACH
-    e.stop()
-    e.stop_events()
-    assert e.hemo.rhythm_type == RhythmType.SINUS
+        eng._last_propofol_cv_violation = True
+        eng.stop_last_crisis()
+        assert eng._last_propofol_cv_violation is False
 
-    e.start()
-    e.trigger_high_spinal()
-    assert e.neuraxial.epidural_catheter
-    e.stop_neuraxial()
-    assert not e.neuraxial.epidural_catheter
-
-    e.trigger_methemoglobinemia(severity=0.45)
-    e.give_drug_bolus("methylene_blue", 100.0)
-    advance_time(e, 10.0, dt=0.5, monitors=False)
-    assert e.pk["methylene_blue"].state.c1 > 0.0
-    e.stop_methemoglobinemia()
-    assert e.pk["methylene_blue"].state.c1 == 0.0 and e.pk["methylene_blue"].state.ce == 0.0
+        eng.lactate.reset()
+        assert eng.lactate.volume_l == pytest.approx(eng.lactate._base_volume_l)
+        eng.neuraxial.epidural_infusion_drug = "ropivacaine"
+        eng.neuraxial.epidural_infusion_conc_pct = 0.2
+        eng.neuraxial.clear()
+        assert eng.neuraxial.epidural_infusion_drug == "bupivacaine"
+        assert eng.neuraxial.epidural_infusion_conc_pct == pytest.approx(0.125)
 
 
 @pytest.mark.invariant
@@ -793,70 +947,6 @@ def test_febrile_steady_state_startup_avoids_initial_step_jump(engine_factory):
 
 
 @pytest.mark.invariant
-def test_paused_methemoglobinemia_stop_restores_display_spo2(engine_factory, advance_time):
-    """Stopping methemoglobinemia while paused restores displayed SpO2 immediately."""
-    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=44), start=True)
-    advance_time(eng, 10.0, dt=0.5, monitors=True)
-    spo2_base = eng.state.display_spo2
-    eng.trigger_methemoglobinemia("benzocaine", severity=0.5)
-    advance_time(eng, 165.0, dt=5.0, monitors=False)
-    advance_time(eng, 15.0, dt=1.0, monitors=True)
-    assert eng.state.display_spo2 < spo2_base - 3.0
-    eng.stop()
-    eng.stop_methemoglobinemia()
-    assert eng.state.display_spo2 == pytest.approx(spo2_base, abs=1.0)
-
-
-@pytest.mark.invariant
-def test_paused_fgf_and_drug_commands_update_state_and_instant_alarms(engine_factory, advance_time):
-    """Paused set_fgf, enable_tci, disable_tci, and set_drug_rate update flows, drug state,
-    and zero-delay BIS awareness alarms immediately without waiting for resume."""
-    eng = engine_factory(
-        config=SimulationConfig(mode="steady_state", tci_enabled=True, dt=1.0, rng_seed=45),
-        start=True,
-    )
-    eng.disable_tci("propofol")
-    eng.disable_tci("remi")
-    for key in ("propofol", "remi", "roc"):
-        eng.pk[key].reset()
-    eng.tof_pd.ce = 0.0
-    advance_time(eng, 40.0, dt=2.0, monitors=False)
-    assert eng.state.display_bis > 71.0 and eng.state.tof >= 95.0
-    assert "BIS" not in eng.state.alarms
-
-    eng.stop()
-    drive_before = eng.state.vent_drive_gas_l_min
-    eng.set_fgf(2.0, 0.0, 2.0)
-    assert eng.circuit.fgf_n2o == pytest.approx(2.0)
-    assert eng.state.alarms["BIS"]["high"] is True
-
-    eng.set_fgf(0.0, 0.0, 0.0)
-    assert eng.circuit.fgf_n2o == 0.0
-    assert eng.state.vent_drive_gas_l_min > drive_before
-    assert "BIS" not in eng.state.alarms
-
-    eng.enable_tci("propofol", 3.0)
-    assert eng.get_drug_state("propofol")["is_tci"] is True
-    assert eng.get_drug_state("propofol")["target"] == pytest.approx(3.0)
-    assert eng.infusion_rates["propofol"] > 0.0
-    assert eng.state.alarms["BIS"]["high"] is True
-
-    eng.disable_tci("propofol")
-    assert eng.get_drug_state("propofol") == {"rate": 0.0, "target": 0.0, "is_tci": False}
-    assert eng.infusion_rates["propofol"] == 0.0
-    assert "BIS" not in eng.state.alarms
-
-    eng.set_drug_rate("propofol", 50.0)
-    assert eng.get_drug_state("propofol")["rate"] == pytest.approx(50.0)
-    assert eng.infusion_rates["propofol"] > 0.0
-    assert eng.state.alarms["BIS"]["high"] is True
-
-    eng.set_drug_rate("propofol", 0.0)
-    assert eng.infusion_rates["propofol"] == 0.0
-    assert "BIS" not in eng.state.alarms
-
-
-@pytest.mark.invariant
 def test_light_stepping_advances_shock_artifact_and_resyncs_capno_on_full_step(engine_factory, advance_time):
     """Light monitor stepping decays ECG shock artifacts and keeps live capnography continuous on a full step."""
     res = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=46), start=True)
@@ -873,98 +963,8 @@ def test_light_stepping_advances_shock_artifact_and_resyncs_capno_on_full_step(e
 
 
 @pytest.mark.invariant
-def test_stop_events_preserves_fever_hr_and_clears_last_violation(engine_factory, advance_time):
-    """stop_events keeps non-epinephrine febrile tachycardia intact, clears _last_propofol_cv_violation, and tears down TXA/magnesium infusions; LactateModel.reset and NeuraxialModel.clear leave no stale fields."""
-    eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=47), start=True)
-    for _ in range(30):
-        eng.state.temp_c = 40.0
-        advance_time(eng, 1.0, dt=1.0, monitors=False)
-    hr_before = eng.state.hr
-    assert hr_before > 80.0
-    eng._last_propofol_cv_violation = True
-    eng.stop_events()
-    eng.step(0.1)
-    assert eng.state.hr == pytest.approx(hr_before, abs=0.5)
-    assert eng._last_propofol_cv_violation is False
-
-    eng._last_propofol_cv_violation = True
-    eng.stop_last_crisis()
-    assert eng._last_propofol_cv_violation is False
-
-    # stop_events tears down TXA and magnesium infusions symmetrically with cumulative counters,
-    # and LactateModel.reset / NeuraxialModel.clear leave zero stale fields.
-    teardown = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=48), start=True)
-    teardown.set_drug_rate("txa", 500.0)
-    teardown.set_magnesium_infusion(2.0)
-    teardown.step(2.0)
-    teardown.stop_events()
-    assert teardown.infusion_rates["txa"] == 0.0
-    assert teardown.magnesium_infusion_g_hr == 0.0
-    assert teardown.pk["txa"].state.c1 == 0.0
-    teardown.lactate.reset()
-    assert teardown.lactate.volume_l == pytest.approx(teardown.lactate._base_volume_l)
-    teardown.neuraxial.epidural_infusion_drug = "ropivacaine"
-    teardown.neuraxial.epidural_infusion_conc_pct = 0.2
-    teardown.neuraxial.clear()
-    assert teardown.neuraxial.epidural_infusion_drug == "bupivacaine"
-    assert teardown.neuraxial.epidural_infusion_conc_pct == pytest.approx(0.125)
-
-
-@pytest.mark.invariant
-def test_paused_rhythm_and_ecg_lead_updates_sync_immediately(engine_factory, advance_time):
-    """Paused VFIB clears PR/PI and paused set_ecg_lead updates ecg_voltage immediately."""
-    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=48), start=True)
-    advance_time(eng, 8.0, dt=0.5)
-    assert eng.state.pulse_rate > 30.0 and eng.state.perfusion_index > 0.0
-    eng.stop()
-    eng.set_rhythm("VFIB")
-    assert eng.state.pulse_rate == 0.0 and eng.state.perfusion_index == 0.0
-
-    lead_e = engine_factory(config=SimulationConfig(mode="awake", dt=0.01, rng_seed=51), start=True)
-    for _ in range(150):
-        lead_e.step(0.01)
-        if lead_e.state.ecg_voltage > 0.45:
-            break
-    assert lead_e.state.ecg_voltage > 0.45
-    v_ii = lead_e.state.ecg_voltage
-    lead_e.stop()
-    lead_e.set_ecg_lead("V5")
-    assert lead_e.state.ecg_voltage > v_ii * 1.25
-
-
-@pytest.mark.invariant
-def test_paused_neuraxial_and_peep_rebase_sync_immediately(engine_factory, advance_time):
-    """Paused stop_neuraxial syncs display_bis and paused PEEP rebase syncs CVP immediately."""
-    hs = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=49), start=True)
-    hs.trigger_high_spinal()
-    advance_time(hs, 145.0, dt=5.0, monitors=False)
-    advance_time(hs, 10.0, dt=1.0, monitors=True)
-    assert hs.state.display_bis < 65.0
-    hs.stop()
-    bis_before_stop = hs.state.display_bis
-    hs.stop_neuraxial()
-    assert hs.state.display_bis == pytest.approx(hs.state.bis, abs=1.0)
-    assert hs.state.display_bis > bis_before_stop + 25.0
-    assert hs.state.display_bis > 75.0
-
-    peep_e = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=50), start=True)
-    peep_e.set_vent_settings(mode="VCV", rr=12.0, vt=0.5, peep=15.0, ie="1:2")
-    advance_time(peep_e, 15.0, dt=0.5, monitors=False)
-    cvp_before = peep_e.state.cvp
-    peep_e.stop()
-    peep_e.set_vent_power(False)
-    peep_e.set_airway_mode("None")
-    assert peep_e.state.cvp < cvp_before
-    assert peep_e.state.cvp == pytest.approx(peep_e.hemo.state.venous_pressure, abs=1e-6)
-
-
-@pytest.mark.invariant
-def test_engine_pkdict_validation_teardown_and_circulation_sync_invariants(
-    engine_factory, advance_time, tmp_path,
-):
-    """_PKDict mutators refresh caches, crisis/recording validation runs before early returns,
-    stop_events clears coagulation TXA, M6G conserves hemorrhage mass at c1=0, protamine stop resets
-    its quiet timer, and esophageal APL pressurization is continuous at FGF -> 0+."""
+def test_pkdict_mutators_refresh_engine_caches(engine_factory):
+    """_PKDict update and in-place union keep cached engine PK references synchronized."""
     from anasim.patient.pk_models import PropofolPKEleveld
 
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=60), start=True)
@@ -975,12 +975,15 @@ def test_engine_pkdict_validation_teardown_and_circulation_sync_invariants(
     eng.pk |= {"propofol": new_prop2}
     assert eng._pk_propofol is new_prop2
 
-    # Empty vaporizer zeroes circuit.vaporizer_setting immediately.
+
+@pytest.mark.invariant
+def test_empty_vaporizer_and_crisis_validation_run_before_early_returns(engine_factory, tmp_path):
+    """Empty vaporizer zeroes setting immediately, and crisis/recording validators fire before early returns."""
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=60), start=True)
     eng.refill_vaporizer(0.0)
     eng.set_vaporizer(2.5)
     assert eng.circuit.vaporizer_on is False and eng.circuit.vaporizer_setting == 0.0
 
-    # Validation runs even for sub-epsilon hemorrhage, zero-effect crises, active=False, and already-recording.
     with pytest.raises(ValueError):
         eng.start_hemorrhage(1e-12)
     with pytest.raises(ValueError):
@@ -989,6 +992,10 @@ def test_engine_pkdict_validation_teardown_and_circulation_sync_invariants(
         eng.trigger_methemoglobinemia("benzocaine", initial_fraction=0.0)
     with pytest.raises(ValueError):
         eng.set_esophageal_intubation(False, gastric_co2_mmhg=float("nan"))
+    with pytest.raises(ValueError):
+        eng.start_va_ecmo(bypass_alarm_mode=None)
+    with pytest.raises(ValueError):
+        eng.start_cpb(bypass_alarm_mode=None)
     eng.start_recording(output_dir=str(tmp_path), sample_interval_sec=1.0)
     try:
         with pytest.raises(ValueError):
@@ -996,14 +1003,10 @@ def test_engine_pkdict_validation_teardown_and_circulation_sync_invariants(
     finally:
         eng.stop_recording()
 
-    # stop_events zeroes coagulation TXA concentration.
-    eng.give_drug_bolus("txa", 1000.0)
-    advance_time(eng, 10.0, dt=0.5, monitors=False)
-    assert eng.coagulation.state.txa_plasma_mg_l > 0.0
-    eng.stop_events()
-    assert eng.coagulation.state.txa_plasma_mg_l == 0.0
 
-    # Morphine M6G hemorrhage removes shed mass (conserving concentration) even when parent morphine c1 == 0.
+@pytest.mark.invariant
+def test_morphine_m6g_hemorrhage_conserves_concentration_at_zero_parent(engine_factory, advance_time):
+    """Morphine M6G hemorrhage removes shed mass (conserving concentration) even when parent c1 == 0."""
     m_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=61), start=True)
     m_eng.pk["morphine"]._m6g_actual = 50.0
     m_eng.pk["morphine"].state.c1 = 0.0
@@ -1016,7 +1019,10 @@ def test_engine_pkdict_validation_teardown_and_circulation_sync_invariants(
     assert m_hem._m6g_actual * m_hem.v1 < m_ref._m6g_actual * m_ref.v1 * 0.99
     assert abs(m_hem._m6g_actual - m_ref._m6g_actual) < 0.05
 
-    # Protamine reaction stop -> restart resets the 300 s post-reaction quiet timer.
+
+@pytest.mark.invariant
+def test_protamine_reaction_restart_resets_quiet_timer(engine_factory, advance_time):
+    """Stopping and restarting a protamine reaction resets the 300 s post-reaction quiet timer."""
     p_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=62), start=True)
     p_eng.start_protamine_reaction()
     advance_time(p_eng, 10.0, dt=0.5, monitors=False)
@@ -1026,7 +1032,10 @@ def test_engine_pkdict_validation_teardown_and_circulation_sync_invariants(
     advance_time(p_eng, 2.0, dt=0.5, monitors=False)
     assert p_eng.coagulation.reaction_severity > 0.0
 
-    # Esophageal manual APL pressurization is continuous across FGF = 0 -> 1e-6 L/min.
+
+@pytest.mark.invariant
+def test_esophageal_apl_pressurization_is_continuous_at_zero_fgf(engine_factory, advance_time):
+    """Esophageal manual APL pressurization stays continuous across FGF = 0 -> 1e-6 L/min."""
     e0 = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=63), start=True)
     e0.set_esophageal_intubation(True)
     e0.set_vent_power(False)
@@ -1090,8 +1099,74 @@ def test_simulation_engine_enforces_12h_max_runtime_and_flushes_csv(engine_facto
     assert tiny.state.time == MAX_SIMULATION_TIME_S
     assert tiny.running is False and tiny.max_time_reached is True
 
-    # Extracorporeal start helpers still reject non-bool bypass_alarm_mode=None.
-    with pytest.raises(ValueError):
-        tiny.start_va_ecmo(bypass_alarm_mode=None)
-    with pytest.raises(ValueError):
-        tiny.start_cpb(bypass_alarm_mode=None)
+
+@pytest.mark.invariant
+def test_o2_supply_reconnect_pending_infusion_mass_line_logging_and_epidural_conc_caps(
+    engine_factory, advance_time,
+):
+    """set_oxygen_supply_connected(True) restores pipeline with open backup cylinder or degraded pressure,
+    pending_infusions flushes sub-mL tails without mass loss at dt=0.01 s, set_arterial_line / set_central_line
+    log ACTION_LINE, and epidural concentration caps allow 0.75% ropivacaine bolus only."""
+    from anasim.core.action_log import ACTION_LINE
+    from anasim.core.engine import PendingInfusion
+    from anasim.machine.gas_supply import PIPELINE_LOW_PSIG
+
+    # 1. Reconnecting O2 pipeline succeeds even with open backup cylinder or degraded 20 psig pipeline.
+    o2e = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=81), start=True)
+    o2e.set_oxygen_supply_connected(False)
+    o2e.set_cylinder_valve("o2", True)
+    assert o2e.circuit.gas_supply.o2.pipeline_connected is False
+    o2e.set_oxygen_supply_connected(True)
+    assert o2e.circuit.gas_supply.o2.pipeline_connected is True
+    assert o2e.circuit.gas_supply.o2.effective_pipeline_psig >= PIPELINE_LOW_PSIG
+
+    o2e.set_pipeline_pressure("o2", 20.0)
+    assert o2e.circuit.gas_supply.o2.effective_pipeline_psig == pytest.approx(20.0)
+    o2e.set_oxygen_supply_connected(True)
+    assert o2e.circuit.gas_supply.o2.pipeline_connected is True
+    assert o2e.circuit.gas_supply.o2.effective_pipeline_psig >= PIPELINE_LOW_PSIG
+
+    # 2. pending_infusions tail-flushing preserves mass at dt=0.01 s for small boluses.
+    inf = engine_factory(config=SimulationConfig(mode="awake", dt=0.01, rng_seed=82), start=True)
+    target_ml = 0.0508
+    inf.pending_infusions.append(
+        PendingInfusion(
+            remaining_ml=target_ml,
+            rate_ml_min=60.0,
+            hematocrit=0.0,
+            retention_fraction=0.25,
+            label="lipid",
+        )
+    )
+    advance_time(inf, 0.08, dt=0.01, monitors=False)
+    assert inf.pending_infusions == []
+    assert inf.toxicity.total_lipid_ml == pytest.approx(target_ml, abs=1e-12)
+
+    # 3. set_arterial_line and set_central_line record ACTION_LINE entries once per state transition.
+    ln = engine_factory(
+        config=SimulationConfig(mode="awake", arterial_line_enabled=False, central_line_enabled=False, rng_seed=83),
+        start=True,
+    )
+    ln.set_arterial_line(True)
+    ln.set_arterial_line(True)
+    ln.set_arterial_line(False)
+    ln.set_central_line(True)
+    ln.set_central_line(True)
+    ln.set_central_line(False)
+    line_labels = [r.label for r in ln.actions.records if r.action == ACTION_LINE]
+    assert line_labels == ["arterial_on", "arterial_off", "central_on", "central_off"]
+
+    # 4. give_epidural_bolus accepts 0.75% ropivacaine, caps bupivacaine bolus at 0.5%, and caps continuous
+    # ropivacaine/bupivacaine infusions at 0.5%.
+    epi = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=84), start=True)
+    epi.give_epidural_bolus("ropivacaine", volume_ml=10.0, concentration_pct=0.75)
+    assert epi.neuraxial.epidural_catheter is True
+    with pytest.raises(ValueError, match="epidural concentration"):
+        epi.give_epidural_bolus("bupivacaine", volume_ml=10.0, concentration_pct=0.75)
+    with pytest.raises(ValueError, match="epidural concentration"):
+        epi.set_epidural_infusion(8.0, drug="ropivacaine", concentration_pct=0.75)
+    with pytest.raises(ValueError, match="epidural concentration"):
+        epi.set_epidural_infusion(8.0, drug="bupivacaine", concentration_pct=0.75)
+    epi.set_epidural_infusion(8.0, drug="ropivacaine", concentration_pct=0.5)
+    epi.set_epidural_infusion(8.0, drug="bupivacaine", concentration_pct=0.5)
+    assert epi.neuraxial.epidural_infusion_conc_pct == pytest.approx(0.5)

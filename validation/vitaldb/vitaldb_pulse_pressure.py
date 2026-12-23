@@ -30,6 +30,8 @@ if str(REPO_ROOT) not in sys.path:
 
 from anasim.core.engine import SimulationEngine  # noqa: E402
 from anasim.core.state import SimulationConfig  # noqa: E402
+from anasim.monitors.arterial import ArterialWaveformRenderer  # noqa: E402
+from anasim.physiology.hemodynamics import HemodynamicModel  # noqa: E402
 from validation.vitaldb import vitaldb_data  # noqa: E402
 from validation.vitaldb.vitaldb_data import (  # noqa: E402
     CACHE,
@@ -107,10 +109,19 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str]], dt: float) -> dic
             raise Excluded("missing pre-induction NIBP SBP/DBP")
         sbp0, dbp0, map0, hr0 = bp0
         patient = patient_from_case(case, baseline_map=map0, baseline_hr=hr0)
-        eng0 = SimulationEngine(patient, SimulationConfig(mode="awake", rng_seed=1))
-        eng0.start()
-        mod_sbp0 = float(eng0.state.sbp)
-        mod_dbp0 = float(eng0.state.dbp)
+        hemo0 = HemodynamicModel(patient)
+        aw0 = ArterialWaveformRenderer(
+            patient.age, bsa=patient.bsa, bmi=patient.bmi, baseline_map=patient.baseline_map
+        )
+        mod_sbp0_raw, mod_dbp0_raw = aw0.reference_pressures(
+            hemo0.state.map,
+            hemo0.state.sv,
+            hemo0.state.hr,
+            pulse_pressure_factor=hemo0.state.pulse_pressure_factor,
+            static_pressure=hemo0.state.venous_pressure,
+        )
+        mod_sbp0 = float(mod_sbp0_raw)
+        mod_dbp0 = float(mod_dbp0_raw)
 
         # Intraoperative arterial SBP/DBP/PP and CVP during surgical maintenance (when recorded).
         intraop: dict[str, Any] | None = None

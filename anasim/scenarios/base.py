@@ -171,37 +171,40 @@ def require_airway_selected(airway_type: str) -> Requirement:
     return check
 
 
-def _fgf_preox_state(engine, *, min_o2: float = 8.0) -> tuple[bool, str]:
-    """Return whether current fresh gas flow is adequate for preoxygenation."""
-    delivered_o2 = engine.circuit.delivered_o2_flow()
+def _oxygen_flow_state(
+    engine,
+    *,
+    min_o2: float,
+    max_air: float,
+    o2_prefix: str,
+    numeric_gas: bool,
+) -> tuple[bool, str]:
+    circuit = engine.circuit
+    delivered_o2 = circuit.delivered_o2_flow()
     o2_ok = delivered_o2 >= min_o2
-    air_ok = engine.circuit.fgf_air < 1.0
-    n2o_ok = engine.circuit.fgf_n2o <= 0.1
+    air_ok = circuit.fgf_air < max_air if numeric_gas else circuit.fgf_air <= max_air
+    n2o_ok = circuit.fgf_n2o <= 0.1
     if o2_ok and air_ok and n2o_ok:
         return True, ""
     msgs = []
     if not o2_ok:
-        msgs.append(f"Delivered O₂: {format_unmet_float(delivered_o2, low=min_o2, strip=True)}/{min_o2:g}+ L/min")
+        msgs.append(f"{o2_prefix}: {format_unmet_float(delivered_o2, low=min_o2, strip=True)}/{min_o2:g}+ L/min")
     if not air_ok:
-        msgs.append(f"Air: {round(engine.circuit.fgf_air, 1):g}/0 L/min")
+        msgs.append(f"Air: {round(circuit.fgf_air, 1):g}/0 L/min" if numeric_gas else "Set air to 0 L/min")
     if not n2o_ok:
-        msgs.append(f"N₂O: {round(engine.circuit.fgf_n2o, 1):g}/0 L/min")
+        msgs.append(f"N₂O: {round(circuit.fgf_n2o, 1):g}/0 L/min" if numeric_gas else "Set N₂O to 0 L/min")
     return False, join_messages(msgs)
+
+
+def _fgf_preox_state(engine, *, min_o2: float = 8.0) -> tuple[bool, str]:
+    """Return whether current fresh gas flow is adequate for preoxygenation."""
+    return _oxygen_flow_state(engine, min_o2=min_o2, max_air=1.0, o2_prefix="Delivered O₂", numeric_gas=True)
 
 
 def require_oxygen_flow(min_o2: float = 8.0) -> Requirement:
     """Require supplied oxygen flow with air and N₂O off."""
     def check(engine) -> tuple[bool, str]:
-        circuit = engine.circuit
-        delivered_o2 = circuit.delivered_o2_flow()
-        messages = []
-        if not delivered_o2 >= min_o2:
-            messages.append(f"O₂ flow: {format_unmet_float(delivered_o2, low=min_o2, strip=True)}/{min_o2:g}+ L/min")
-        if not circuit.fgf_air <= 0.1:
-            messages.append("Set air to 0 L/min")
-        if not circuit.fgf_n2o <= 0.1:
-            messages.append("Set N₂O to 0 L/min")
-        return not messages, join_messages(messages)
+        return _oxygen_flow_state(engine, min_o2=min_o2, max_air=0.1, o2_prefix="O₂ flow", numeric_gas=False)
     return check
 
 
@@ -615,8 +618,8 @@ def require_mac_above(threshold: float = 0.5) -> Requirement:
 def require_vaporizer_started(engine) -> tuple[bool, str]:
     """Require the vaporizer to be turned on during this case."""
     records = engine.actions.since_case(ACTION_VAPORIZER)
-    started = any(record.amount > 0 for record in records)
-    running = engine.circuit.vaporizer_on and engine.circuit.vaporizer_setting > 0
+    started = any(record.amount > 1e-6 for record in records)
+    running = engine.circuit.vaporizer_on and engine.circuit.vaporizer_setting > 1e-6
     return (True, "") if started and running else (False, "Start sevoflurane")
 
 
@@ -907,18 +910,66 @@ def full_cpb_bypass(engine) -> bool:
     )
 
 
-def is_circulating(engine, *, allow_va_ecmo: bool = False) -> bool:
-    """Whether spontaneous circulation (or qualifying VA ECMO / CPB flow) is present."""
+_ANESTHETIC_INFUSIONS = (
+    "propofol", "remi", "fentanyl", "morphine", "hydromorphone",
+    "midazolam", "ketamine", "dexmedetomidine",
+)
+
+
+def setup_epidural_topup(engine) -> None:
+    """Prepare an awake patient with an epidural catheter ready for a surgical top-up bolus."""
+    engine.place_epidural(True)
+    engine.set_fgf(10.0, 0.0, 0.0)
+    engine.set_apl_valve(20.0)
+
+
+def anesthetics_stopped(engine, *, agent_threshold: float = 1e-6) -> bool:
+    """Return whether IV anesthetic infusions, vaporizer, N2O, and ECMO volatile are stopped."""
+    running_iv = infusion_running(engine, *_ANESTHETIC_INFUSIONS)
+    volatile_on = engine.circuit.vaporizer_on and engine.circuit.vaporizer_setting >= agent_threshold
+    if agent_threshold <= 1e-6:
+        volatile_on = engine.circuit.vaporizer_on and engine.circuit.vaporizer_setting > agent_threshold
+        n2o_on = engine.circuit.fgf_n2o > agent_threshold
+        ecmo_volatile = engine.extracorporeal.is_active and engine.extracorporeal.state.sweep_sevo_percent > agent_threshold
+    else:
+        n2o_on = engine.circuit.fgf_n2o >= agent_threshold
+        ecmo_volatile = engine.extracorporeal.is_active and engine.extracorporeal.state.sweep_sevo_percent >= agent_threshold
+    return not running_iv and not volatile_on and not n2o_on and not ecmo_volatile
+
+
+def drug_given_since_event(
+    engine,
+    event_name: str,
+    *,
+    bolus_labels: tuple[str, ...],
+    infusion_labels: tuple[str, ...],
+) -> bool:
+    """Return whether any matching bolus, manual infusion, or TCI target was started since event_name."""
+    boluses = engine.actions.since_event(event_name, ACTION_DRUG_BOLUS, labels=bolus_labels)
+    infusions = engine.actions.since_event(event_name, ACTION_INFUSION_RATE, labels=infusion_labels)
+    tci_targets = engine.actions.since_event(event_name, ACTION_TCI_TARGET, labels=infusion_labels)
+    return any(r.amount > 0 for r in (*boluses, *infusions, *tci_targets))
+
+
+def has_arterial_ecmo_support(engine) -> bool:
+    """Whether active arterial ECMO or CPB flow (>= 2 L/min) is perfusing without arrest or CPR."""
     state = engine.state
-    if (
-        allow_va_ecmo
-        and not state.cardiac_arrest
+    flow = engine.extracorporeal.state.blood_flow_l_min
+    return (
+        not state.cardiac_arrest
         and not state.chest_compressions
         and not engine.hemo.compressions
         and projection_core.is_arterial_mechanical_perfusing(engine)
-        and engine.extracorporeal.state.blood_flow_l_min >= 2.0
-    ):
+        and math.isfinite(flow)
+        and flow >= 2.0
+    )
+
+
+def is_circulating(engine, *, allow_va_ecmo: bool = False) -> bool:
+    """Whether spontaneous circulation (or qualifying VA ECMO / CPB flow) is present."""
+    if allow_va_ecmo and has_arterial_ecmo_support(engine):
         return True
+    state = engine.state
     return (
         not state.cardiac_arrest
         and not state.chest_compressions

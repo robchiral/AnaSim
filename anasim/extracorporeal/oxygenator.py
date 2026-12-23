@@ -22,6 +22,7 @@ from anasim.physiology.blood_gas_math import (
     O2_EXP_DECAY,
     acid_base_p50,
     oxygen_content,
+    po2_and_sat_from_content,
     resolve_blood_contents,
     temperature_o2_solubility,
     temperature_p50,
@@ -119,12 +120,93 @@ def _solve_oxygenator_blood(
         return chemistry.evaluate(5.0, pco2_mmhg, saturation)
 
 
+def _resolve_oxygenator_contents(
+    chemistry: BloodChemistry,
+    co2_mmol_l: float,
+    o2_l_l: float,
+    base_meq_l: float,
+    hb_g_dl: float,
+    temp_c: float,
+    pco2_guess: float,
+    ph_guess: float,
+    po2_guess: float,
+    *,
+    temp_p50: float,
+    pco2_scale: float,
+    solubility: float,
+    dpg_fraction: float = 1.0,
+    methb_fraction: float = 0.0,
+) -> tuple[float, float, float, float, float, float]:
+    """Resolve coupled blood-gas contents, clamping pH to [5.0, 10.0] when extreme inputs leave solver domain."""
+    try:
+        return resolve_blood_contents(
+            chemistry,
+            co2_mmol_l,
+            o2_l_l,
+            base_meq_l,
+            hb_g_dl,
+            temp_c,
+            pco2_guess,
+            ph_guess,
+            po2_guess,
+            temp_p50=temp_p50,
+            pco2_scale=pco2_scale,
+            solubility=solubility,
+            dpg_fraction=dpg_fraction,
+            methb_fraction=methb_fraction,
+        )
+    except (ValueError, RuntimeError):
+        pco2_init = clamp_finite(pco2_guess, 0.05, 4000.0, 45.0)
+        ph_init = clamp_finite(ph_guess, 5.0, 10.0, 7.4)
+        p50_init = acid_base_p50(
+            ph_init, pco2_init, temp_c,
+            temp_p50=temp_p50, pco2_scale=pco2_scale,
+            dpg_fraction=dpg_fraction, methb_fraction=methb_fraction,
+        )
+        po2_val, sat_val = po2_and_sat_from_content(
+            o2_l_l, hb_g_dl, p50_init, po2_guess, solubility=solubility,
+        )
+        lo_eq = chemistry.evaluate(5.0, pco2_init, sat_val)
+        hi_eq = chemistry.evaluate(10.0, pco2_init, sat_val)
+        if base_meq_l >= hi_eq.buffer_base:
+            ph_bound = 10.0
+        elif base_meq_l <= lo_eq.buffer_base:
+            ph_bound = 5.0
+        else:
+            ph_bound = 5.0 if co2_mmol_l > base_meq_l else 10.0
+        lo_p, hi_p = 0.05, 4000.0
+        if chemistry.evaluate(ph_bound, lo_p, sat_val).total_co2 >= co2_mmol_l:
+            pco2_bound = lo_p
+        elif chemistry.evaluate(ph_bound, hi_p, sat_val).total_co2 <= co2_mmol_l:
+            pco2_bound = hi_p
+        else:
+            for _ in range(32):
+                mid_p = 0.5 * (lo_p + hi_p)
+                if chemistry.evaluate(ph_bound, mid_p, sat_val).total_co2 < co2_mmol_l:
+                    lo_p = mid_p
+                else:
+                    hi_p = mid_p
+            pco2_bound = 0.5 * (lo_p + hi_p)
+        p50 = acid_base_p50(
+            ph_bound, pco2_bound, temp_c,
+            temp_p50=temp_p50, pco2_scale=pco2_scale,
+            dpg_fraction=dpg_fraction, methb_fraction=methb_fraction,
+        )
+        po2_val, sat_val = po2_and_sat_from_content(
+            o2_l_l, hb_g_dl, p50, po2_val, solubility=solubility,
+        )
+        eq = chemistry.evaluate(ph_bound, pco2_bound, sat_val)
+        return pco2_bound, ph_bound, po2_val, sat_val, p50, eq.plasma_bicarbonate
+
+
 class MembraneOxygenator:
     """Two-stage crossflow hollow-fiber membrane lung mass-transfer solver."""
 
     STAGES = 2
 
     def __init__(self, area_m2: float = 1.8):
+        if isinstance(area_m2, bool):
+            raise ValueError("area_m2 must be a number, not bool")
         self.area_m2 = clamp_finite(float(area_m2), 0.2, 10.0, 1.8)
         self._last_out_pco2 = 35.0
         self._last_out_ph = 7.42
@@ -161,7 +243,7 @@ class MembraneOxygenator:
     ) -> tuple[float, float, float, float, float, float, float]:
         """Advance blood through one crossflow stage; return (co2, o2, pco2_37, ph_37, po2, sat, vo2)."""
         if qb_eff <= 1e-9 or qs_stage <= 1e-9:
-            pco2, ph, po2, sat, _, _ = resolve_blood_contents(
+            pco2, ph, po2, sat, _, _ = _resolve_oxygenator_contents(
                 chemistry,
                 co2_in,
                 o2_in,
@@ -433,7 +515,7 @@ class MembraneOxygenator:
         pre_pco2_37: float, pre_ph_37: float, pre_po2: float, pre_sat: float,
         q_transfer: float, ref_co2_in: float, ref_o2_in: float,
     ) -> OxygenatorPassResult:
-        pco2_out_37, ph_out_37, po2_out, sat_out, _, _ = resolve_blood_contents(
+        pco2_out_37, ph_out_37, po2_out, sat_out, _, _ = _resolve_oxygenator_contents(
             chemistry, co2_out, o2_out, base_in, hb_o2, temp_c, pco2_g, ph_g, po2_g,
             temp_p50=temp_p50, pco2_scale=pco2_scale, solubility=o2_sol,
             dpg_fraction=dpg_fraction, methb_fraction=methb,
@@ -495,7 +577,7 @@ class MembraneOxygenator:
         pco2_in_safe = clamp(float(pco2_in_guess), 1.0, 250.0) if math.isfinite(pco2_in_guess) else 45.0
         ph_in_safe = clamp(float(ph_in_guess), 6.2, 8.2) if math.isfinite(ph_in_guess) else 7.36
         po2_in_safe = clamp(float(po2_in_guess), 0.1, 760.0) if math.isfinite(po2_in_guess) else 40.0
-        pre_pco2_37, pre_ph_37, pre_po2, pre_sat, _, _ = resolve_blood_contents(
+        pre_pco2_37, pre_ph_37, pre_po2, pre_sat, _, _ = _resolve_oxygenator_contents(
             chemistry,
             co2_in_mmol_l,
             o2_in_l_l,
@@ -661,13 +743,7 @@ class MembraneOxygenator:
                 ),
                 1.0,
             )
-        if (
-            recirc <= 1e-6
-            or not math.isfinite(blood_flow_l_min)
-            or blood_flow_l_min <= 1e-6
-            or not math.isfinite(sweep_gas_l_min)
-            or sweep_gas_l_min <= 1e-6
-        ):
+        if recirc <= 1e-6 or qb <= 1e-6 or qs <= 1e-6:
             result = self.solve_pass(
                 blood_flow_l_min,
                 sweep_gas_l_min,
@@ -802,7 +878,7 @@ class MembraneOxygenator:
         co2_in_f, o2_in_f, co2_out_f, o2_out_f, pco2_g, ph_g, po2_g = final_state
         ph_v_safe = clamp(float(ph_v_guess), 6.2, 8.2) if math.isfinite(ph_v_guess) else 7.36
         po2_v_safe = clamp(float(po2_v_guess), 0.1, 760.0) if math.isfinite(po2_v_guess) else 40.0
-        pre_pco2_37, pre_ph_37, pre_po2, pre_sat, _, _ = resolve_blood_contents(
+        pre_pco2_37, pre_ph_37, pre_po2, pre_sat, _, _ = _resolve_oxygenator_contents(
             chemistry,
             co2_in_f,
             o2_in_f,

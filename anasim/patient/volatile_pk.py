@@ -142,6 +142,7 @@ class VolatilePK:
         self.cumulative_metabolized_l = 0.0
         self.last_exhaust_fraction = 0.0
         self._last_p_pa: float | None = None
+        self._recorded_fi_agent: float | None = None
         self._mac_temp_cache_key: tuple[float, float] | None = None
         self._mac_temp_cache_val = self.mac_age
         self._lbg_temp_cache_key: tuple[float, float] | None = None
@@ -641,11 +642,17 @@ class VolatilePK:
             and s.p_mus == 0.0
             and s.p_fat == 0.0
             and s.p_pvf == 0.0
+            and s.p_art == 0.0
+            and s.p_art_upper == 0.0
+            and s.p_art_lower == 0.0
+            and s.p_ven == 0.0
         )
 
-    def _zero_step(self, lung_volume_l: float | None = None) -> None:
+    def _zero_step(self, lung_volume_l: float | None = None, temp_c: float | None = None) -> None:
         if lung_volume_l is not None and math.isfinite(lung_volume_l) and lung_volume_l >= 0.0:
             self.frc = min(lung_volume_l, 20.0)
+        if temp_c is not None:
+            self._temp_c = clamp_finite(temp_c, 10.0, 50.0, self._temp_c)
         state = self.state
         state.p_ds = state.p_et = state.p_ven = state.p_art = state.p_art_upper = state.p_art_lower = state.mac = 0.0
         self.last_blood_uptake_l_min = 0.0
@@ -780,7 +787,7 @@ class VolatilePK:
         fi_safe = clamp_finite(fi_agent, 0.0, 1.0, 0.0)
         ecmo_fi_safe = clamp_finite(ecmo_fi_agent, 0.0, 1.0, 0.0)
         if fi_safe <= 0.0 and ecmo_fi_safe <= 0.0 and self._is_empty():
-            self._zero_step(lung_volume_l)
+            self._zero_step(lung_volume_l, temp_c=temp_c)
             return
         result = self._integrate(
             dt,

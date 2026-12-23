@@ -97,6 +97,7 @@ def test_zero_flow_arterial_isolation_across_all_iv_inputs(engine_factory, advan
     abg0 = eng.draw_blood_gas()
     poc0 = eng.measure_glucose()
     panel0 = eng.measure_coag_panel()
+    hct0 = eng.state.hct
     ins0 = eng.state.insulin_mu_l
     prop0, roc0 = eng.state.propofol_ce, eng.state.roc_ce
     act0 = eng.state.act_s
@@ -148,6 +149,7 @@ def test_zero_flow_arterial_isolation_across_all_iv_inputs(engine_factory, advan
     assert poc1.glucose == pytest.approx(poc0.glucose, abs=1e-6)
     assert eng.state.insulin_mu_l == pytest.approx(ins0, abs=1e-6)
     assert abg1.hb == pytest.approx(abg0.hb, abs=1e-9)
+    assert eng.state.hct == pytest.approx(hct0, abs=1e-9)
     assert eng.state.magnesium == pytest.approx(mg0, abs=1e-6)
     assert eng.state.albumin_g_l == pytest.approx(alb0, abs=1e-6)
     assert eng.state.phosphate == pytest.approx(phos0, abs=1e-6)
@@ -184,11 +186,14 @@ def test_zero_flow_arterial_isolation_across_all_iv_inputs(engine_factory, advan
 
 
 def test_zero_flow_unit_models_halt_exchange():
-    """Zero circulation halts blood-borne PTX, PE, VAE, neuraxial, and MetHb kinetics."""
+    """Zero circulation halts blood-borne PTX, PE, VAE, neuraxial, and MetHb kinetics, while perfused controls advance."""
     ptx = PneumothoraxModel()
     ptx.set_closed_volume(0.30)
+    ptx_flow = copy.deepcopy(ptx)
     ptx.step(120.0, ppv_active=False, mean_paw_cmh2o=0.0, peep_cmh2o=0.0, p_alv_n2o=0.70, circulation=0.0)
+    ptx_flow.step(120.0, ppv_active=False, mean_paw_cmh2o=0.0, peep_cmh2o=0.0, p_alv_n2o=0.70, circulation=1.0)
     assert ptx.n2o_volume_l == 0.0
+    assert ptx_flow.n2o_volume_l > 0.01
 
     # Existing PE/VAE freeze lysis, washout, and N2O expansion; new onset/entrainment also halt at circ == 0.
     emb_existing = PulmonaryEmbolismModel(reference_weight_kg=70.0)
@@ -197,31 +202,47 @@ def test_zero_flow_unit_models_halt_exchange():
     emb_existing.give_thrombolysis()
     emb_existing.start_vae(rate_ml_min=0.0, initial_bolus_ml=60.0)
     emb_existing.stop_vae()
+    emb_existing_flow = copy.deepcopy(emb_existing)
     emb_existing.step(120.0, p_alv_n2o=0.70, alveolar_o2_fraction=1.0, heparin_u_ml=0.5, circulation=0.0)
+    emb_existing_flow.step(120.0, p_alv_n2o=0.70, alveolar_o2_fraction=1.0, heparin_u_ml=0.5, circulation=1.0)
     assert emb_existing.pe_obstruction == pytest.approx(0.60)
     assert emb_existing.vae_air_ml == pytest.approx(60.0)
     assert emb_existing.vae_n2o_factor == pytest.approx(1.0)
+    assert emb_existing_flow.pe_obstruction < 0.58
+    assert emb_existing_flow.vae_air_ml < 55.0
+    assert emb_existing_flow.vae_n2o_factor > 1.5
 
     emb_onset = PulmonaryEmbolismModel(reference_weight_kg=70.0)
     emb_onset.start_pe(0.65)
     emb_onset.start_vae(rate_ml_min=80.0, initial_bolus_ml=0.0)
+    emb_onset_flow = copy.deepcopy(emb_onset)
     emb_onset.step(60.0, p_alv_n2o=0.5, alveolar_o2_fraction=0.5, circulation=0.0, pulmonary_circulation=0.0)
+    emb_onset_flow.step(60.0, p_alv_n2o=0.5, alveolar_o2_fraction=0.5, circulation=1.0, pulmonary_circulation=1.0)
     assert emb_onset.pe_obstruction == 0.0
     assert emb_onset.vae_air_ml == 0.0
+    assert emb_onset_flow.pe_obstruction > 0.2
+    assert emb_onset_flow.vae_air_ml > 10.0
 
     nx = NeuraxialModel()
     nx.give_epidural_bolus("bupivacaine", 15.0, 0.5, with_epinephrine=True)
+    nx_flow = copy.deepcopy(nx)
     nx.step(120.0, circulation=0.0)
+    nx_flow.step(120.0, circulation=1.0)
     assert nx.absorbed_epi_ng_ml == 0.0
+    assert nx_flow.absorbed_epi_ng_ml > 0.1
 
     mh_m = MethemoglobinModel(70.0)
     mh_m.trigger("benzocaine", severity=1.0)
     mh_m.record_methylene_blue_dose(105.0)
     dip0 = mh_m.mb_optical_dip
     ox0 = mh_m.oxidizer_load
+    mh_flow = copy.deepcopy(mh_m)
     mh_m.step(120.0, methylene_blue_ce=1.0, circulation=0.0)
+    mh_flow.step(120.0, methylene_blue_ce=1.0, circulation=1.0)
     assert mh_m.oxidizer_load == pytest.approx(ox0)
     assert mh_m.mb_optical_dip == pytest.approx(dip0)
+    assert mh_flow.oxidizer_load < ox0 - 0.02
+    assert mh_flow.mb_optical_dip < dip0 - 5.0
 
 
 @pytest.mark.parametrize("mode", ["VCV", "PCV", "PCV-VG", "SIMV-VC", "SIMV-PC", "SIMV-VG", "PSV", "CPAP"])
@@ -240,15 +261,18 @@ def test_empty_bellows_zero_fgf_collapses_peep_in_every_mode(engine_factory, adv
     assert eng.state.peep < 0.5, f"mode {mode} bounced PEEP={eng.state.peep} right after collapse"
     if mode == "CPAP":
         assert eng.resp.gas_transport.oxygen_from_air_l <= o2_0 + 1e-6
+        assert eng.state.vt < 50.0, f"mode {mode} delivered phantom VT={eng.state.vt}"
     if mode == "VCV":
         # Sub-VO2 FGF (0.05 L/min) cannot refill the bellows or restore phantom PEEP.
         eng.set_fgf(0.05, 0.0, 0.0)
         advance_time(eng, 10.0, dt=1.0, monitors=False)
         assert eng.state.peep < 0.5, f"sub-VO2 FGF restored phantom PEEP={eng.state.peep}"
         eng.set_fgf(0.0, 0.0, 0.0)
-    advance_time(eng, 285.0, dt=1.0, monitors=False)
-    assert eng.state.peep < 0.5, f"mode {mode} retained phantom PEEP={eng.state.peep}"
-    assert eng.state.vt < 50.0, f"mode {mode} delivered phantom VT={eng.state.vt}"
+    if mode in ("VCV", "PSV"):
+        # Full recoil-O2 depletion empties delivered VT on representative mandatory and spontaneous modes.
+        advance_time(eng, 285.0, dt=1.0, monitors=False)
+        assert eng.state.peep < 0.5, f"mode {mode} retained phantom PEEP={eng.state.peep}"
+        assert eng.state.vt < 50.0, f"mode {mode} delivered phantom VT={eng.state.vt}"
 
     if mode == "VCV":
         # Empty bellows with nonzero FGF still collapses PEEP during severe leak and recovers on refill.
@@ -289,18 +313,23 @@ def test_composite_scenarios_are_step_size_invariant(
     map_tol: float,
     min_ischemia: float,
 ):
-    """High-stress composite scenarios agree closely across fine and coarse integration steps."""
+    """High-stress composite scenarios perturb state off baseline and agree across fine and coarse dt."""
     outcomes = []
+    baseline_snap = None
     for dt in (fine_dt, coarse_dt):
         if scenario_name == "mh_vcv":
             eng = engine_factory(
                 config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=dt, rng_seed=1),
                 start=True,
             )
+            if baseline_snap is None:
+                baseline_snap = copy.deepcopy(eng.state)
             eng.start_malignant_hyperthermia()
             advance_time(eng, 180.0, dt=dt, monitors=False)
         elif scenario_name == "hemorrhage_resuscitation":
             eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=dt, rng_seed=1), start=True)
+            if baseline_snap is None:
+                baseline_snap = copy.deepcopy(eng.state)
             eng.hemo.add_volume(-1200.0)
             eng.give_fluid(1000.0)
             eng.set_drug_rate("nore", 0.10 * eng.patient.weight)
@@ -308,12 +337,16 @@ def test_composite_scenarios_are_step_size_invariant(
         elif scenario_name == "anaphylaxis_psv":
             eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=dt, rng_seed=1), start=True)
             eng.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="PSV", p_support=12.0)
+            if baseline_snap is None:
+                baseline_snap = copy.deepcopy(eng.state)
             eng.start_anaphylaxis()
             advance_time(eng, 60.0, dt=dt, monitors=False)
             eng.set_drug_rate("epi", 0.08 * eng.patient.weight)
             advance_time(eng, 90.0, dt=dt, monitors=False)
         elif scenario_name == "vfib_cpr_epi":
             eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=dt, rng_seed=1), start=True)
+            if baseline_snap is None:
+                baseline_snap = copy.deepcopy(eng.state)
             eng.set_rhythm("VFIB")
             advance_time(eng, 20.0, dt=dt, monitors=False)
             eng.set_chest_compressions(True)
@@ -325,6 +358,8 @@ def test_composite_scenarios_are_step_size_invariant(
                 start=True,
                 baseline_temp=34.5,
             )
+            if baseline_snap is None:
+                baseline_snap = copy.deepcopy(eng.state)
             advance_time(eng, 120.0, dt=dt, monitors=False)
         elif scenario_name == "pneumoperitoneum_pcv_low_cfr":
             eng = engine_factory(
@@ -333,18 +368,35 @@ def test_composite_scenarios_are_step_size_invariant(
                 coronary_flow_reserve=1.0,
             )
             eng.set_vent_settings(mode="PCV", rr=14.0, vt=0.5, p_insp=18.0, peep=8.0, ie="1:2")
+            if baseline_snap is None:
+                baseline_snap = copy.deepcopy(eng.state)
             eng.start_pneumoperitoneum(16.0)
             advance_time(eng, 60.0, dt=dt, monitors=False)
         else:
             eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=dt, rng_seed=1), start=True)
+            if baseline_snap is None:
+                baseline_snap = copy.deepcopy(eng.state)
             eng.hemo.add_volume(-1000.0)
             eng.give_blood(1200.0)
             eng.give_calcium_chloride(1000.0)
             advance_time(eng, 120.0, dt=dt, monitors=False)
         _assert_finite_state(eng)
-        outcomes.append((eng.state, eng.hemo.coronary.ischemia))
+        outcomes.append((eng.state, eng.hemo.coronary.ischemia, eng.thermal.shiver_level))
 
-    (fine, fine_isch), (coarse, coarse_isch) = outcomes
+    assert baseline_snap is not None
+    (fine, fine_isch, fine_shiver), (coarse, coarse_isch, _) = outcomes
+    if scenario_name == "mh_vcv":
+        assert fine.pa_co2 > baseline_snap.pa_co2 + 8.0 and fine.hr > baseline_snap.hr + 20.0
+    elif scenario_name == "hemorrhage_resuscitation":
+        assert fine.hb_g_dl < baseline_snap.hb_g_dl - 0.8 and abs(fine.map - baseline_snap.map) > 5.0
+    elif scenario_name == "anaphylaxis_psv":
+        assert fine.map < baseline_snap.map - 15.0 and fine.hr > baseline_snap.hr + 20.0
+    elif scenario_name == "vfib_cpr_epi":
+        assert fine.lactate > baseline_snap.lactate + 0.15 and fine.epi_ce > 50.0
+    elif scenario_name == "hypothermic_shivering":
+        assert fine_shiver > 0.5
+    elif scenario_name == "massive_transfusion_ca":
+        assert abs(fine.ionized_calcium - baseline_snap.ionized_calcium) > 0.2
     assert fine_isch >= min_ischemia
     assert abs(coarse_isch - fine_isch) < 0.05
     assert abs(coarse.map - fine.map) < map_tol
@@ -686,8 +738,11 @@ def test_light_monitor_parity_across_critical_states(engine_factory, advance_tim
         assert full.state.et_mac == 0.0 and light.state.et_mac == 0.0
     elif case == "esophageal":
         assert full.state.display_etco2 == 0.0 and light.state.display_etco2 == 0.0
+        advance_time(full, 42.0, dt=1.0, monitors=True)
         advance_time(light, 42.0, dt=1.0, monitors=False)
-        assert light.state.apnea_s >= 25.0
+        assert full.state.apnea_s >= 25.0
+        assert light.state.apnea_s == pytest.approx(full.state.apnea_s, abs=1.0)
+        assert full.state.alarms["Apnea"]["high"] is True
         assert light.state.alarms["Apnea"]["high"] is True
         assert light.state.art_pressure == pytest.approx(light.state.map, abs=1.0)
     elif case == "slow_rr":

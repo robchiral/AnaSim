@@ -103,8 +103,8 @@ PROFILE_SPECS = {
     # inductions, the same peak and literature blunting intensity (1.64) with a 3-fold slower decay
     # after 45 s was unanimously selected across all 5 subject-grouped CV folds for cuff MAP and
     # ECG HR over the 7 min after intubation while still returning to baseline within 5 min after
-    # etomidate and fentanyl. Clinical replays
-    # use it; the isolated pulse above stays for learner intubation and the literature calibrations.
+    # etomidate and fentanyl. Clinical replays use it; the isolated pulse above stays for learner
+    # intubation and the literature calibrations.
     "stim_intubation_clinical": DisturbanceProfileSpec(
         label="Intubation sequence",
         sympathetic_intensity=CLINICAL_INTENSITY,
@@ -137,7 +137,7 @@ PROFILE_SPECS = {
         tonic_onset_s=300.0,
         points=np.array(
             [
-                # time, BIS delta, HR delta, SVR delta, SV delta
+                # time, BIS, HR (bpm), SVR (Wood units), SV (mL)
                 [0.0, 0.0, 0.0, 0.0, 0.0],
                 [10.0, 4.0, 4.0, 0.85, 0.8],
                 [60.0, 8.0, 7.2, 1.60, 1.5],
@@ -300,7 +300,7 @@ class Disturbances:
     def is_complete(self, elapsed_s: float) -> bool:
         """Return whether a finite profile has reached its configured end."""
         duration_s = self.spec.duration_s if self.spec else None
-        return duration_s is not None and elapsed_s >= duration_s
+        return duration_s is not None and elapsed_s + 1e-9 >= duration_s
 
     def compute_dist(self, time: float) -> DisturbanceEffects:
         """Return the BIS, HR, SVR, and SV deltas `time` seconds into the profile."""

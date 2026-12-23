@@ -82,7 +82,7 @@ FENTANYL_REMI_POTENCY = 1.37 / 1.67
 # FENTANYL_REMI_POTENCY (Lang 1996; McEwan 1993) and excluding etomidate and
 # midazolam (Samuelson 1981; Stockham 1988; No 2015; Jiang 2023; Hao 2025).
 #
-# 1. Mu-opioid pathway with saturable propofol potentiation, calibrated across
+# 1. Mu-opioid pathway with saturable propofol and alpha-2 potentiation, calibrated across
 #    lone/etomidate intubation (Jiang 2023; Hao 2025), clinical propofol-opioid
 #    intubation (Guignard 2000; Albertin 2005; Billard 1994; Sawano 2013),
 #    skin incision (Kazama 1998b), and deep propofol-fentanyl intubation
@@ -110,9 +110,9 @@ CV_OPIOID_BIS_PROP_C50 = 6.8
 CV_OPIOID_BIS_PROP_GAMMA = 4.2
 CV_OPIOID_BIS_INTENSITY_EXP = 3.4
 
-# 2. Inhaled (volatile MAC-BAR + additive N2O) with bounded opioid and ketamine
-#    potency shifts, calibrated to Katoh 1999a, Albertin 2004, Bi 2013, Takaki 2024,
-#    and Chen 2021 (~38-40% saturating ketamine MAC-BAR ceiling).
+# 2. Inhaled (volatile MAC-BAR + additive N2O) with bounded opioid, ketamine, and
+#    dexmedetomidine potency shifts, calibrated to Katoh 1999a, Albertin 2004, Bi 2013,
+#    Takaki 2024, Chen 2021 (~38-40% saturating ketamine MAC-BAR ceiling), and Yuan 2025.
 CV_INH_MAC_BAR_50 = 2.03  # Age-adjusted MAC at skin incision (intensity 1.25)
 CV_INH_GAMMA = 3.05
 CV_INH_INTENSITY_EXP = 1.68
@@ -121,9 +121,9 @@ CV_SEVO_OPIOID_SHIFT_GAMMA = 1.12
 CV_SEVO_OPIOID_SHIFT_MAX = 7.0  # Saturating opioid MAC-BAR shift (Katoh 1999a; Bi 2013)
 CV_SEVO_OPIOID_SHIFT_INTENSITY_EXP = 1.95
 
-# 3. Bounded NMDA antinociception for ketamine (Satsumae 2001; Chen 2021)
-#    and central alpha-2 sympatholysis for dexmedetomidine (Yuan 2025 MAC-BAR
-#    -38% at 0.3 and -60% at 0.6 ng/mL; Ebert 2000; Lawrence and De Lange 1997; Kunisawa 2009).
+# 3. Bounded NMDA antinociception for ketamine (Satsumae 2001; Chen 2021) and
+#    central alpha-2 sympatholysis for dexmedetomidine (Ebert 2000;
+#    Lawrence and De Lange 1997; Kunisawa 2009); Pathway 1/2 adjunct shifts follow below.
 CV_KETAMINE_C50 = 0.35  # mcg/mL
 CV_KETAMINE_GAMMA = 1.6
 CV_KETAMINE_DIRECT_EMAX = 0.20
@@ -287,7 +287,11 @@ def hypnotic_equivalent(
     at a low upper-airway ceiling reflecting preserved laryngeal reflexes
     (Erhan 2003; Uzun 2007).
     """
-    age_f = age_factor if (math.isfinite(age_factor) and age_factor > 0.0) else 1.0
+    age_f = (
+        clamp_finite(float(age_factor), 1e-3, 100.0, 1.0)
+        if (not math.isnan(age_factor) and age_factor > 0.0)
+        else 1.0
+    )
     loss_of_response = PROPOFOL_LOSS_OF_RESPONSE * age_f
     ce_eto_v = _nonneg_drug_value(ce_etomidate)
     if ce_eto_v > 0.0:
@@ -301,7 +305,8 @@ def hypnotic_equivalent(
     else:
         etomidate = 0.0
     ce_prop = _nonneg_drug_value(ce_prop) + etomidate
-    if math.isnan(ce_midazolam) or ce_midazolam <= 0.0:
+    ce_midaz_v = _nonneg_drug_value(ce_midazolam)
+    if ce_midaz_v <= 0.0:
         return ce_prop
     if ventilation:
         midaz_max = MIDAZOLAM_RESPIRATORY_MAX_PROPOFOL_EQUIVALENT
@@ -309,11 +314,12 @@ def hypnotic_equivalent(
         midaz_max = MIDAZOLAM_NOXIOUS_MAX_PROPOFOL_EQUIVALENT
     else:
         midaz_max = MIDAZOLAM_MAX_PROPOFOL_EQUIVALENT
-    if math.isinf(ce_midazolam):
-        midaz_frac = 1.0
-    else:
-        c50 = midazolam_c50 if (math.isfinite(midazolam_c50) and midazolam_c50 > 0.0) else 1.0
-        midaz_frac = ce_midazolam / (ce_midazolam + c50)
+    c50 = (
+        clamp_finite(float(midazolam_c50), 1e-6, 1e9, 1.0)
+        if (not math.isnan(midazolam_c50) and midazolam_c50 > 0.0)
+        else 1.0
+    )
+    midaz_frac = ce_midaz_v / (ce_midaz_v + c50)
     midazolam = midaz_max * age_f * midaz_frac
     propofol_share = min(ce_prop / loss_of_response, 1.0)
     sevo_val = _nonneg_drug_value(mac_sevo)
@@ -330,16 +336,10 @@ def opioid_equivalent(remi: float, fentanyl: float, morphine: float = 0.0, hydro
     overdose narcosis scaling above normal analgesic peaks (>45 ng/mL morphine,
     >12 ng/mL hydromorphone).
     """
-    if math.isfinite(remi + fentanyl + morphine + hydromorphone):
-        remi_v = remi if remi > 0.0 else 0.0
-        fent_v = fentanyl if fentanyl > 0.0 else 0.0
-        morph_v = morphine if morphine > 0.0 else 0.0
-        hydro_v = hydromorphone if hydromorphone > 0.0 else 0.0
-    else:
-        remi_v = _nonneg_drug_value(remi)
-        fent_v = _nonneg_drug_value(fentanyl)
-        morph_v = _nonneg_drug_value(morphine)
-        hydro_v = _nonneg_drug_value(hydromorphone)
+    remi_v = _nonneg_drug_value(remi)
+    fent_v = _nonneg_drug_value(fentanyl)
+    morph_v = _nonneg_drug_value(morphine)
+    hydro_v = _nonneg_drug_value(hydromorphone)
     total = remi_v + FENTANYL_REMI_POTENCY * fent_v
     if morph_v > 0.0:
         total += 1.01 * (morph_v / (14.9 / 0.316)) ** (0.83 / 0.863)
@@ -404,7 +404,7 @@ def opioid_rate_fraction(
 
 class BISModel:
     """Eleveld 2018 BIS with calibrated sevoflurane, etomidate, midazolam,
-    ketamine, high-dose opioid, and hypothermia curves.
+    dexmedetomidine, ketamine, high-dose opioid, and hypothermia curves.
 
     Propofol uses Eleveld's age-dependent delay; non-propofol and arousal inputs
     use an age-independent monitor lag capped at 18 s (Pilge 2006), and
@@ -958,6 +958,12 @@ class ClinicalResponseModel:
     """
 
     def __init__(self, age: float, sevoflurane_mac: float = 1.0, propofol_c50_factor: float = 1.0):
+        if (
+            isinstance(age, bool)
+            or isinstance(sevoflurane_mac, bool)
+            or isinstance(propofol_c50_factor, bool)
+        ):
+            raise ValueError("ClinicalResponseModel numeric parameters must not be booleans")
         # Heyse 2012 found one sevoflurane C50 shift for all clinical endpoints.
         self.sevoflurane_mac = (
             float(sevoflurane_mac)

@@ -8,6 +8,7 @@ Parameterized against:
 - Morales Castro 2025: in-vivo adult VV ECMO (n = 11) propofol and fentanyl
   clearance increases on ECMO initiation and plateaus after ~8 hours as binding
   sites saturate.
+- Dallefeld 2020: 24 h ex-vivo PMP ECMO recovery for dexmedetomidine (34%).
 """
 
 from __future__ import annotations

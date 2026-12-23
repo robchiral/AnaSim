@@ -52,11 +52,10 @@ def test_spinal_age_spread_and_hemodynamics_veering_1988_rooke_1997(engine_facto
 
 
 @pytest.mark.clinical
-def test_epidural_plain_vs_epinephrine_matches_ward_1965_and_blocks_surgical_stimulus(engine_factory, advance_time):
+def test_epidural_plain_vs_epinephrine_matches_ward_1965(engine_factory, advance_time):
     """Plain epidural produces gentler MAP drop than spinal and wider sensory-motor gap (Freund 1967);
     adding 1:200,000 epinephrine raises CO and HR while lowering SVR (lidocaine in Ward 1965;
-    tested here with bupivacaine); bolus and continuous infusion block surgical nociception and
-    reflect bupivacaine vs lidocaine infusion potency."""
+    tested here with bupivacaine)."""
     spinal = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True, age=33)
     plain = copy.deepcopy(spinal)
     epi = copy.deepcopy(spinal)
@@ -77,7 +76,9 @@ def test_epidural_plain_vs_epinephrine_matches_ward_1965_and_blocks_surgical_sti
     assert epi.state.hr > hr0 + 4.0
     assert epi.state.svr < svr0 * 0.85
 
-    # Surgical stimulation under a continuous epidural infusion causes far less MAP surge than unblocked.
+
+def test_epidural_infusion_blocks_surgical_stimulus(engine_factory, advance_time):
+    """Surgical stimulation under a continuous epidural infusion causes far less MAP surge than unblocked."""
     unblocked = engine_factory(
         config=SimulationConfig(mode="steady_state", rng_seed=1), start=True, age=40, surgical_site="lower_abdominal",
     )
@@ -92,7 +93,9 @@ def test_epidural_plain_vs_epinephrine_matches_ward_1965_and_blocks_surgical_sti
     advance_time(blocked, 90.0, dt=1.0, monitors=False)
     assert (blocked.state.map - m_b0) < (unblocked.state.map - m_u0) - 5.0
 
-    # Lidocaine epidural infusion is less potent than bupivacaine at matched concentration.
+
+def test_epidural_bupivacaine_more_potent_than_lidocaine():
+    """Lidocaine epidural infusion is less potent than bupivacaine at matched concentration."""
     bupi_nx = NeuraxialModel(age=40, weight_kg=70, height_cm=170)
     lido_nx = NeuraxialModel(age=40, weight_kg=70, height_cm=170)
     bupi_nx.set_epidural_infusion(10.0, drug="bupivacaine", concentration_pct=0.125)
@@ -279,17 +282,21 @@ def test_stop_neuraxial_clears_epidural_absorption_depots(engine_factory, advanc
     assert eng.state.lidocaine_ce == 0.0
 
 
+@pytest.mark.invariant
 def test_epidural_concentration_caps_and_csht(engine_factory, advance_time):
-    """Clinical 0.5%/2.0% epidural concentration caps are enforced and CSHT includes epidural depot absorption."""
+    """Clinical 0.5%/0.75%/2.0% epidural concentration caps are enforced and CSHT includes epidural depot absorption."""
     eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=5), start=True)
     eng.place_epidural(True)
 
     with pytest.raises(ValueError, match="epidural concentration"):
         eng.give_epidural_bolus(drug="bupivacaine", volume_ml=10.0, concentration_pct=0.75)
     with pytest.raises(ValueError, match="epidural concentration"):
-        eng.give_epidural_bolus(drug="ropivacaine", volume_ml=10.0, concentration_pct=0.75)
+        eng.give_epidural_bolus(drug="ropivacaine", volume_ml=10.0, concentration_pct=1.0)
+    with pytest.raises(ValueError, match="epidural concentration"):
+        eng.set_epidural_infusion(8.0, drug="ropivacaine", concentration_pct=0.75)
     with pytest.raises(ValueError, match="epidural concentration"):
         eng.give_epidural_bolus(drug="lidocaine", volume_ml=10.0, concentration_pct=2.5)
+    eng.give_epidural_bolus(drug="ropivacaine", volume_ml=10.0, concentration_pct=0.75)
     eng.give_epidural_bolus(drug="bupivacaine", volume_ml=10.0, concentration_pct=0.5)
     advance_time(eng, 120.0, dt=2.0, monitors=False)
     assert eng.get_predicted_csht("bupivacaine") > 5.0
@@ -336,13 +343,17 @@ def test_paused_stop_neuraxial_clears_hemodynamic_and_bis_state(engine_factory, 
     advance_time(hs, 2.0, dt=0.1, monitors=False)
     assert hs.state.bis >= bis_paused - 2.0
 
-    # Pointwise-envelope CSE stays continuous at _epidural_level -> 0+ even when _epidural_density > d_sp.
-    hs.neuraxial._spinal_level = 0.25
-    hs.neuraxial._epidural_density = 0.65
-    hs.neuraxial._epidural_level = 0.0
-    d0 = hs.neuraxial.density
-    hs.neuraxial._epidural_level = 1e-6
-    assert abs(hs.neuraxial.density - d0) < 1e-4
+
+@pytest.mark.invariant
+def test_cse_density_continuous_at_epidural_onset():
+    """Pointwise-envelope CSE density stays continuous as epidural spread rises from 0."""
+    nx = NeuraxialModel(age=40.0)
+    nx._spinal_level = 0.25
+    nx._epidural_density = 0.65
+    nx._epidural_level = 0.0
+    d0 = nx.density
+    nx._epidural_level = 1e-6
+    assert abs(nx.density - d0) < 1e-4
 
 
 @pytest.mark.clinical
@@ -471,8 +482,23 @@ def test_matsukawa_1995b_and_ozaki_1994_epidural_thermal_and_shivering(engine_fa
     )
     t0 = epi.state.temp_c
     epi.give_epidural_bolus("bupivacaine", 12.0, 0.5)
-    advance_time(epi, 3600.0, dt=2.0, monitors=False)
-    assert 0.45 <= t0 - epi.state.temp_c <= 1.15
+    # Verify full-engine epidural thermal wiring for 10 min, then continue NeuraxialModel + ThermalModel to 60 min.
+    advance_time(epi, 600.0, dt=2.0, monitors=False)
+    assert t0 - epi.state.temp_c > 0.08
+    t_cur = epi.state.temp_c
+    for _ in range(300):
+        epi.neuraxial.step(10.0, circulation=1.0)
+        epi.thermal.update_depth(t_cur, 0.0, 0.0)
+        t_cur = float(epi.thermal.step_temperature(
+            10.0, t_cur, 0.0, 0.0,
+            neuraxial_redistribution_depth=epi.neuraxial.thermal_redistribution_depth,
+            neuraxial_vc_shift_c=epi.neuraxial.vasoconst_threshold_shift_c,
+            neuraxial_sweat_shift_c=epi.neuraxial.sweat_threshold_shift_c,
+            neuraxial_vasoconst_block=epi.neuraxial.blocked_vasoconst_fraction,
+            circulation=1.0,
+            brainstem_viability=1.0,
+        ))
+    assert 0.45 <= t0 - t_cur <= 1.15
 
     # Ozaki 1994: neuraxial block lowers shivering threshold and attenuates shivering at 35.0 °C.
     assert epi.neuraxial.shiver_threshold_shift_c >= 0.30

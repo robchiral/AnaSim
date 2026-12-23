@@ -1,5 +1,6 @@
 """Unit and integration tests for bedside patient exam."""
 
+import copy
 import json
 
 import pytest
@@ -9,8 +10,12 @@ from anasim.core.state import SimulationConfig
 from anasim.web import WebSession
 
 
-def test_neuro_exam_tracks_awake_surgical_stage_ii_paralysis_and_crises(engine_factory, advance_time):
-    eng = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+def test_neuro_exam_tracks_depth_paralysis_metabolic_and_hypothermia_states(engine_factory, advance_time):
+    """Neuro exam separates depth planes, NMB masking, residual fade, hypermagnesemia,
+    LAST convulsions, metabolic/hypercapnic encephalopathy, dex sedation, and hypothermia."""
+    awake_base = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True)
+
+    eng = copy.deepcopy(awake_base)
     awake = eng.perform_exam("neuro")
     assert awake.domain == "neuro"
     assert awake.status == "normal"
@@ -51,9 +56,66 @@ def test_neuro_exam_tracks_awake_surgical_stage_ii_paralysis_and_crises(engine_f
     with pytest.raises(ValueError, match="Unsupported exam domain"):
         eng.perform_exam("invalid_domain")
 
+    # 84-89% TOF fade flags residual NMB, whereas hypermagnesemia is labeled distinctly.
+    roc = copy.deepcopy(awake_base)
+    roc.tof_pd._ce = roc.tof_pd._ec50(0.0, 0.0) * 0.76
+    assert 80.0 < roc.tof_pd.compute_tof_from_ce(roc.tof_pd.ce) < 90.0
+    assert "residual nmb" in roc.perform_exam("neuro").summary.lower()
 
-def test_chest_exam_detects_esophageal_ptx_bronchospasm_laryngospasm_and_edema(engine_factory, advance_time):
-    eng = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
+    mg = copy.deepcopy(awake_base)
+    mg.give_magnesium_sulfate(16.0)
+    advance_time(mg, 120.0, dt=2.0, monitors=False)
+    mg_neuro = mg.perform_exam("neuro").summary.lower()
+    assert "hypermagnesemia" in mg_neuro
+    assert "residual nmb" not in mg_neuro
+
+    # Hypothermia depresses consciousness without invoking Stage II, even when paralyzed.
+    cold = copy.deepcopy(awake_base)
+    cold.state.temp_c = 29.0
+    cold.thermal.core_temp_c = 29.0
+    cold_neuro = cold.perform_exam("neuro").summary.lower()
+    assert "hypothermia" in cold_neuro
+    assert "obtunded" in cold_neuro or "coma" in cold_neuro
+    assert "stage ii" not in cold_neuro
+
+    cold.give_drug_bolus("roc", 80.0)
+    advance_time(cold, 90.0, dt=2.0, monitors=False)
+    cold_par_neuro = cold.perform_exam("neuro").summary.lower()
+    assert "stage ii" not in cold_par_neuro
+    assert "non-anesthetic" in cold_par_neuro or "encephalopathy" in cold_par_neuro or "coma" in cold_par_neuro
+
+    # Normoxic hypoglycemia, acute hypercapnia, and solo dexmedetomidine sedation are labeled distinctly.
+    hypo = copy.deepcopy(awake_base)
+    hypo.state.glucose = 28.0
+    hypo.state.map = 92.0
+    hypo.cerebral.hypoglycemic_dysfunction = 0.65
+    hypo_neuro = hypo.perform_exam("neuro").summary.lower()
+    assert "hypoglyc" in hypo_neuro and "hypoperfusion" not in hypo_neuro
+
+    co2 = copy.deepcopy(awake_base)
+    co2.state.pa_co2 = 95.0
+    co2.state.map = 92.0
+    co2.cerebral.co2_narcosis = 0.70
+    co2_neuro = co2.perform_exam("neuro").summary.lower()
+    assert "hypercapn" in co2_neuro or "co2" in co2_neuro
+    assert "hypoperfusion" not in co2_neuro
+
+    dex = copy.deepcopy(awake_base)
+    pk_d = dex.pk["dexmedetomidine"]
+    for attr in ("c1", "c2", "c3", "ce", "ce_response"):
+        setattr(pk_d.state, attr, 2.0)
+    advance_time(dex, 5.0, dt=1.0, monitors=False)
+    dex_neuro = dex.perform_exam("neuro").summary.lower()
+    assert "stage ii" not in dex_neuro
+    assert "sedat" in dex_neuro or "rousable" in dex_neuro
+
+
+def test_chest_exam_detects_airway_pleural_rigidity_and_cpb_findings(engine_factory, advance_time):
+    """Chest exam detects esophageal placement, tension PTX and tracheal-deviation threshold,
+    airflow-gated wheeze/stridor, laryngospasm PPV, opioid rigidity, edema/ARDS, eFONA, and CPB flow."""
+    steady_base = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
+    eng = copy.deepcopy(steady_base)
+
     normal = eng.perform_exam("chest")
     assert normal.status == "normal"
     assert "clear, symmetric" in normal.summary.lower()
@@ -65,158 +127,328 @@ def test_chest_exam_detects_esophageal_ptx_bronchospasm_laryngospasm_and_edema(e
     assert "epigastric" in esoph.summary.lower()
     eng.set_esophageal_intubation(False)
 
-    # Tension pneumothorax.
-    eng.start_pneumothorax(severity=1.0, initial_volume_l=1.4)
-    advance_time(eng, 30.0, dt=2.0, monitors=False)
-    ptx = eng.perform_exam("chest")
-    assert ptx.status == "critical"
-    assert "absent right breath sounds" in ptx.summary.lower()
-    eng.decompress_pneumothorax()
-    eng.pneumothorax.air_volume_l = eng.pneumothorax.n2o_volume_l = 0.0
+    # Tension pneumothorax: breath sounds absent; tracheal deviation requires pleural pressure >= 10 mmHg.
+    ptx = copy.deepcopy(steady_base)
+    ptx.start_pneumothorax(severity=1.0, initial_volume_l=1.6)
+    advance_time(ptx, 0.5, dt=0.5, monitors=False)
+    assert 6.0 <= ptx.pneumothorax.pleural_pressure_mmhg < 10.0
+    ptx_mid = ptx.perform_exam("chest")
+    assert ptx_mid.status == "critical"
+    assert "absent right breath sounds" in ptx_mid.summary.lower()
+    assert "tracheal deviation" not in ptx_mid.summary.lower()
+    ptx.set_vent_power(False)
+    advance_time(ptx, 0.5, dt=0.5, monitors=False)
+    assert "tracheal deviation" not in ptx.perform_exam("chest").summary.lower()
+    ptx.set_vent_power(True)
+    ptx.pneumothorax.air_volume_l = 2.4
+    advance_time(ptx, 0.5, dt=0.5, monitors=False)
+    assert ptx.pneumothorax.pleural_pressure_mmhg >= 10.0
+    assert "tracheal deviation" in ptx.perform_exam("chest").summary.lower()
 
-    # Severe bronchospasm.
+    # Esophageal intubation does not mask tension pneumothorax signs.
+    both = copy.deepcopy(steady_base)
+    both.set_esophageal_intubation(True)
+    both.start_pneumothorax(severity=1.0, initial_volume_l=2.4)
+    advance_time(both, 10.0, dt=1.0, monitors=False)
+    both_chest = both.perform_exam("chest").summary.lower()
+    assert "esophageal" in both_chest or "gastric" in both_chest or "epigastric" in both_chest
+    assert "hyperreson" in both_chest or "tracheal deviation" in both_chest
+
+    # Severe bronchospasm and laryngospasm require airflow for wheeze/stridor and distinguish PPV resistance.
     eng.state.bronchospasm = 0.75
     wheeze = eng.perform_exam("chest")
-    assert wheeze.status == "critical"
-    assert "wheezing" in wheeze.summary.lower()
+    assert wheeze.status == "critical" and "wheezing" in wheeze.summary.lower()
+    eng.set_vent_power(False)
+    assert "wheezing" not in eng.perform_exam("chest").summary.lower()
     eng.state.bronchospasm = 0.0
 
-    # Laryngospasm with facemask airway.
     eng.set_airway_mode("Mask")
+    eng.state.laryngospasm = 0.40
+    assert "stridor" not in eng.perform_exam("chest").summary.lower()
+    eng.set_vent_power(True)
     eng.state.laryngospasm = 0.45
-    stridor = eng.perform_exam("chest")
-    assert stridor.status == "critical"
-    assert "stridor" in stridor.summary.lower()
+    ppv_partial = eng.perform_exam("chest")
+    assert ppv_partial.status == "critical"
+    assert "stridor" in ppv_partial.summary.lower()
+    assert "high resistance" in ppv_partial.summary.lower()
+    assert "paradoxical effort" not in ppv_partial.summary.lower()
+    eng.state.laryngospasm = 0.80
+    ppv_complete = eng.perform_exam("chest").summary.lower()
+    assert "high resistance" in ppv_complete and "retraction" not in ppv_complete
     eng.state.laryngospasm = 0.0
 
-    # Pulmonary edema crackles.
+    # Pulmonary edema crackles and ARDS scenario crackles.
+    eng.set_airway_mode("ETT")
     eng.state.lung_water = 9.0
-    edema = eng.perform_exam("chest")
-    assert "crackles" in edema.summary.lower()
+    assert "crackles" in eng.perform_exam("chest").summary.lower()
     eng.state.lung_water = 0.0
+    vv = WebSession({"scenario_id": "vv_ecmo_ards"})
+    assert "crackles" in vv.engine.perform_exam("chest").summary.lower()
+
+    # Opioid rigidity surfaces rigid chest wall without MH masseter rigidity.
+    op = copy.deepcopy(steady_base)
+    op.give_drug_bolus("fentanyl", 1000.0)
+    advance_time(op, 60.0, dt=1.0, monitors=False)
+    assert op.state.opioid_rigidity >= 0.25
+    assert "rigid chest wall" in op.perform_exam("chest").summary.lower()
+    assert "masseter" not in op.perform_exam("circulation").summary.lower()
 
     # Surgical airway (eFONA) matches ETT for epigastric check and light-plane coughing.
     eng.set_airway_mode("FONA")
-    fona_normal = eng.perform_exam("chest")
-    assert "no epigastric sounds" in fona_normal.summary.lower()
+    assert "no epigastric sounds" in eng.perform_exam("chest").summary.lower()
     awake_fona = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     awake_fona.set_airway_mode("FONA")
-    fona_light = awake_fona.perform_exam("chest")
-    assert "bucking/coughing on surgical airway" in fona_light.summary.lower()
+    assert "bucking/coughing on surgical airway" in awake_fona.perform_exam("chest").summary.lower()
+
+    # Full-flow CPB with ventilation paused is normal, while low CPB flow/sweep flags apnea.
+    cpb = copy.deepcopy(steady_base)
+    cpb.give_drug_bolus("heparin", 25000.0)
+    cpb.start_cpb(blood_flow_l_min=4.8, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
+    cpb.set_vent_power(False)
+    advance_time(cpb, 2.0, dt=0.5, monitors=False)
+    cpb_ok = cpb.perform_exam("chest")
+    assert cpb_ok.status == "normal"
+    assert "ventilation paused on cpb" in cpb_ok.summary.lower()
+
+    cpb.set_ecmo_flow(0.5)
+    cpb.set_ecmo_sweep(0.0)
+    advance_time(cpb, 2.0, dt=0.5, monitors=False)
+    cpb_low = cpb.perform_exam("chest")
+    assert cpb_low.status == "critical"
+    assert "apneic" in cpb_low.summary.lower()
 
 
-def test_circulation_and_cardiac_exams_reflect_arrest_shock_harlequin_vae_pe_and_mh(engine_factory, advance_time):
-    # Arrest pulse check & echo.
-    eng = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
-    eng.set_rhythm("VFIB")
-    eng.step(2.0)
-    circ_vf = eng.perform_exam("circulation")
-    assert circ_vf.status == "critical"
-    assert "no palpable" in circ_vf.summary.lower()
-    card_vf = eng.perform_exam("cardiac")
-    assert card_vf.status == "critical"
-    assert "fibrillatory" in card_vf.summary.lower()
+def test_circulation_exam_reflects_perfusion_rhythms_temperature_and_support(engine_factory, advance_time):
+    """Circulation exam reflects arrest/CPR, rhythms and paced capture, shock phenotypes,
+    patient-size CO indexing, temperature states, MH, and extracorporeal perfusion."""
+    steady_base = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
 
-    eng.set_chest_compressions(True)
-    eng.step(2.0)
-    circ_cpr = eng.perform_exam("circulation")
-    assert "compression" in circ_cpr.summary.lower()
+    # Arrest pulse check & CPR.
+    arr = copy.deepcopy(steady_base)
+    arr.set_rhythm("VFIB")
+    advance_time(arr, 2.0, dt=0.5, monitors=False)
+    circ_vf = arr.perform_exam("circulation")
+    assert circ_vf.status == "critical" and "no palpable" in circ_vf.summary.lower()
+    arr.set_chest_compressions(True)
+    advance_time(arr, 2.0, dt=0.5, monitors=False)
+    assert "compression" in arr.perform_exam("circulation").summary.lower()
 
-    # Anaphylaxis cutaneous exam.
-    ana = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
+    # Arrhythmias and ventricularly paced AFib.
+    rhythm_eng = copy.deepcopy(steady_base)
+    rhythm_eng.set_rhythm("AFIB")
+    advance_time(rhythm_eng, 2.0, dt=0.5, monitors=False)
+    assert "irregularly irregular" in rhythm_eng.perform_exam("circulation").summary.lower()
+    rhythm_eng.set_pacing(mode="vvi", route="epicardial", rate_bpm=140.0, output_ma=15.0)
+    advance_time(rhythm_eng, 0.5, dt=0.5, monitors=False)
+    assert rhythm_eng.hemo.state.paced_capture
+    assert "irregularly irregular" not in rhythm_eng.perform_exam("circulation").summary.lower()
+    rhythm_eng.set_pacing(mode="off")
+    rhythm_eng.set_rhythm("SVT")
+    advance_time(rhythm_eng, 2.0, dt=0.5, monitors=False)
+    svt_circ = rhythm_eng.perform_exam("circulation")
+    assert svt_circ.status == "caution" and "rapid" in svt_circ.summary.lower()
+
+    # Anaphylaxis isolated vs anaphylaxis + hemorrhage avoids flushing + pale conflict.
+    ana = copy.deepcopy(steady_base)
     ana.anaphylaxis.active = True
     ana.anaphylaxis.severity = 0.85
     circ_ana = ana.perform_exam("circulation")
-    assert circ_ana.status == "critical"
-    assert "urticaria" in circ_ana.summary.lower()
+    assert circ_ana.status == "critical" and "urticaria" in circ_ana.summary.lower()
+
+    ana_hem = copy.deepcopy(steady_base)
+    ana_hem.start_anaphylaxis()
+    ana_hem.hemo.add_volume(-1500.0)
+    advance_time(ana_hem, 60.0, dt=1.0, monitors=False)
+    assert ana_hem.anaphylaxis.severity >= 0.25
+    ana_hem_circ = ana_hem.perform_exam("circulation").summary.lower()
+    assert "urticaria" in ana_hem_circ and "pale" in ana_hem_circ and "flushing" not in ana_hem_circ
 
     # Warm sepsis vs hemorrhage perfusion exam.
-    sep = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
+    sep = copy.deepcopy(steady_base)
     sep.sepsis.active = True
     sep.sepsis.severity = 0.80
     sep.state.svr = 9.0
-    circ_sep = sep.perform_exam("circulation")
-    assert "bounding" in circ_sep.summary.lower()
-    assert "flash cap refill" in circ_sep.summary.lower()
+    circ_sep = sep.perform_exam("circulation").summary.lower()
+    assert "bounding" in circ_sep and "flash cap refill" in circ_sep
 
-    hem = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
+    hem = copy.deepcopy(steady_base)
     hem.state.blood_volume = 0.72 * hem.hemo.blood_volume_0
     hem.state.lap = 4.0
     hem.state.co = 2.8
-    circ_hem = hem.perform_exam("circulation")
-    assert "cap refill >3 s" in circ_hem.summary.lower()
-    card_hem = hem.perform_exam("cardiac")
-    assert "underfilled" in card_hem.summary.lower()
+    assert "cap refill >3 s" in hem.perform_exam("circulation").summary.lower()
 
-    # Harlequin VA ECMO differential cyanosis.
+    # CO indexing to small elderly body size avoids false delayed capillary refill.
+    small = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=17),
+        start=True, age=85, weight=50.0, height=155.0, sex="female",
+    )
+    small.state.map = 68.0
+    assert small.state.co < 3.5
+    small_circ = small.perform_exam("circulation").summary.lower()
+    assert "warm" in small_circ and "cap refill >3 s" not in small_circ
+
+    # Warm full-flow CPB reports warm nonpulsatile perfusion without delayed capillary refill.
+    cpb = copy.deepcopy(steady_base)
+    cpb.give_drug_bolus("heparin", 300.0 * cpb.patient.weight)
+    cpb.start_cpb(blood_flow_l_min=4.8, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
+    advance_time(cpb, 15.0, dt=1.0, monitors=False)
+    assert cpb.state.temp_c >= 35.5 and cpb.state.map >= 55.0
+    cpb_circ = cpb.perform_exam("circulation").summary.lower()
+    assert "warm" in cpb_circ and "nonpulsatile" in cpb_circ and "cap refill >3 s" not in cpb_circ
+
+    # VA-ECMO VFIB + CPR reports compression pulse rather than normal native pulse.
+    va = copy.deepcopy(steady_base)
+    va.set_rhythm("VFIB")
+    va.start_va_ecmo(blood_flow_l_min=3.5, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
+    va.set_chest_compressions(True)
+    advance_time(va, 5.0, dt=0.5, monitors=False)
+    va_circ = va.perform_exam("circulation")
+    assert va_circ.status == "critical"
+    assert "compression pulse" in va_circ.summary.lower()
+    assert "strong, regular" not in va_circ.summary.lower()
+
+    # Harlequin VA-ECMO, MH rigidity, and baseline TIVA scenarios.
     harl = WebSession({"scenario_id": "va_ecmo_harlequin"})
     circ_harl = harl.engine.perform_exam("circulation")
-    assert circ_harl.status == "critical"
-    assert "differential cyanosis" in circ_harl.summary.lower()
+    assert circ_harl.status == "critical" and "differential cyanosis" in circ_harl.summary.lower()
 
-    # VAE Doppler / TEE & massive PE RV strain.
-    vae = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
+    mh = WebSession({"scenario_id": "malignant_hyperthermia"})
+    mh.engine.start()
+    advance_time(mh.engine, 2.0, dt=1.0, monitors=False)
+    circ_mh = mh.engine.perform_exam("circulation")
+    assert circ_mh.status == "critical" and "rigidity" in circ_mh.summary.lower()
+
+    o2 = WebSession({"scenario_id": "oxygen_supply_failure"})
+    assert o2.engine.perform_exam("circulation").status == "normal"
+
+    # Hypothermia cool/cold skin vs non-MH fever hot/febrile skin.
+    cold = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=14), start=True, baseline_temp=33.0)
+    cold_circ = cold.perform_exam("circulation").summary.lower()
+    assert "warm" not in cold_circ and ("cold" in cold_circ or "cool" in cold_circ)
+
+    feb = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=29), start=True, baseline_temp=39.6)
+    feb_circ = feb.perform_exam("circulation")
+    assert feb_circ.status != "normal"
+    assert "febrile" in feb_circ.summary.lower() or "hot" in feb_circ.summary.lower()
+
+
+def test_cardiac_exam_reflects_arrest_echo_rhythms_and_support(engine_factory, advance_time):
+    """Cardiac exam reports arrest, arrhythmias and paced AFib, hypovolemia vs ischemia,
+    VAE Doppler, PE TEE/TTE, VV-ECMO hypovolemia, and multi-etiology arrest on CPB/VA-ECMO."""
+    steady_base = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
+
+    # Arrest echo.
+    vf = copy.deepcopy(steady_base)
+    vf.set_rhythm("VFIB")
+    advance_time(vf, 2.0, dt=0.5, monitors=False)
+    card_vf = vf.perform_exam("cardiac")
+    assert card_vf.status == "critical" and "fibrillatory" in card_vf.summary.lower()
+
+    # AFib, paced AFib, and VTach.
+    rhythm_eng = copy.deepcopy(steady_base)
+    rhythm_eng.set_rhythm("AFIB")
+    advance_time(rhythm_eng, 2.0, dt=0.5, monitors=False)
+    assert "irregularly irregular" in rhythm_eng.perform_exam("cardiac").summary.lower()
+    rhythm_eng.set_pacing(mode="vvi", route="epicardial", rate_bpm=140.0, output_ma=15.0)
+    advance_time(rhythm_eng, 0.5, dt=0.5, monitors=False)
+    assert "irregularly irregular" not in rhythm_eng.perform_exam("cardiac").summary.lower()
+    rhythm_eng.set_pacing(mode="off")
+    rhythm_eng.set_rhythm("VTACH")
+    advance_time(rhythm_eng, 2.0, dt=0.5, monitors=False)
+    vt_card = rhythm_eng.perform_exam("cardiac")
+    assert vt_card.status == "critical" and "ventricular rhythm" in vt_card.summary.lower()
+
+    # Hemorrhage underfilled LV vs hemorrhage + severe myocardial ischemia RWMA/depressed LV.
+    hem = copy.deepcopy(steady_base)
+    hem.state.blood_volume = 0.72 * hem.hemo.blood_volume_0
+    hem.state.lap = 4.0
+    hem.state.co = 2.8
+    assert "underfilled" in hem.perform_exam("cardiac").summary.lower()
+
+    isch = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=23),
+        start=True,
+        coronary_flow_reserve=1.0,
+    )
+    isch.hemo.add_volume(-1200.0)
+    advance_time(isch, 5.0, dt=1.0, monitors=False)
+    isch.state.myocardial_ischemia = 0.75
+    isch_card = isch.perform_exam("cardiac").summary.lower()
+    assert "hyperdynamic" not in isch_card
+    assert "rwma" in isch_card or "depressed" in isch_card
+
+    # VV-ECMO hypovolemia still reports underfilled ventricles.
+    vv = copy.deepcopy(steady_base)
+    vv.start_vv_ecmo(blood_flow_l_min=3.5, sweep_gas_l_min=3.0, prime_volume_ml=1200.0)
+    vv.hemo.add_volume(-1100.0)
+    advance_time(vv, 10.0, dt=1.0, monitors=False)
+    assert "underfilled" in vv.perform_exam("cardiac").summary.lower()
+
+    # VAE Doppler/TEE and massive PE RV strain (TEE intubated vs TTE on mask).
+    vae = copy.deepcopy(steady_base)
     vae.start_venous_air_embolism(rate_ml_min=95.0, initial_bolus_ml=60.0)
-    vae.step(2.0)
-    vae.step(2.0)
+    advance_time(vae, 4.0, dt=1.0, monitors=False)
     card_vae = vae.perform_exam("cardiac")
-    assert card_vae.status == "critical"
-    assert "doppler" in card_vae.summary.lower()
+    assert card_vae.status == "critical" and "doppler" in card_vae.summary.lower()
 
-    pe = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
+    pe = copy.deepcopy(steady_base)
     pe.start_pulmonary_embolism(obstruction=0.62)
     advance_time(pe, 30.0, dt=2.0, monitors=False)
     card_pe = pe.perform_exam("cardiac")
     assert card_pe.status == "critical"
-    assert "rv dilation" in card_pe.summary.lower()
-    assert "(tee)" in card_pe.summary.lower()
-
-    # Unintubated PE uses TTE rather than TEE; neuraxial level is not testable under GA.
+    assert "rv dilation" in card_pe.summary.lower() and "(tee)" in card_pe.summary.lower()
     pe.set_airway_mode("Mask")
     assert "(tte)" in pe.perform_exam("cardiac").summary.lower()
-    ga_nx = pe.perform_exam("neuraxial")
-    assert "not testable under general anesthesia" in ga_nx.summary.lower()
 
-    # MH skin & rigidity.
-    mh = WebSession({"scenario_id": "malignant_hyperthermia"})
-    mh.engine.start()
-    mh.engine.step(2.0)
-    circ_mh = mh.engine.perform_exam("circulation")
-    assert circ_mh.status == "critical"
-    assert "rigidity" in circ_mh.summary.lower()
+    # Multi-etiology arrest never masked by VAE, unclamped CPB, or VA-ECMO + CPR.
+    vae_vf = copy.deepcopy(steady_base)
+    vae_vf.start_venous_air_embolism(rate_ml_min=10.0, initial_bolus_ml=5.0)
+    vae_vf.set_rhythm("VFIB")
+    advance_time(vae_vf, 16.0, dt=1.0, monitors=False)
+    vae_vf_card = vae_vf.perform_exam("cardiac")
+    assert vae_vf_card.status == "critical"
+    assert "fibrillat" in vae_vf_card.summary.lower() or "no forward" in vae_vf_card.summary.lower()
 
-    # Baseline surgical TIVA stays normal; ARDS shows crackles; arrhythmias reflect rhythm accurately.
-    o2 = WebSession({"scenario_id": "oxygen_supply_failure"})
-    assert o2.engine.perform_exam("circulation").status == "normal"
-    vv = WebSession({"scenario_id": "vv_ecmo_ards"})
-    assert "crackles" in vv.engine.perform_exam("chest").summary.lower()
+    cpb_vf = copy.deepcopy(steady_base)
+    cpb_vf.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
+    cpb_vf.set_rhythm("VFIB")
+    advance_time(cpb_vf, 16.0, dt=1.0, monitors=False)
+    cpb_vf_card = cpb_vf.perform_exam("cardiac")
+    assert cpb_vf_card.status == "critical"
+    assert "fibrillat" in cpb_vf_card.summary.lower() or "no forward" in cpb_vf_card.summary.lower()
 
-    rhythm_eng = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
-    rhythm_eng.set_rhythm("AFIB")
-    rhythm_eng.step(2.0)
-    assert "irregularly irregular" in rhythm_eng.perform_exam("circulation").summary.lower()
-    assert "irregularly irregular" in rhythm_eng.perform_exam("cardiac").summary.lower()
-
-    rhythm_eng.set_rhythm("SVT")
-    rhythm_eng.step(2.0)
-    svt_circ = rhythm_eng.perform_exam("circulation")
-    assert svt_circ.status == "caution"
-    assert "rapid" in svt_circ.summary.lower()
-
-    rhythm_eng.set_rhythm("VTACH")
-    rhythm_eng.step(2.0)
-    vt_card = rhythm_eng.perform_exam("cardiac")
-    assert vt_card.status == "critical"
-    assert "ventricular rhythm" in vt_card.summary.lower()
+    va_cpr = copy.deepcopy(steady_base)
+    va_cpr.set_rhythm("VFIB")
+    va_cpr.start_va_ecmo(blood_flow_l_min=3.5, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
+    va_cpr.set_chest_compressions(True)
+    advance_time(va_cpr, 5.0, dt=0.5, monitors=False)
+    va_card = va_cpr.perform_exam("cardiac")
+    assert va_card.status == "critical"
+    assert "fibrillat" in va_card.summary.lower()
+    assert "aortic valve closed" in va_card.summary.lower()
+    assert "aortic valve opening" not in va_card.summary.lower()
 
 
-def test_web_session_patient_exam_command_info_and_debrief_timeline():
+def test_neuraxial_exam_flags_ga_and_nmb_masking(engine_factory, advance_time):
+    """Neuraxial exam reports untestable status under GA and flags awake NMB paralysis instead of Bromage 0."""
+    ga = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
+    assert "not testable under general anesthesia" in ga.perform_exam("neuraxial").summary.lower()
+
+    par = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=27), start=True)
+    par.give_drug_bolus("roc", 50.0)
+    advance_time(par, 90.0, dt=2.0, monitors=False)
+    par_nx = par.perform_exam("neuraxial").summary.lower()
+    assert "bromage 0" not in par_nx
+    assert "neuromuscular" in par_nx or "paraly" in par_nx
+
+
+def test_web_session_patient_exam_command_info_and_debrief_timeline(advance_time):
     sess = WebSession({"scenario_id": "high_spinal", "practice_mode": "independent"})
     assert sess.case_run is not None
     sess.engine.start()
     for _ in range(35):
         sess.case_run.before_step()
-        sess.engine.step(2.0)
+        advance_time(sess.engine, 2.0, dt=2.0, monitors=False)
         sess.case_run.observe(2.0)
 
     neuro = json.loads(sess.command("patient_exam", '{"domain": "neuro"}'))["exam"]
@@ -235,211 +467,63 @@ def test_web_session_patient_exam_command_info_and_debrief_timeline():
     assert any(t.startswith("Neuraxial exam:") for t in texts)
 
 
-def test_exam_neuro_respiratory_and_hypothermia_distinctions(engine_factory, advance_time):
-    """Bedside exam flags 84-89% TOF fade as residual NMB, labels hypermagnesemia distinctly,
-    gates wheeze/stridor on airflow, and reflects hypothermia skin and neuro exam."""
-    roc = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=11), start=True)
-    roc.tof_pd._ce = roc.tof_pd._ec50(0.0, 0.0) * 0.76  # ~86% TOF ratio with near-full T1
-    assert 80.0 < roc.tof_pd.compute_tof_from_ce(roc.tof_pd.ce) < 90.0
-    assert "residual nmb" in roc.perform_exam("neuro").summary.lower()
-
-    mg = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=12), start=True)
-    mg.give_magnesium_sulfate(16.0)
-    advance_time(mg, 120.0, dt=2.0, monitors=False)
-    mg_neuro = mg.perform_exam("neuro")
-    assert "hypermagnesemia" in mg_neuro.summary.lower()
-    assert "residual nmb" not in mg_neuro.summary.lower()
-
-    apnea = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=13), start=True)
-    apnea.set_vent_power(False)
-    apnea.state.bronchospasm = 0.75
-    assert "wheezing" not in apnea.perform_exam("chest").summary.lower()
-    apnea.state.bronchospasm = 0.0
-    apnea.set_airway_mode("Mask")
-    apnea.state.laryngospasm = 0.40
-    assert "stridor" not in apnea.perform_exam("chest").summary.lower()
-    apnea.set_vent_power(True)
-    apnea.state.laryngospasm = 0.40
-    ppv_partial = apnea.perform_exam("chest").summary.lower()
-    assert "high resistance" in ppv_partial and "paradoxical effort" not in ppv_partial
-    apnea.state.laryngospasm = 0.80
-    ppv_complete = apnea.perform_exam("chest").summary.lower()
-    assert "high resistance" in ppv_complete and "retraction" not in ppv_complete
-
-    cold = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=14), start=True, baseline_temp=33.0)
-    cold_circ = cold.perform_exam("circulation").summary.lower()
-    assert "warm" not in cold_circ and ("cold" in cold_circ or "cool" in cold_circ)
-    cold.state.temp_c = 29.0
-    assert "stage ii" not in cold.perform_exam("neuro").summary.lower()
-
-
-def test_exam_rigidity_paced_afib_and_ecmo_cpb_perfusion_distinctions(engine_factory, advance_time):
-    """Bedside exam separates MH vs opioid rigidity, reports paced AFib as regular,
-    indexes CO/SVR/BV to patient size, and distinguishes VV-ECMO hypovolemia vs warm full-flow CPB."""
-    op = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=15), start=True)
-    op.give_drug_bolus("fentanyl", 1000.0)
-    advance_time(op, 60.0, dt=1.0, monitors=False)
-    assert "masseter" not in op.perform_exam("circulation").summary.lower()
-
-    af = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=16), start=True)
-    af.set_rhythm("AFIB")
-    af.set_pacing(mode="vvi", route="epicardial", rate_bpm=140.0, output_ma=15.0)
-    advance_time(af, 0.5, dt=0.5, monitors=False)
-    assert af.hemo.state.paced_capture
-    assert "irregularly irregular" not in af.perform_exam("circulation").summary.lower()
-    assert "irregularly irregular" not in af.perform_exam("cardiac").summary.lower()
-
-    small = engine_factory(
-        config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=17),
-        start=True, age=85, weight=50.0, height=155.0, sex="female",
-    )
-    small.state.map = 68.0
-    assert "cap refill >3 s" not in small.perform_exam("circulation").summary.lower()
-
-    vv = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=18), start=True)
-    vv.start_vv_ecmo(blood_flow_l_min=3.5, sweep_gas_l_min=3.0, prime_volume_ml=1200.0)
-    vv.hemo.add_volume(-1100.0)
-    advance_time(vv, 10.0, dt=1.0, monitors=False)
-    assert "underfilled" in vv.perform_exam("cardiac").summary.lower()
-
-    cpb = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=19), start=True)
-    cpb.give_drug_bolus("heparin", 300.0 * cpb.patient.weight)
-    cpb.start_cpb(blood_flow_l_min=4.8, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
-    advance_time(cpb, 15.0, dt=1.0, monitors=False)
-    assert cpb.state.temp_c >= 35.5 and cpb.state.map >= 55.0
-    assert "cap refill >3 s" not in cpb.perform_exam("circulation").summary.lower()
-
-    # Tension PTX tracheal-deviation threshold (>=10 mmHg) stays consistent between ventilated and apneic states.
-    ptx = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=20), start=True)
-    ptx.start_pneumothorax(severity=1.0, initial_volume_l=1.6)
-    advance_time(ptx, 0.5, dt=0.5, monitors=False)
-    assert 6.0 <= ptx.pneumothorax.pleural_pressure_mmhg < 10.0
-    assert "tracheal deviation" not in ptx.perform_exam("chest").summary.lower()
-    ptx.set_vent_power(False)
-    advance_time(ptx, 0.5, dt=0.5, monitors=False)
-    assert "tracheal deviation" not in ptx.perform_exam("chest").summary.lower()
-
-
-def test_exam_multi_etiology_cardiac_neuro_neuraxial_chest_and_circulation(engine_factory, advance_time):
-    """Multi-etiology cardiac exams never mask arrest or severe ischemia; neuro separates
-    hypoglycemia, hypercapnia, and cooperative dex sedation; neuraxial flags NMB paralysis;
-    chest composes tension PTX + esophageal intubation; circulation flags non-MH fever."""
-    # 1. Cardiac: VAE + VFIB and unclamped CPB + VFIB stay critical and report arrest.
-    vae = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=21), start=True)
-    vae.start_venous_air_embolism(rate_ml_min=10.0, initial_bolus_ml=5.0)
-    vae.set_rhythm("VFIB")
-    advance_time(vae, 16.0, dt=1.0, monitors=False)
-    vae_card = vae.perform_exam("cardiac")
-    assert vae_card.status == "critical"
-    assert "fibrillat" in vae_card.summary.lower() or "no forward" in vae_card.summary.lower()
-
-    cpb = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=22), start=True)
-    cpb.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
-    cpb.set_rhythm("VFIB")
-    advance_time(cpb, 16.0, dt=1.0, monitors=False)
-    cpb_card = cpb.perform_exam("cardiac")
-    assert cpb_card.status == "critical"
-    assert "fibrillat" in cpb_card.summary.lower() or "no forward" in cpb_card.summary.lower()
-
-    # Hemorrhage + severe myocardial ischemia surfaces depressed LV / RWMA rather than hyperdynamic LV.
-    isch = engine_factory(
-        config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=23),
-        start=True,
-        coronary_flow_reserve=1.0,
-    )
-    isch.hemo.add_volume(-1200.0)
-    advance_time(isch, 5.0, dt=1.0, monitors=False)
-    isch.state.myocardial_ischemia = 0.75
-    isch_card = isch.perform_exam("cardiac")
-    assert "hyperdynamic" not in isch_card.summary.lower()
-    assert "rwma" in isch_card.summary.lower() or "depressed" in isch_card.summary.lower()
-
-    # 2. Neuro: normoxic hypoglycemia, acute hypercapnia, and solo dex sedation are labeled distinctly.
-    hypo = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=24), start=True)
-    hypo.state.glucose = 28.0
-    hypo.state.map = 92.0
-    hypo.cerebral.hypoglycemic_dysfunction = 0.65
-    hypo_neuro = hypo.perform_exam("neuro").summary.lower()
-    assert "hypoglyc" in hypo_neuro and "hypoperfusion" not in hypo_neuro
-
-    co2 = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=25), start=True)
-    co2.state.pa_co2 = 95.0
-    co2.state.map = 92.0
-    co2.cerebral.co2_narcosis = 0.70
-    co2_neuro = co2.perform_exam("neuro").summary.lower()
-    assert "hypercapn" in co2_neuro or "co2" in co2_neuro
-    assert "hypoperfusion" not in co2_neuro
-
-    dex = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=26), start=True)
-    pk_d = dex.pk["dexmedetomidine"]
-    for attr in ("c1", "c2", "c3", "ce", "ce_response"):
-        setattr(pk_d.state, attr, 2.0)
-    advance_time(dex, 5.0, dt=1.0, monitors=False)
-    dex_neuro = dex.perform_exam("neuro").summary.lower()
-    assert "stage ii" not in dex_neuro
-    assert "sedat" in dex_neuro or "rousable" in dex_neuro
-
-    # 3. Neuraxial: awake NMB paralysis flags neuromuscular block rather than Bromage 0.
-    par = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=27), start=True)
-    par.give_drug_bolus("roc", 50.0)
-    advance_time(par, 90.0, dt=1.0, monitors=False)
-    par_nx = par.perform_exam("neuraxial")
-    assert "bromage 0" not in par_nx.summary.lower()
-    assert "neuromuscular" in par_nx.summary.lower() or "paraly" in par_nx.summary.lower()
-
-    # 4. Chest: esophageal intubation does not mask tension pneumothorax signs.
-    both = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=28), start=True)
-    both.set_esophageal_intubation(True)
-    both.start_pneumothorax(severity=1.0, initial_volume_l=2.4)
-    advance_time(both, 10.0, dt=1.0, monitors=False)
-    both_chest = both.perform_exam("chest").summary.lower()
-    assert "esophageal" in both_chest or "gastric" in both_chest or "epigastric" in both_chest
-    assert "hyperreson" in both_chest or "tracheal deviation" in both_chest
-
-    # 5. Circulation: non-MH fever flags febrile skin; anaphylaxis + hemorrhage avoids flushing + pale conflict.
-    feb = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=29), start=True, baseline_temp=39.6)
-    feb_circ = feb.perform_exam("circulation")
-    assert feb_circ.status != "normal"
-    assert "febrile" in feb_circ.summary.lower() or "hot" in feb_circ.summary.lower()
-
-    ana = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=30), start=True)
-    ana.start_anaphylaxis()
-    ana.hemo.add_volume(-1500.0)
-    advance_time(ana, 60.0, dt=1.0, monitors=False)
-    assert ana.anaphylaxis.severity >= 0.25
-    ana_circ = ana.perform_exam("circulation").summary.lower()
-    assert "urticaria" in ana_circ
-    assert "pale" in ana_circ
-    assert "flushing" not in ana_circ
-
-
 @pytest.mark.invariant
-def test_exam_cpb_chest_va_ecmo_cpr_and_non_drug_encephalopathy(engine_factory, advance_time):
-    """Chest exam flags low CPB flow/sweep when ventilation is paused, VA-ECMO/CPB arrest+CPR reports
-    no native ejection or normal pulse, and paralyzed hypothermic encephalopathy avoids Stage II label."""
-    cpb = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=66), start=True)
-    cpb.give_drug_bolus("heparin", 25000.0)
-    cpb.start_cpb(blood_flow_l_min=0.5, sweep_gas_l_min=0.0, prime_volume_ml=0.0)
-    cpb.set_vent_power(False)
-    advance_time(cpb, 2.0, dt=0.5, monitors=False)
-    chest = cpb.perform_exam("chest")
-    assert chest.status != "normal"
+def test_exam_obstruction_effort_stage2_bucking_anaphylaxis_ptx_and_functional_sao2(
+    engine_factory, advance_time,
+):
+    """Complete obstruction with effort does not report Apneic, Stage II ETT bucking is reported,
+    cardiac exam detects anaphylaxis vasoplegia and 6-10 mmHg tension PTX, and normoxic anemic MetHb
+    uses functional SaO2 without false central cyanosis."""
+    from anasim.core.projection import loss_of_response
 
-    va = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=67), start=True)
-    va.set_rhythm("VFIB")
-    va.start_va_ecmo(blood_flow_l_min=3.5, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
-    va.set_chest_compressions(True)
-    advance_time(va, 5.0, dt=0.5, monitors=False)
-    circ = va.perform_exam("circulation")
-    card = va.perform_exam("cardiac")
-    assert circ.status != "normal" and "strong, regular" not in circ.summary.lower()
-    assert "aortic valve opening" not in card.summary.lower()
+    steady_base = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=77), start=True)
 
-    hypo = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=68), start=True)
-    hypo.state.temp_c = 29.0
-    hypo.thermal.core_temp_c = 29.0
-    hypo.give_drug_bolus("roc", 80.0)
-    advance_time(hypo, 90.0, dt=1.0, monitors=False)
-    neuro = hypo.perform_exam("neuro").summary.lower()
-    assert "stage ii" not in neuro
-    assert "non-anesthetic" in neuro or "encephalopathy" in neuro or "coma" in neuro
+    # 1. 100% upper airway obstruction with spontaneous effort does not report "Apneic".
+    obs = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=76), start=True)
+    obs.set_airway_mode("Mask")
+    obs.set_airway_obstruction(1.0)
+    advance_time(obs, 3.0, dt=0.5, monitors=False)
+    obs_chest = obs.perform_exam("chest")
+    assert obs_chest.status == "critical"
+    assert "apneic" not in obs_chest.summary.lower()
+    assert "paradoxical effort" in obs_chest.summary.lower()
+
+    # 2. Active Stage II ETT bucking (_ett_bucking >= 0.10 with loc >= 0.35) is reported instead of normal.
+    buck = copy.deepcopy(steady_base)
+    buck._ett_bucking = 0.25
+    assert loss_of_response(buck) >= 0.35
+    buck_chest = buck.perform_exam("chest")
+    assert buck_chest.status == "caution"
+    assert "bucking" in buck_chest.summary.lower()
+
+    # 3. Cardiac exam detects non-septic vasoplegia (anaphylaxis) and tension PTX at 6 <= pleural_pressure < 10 mmHg.
+    ana = copy.deepcopy(steady_base)
+    ana.start_anaphylaxis()
+    advance_time(ana, 80.0, dt=2.0, monitors=False)
+    assert ana.sepsis.severity == 0.0 and ana.anaphylaxis.severity >= 0.25
+    assert (ana.state.svr / max(1.0, ana.hemo.base_tpr * 1000.0)) < 0.72
+    ana_card = ana.perform_exam("cardiac")
+    assert ana_card.status != "normal"
+    assert "vasopleg" in ana_card.summary.lower()
+
+    ptx = copy.deepcopy(steady_base)
+    ptx.start_pneumothorax(severity=1.0, initial_volume_l=1.4)
+    assert 6.0 <= ptx.pneumothorax.pleural_pressure_mmhg < 10.0
+    ptx_card = ptx.perform_exam("cardiac")
+    assert ptx_card.status == "critical"
+    assert "compressed, underfilled ventricles" in ptx_card.summary.lower()
+    assert "mediastinal shift" not in ptx_card.summary.lower()
+
+    # 4. Normoxic anemic MetHb (MetHb < 1.5 g/dL, raw fractional SaO2 < 88%, functional SaO2 ~ 99%)
+    # does not falsely report central cyanosis.
+    methb = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=80), start=True, baseline_hb=7.0,
+    )
+    methb.trigger_methemoglobinemia("benzocaine", initial_fraction=0.18)
+    advance_time(methb, 2.0, dt=0.5, monitors=False)
+    assert methb.state.hb_g_dl < 10.0
+    assert methb.state.hb_g_dl * methb.state.methb_pct / 100.0 < 1.5
+    assert methb.state.sao2 < 88.0
+    circ = methb.perform_exam("circulation")
+    assert "central cyanosis" not in circ.summary.lower()
+    assert "slate-gray cyanosis" not in circ.summary.lower()

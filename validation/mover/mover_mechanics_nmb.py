@@ -387,21 +387,21 @@ def _eval_tof_case(payload: dict[str, Any]) -> dict[str, Any]:
     roc_pk = RocuroniumPK(patient)
     neo_pk = NeostigminePK(patient)
     tof_pd = TOFModel(patient)
+    has_sevo = g_sec.size > 0
     mac_age = VolatilePK(
         patient,
         "Sevoflurane",
         lambda_b_g=0.686,
         lambda_t_b_vrg=1.70,
         mac_40=1.80,
-    ).mac_age
+    ).mac_age if has_sevo else 1.0
 
     # Parallel unpotentiated (mac_sevo=0) copy for spontaneous recovery sensitivity check.
-    roc0 = RocuroniumPK(patient)
-    neo0 = NeostigminePK(patient)
-    tof0 = TOFModel(patient)
+    roc0 = RocuroniumPK(patient) if has_sevo else None
+    tof0 = TOFModel(patient) if has_sevo else None
 
     def sevo_mac_at(t_s: float) -> float:
-        if g_sec.size == 0:
+        if not has_sevo:
             return 0.0
         idx = int(np.searchsorted(g_sec, t_s, side="right")) - 1
         if idx < 0 or t_s - g_sec[idx] > 600.0:
@@ -417,7 +417,8 @@ def _eval_tof_case(payload: dict[str, Any]) -> dict[str, Any]:
 
     records: list[dict[str, Any]] = []
     cur_t = 0.0
-    if g_sec.size > 0 and g_sec[0] < 0.0:
+    last_sug_binding_t = -math.inf
+    if has_sevo and g_sec[0] < 0.0:
         pre_t = max(-1800.0, float(g_sec[0]))
         while pre_t < -1e-6:
             step = min(-pre_t, 15.0)
@@ -433,39 +434,47 @@ def _eval_tof_case(payload: dict[str, Any]) -> dict[str, Any]:
             nmj_s = tof_pd.nmj_mac_sevo
             neo_pk.step(step, 0.0)
             neo_ce = neo_pk.state.ce_nmj
-            neo0.step(step, 0.0)
-            neo0_ce = neo0.state.ce_nmj
-            if has_sug and step > 0.05:
+            # Revert to 1.0 s steps once fast sugammadex-rocuronium binding settles (> 600 s).
+            if has_sug and (cur_t - last_sug_binding_t <= 600.0) and step > 0.05:
                 n_sub = max(1, math.ceil(step / 0.05))
                 h = step / n_sub
                 for _ in range(n_sub):
                     roc_pk.step(h, 0.0)
                     tof_pd.step_recovery(h, roc_pk, mac_sevo=nmj_s, neostigmine_ce=neo_ce)
-                    roc0.step(h, 0.0)
-                    tof0.step_recovery(h, roc0, mac_sevo=0.0, neostigmine_ce=neo0_ce)
+                    if roc0 is not None and tof0 is not None:
+                        roc0.step(h, 0.0)
+                        tof0.step_recovery(h, roc0, mac_sevo=0.0, neostigmine_ce=neo_ce)
             else:
                 roc_pk.step(step, 0.0)
                 tof_pd.step_recovery(step, roc_pk, mac_sevo=nmj_s, neostigmine_ce=neo_ce)
-                roc0.step(step, 0.0)
-                tof0.step_recovery(step, roc0, mac_sevo=0.0, neostigmine_ce=neo0_ce)
+                if roc0 is not None and tof0 is not None:
+                    roc0.step(step, 0.0)
+                    tof0.step_recovery(step, roc0, mac_sevo=0.0, neostigmine_ce=neo_ce)
             cur_t += step
             dt_rem -= step
 
         if kind == "sugammadex":
+            last_sug_binding_t = cur_t
             tof_pd.give_sugammadex(float(val))
-            tof0.give_sugammadex(float(val))
+            if tof0 is not None:
+                tof0.give_sugammadex(float(val))
         elif kind == "rocuronium":
+            if tof_pd.sugammadex.state.c1 > 0.0 or tof_pd.complex.state.c1 > 0.0:
+                last_sug_binding_t = cur_t
             dose = float(val)
             roc_pk.state.c1 += dose / roc_pk.v1
-            roc0.state.c1 += dose / roc0.v1
+            if roc0 is not None:
+                roc0.state.c1 += dose / roc0.v1
         elif kind == "neostigmine":
             dose = float(val) * 1000.0
             neo_pk.state.c1 += dose / neo_pk.v1
-            neo0.state.c1 += dose / neo0.v1
         elif kind == "obs":
             mac_now = tof_pd.nmj_mac_sevo
             pred_c, _ = _model_tof_count(tof_pd, mac_now, neo_pk.state.ce_nmj)
-            pred0_c, _ = _model_tof_count(tof0, 0.0, neo0.state.ce_nmj)
+            if tof0 is not None:
+                pred0_c, _ = _model_tof_count(tof0, 0.0, neo_pk.state.ce_nmj)
+            else:
+                pred0_c = pred_c
             n_roc_given = sum(1 for rs in roc_secs if rs <= cur_t + 1e-6)
             records.append(
                 {

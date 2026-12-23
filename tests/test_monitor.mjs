@@ -2,47 +2,48 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import test from "node:test";
 import { AlarmLimits } from "../anasim/web_assets/limits.js";
-import { CasePanel } from "../anasim/web_assets/case.js";
 import { Monitor } from "../anasim/web_assets/monitor.js";
-import { NeuromuscularDisplay } from "../anasim/web_assets/neuromuscular.js";
 import { Trends } from "../anasim/web_assets/trends.js";
 import { MockElement, createIndexDocument, resolvePython } from "./dom_harness.mjs";
 
 const PY_FIXTURES = JSON.parse(execFileSync(resolvePython(), ["-B", "-c", `
+import contextlib
+import io
 import json
 from anasim.monitors.neuromuscular import NeuromuscularMonitor
 from anasim.web import WebSession
-session = WebSession({"age": 40, "weight": 70, "height": 170, "sex": "male", "mode": "awake"})
-info = json.loads(session.info())
-snapshots = []
-for mode, t1, ratio, baseline in [("tof", 1, 1, True), ("tof", .2, .09, True),
-                                  ("tof", .1, 1, True), ("single", .125, 1, True),
-                                  ("single", .4, 1, False)]:
-    monitor = NeuromuscularMonitor()
-    if baseline:
-        monitor.establish_baseline(1)
-    monitor.set_mode(mode, 0)
-    for time in [0, .5, 1, 1.5]:
-        monitor.step(time, t1, ratio)
-    session.engine.nmb = monitor
-    session.engine.state.time = 1.5
-    snapshots.append(session.snapshot())
+with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+    session = WebSession({"age": 40, "weight": 70, "height": 170, "sex": "male", "mode": "awake"})
+    info = json.loads(session.info())
+    snapshots = []
+    for mode, t1, ratio, baseline in [("tof", 1, 1, True), ("tof", .2, .09, True),
+                                      ("tof", .1, 1, True), ("single", .125, 1, True),
+                                      ("single", .4, 1, False)]:
+        monitor = NeuromuscularMonitor()
+        if baseline:
+            monitor.establish_baseline(1)
+        monitor.set_mode(mode, 0)
+        for time in [0, .5, 1, 1.5]:
+            monitor.step(time, t1, ratio)
+        session.engine.nmb = monitor
+        session.engine.state.time = 1.5
+        snapshots.append(session.snapshot())
 
-arrest_session = WebSession({"age": 40, "weight": 70, "height": 170, "sex": "male", "mode": "awake"})
-arrest_session.engine.config.dt = 0.5
-arrest_session.command("run", json.dumps({"running": True}))
-arrest_session.command("speed", json.dumps({"value": 5}))
-arrest_session.engine.set_rhythm("VFIB")
-for _ in range(15):
-    arrest_session.step(0.2)
-arrest_session.command("compressions", json.dumps({"active": True}))
-for _ in range(10):
-    arrest_session.step(0.2)
-cpr = arrest_session.snapshot()
-arrest_session.command("compressions", json.dumps({"active": False}))
-for _ in range(10):
-    arrest_session.step(0.2)
-stopped = arrest_session.snapshot()
+    arrest_session = WebSession({"age": 40, "weight": 70, "height": 170, "sex": "male", "mode": "awake"})
+    arrest_session.engine.config.dt = 0.5
+    arrest_session.command("run", json.dumps({"running": True}))
+    arrest_session.command("speed", json.dumps({"value": 5}))
+    arrest_session.engine.set_rhythm("VFIB")
+    for _ in range(15):
+        arrest_session.step(0.2)
+    arrest_session.command("compressions", json.dumps({"active": True}))
+    for _ in range(10):
+        arrest_session.step(0.2)
+    cpr = arrest_session.snapshot()
+    arrest_session.command("compressions", json.dumps({"active": False}))
+    for _ in range(10):
+        arrest_session.step(0.2)
+    stopped = arrest_session.snapshot()
 print(json.dumps({"info": info, "snapshots": snapshots, "cpr": cpr, "stopped": stopped}))
 `], { cwd: new URL("..", import.meta.url), encoding: "utf8" }));
 
@@ -65,7 +66,7 @@ function makeSnapshot(vitals = {}, lines = { arterial: true, central: false }) {
     loop: [],
     alarms: {},
     nmb_trend: [],
-    waves: { ecg: [], pleth: [], art: [], co2: [], paw: [], flow: [] },
+    waves: { ecg: [], pleth: [], art: [], co2: [], paw: [], flow: [], cvp: [] },
     nmb: { mode: "tof", reading: null, measuring: false, next: null, baseline: 1, repeat: 0, wait: 0 },
     vitals: {
       ...base.vitals,
@@ -195,6 +196,17 @@ test("monitor renders sampled TOF counts, qualified ratios, and selected single 
   monitor.update(ptcSnap);
   const repeatOpts = Object.fromEntries(elements.get("nmb-repeat").options.map((o) => [o.value, o.disabled]));
   assert.deepEqual(repeatOpts, { "0": false, "10": true, "20": true, "30": true, "60": false });
+
+  // T1 percentage floors to match the recovery readiness gate.
+  monitor.update({
+    ...makeSnapshot(),
+    time: 6,
+    nmb: {
+      mode: "tof", repeat: 0, measuring: false, pulses: 0, next: null, wait: 0, baseline: 1.0,
+      reading: { time: 5, mode: "tof", count: 4, ratio: 95.0, t1: 89.6, low_signal: false, responses: [0.896, 0.89, 0.87, 0.85] },
+    },
+  });
+  assert.equal(elements.get("nmb-detail").textContent, "T1 89%");
   monitor.destroy();
 });
 
@@ -314,7 +326,6 @@ test("ecg sweep autoscales large CPR artifact and clamps drawn points inside lan
   });
   globalThis.getComputedStyle = () => ({ getPropertyValue: () => "#0f0" });
   const monitor = new Monitor(BASE_INFO);
-  assert.ok(root.querySelector('.wave[data-wave="cvp"]'), "index.html exposes the cvp waveform lane");
   const ecg = monitor.sweeps.ecg;
   ecg.resize();
   drawnY.length = 0;
@@ -335,7 +346,7 @@ test("monitor formats alarm limits, highlights lethal rhythms on HR tile, and pr
     ...BASE_INFO,
     alarm_thresholds: {
       HR_min: 50, HR_max: 115, MAP_min: 65, MAP_max: 105,
-      SpO2_min: 92, SpO2_max: 100, Ppeak_max: 35, MV_min: 3.5, FiO2_min: 25,
+      SpO2_min: 92, SpO2_max: 100, Ppeak_max: 35, MV_min: 3.5, VTe_min: 80, FiO2_min: 25,
     },
   });
   assert.equal(elements.get("lim-hr").textContent, "50–115");
@@ -343,6 +354,7 @@ test("monitor formats alarm limits, highlights lethal rhythms on HR tile, and pr
   assert.equal(elements.get("lim-spo2").textContent, "92–100");
   assert.equal(elements.get("lim-ppeak").textContent, "≤35");
   assert.equal(elements.get("lim-mv").textContent, "≥3.5");
+  assert.equal(elements.get("lim-vte").textContent, "≥80%");
   assert.equal(elements.get("lim-fio2").textContent, "≥25");
 
   const banner = elements.get("alarm-banner");
@@ -465,38 +477,6 @@ test("short trends draw on the machine display while the full trends stay closed
   trends.destroy();
 });
 
-test("case instructions collapse on request and reopen at the next step", (t) => {
-  const { elements } = setupPage(t);
-  globalThis.window.addEventListener = () => {};
-  dialogMethods(elements.get("case-review-dialog"));
-  const panel = new CasePanel(async () => ({}), () => {});
-  const step = (index) => ({ index, mode: "guided", complete: false, briefing: "", observations: [], hint: null, actions: [] });
-  panel.update(step(0));
-  elements.get("case-collapse").onclick();
-  panel.update(step(0));
-  assert.equal(elements.get("scenario").dataset.collapsed, "true");
-  assert.equal(elements.get("case-collapse").getAttribute("aria-expanded"), "false");
-  panel.update(step(1));
-  assert.equal(elements.get("scenario").dataset.collapsed, undefined);
-  panel.info = BASE_INFO;
-  panel.renderReview({
-    name: "TIVA induction",
-    mode: "guided",
-    reason: "time_limit",
-    duration: 43200,
-    hints_used: 0,
-    outcomes: [],
-    safety_events: [],
-    learning_points: [],
-    physiology: { lowest_map: 80, lowest_spo2: 98, hypotension_s: 0, hypoxemia_s: 0 },
-    timeline: [],
-  });
-  const banner = elements.get("case-review-content").children.find((el) => el.className === "case-arrest-banner");
-  assert.ok(banner);
-  assert.equal(banner.textContent, "The case ended at the 12-hour simulation limit.");
-  panel.destroy();
-});
-
 test("apnea is a high-priority alarm with a timer that replaces the RR and EtCO2 alarms it causes", (t) => {
   const { root, elements } = setupPage(t);
   const rr = root.querySelector('[data-alarm="RR"]');
@@ -552,16 +532,11 @@ test("monitor shows pulse rate, perfusion index, inspired CO2, CVP, BIS suppress
   monitor.destroy();
 });
 
-test("CVP lane stays hidden without a central line", (t) => {
-  setupPage(t);
-  const plain = new Monitor(BASE_INFO);
-  assert.equal(globalThis.document.getElementById("cvp-lane").hidden, true, "CVP needs a central line");
-  plain.destroy();
-});
-
 test("placing or removing a line during the session changes the lanes, traces, and MAP alarm source", (t) => {
-  const { elements } = setupPage(t);
+  const { root, elements } = setupPage(t);
+  assert.ok(root.querySelector('.wave[data-wave="cvp"]'), "index.html exposes the cvp waveform lane");
   const monitor = new Monitor({ ...BASE_INFO, arterial_line: false });
+  assert.equal(elements.get("cvp-lane").hidden, true, "CVP stays hidden without a central line");
   let changes = 0;
   monitor.onLinesChanged = () => { changes++; };
   const update = (lines, waves = {}) => {
@@ -606,7 +581,8 @@ test("ECG lead selection relabels the trace and ST, and the scale label tracks g
 
 test("trace scales widen at once, hold near a boundary, and narrow again after a transient", (t) => {
   setupPage(t);
-  const { sweeps } = new Monitor({ ...BASE_INFO, central_line: true });
+  const monitor = new Monitor({ ...BASE_INFO, central_line: true });
+  const { sweeps } = monitor;
   const sweepOf = (sweep, lo, hi) => sweep.write(Array.from({ length: sweep.data.length }, (_, i) => (i % 40 < 12 ? hi : lo)));
   const { art, cvp, paw, flow } = sweeps;
 
@@ -634,6 +610,7 @@ test("trace scales widen at once, hold near a boundary, and narrow again after a
   assert.deepEqual(paw.range, [-5, 60]);
   sweepOf(flow, -56, 20);
   assert.deepEqual(flow.range, [-60, 60]);
+  monitor.destroy();
 });
 
 test("pacer spikes are marked only while pacing is on", (t) => {
@@ -774,11 +751,6 @@ test("trends render negative pre-case history at session start", (t) => {
   assert.equal(labels.includes("-3:30"), true);
   assert.equal(labels.includes("0:00"), true);
   assert.equal(labels.includes("No readings"), false);
-  // Empty initial trends array accepts incoming samples without throwing on at(-1).
-  dialog.open = false;
-  trends.samples = [];
-  trends.update({ time: 1, trends: [{ time: 1, hr: 72, etco2: 38, bis: 50, map: 82, map_time: 1 }] });
-  assert.equal(trends.samples.length, 1);
   trends.destroy();
 });
 
@@ -972,22 +944,18 @@ test("monitor O2Supply banner distinguishes flowing low pressure from zero-flow 
   monitor.destroy();
 });
 
-test("neuromuscular display floors T1 percentage to match readiness gate", (t) => {
-  const { elements } = setupPage(t);
-  const nmb = new NeuromuscularDisplay();
-  nmb.update({
-    mode: "tof", repeat: 0, measuring: false, pulses: 0, next: null, wait: 0, baseline: 1.0,
-    reading: { time: 5, mode: "tof", count: 4, ratio: 95.0, t1: 89.6, low_signal: false, responses: [0.896, 0.89, 0.87, 0.85] },
-  }, 6, false);
-  assert.equal(elements.get("nmb-detail").textContent, "T1 89%");
-});
-
-test("monitor formats blood I/O, rhythm badge, ST limits, ST numerics, and ST alarm banner", (t) => {
+test("monitor formats net fluid balance and blood I/O", (t) => {
   const { elements } = setupPage(t);
   const monitor = new Monitor(BASE_INFO);
   monitor.updateNumerics(makeSnapshot({ net_fluid: -0.2, fluid_in: 500, blood_in: 600 }).vitals);
   assert.equal(elements.get("v-net").textContent, "+0 mL");
   assert.match(elements.get("v-io").textContent, /Blood\u00a0600/);
+  monitor.destroy();
+});
+
+test("monitor formats rhythm badge, ST limits, ST numerics, and ST alarm banner", (t) => {
+  const { elements } = setupPage(t);
+  const monitor = new Monitor(BASE_INFO);
   monitor.populateLimits({ ...BASE_INFO.alarm_thresholds, ST_max: 0.1 });
   assert.equal(elements.get("lim-st").textContent, "≤1.0");
   monitor.updateNumerics(makeSnapshot({
@@ -1007,9 +975,6 @@ test("alarm limits enforce input bounds in display units, guard session switch, 
   const { nudgeNumber } = await import("../anasim/web_assets/stepping.js");
   const { elements } = setupPage(t);
   dialogMethods(elements.get("limits-dialog"));
-  const monitor = new Monitor(BASE_INFO);
-  monitor.populateLimits({ ...BASE_INFO.alarm_thresholds, VTe_min: 80 });
-  assert.equal(elements.get("lim-vte").textContent, "≥80%");
 
   // HR_min clamps at min=15 during stepping; ST errors render in mm.
   let resolveSlow;
@@ -1057,10 +1022,9 @@ test("alarm limits enforce input bounds in display units, guard session switch, 
   limB.open("HR");
   assert.equal(elements.get("limits-dialog").open, false);
   limB.destroy();
-  monitor.destroy();
 });
 
-test("trends reset view and clear table rows across sessions and draw SpO2_max guide line", (t) => {
+test("trends reset view, clear table rows, accept empty initial updates, and draw SpO2_max guide line", (t) => {
   const { elements } = setupPage(t);
   dialogMethods(elements.get("trends-dialog"));
   const spo2Canvas = elements.get("trends-dialog").querySelector('[data-trend="spo2"]');
@@ -1089,6 +1053,8 @@ test("trends reset view and clear table rows across sessions and draw SpO2_max g
   assert.equal(elements.get("trend-graphs").hidden, false);
   assert.equal(elements.get("trend-table").hidden, true);
   assert.equal(elements.get("trend-table").querySelector("tbody").children.length, 0);
+  trendsB.update({ time: 1, trends: [{ time: 1, hr: 72, etco2: 38, bis: 50, map: 82, map_time: 1 }] });
+  assert.equal(trendsB.samples.length, 1);
   trendsB.destroy();
 });
 
@@ -1096,7 +1062,7 @@ test("incremental Sweep.draw redraws full cleared slice width across dense respi
   setupPage(t);
   const monitor = new Monitor({ ...BASE_INFO, sample_interval: 0.01 });
   const co2Sweep = monitor.sweeps.co2;
-  // Dense 20 s sweep at 100 Hz (2000 samples across 700 px -> ~0.33 px/sample).
+  // Dense 20 s sweep at 100 Hz (2000 samples across 700 px -> ~0.35 px/sample).
   const width = 736;
   const height = 120;
   co2Sweep.canvas.clientWidth = width;

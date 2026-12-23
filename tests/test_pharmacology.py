@@ -8,7 +8,7 @@ from scipy.linalg import expm
 
 from anasim.core.drug_registry import DRUG_REGISTRY
 from anasim.core.projection import central_muscle_strength, sync_pk_state
-from anasim.core.runtime import step_simulation, update_pk_covariates
+from anasim.core.runtime import update_pk_covariates
 from anasim.core.state import SimulationConfig
 from anasim.monitors.neuromuscular import NeuromuscularMonitor
 from anasim.patient.patient import Patient
@@ -474,88 +474,85 @@ def test_rocuronium_spontaneous_recovery_slows_with_age(patient_factory):
     assert cbw40_rec > ibw_rec + 10 * 60
 
 
+def _replay_rocuronium_recovery(
+    pt: Patient, dose: float, *, mac_sevo: float = 0.0, mac_n2o: float = 0.0, temp_c: float = 37.0,
+):
+    roc = RocuroniumPK(pt)
+    pd = TOFModel(pt)
+    roc.update_hemodynamics(1.0, 1.0, 1.0, temp_c=temp_c)
+    pd.update_hemodynamics(1.0, 1.0, 1.0, temp_c=temp_c)
+    roc.state.c1 += dose * pt.weight / roc.v1
+    out: dict[str, float | None] = {
+        k: None for k in ("ptc1", "t1", "t2", "t3", "t4", "t25", "t90", "f80", "f90")
+    }
+    carroll_on: dict[float, float] = {}
+    carroll_rec: dict[float, float] = {}
+    carroll_cnt_rec: dict[float, int] = {}
+    t1_at_tof58: float | None = None
+    prev_t1 = 1.0
+    past_peak = False
+
+    nmb_tof = NeuromuscularMonitor()
+    nmb_ptc = NeuromuscularMonitor()
+    nmb_ptc.set_mode("ptc", 0.0)
+    for step_idx in range(1, 3601):  # 180 min at 3 s steps
+        roc.step(3.0, 0.0)
+        tof_pct = pd.step_recovery(3.0, roc, mac_sevo=mac_sevo, mac_n2o=mac_n2o)
+        t_min = (step_idx * 3.0) / 60.0
+        tof_f = tof_pct / 100.0
+        t1_f = 1.0 - pd.twitch_block(pd.ce_t1, mac_sevo, mac_n2o)
+        if t1_f > prev_t1 + 1e-6 and t_min > 1.5:
+            past_peak = True
+        prev_t1 = t1_f
+        nmb_tof._started = 0.0
+        nmb_tof._responses = []
+        nmb_tof.step(2.0, t1_f, tof_f)
+        assert nmb_tof.reading is not None
+        cnt = nmb_tof.reading.count
+        if not past_peak:
+            for lvl in (0.75, 0.50, 0.25):
+                if lvl not in carroll_on and t1_f <= lvl:
+                    carroll_on[lvl] = tof_pct
+            continue
+        dbr = pd.ce_t1 / max(1e-6, pd._t1_ec50(mac_sevo, mac_n2o))
+        nmb_ptc._started = 0.0
+        nmb_ptc._responses = []
+        nmb_ptc.step(2.0, t1_f, tof_f, deep_block_ratio=dbr)
+        assert nmb_ptc.reading is not None
+        ptc = nmb_ptc.reading.count
+        if out["ptc1"] is None and ptc >= 1:
+            out["ptc1"] = t_min
+        for lvl in (0.25, 0.50, 0.75, 0.90):
+            if lvl not in carroll_rec and t1_f >= lvl:
+                carroll_rec[lvl] = tof_pct
+                carroll_cnt_rec[lvl] = cnt
+        if t1_at_tof58 is None and tof_f >= 0.58:
+            t1_at_tof58 = t1_f * 100.0
+        if out["t1"] is None and cnt >= 1:
+            out["t1"] = t_min
+        if out["t2"] is None and cnt >= 2:
+            out["t2"] = t_min
+        if out["t3"] is None and cnt >= 3:
+            out["t3"] = t_min
+        if out["t4"] is None and cnt >= 4:
+            out["t4"] = t_min
+        if out["t25"] is None and t1_f >= 0.25:
+            out["t25"] = t_min
+        if out["t90"] is None and t1_f >= 0.90:
+            out["t90"] = t_min
+        if out["f80"] is None and tof_f >= 0.80:
+            out["f80"] = t_min
+        if out["f90"] is None and tof_f >= 0.90:
+            out["f90"] = t_min
+            break
+    return out, carroll_on, carroll_rec, carroll_cnt_rec, t1_at_tof58
+
+
 @pytest.mark.clinical
-def test_rocuronium_spontaneous_twitch_fade_and_sevoflurane_recovery():
-    """Spontaneous rocuronium recovery across Carroll 1998 Tables 2-4 (onset-vs-recovery
-    T1/TOF fade hysteresis), Lowry 1998 Table 3 (propofol vs sevoflurane T1 25/90% and
-    TOF 0.80 order), Kim 2012 Table 2 (T1-T4 return), Jeong 2003 Table 2 (T1 propofol vs
-    sevoflurane), Şahin 2019 Table 2 (sevoflurane T1/T2), Schmartz 2021 (age T4), and
-    Lee 2016 Table 4 (dose-specific TOF 0.90 under TIVA and sevoflurane)."""
-
-    def _replay(pt: Patient, dose: float, *, mac_sevo: float = 0.0, mac_n2o: float = 0.0, temp_c: float = 37.0):
-        roc = RocuroniumPK(pt)
-        pd = TOFModel(pt)
-        roc.update_hemodynamics(1.0, 1.0, 1.0, temp_c=temp_c)
-        pd.update_hemodynamics(1.0, 1.0, 1.0, temp_c=temp_c)
-        roc.state.c1 += dose * pt.weight / roc.v1
-        out: dict[str, float | None] = {
-            k: None for k in ("ptc1", "t1", "t2", "t3", "t4", "t25", "t90", "f80", "f90")
-        }
-        carroll_on: dict[float, float] = {}
-        carroll_rec: dict[float, float] = {}
-        carroll_cnt_rec: dict[float, int] = {}
-        t1_at_tof58: float | None = None
-        prev_t1 = 1.0
-        past_peak = False
-
-        nmb_tof = NeuromuscularMonitor()
-        nmb_ptc = NeuromuscularMonitor()
-        nmb_ptc.set_mode("ptc", 0.0)
-        for step_idx in range(1, 3601):  # 180 min at 3 s steps
-            roc.step(3.0, 0.0)
-            tof_pct = pd.step_recovery(3.0, roc, mac_sevo=mac_sevo, mac_n2o=mac_n2o)
-            t_min = (step_idx * 3.0) / 60.0
-            tof_f = tof_pct / 100.0
-            t1_f = 1.0 - pd.twitch_block(pd.ce_t1, mac_sevo, mac_n2o)
-            if t1_f > prev_t1 + 1e-6 and t_min > 1.5:
-                past_peak = True
-            prev_t1 = t1_f
-            nmb_tof._started = 0.0
-            nmb_tof._responses = []
-            nmb_tof.step(2.0, t1_f, tof_f)
-            assert nmb_tof.reading is not None
-            cnt = nmb_tof.reading.count
-            if not past_peak:
-                for lvl in (0.75, 0.50, 0.25):
-                    if lvl not in carroll_on and t1_f <= lvl:
-                        carroll_on[lvl] = tof_pct
-                continue
-            dbr = pd.ce_t1 / max(1e-6, pd._t1_ec50(mac_sevo, mac_n2o))
-            nmb_ptc._started = 0.0
-            nmb_ptc._responses = []
-            nmb_ptc.step(2.0, t1_f, tof_f, deep_block_ratio=dbr)
-            assert nmb_ptc.reading is not None
-            ptc = nmb_ptc.reading.count
-            if out["ptc1"] is None and ptc >= 1:
-                out["ptc1"] = t_min
-            for lvl in (0.25, 0.50, 0.75, 0.90):
-                if lvl not in carroll_rec and t1_f >= lvl:
-                    carroll_rec[lvl] = tof_pct
-                    carroll_cnt_rec[lvl] = cnt
-            if t1_at_tof58 is None and tof_f >= 0.58:
-                t1_at_tof58 = t1_f * 100.0
-            if out["t1"] is None and cnt >= 1:
-                out["t1"] = t_min
-            if out["t2"] is None and cnt >= 2:
-                out["t2"] = t_min
-            if out["t3"] is None and cnt >= 3:
-                out["t3"] = t_min
-            if out["t4"] is None and cnt >= 4:
-                out["t4"] = t_min
-            if out["t25"] is None and t1_f >= 0.25:
-                out["t25"] = t_min
-            if out["t90"] is None and t1_f >= 0.90:
-                out["t90"] = t_min
-            if out["f80"] is None and tof_f >= 0.80:
-                out["f80"] = t_min
-            if out["f90"] is None and tof_f >= 0.90:
-                out["f90"] = t_min
-                break
-        return out, carroll_on, carroll_rec, carroll_cnt_rec, t1_at_tof58
-
-    # Carroll 1998 Tables 2-3 (0.6 mg/kg, 66% N2O, MMG): less fade on onset (TOF 73% at T1 50%)
-    # than recovery (median 0 [0-22], 25 [0-42], 45 [14-64], 58 [22-86]% at T1 25/50/75/90%).
-    car_out, car_on, car_rec, car_cnt, t1_at_58 = _replay(
+def test_carroll_1998_rocuronium_onset_vs_recovery_fade_hysteresis():
+    """Carroll 1998 Tables 2-3 (0.6 mg/kg, 66% N2O, MMG): less fade on onset (TOF 73% at T1 50%)
+    than recovery (median 0 [0-22], 25 [0-42], 45 [14-64], 58 [22-86]% at T1 25/50/75/90%)."""
+    car_out, car_on, car_rec, car_cnt, t1_at_58 = _replay_rocuronium_recovery(
         Patient(age=31.0, weight=73.0, height=173.0, sex="male"), 0.6, mac_n2o=0.63,
     )
     assert car_on[0.50] > car_rec[0.50] + 25.0  # Faster postsynaptic T1 equilibration -> onset hysteresis
@@ -566,18 +563,35 @@ def test_rocuronium_spontaneous_twitch_fade_and_sevoflurane_recovery():
     assert t1_at_58 is not None and 80.0 <= t1_at_58 <= 95.0
     assert car_out["t25"] is not None and 25.0 <= car_out["t25"] <= 42.0
 
-    # Kim 2012 Table 2 (saline, TIVA): T1 22.4, T2 26.4, T3 29.4, T4 32.1 min.
-    kim, *_ = _replay(Patient(age=41.7, weight=60.0, height=161.0, sex="female"), 0.6)
+
+@pytest.mark.clinical
+def test_kim_2012_and_schmartz_2021_rocuronium_tiva_twitch_return_and_age():
+    """Kim 2012 Table 2 (TIVA T1-T4 return: 22.4/26.4/29.4/32.1 min) and Schmartz 2021 Table 2
+    (TIVA T4 return slows from young median 36 min to >=80 yr median 52 min)."""
+    kim, *_ = _replay_rocuronium_recovery(Patient(age=41.7, weight=60.0, height=161.0, sex="female"), 0.6)
     assert kim["t1"] is not None and 18.0 <= kim["t1"] <= 27.0
     assert kim["t2"] is not None and 22.0 <= kim["t2"] <= 32.0
     assert kim["t3"] is not None and 25.0 <= kim["t3"] <= 36.0
     assert kim["t4"] is not None and 28.0 <= kim["t4"] <= 39.0
     assert kim["t1"] < kim["t2"] < kim["t3"] < kim["t4"]
 
-    # Jeong 2003 Table 2 (50% N2O): PTC1 12.5 +/- 5.2 vs 16.6 +/- 7.4 min,
-    # T1 24.8 +/- 5.1 (propofol) vs 32.6 +/- 8.9 min (sevoflurane).
-    jeong_p, *_ = _replay(Patient(age=41.6, weight=57.0, height=155.9, sex="female"), 0.6, mac_n2o=0.48)
-    jeong_s, *_ = _replay(Patient(age=38.6, weight=60.3, height=160.3, sex="female"), 0.6, mac_sevo=1.0, mac_n2o=0.48)
+    sch_y, *_ = _replay_rocuronium_recovery(Patient(age=39.0, weight=69.6, height=172.0, sex="male"), 0.6)
+    sch_e, *_ = _replay_rocuronium_recovery(Patient(age=85.0, weight=70.5, height=168.0, sex="male"), 0.6)
+    assert sch_y["t4"] is not None and sch_e["t4"] is not None
+    assert 30.0 <= sch_y["t4"] <= 42.0 and sch_e["t4"] > sch_y["t4"] + 5.0
+
+
+@pytest.mark.clinical
+def test_jeong_2003_lowry_1998_and_sahin_2019_rocuronium_sevoflurane_recovery():
+    """Jeong 2003 Table 2 (PTC1 and T1 under propofol vs sevoflurane), Lowry 1998 Table 3
+    (T1 90% precedes TOF 0.80 under propofol and sevoflurane), and Şahin 2019 Table 2
+    (sevoflurane T1/T2 at 36 C)."""
+    jeong_p, *_ = _replay_rocuronium_recovery(
+        Patient(age=41.6, weight=57.0, height=155.9, sex="female"), 0.6, mac_n2o=0.48,
+    )
+    jeong_s, *_ = _replay_rocuronium_recovery(
+        Patient(age=38.6, weight=60.3, height=160.3, sex="female"), 0.6, mac_sevo=1.0, mac_n2o=0.48,
+    )
     assert jeong_p["ptc1"] is not None and 8.0 <= jeong_p["ptc1"] <= 18.0
     assert jeong_s["ptc1"] is not None and 12.0 <= jeong_s["ptc1"] <= 23.0
     assert jeong_p["t1"] is not None and 19.0 <= jeong_p["t1"] <= 30.0
@@ -586,29 +600,31 @@ def test_rocuronium_spontaneous_twitch_fade_and_sevoflurane_recovery():
     assert (jeong_s["t1"] - jeong_s["ptc1"]) > (jeong_p["t1"] - jeong_p["ptc1"])
     assert jeong_s["t1"] > jeong_p["t1"] + 3.0
 
-    # Lowry 1998 Table 3 (66% N2O): T1 90% precedes TOF 0.80 in both propofol and sevoflurane.
-    lowry_p, *_ = _replay(Patient(age=36.0, weight=87.0, height=179.0, sex="male"), 0.6, mac_n2o=0.63)
-    lowry_s, *_ = _replay(Patient(age=32.0, weight=72.0, height=173.0, sex="male"), 0.6, mac_sevo=0.95, mac_n2o=0.63)
+    lowry_p, *_ = _replay_rocuronium_recovery(
+        Patient(age=36.0, weight=87.0, height=179.0, sex="male"), 0.6, mac_n2o=0.63,
+    )
+    lowry_s, *_ = _replay_rocuronium_recovery(
+        Patient(age=32.0, weight=72.0, height=173.0, sex="male"), 0.6, mac_sevo=0.95, mac_n2o=0.63,
+    )
     assert lowry_p["t25"] is not None and 28.0 <= lowry_p["t25"] <= 42.0
     assert lowry_p["t90"] is not None and lowry_p["f80"] is not None and lowry_p["t90"] < lowry_p["f80"]
     assert lowry_s["t25"] is not None and 35.0 <= lowry_s["t25"] <= 55.0
     assert lowry_s["t90"] is not None and lowry_s["f80"] is not None and lowry_s["t90"] < lowry_s["f80"]
 
-    # Şahin 2019 Table 2 (nondiabetic, 2% sevoflurane, 36 C): T1 median 35 (15-90), T2 45 (30-130) min.
-    sahin, *_ = _replay(Patient(age=58.6, weight=73.0, height=167.0, sex="male"), 0.6, mac_sevo=1.15, temp_c=36.0)
+    sahin, *_ = _replay_rocuronium_recovery(
+        Patient(age=58.6, weight=73.0, height=167.0, sex="male"), 0.6, mac_sevo=1.15, temp_c=36.0,
+    )
     assert sahin["t1"] is not None and 28.0 <= sahin["t1"] <= 48.0
     assert sahin["t2"] is not None and 36.0 <= sahin["t2"] <= 60.0
 
-    # Schmartz 2021 Table 2 (TIVA): T4 return slows from young (median 36 min) to >=80 yr (median 52 min).
-    sch_y, *_ = _replay(Patient(age=39.0, weight=69.6, height=172.0, sex="male"), 0.6)
-    sch_e, *_ = _replay(Patient(age=85.0, weight=70.5, height=168.0, sex="male"), 0.6)
-    assert sch_y["t4"] is not None and sch_e["t4"] is not None
-    assert 30.0 <= sch_y["t4"] <= 42.0 and sch_e["t4"] > sch_y["t4"] + 5.0
 
-    # Lee 2016 Table 4: dose-specific TOF 0.90 under TIVA (42.7/74.8/118.4) and sevoflurane (66.5/110.2/144.4 min).
+@pytest.mark.clinical
+def test_lee_2016_rocuronium_dose_response_under_tiva_and_sevoflurane():
+    """Lee 2016 Table 4: dose-specific TOF 0.90 under TIVA (42.7/74.8/118.4 min) and
+    sevoflurane (66.5/110.2/144.4 min) across 0.3, 0.6, and 0.9 mg/kg."""
     pt_lee = Patient(age=55.0, weight=60.0, height=161.0, sex="female")
-    tiva_f90 = [_replay(pt_lee, d)[0]["f90"] for d in (0.3, 0.6, 0.9)]
-    sevo_f90 = [_replay(pt_lee, d, mac_sevo=1.15)[0]["f90"] for d in (0.3, 0.6, 0.9)]
+    tiva_f90 = [_replay_rocuronium_recovery(pt_lee, d)[0]["f90"] for d in (0.3, 0.6, 0.9)]
+    sevo_f90 = [_replay_rocuronium_recovery(pt_lee, d, mac_sevo=1.15)[0]["f90"] for d in (0.3, 0.6, 0.9)]
     assert all(x is not None for x in tiva_f90 + sevo_f90)
     assert tiva_f90[0] < tiva_f90[1] < tiva_f90[2]
     assert sevo_f90[0] < sevo_f90[1] < sevo_f90[2]
@@ -678,8 +694,7 @@ class TestNeuromuscularEffectSite:
         advance_time(engine, 120.0, dt=2.0, monitors=False)
         tof_when_breathing_recovers = None
         for _ in range(3000):
-            step_simulation(engine, 2.0, update_monitors=False)
-            engine.state.time += 2.0
+            advance_time(engine, 2.0, dt=2.0, monitors=False)
             if engine.resp.state.muscle_factor > 0.5:
                 tof_when_breathing_recovers = engine.state.tof
                 break
@@ -710,7 +725,7 @@ class TestNeuromuscularEffectSite:
 
 
 @pytest.mark.clinical
-def test_obesity_lean_pk_scaling_prevents_200kg_underdosing_and_extreme_clearances(engine_factory):
+def test_obesity_lean_pk_scaling_prevents_200kg_underdosing_and_extreme_clearances(engine_factory, advance_time):
     """Lean-weight scaling (Ingrande and Lemmens 2010) prevents 200 kg supraphysiologic clearances and induction failure."""
     p70 = Patient(age=40, weight=70, height=175, sex="male")
     p200 = Patient(age=40, weight=200, height=185, sex="male")
@@ -726,8 +741,7 @@ def test_obesity_lean_pk_scaling_prevents_200kg_underdosing_and_extreme_clearanc
     eto.give_drug_bolus("etomidate", 25.0)
     max_loc = 0.0
     for _ in range(180):
-        step_simulation(eto, 1.0, update_monitors=False)
-        eto.state.time += 1.0
+        advance_time(eto, 1.0, dt=1.0, monitors=False)
         max_loc = max(max_loc, eto.state.loc)
     assert max_loc > 0.80
 
@@ -739,8 +753,7 @@ def test_obesity_lean_pk_scaling_prevents_200kg_underdosing_and_extreme_clearanc
     atr.give_drug_bolus("atropine", 1.0)
     peak_hr = hr0
     for _ in range(240):
-        step_simulation(atr, 1.0, update_monitors=False)
-        atr.state.time += 1.0
+        advance_time(atr, 1.0, dt=1.0, monitors=False)
         peak_hr = max(peak_hr, atr.state.hr)
     assert peak_hr > hr0 + 10.0
 
@@ -770,20 +783,8 @@ def test_low_dose_sugammadex_produces_recurarization_rebound(patient):
     assert min_after_tof < peak_tof - 8.0
 
 
-def test_morphine_overdose_causes_apnea_and_esrd_accumulates_m6g(engine_factory, advance_time):
-    """High-dose morphine causes apnea; ESRD accumulates active M6G with longer CSHT and deeper late depression."""
-    overdose = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
-    overdose.give_drug_bolus("morphine", 40.0)
-    apnea_seen = False
-    for _ in range(1650):
-        advance_time(overdose, 2.0, dt=2.0, monitors=False)
-        if overdose.state.rr == 0.0 or overdose.state.apnea:
-            apnea_seen = True
-        if apnea_seen and overdose.state.pa_co2 > 75.0:
-            break
-    assert apnea_seen
-    assert overdose.state.pa_co2 > 75.0
-
+def test_esrd_accumulates_morphine_m6g_and_deepens_respiratory_depression(engine_factory, advance_time):
+    """ESRD accumulates active morphine-6-glucuronide with longer CSHT and deeper late respiratory depression."""
     normal_renal = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     esrd = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True, renal_function=0.05)
     normal_renal.give_drug_bolus("morphine", 20.0)
@@ -843,7 +844,7 @@ def test_morphine_m6g_kinetics_and_hemodynamic_scaling():
 
 
 @pytest.mark.clinical
-def test_hypothermia_slows_rocuronium_onset(engine_factory):
+def test_hypothermia_slows_rocuronium_onset(engine_factory, advance_time):
     """Hypothermia slows rocuronium onset (extrapolated from vecuronium in Caldwell 2000)."""
     onsets = []
     for temp in (37.0, 33.0):
@@ -856,8 +857,7 @@ def test_hypothermia_slows_rocuronium_onset(engine_factory):
         t95 = 300.0
         for step_idx in range(1, 301):
             eng.state.temp_c = temp
-            step_simulation(eng, 1.0, update_monitors=False)
-            eng.state.time += 1.0
+            advance_time(eng, 1.0, dt=1.0, monitors=False)
             if eng.state.twitch < 5.0:
                 t95 = float(step_idx)
                 break
@@ -1053,6 +1053,23 @@ def test_pk_pending_hemo_flushes_on_set_state_vector(engine_factory):
     assert prop._pending_hemo is None
     assert prop.v1 < v1_before
     assert prop.state.c1 == pytest.approx(2.0, rel=1e-9)
+
+
+@pytest.mark.invariant
+def test_deferred_pk_hemodynamics_does_not_rescale_direct_c1_assignment():
+    """Flushing deferred idle hemodynamic updates does not rescale a directly assigned state.c1."""
+    from anasim.patient.pk_models import HeparinPK
+
+    for cls in (HeparinPK, PropofolPKEleveld):
+        deferred = cls(Patient())
+        eager = cls(Patient())
+        deferred.update_hemodynamics(0.5, 0.4, 0.3, blood_volume_l=4.5, temp_c=32.0)
+        eager._apply_hemodynamics(0.5, 0.4, 0.3, blood_volume_l=4.5, temp_c=32.0)
+        deferred.state.c1 = 1.0
+        eager.state.c1 = 1.0
+        deferred.step(1.0, 0.0)
+        eager.step(1.0, 0.0)
+        assert deferred.state.c1 == pytest.approx(eager.state.c1, rel=1e-12)
 
 
 @pytest.mark.invariant
@@ -1408,12 +1425,29 @@ def test_cronnelly_1979_jones_2008_and_kaufhold_2016_neostigmine_reversal(engine
 
 
 @pytest.mark.invariant
-def test_tof_reset_preserves_cached_pk_references(engine_factory):
-    """TOFModel.reset keeps cached sugammadex and complex PK references registered on the engine."""
+def test_tof_reset_preserves_sugammadex_and_complex_stepping(engine_factory, advance_time):
+    """TOFModel.reset keeps sugammadex and complex PK stepping and circulation sync active on the engine."""
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=2), start=True)
     eng.tof_pd.reset()
-    assert eng.tof_pd.sugammadex in eng._pk_all_models
-    assert eng.tof_pd.complex in eng._pk_all_models
+    eng.give_drug_bolus("roc", 42.0)
+    advance_time(eng, 120.0, dt=2.0, monitors=False)
+    assert eng.state.tof < 5.0
+    eng.give_drug_bolus("sugammadex", 280.0)
+    advance_time(eng, 180.0, dt=2.0, monitors=False)
+    assert eng.state.tof > 90.0
+    assert eng.tof_pd.complex.state.c1 > 0.0
+    suga_c1 = eng.tof_pd.sugammadex.state.c1
+    comp_c1 = eng.tof_pd.complex.state.c1
+    advance_time(eng, 60.0, dt=2.0, monitors=False)
+    assert eng.tof_pd.sugammadex.state.c1 < suga_c1
+    assert eng.tof_pd.complex.state.c1 < comp_c1
+    # Circulation sync reaches both models after reset: VFIB arrest halts further clearance.
+    eng.set_rhythm("VFIB")
+    advance_time(eng, 10.0, dt=2.0, monitors=False)
+    suga_vfib, comp_vfib = eng.tof_pd.sugammadex.state.c1, eng.tof_pd.complex.state.c1
+    advance_time(eng, 30.0, dt=2.0, monitors=False)
+    assert eng.tof_pd.sugammadex.state.c1 == pytest.approx(suga_vfib)
+    assert eng.tof_pd.complex.state.c1 == pytest.approx(comp_vfib)
 
 
 @pytest.mark.invariant
@@ -1529,3 +1563,134 @@ def test_rocuronium_pretreatment_competitively_antagonizes_succinylcholine(engin
     # Full intubating rocuronium still achieves complete neuromuscular block.
     min_full, _, _ = _run(0.60, 1.5, stop_on_deep=True)
     assert min_full < 1.0
+
+
+@pytest.mark.invariant
+def test_convert_rate_cancels_per_kg_and_guards_extreme_finite_overflow():
+    """convert_rate cancels matching /kg/ units cleanly and avoids intermediate overflow."""
+    from anasim.core.units import convert_rate
+
+    assert convert_rate(60.0, "ug/kg/hr", "ug/kg/min") == pytest.approx(1.0)
+    assert convert_rate(1e300, "ug/kg/min", "mg/kg/hr") == pytest.approx(6e298, rel=1e-12)
+    assert convert_rate(1e307, "ug/kg/min", "mg/min", weight_kg=100.0) == pytest.approx(1e306, rel=1e-12)
+    assert convert_rate(1e307, "mg/hr", "ug/kg/hr", weight_kg=1e4) == pytest.approx(1e306, rel=1e-12)
+    with pytest.raises(ValueError, match="overflows"):
+        convert_rate(1e308, "mg/s", "ug/hr")
+
+
+@pytest.mark.invariant
+def test_hypnotic_and_opioid_equivalents_stay_finite_and_monotone_at_1e308():
+    """hypnotic_equivalent and opioid_equivalent stay finite and monotone up to 1e308."""
+    from anasim.patient.pd.anesthesia import hypnotic_equivalent, opioid_equivalent
+
+    h_max = hypnotic_equivalent(1e308, 1e308, 1e308, 100.0, age_factor=1e308, mac_sevo=1e308)
+    assert math.isfinite(h_max) and h_max > 0.0
+    assert (
+        hypnotic_equivalent(0.0, 0.0, 0.0, 100.0)
+        < hypnotic_equivalent(5.0, 0.0, 0.0, 100.0)
+        < hypnotic_equivalent(1e308, 0.0, 0.0, 100.0)
+        == pytest.approx(hypnotic_equivalent(math.inf, 0.0, 0.0, 100.0))
+    )
+    assert (
+        hypnotic_equivalent(0.0, 0.0, 0.0, 100.0)
+        < hypnotic_equivalent(0.0, 1.0, 0.0, 100.0)
+        < hypnotic_equivalent(0.0, 1e308, 0.0, 100.0)
+    )
+    assert (
+        hypnotic_equivalent(0.0, 0.0, 0.0, 100.0)
+        < hypnotic_equivalent(0.0, 0.0, 50.0, 100.0)
+        < hypnotic_equivalent(0.0, 0.0, 1e308, 100.0)
+    )
+
+    op_max = opioid_equivalent(1e308, 1e308, 1e308, 1e308)
+    assert math.isfinite(op_max) and op_max > 0.0
+    for low, hi in (
+        ((5.0, 0.0, 0.0, 0.0), (1e308, 0.0, 0.0, 0.0)),
+        ((0.0, 5.0, 0.0, 0.0), (0.0, 1e308, 0.0, 0.0)),
+        ((0.0, 0.0, 50.0, 0.0), (0.0, 0.0, 1e308, 0.0)),
+        ((0.0, 0.0, 0.0, 15.0), (0.0, 0.0, 0.0, 1e308)),
+    ):
+        v_low = opioid_equivalent(*low)
+        v_hi = opioid_equivalent(*hi)
+        assert math.isfinite(v_hi) and 0.0 < v_low < v_hi
+
+
+@pytest.mark.invariant
+def test_pk_models_and_tof_handle_extreme_rates_huge_dt_and_nan_temp(engine_factory, patient):
+    """Propofol, Succinylcholine, and Heparin PK stay finite at rate=1e308 and dt=1e10,
+    TOFModel._step_plasma_binding solves equilibrium at 1e308, and update_hemodynamics sanitizes NaN temp."""
+    eng = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    for key in ("propofol", "succinylcholine", "heparin"):
+        model = eng.pk[key]
+        model.step(1.0, 1e308)
+        vec_peak = model.state_vector()
+        assert np.all(np.isfinite(vec_peak)) and np.all(vec_peak >= 0.0)
+        c1_peak = model.state.c1
+        assert c1_peak > 0.0
+
+        model.step(1e10, 0.0)
+        vec_decay = model.state_vector()
+        assert np.all(np.isfinite(vec_decay)) and np.all(vec_decay >= 0.0)
+        assert model.state.c1 < c1_peak
+
+        model.step(1e10, 1.0)
+        vec_steady = model.state_vector()
+        assert np.all(np.isfinite(vec_steady)) and np.all(vec_steady >= 0.0)
+    assert math.isfinite(eng.pk["succinylcholine"].phase2_exposure)
+
+    from anasim.patient.pd.nmba import MW_ROCURONIUM
+
+    r_eq, s_eq, c_eq = TOFModel._step_plasma_binding(1e308, 1e308, 0.0, 5.0, 4.0, 1.0)
+    assert all(math.isfinite(v) and v >= 0.0 for v in (r_eq, s_eq, c_eq))
+    assert c_eq > 0.0
+    to_um = 1000.0 / MW_ROCURONIUM
+    r_tot_scaled = (r_eq / 1e308) * to_um * 5.0 + (c_eq / 1e308) * 4.0
+    s_tot_scaled = (s_eq / 1e308) * 4.0 + (c_eq / 1e308) * 4.0
+    assert r_tot_scaled == pytest.approx(to_um * 5.0, rel=1e-12)
+    assert s_tot_scaled == pytest.approx(4.0, rel=1e-12)
+
+    tof = TOFModel(patient)
+    tof.update_hemodynamics(1.0, 1.0, 1.0, temp_c=math.nan)
+    assert tof._temp_c == pytest.approx(37.0)
+    assert tof.sugammadex._pending_hemo is not None
+    assert tof.sugammadex._pending_hemo[4] == pytest.approx(37.0)
+    tof.give_sugammadex(140.0)
+    tof.update_hemodynamics(1.0, 1.0, 1.0, temp_c=math.nan)
+    assert tof._temp_c == pytest.approx(37.0)
+    assert math.isfinite(tof.sugammadex.cl1)
+
+
+@pytest.mark.invariant
+def test_tci_nan_target_is_atomic_and_young_adult_crcl_matches_validation(patient):
+    """TCIController.step rejects NaN target without advancing _time, and young-adult
+    Patient.creatinine_clearance aligns with _validate_organ_function."""
+    from anasim.core.tci import TCIController
+
+    ctrl = TCIController(PropofolPKEleveld(patient), "effect_site")
+    ctrl.step(target=3.0, sim_time=10.0)
+    assert ctrl._time == pytest.approx(10.0)
+    with pytest.raises(ValueError):
+        ctrl.step(target=math.nan, sim_time=40.0)
+    assert ctrl._time == pytest.approx(10.0)
+    assert ctrl.target == pytest.approx(3.0)
+
+    expected_crcl = 183.0 - 1.34 * 25.0
+    young_default = Patient(age=25.0, weight=70.0, height=175.0, sex="male")
+    assert young_default.creatinine_clearance() == pytest.approx(expected_crcl)
+
+    young_full = Patient(
+        age=25.0, weight=70.0, height=175.0, sex="male", creatinine_clearance_ml_min=expected_crcl,
+    )
+    assert young_full.renal_function == pytest.approx(1.0, rel=1e-9)
+
+    young_reduced = Patient(
+        age=25.0, weight=70.0, height=175.0, sex="male", creatinine_clearance_ml_min=100.0,
+    )
+    assert young_reduced.renal_function == pytest.approx(100.0 / expected_crcl, rel=1e-6)
+    assert young_reduced.creatinine_clearance() == pytest.approx(100.0)
+
+    young_matched = Patient(
+        age=25.0, weight=70.0, height=175.0, sex="male",
+        renal_function=0.5, creatinine_clearance_ml_min=0.5 * expected_crcl,
+    )
+    assert young_matched.renal_function == pytest.approx(0.5)

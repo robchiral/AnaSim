@@ -18,10 +18,10 @@ from .base import (
     Requirement,
     Scenario,
     ScenarioStep,
+    anesthetics_stopped,
     create_observe_step,
     equilibrate_maintenance_fio2,
     full_cpb_bypass,
-    infusion_running,
     patient_stable,
     require_all,
     require_etco2_above,
@@ -38,10 +38,6 @@ def _prepare_cardiac_arrest(engine) -> None:
     equilibrate_maintenance_fio2(engine, target_fio2=0.45, min_air_l_min=1.2, air_vo2_factor=4.5)
 
 EVENT = "ventricular_fibrillation"
-_ANESTHETIC_INFUSIONS = (
-    "propofol", "remi", "fentanyl", "morphine", "hydromorphone",
-    "midazolam", "ketamine", "dexmedetomidine",
-)
 
 
 class _RefractoryShockRNG:
@@ -75,11 +71,7 @@ def _start(engine) -> None:
 
 
 def _anesthetics_stopped(engine) -> tuple[bool, str]:
-    running_iv = infusion_running(engine, *_ANESTHETIC_INFUSIONS)
-    volatile_on = engine.circuit.vaporizer_on and engine.circuit.vaporizer_setting > 0.0
-    n2o_on = engine.circuit.fgf_n2o > 0.0
-    ecmo_volatile = engine.extracorporeal.is_active and engine.extracorporeal.state.sweep_sevo_percent > 0.0
-    if not running_iv and not volatile_on and not n2o_on and not ecmo_volatile:
+    if anesthetics_stopped(engine):
         return True, ""
     return False, "Stop all anesthetic infusions and inhaled agents"
 

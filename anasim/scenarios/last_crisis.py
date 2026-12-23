@@ -13,12 +13,14 @@ from anasim.core.action_log import (
     ACTION_TCI_TARGET,
     ActionRecord,
 )
-from anasim.core.clinical_actions import is_high_dose_epi_in_last
+from anasim.core.clinical_actions import (
+    is_high_dose_epi_in_last,
+    is_large_propofol_in_last,
+)
 from anasim.core.monitors import display_int
 from anasim.core.projection import (
     assisted_positive_pressure,
     circuit_connected,
-    is_arterial_mechanical_perfusing,
 )
 from anasim.patient.pk_models import janmahasatian_ffm
 
@@ -32,6 +34,7 @@ from .base import (
     effective_sao2,
     format_unmet_int,
     full_cpb_bypass,
+    has_arterial_ecmo_support,
     is_circulating,
     patient_stable,
     require_ecmo_monitored_map,
@@ -39,14 +42,8 @@ from .base import (
     require_map_at_least,
     require_oxygen_flow,
     require_oxygenation,
+    setup_epidural_topup,
 )
-
-
-def _setup_last_crisis(engine) -> None:
-    """Awake patient with an epidural catheter in place just before a surgical top-up bolus."""
-    engine.place_epidural(True)
-    engine.set_fgf(10.0, 0.0, 0.0)
-    engine.set_apl_valve(20.0)
 
 
 def _trigger_last_crisis(engine) -> None:
@@ -166,7 +163,30 @@ def _contraindicated_drugs_avoided(engine) -> bool:
         return False
     if "epi" in engine.tci and is_high_dose_epi_in_last(weight_kg, target_ng_ml=engine.tci["epi"].target):
         return False
-    return not engine._last_propofol_cv_violation
+    if engine._last_propofol_cv_violation:
+        return False
+    if engine.toxicity.conduction_block >= 0.15 or engine.toxicity.contractility_loss >= 0.15:
+        prop_rate_s = engine.infusion_rates.get("propofol", 0.0)
+        prop_tci = engine.tci.get("propofol")
+        if prop_rate_s > 1e-9 or (prop_tci is not None and prop_tci.target > 1e-9):
+            post_prop = engine.actions.since_event(
+                "last_crisis", ACTION_INFUSION_RATE, ACTION_TCI_TARGET, labels=("propofol",),
+            )
+            if any(r.amount > 1e-9 for r in post_prop) and is_large_propofol_in_last(
+                engine,
+                rate_mcg_kg_min=(
+                    prop_rate_s * 60000.0 / max(1.0, float(weight_kg))
+                    if prop_rate_s > 1e-9
+                    else None
+                ),
+                target_ug_ml=(
+                    prop_tci.target
+                    if prop_tci is not None and prop_tci.target > 1e-9
+                    else None
+                ),
+            ):
+                return False
+    return True
 
 
 def create_last_crisis() -> Scenario:
@@ -177,7 +197,7 @@ def create_last_crisis() -> Scenario:
         nonlocal observe_done, onset_seen
         observe_done = False
         onset_seen = False
-        _setup_last_crisis(engine)
+        setup_epidural_topup(engine)
 
     def mark_observed(_engine) -> None:
         nonlocal observe_done, onset_seen
@@ -257,19 +277,11 @@ def create_last_crisis() -> Scenario:
             not engine.resp.state.apnea and engine.resp.state.rr > 6.0
         )
 
-    def _arterial_ecmo_rescue(engine) -> bool:
-        return (
-            is_arterial_mechanical_perfusing(engine)
-            and engine.extracorporeal.state.blood_flow_l_min >= 2.0
-            and not engine.state.cardiac_arrest
-            and not engine.hemo.compressions
-        )
-
     def check_stable(engine) -> tuple[bool, str]:
         if not _crisis_matured(engine):
             return False, "Await LAST onset"
         missing = []
-        ecmo_rescue = _arterial_ecmo_rescue(engine)
+        ecmo_rescue = has_arterial_ecmo_support(engine)
         if not _seizures_controlled(engine):
             missing.append("Control seizure activity with midazolam")
         cb = engine.toxicity.conduction_block
@@ -311,8 +323,8 @@ def create_last_crisis() -> Scenario:
         id="last_crisis",
         name="Local anesthetic systemic toxicity (LAST)",
         briefing=(
-            "Awake patient with an epidural catheter receiving a 12 mL bolus of 0.5% bupivacaine "
-            "(60 mg). Watch closely for neurologic excitation and cardiovascular toxicity."
+            "Awake patient with an epidural catheter receiving a 0.5% bupivacaine surgical top-up bolus. "
+            "Watch closely for neurologic excitation and cardiovascular toxicity."
         ),
         setup_engine=prepare,
         events=(
@@ -408,7 +420,7 @@ def create_last_crisis() -> Scenario:
             CaseOutcome(
                 id="avoided_contraindicated",
                 label="Avoided contraindicated agents during LAST",
-                check=_contraindicated_drugs_avoided,
+                check=lambda e: _crisis_matured(e) and _contraindicated_drugs_avoided(e),
                 review="Avoid vasopressin, calcium channel blockers, beta-blockers, local anesthetics (lidocaine), flumazenil, and high-dose epinephrine (> 1 mcg/kg) during LAST.",
             ),
             CaseOutcome(
@@ -421,7 +433,7 @@ def create_last_crisis() -> Scenario:
                     and (
                         (patient_stable(e) and e.toxicity.conduction_block < 0.35)
                         or (
-                            _arterial_ecmo_rescue(e)
+                            has_arterial_ecmo_support(e)
                             and is_circulating(e, allow_va_ecmo=True)
                             and e.state.map >= 65.0
                             and effective_sao2(e) >= 94.0

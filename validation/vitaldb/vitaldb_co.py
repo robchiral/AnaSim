@@ -31,16 +31,16 @@ from validation.vitaldb import vitaldb_data  # noqa: E402
 from validation.vitaldb.vitaldb_data import (  # noqa: E402
     CACHE,
     DEFAULT_WORKERS,
-    REMI_RATES,
-    VASOACTIVE,
     Excluded,
-    amount,
     domain_cases,
     held,
     numeric_track,
 )
 from validation.vitaldb.vitaldb_replay import (  # noqa: E402
     SAMPLE_SECONDS,
+    is_base_hemo_case,
+    is_sevo_anesthetic,
+    is_tiva_anesthetic,
     mean_ci,
     prepare_anesthetic_replay,
     procedure,
@@ -68,30 +68,9 @@ def eligible(case: dict[str, str], tracks: dict[str, str]) -> bool:
         return False
     if "Solar8000/HR" not in tracks or "Solar8000/NIBP_MBP" not in tracks:
         return False
-    if any(f"Orchestra/{drug}_RATE" in tracks for drug in (*VASOACTIVE, "DEX2", "DEX4")):
+    if not is_base_hemo_case(case, tracks):
         return False
-    if amount(case, "intraop_rbc") > 0 or amount(case, "intraop_ffp") > 0 or amount(case, "intraop_ebl") > 500:
-        return False
-    if case["asa"] not in ("1", "2", "3") or case["preop_htn"] not in ("0", "1"):
-        return False
-    has_tiva = (
-        "Orchestra/PPF20_RATE" in tracks
-        and "Orchestra/PPF20_VOL" in tracks
-        and "Primus/MAC" in tracks
-        and "Primus/FIN2O" in tracks
-        and any(name in tracks for name in REMI_RATES)
-        and all(amount(case, k) == 0 for k in ("intraop_ppf", "intraop_mdz", "intraop_ftn", "intraop_epi"))
-    )
-    has_sevo = (
-        "Primus/INSP_SEVO" in tracks
-        and "Primus/EXP_SEVO" in tracks
-        and "Primus/FIN2O" in tracks
-        and "Orchestra/PPF20_RATE" not in tracks
-        and 0.0 < amount(case, "intraop_ppf") <= 3.0 * float(case["weight"])
-        and amount(case, "intraop_ftn") <= 3.0 * float(case["weight"])
-        and all(amount(case, k) == 0 for k in ("intraop_mdz", "intraop_epi"))
-    )
-    return has_tiva or has_sevo
+    return is_tiva_anesthetic(case, tracks) or is_sevo_anesthetic(case, tracks, require_exp_sevo=True)
 
 
 def _window_co_medians(

@@ -296,7 +296,11 @@ OUTCOMES = (
                 "Establish adequate spontaneous breathing and wakefulness before completing emergence."),
     stability_outcome(
         "Continue respiratory and circulatory support during recovery.",
-        when=lambda engine: engine.state.airway_mode in (AirwayType.MASK, AirwayType.NONE),
+        when=lambda engine: (
+            engine.state.airway_mode in (AirwayType.MASK, AirwayType.NONE)
+            and not engine.resp.state.apnea
+            and not (assisted_positive_pressure(engine) or engine.bag_mask_active)
+        ),
     ),
 )
 

@@ -158,6 +158,7 @@ class ExtracorporealSystem:
         blood_flow_l_min: float,
         sweep_gas_l_min: float,
         sweep_fio2: float,
+        heater_cooler_on: bool = True,
         water_target_c: float,
         arterial_cannula_fr: int,
         venous_cannula_fr: int,
@@ -165,7 +166,7 @@ class ExtracorporealSystem:
         lv_vent_l_min: float = 0.0,
         sweep_fco2: float = 0.0,
         venous_clamp_open: float = 1.0,
-    ) -> tuple[MembraneType, float, float, int, int, float, float, float, float, float, float, float, float]:
+    ) -> tuple[MembraneType, float, float, int, int, float, float, float, bool, float, float, float, float, float]:
         mem = self._parse_membrane(membrane_type)
         area = self.config.default_membrane_area_m2 if membrane_area_m2 is None else bounded_number(
             "membrane area", membrane_area_m2, 0.2, 3.0, unit="m^2",
@@ -178,12 +179,20 @@ class ExtracorporealSystem:
         q_flow = bounded_number("extracorporeal blood flow", blood_flow_l_min, 0.0, 8.0, unit="L/min")
         sweep = bounded_number("sweep gas flow", sweep_gas_l_min, 0.0, 15.0, unit="L/min")
         fio2 = bounded_number("sweep FiO2", sweep_fio2, 0.21, 1.0)
+        hc_on = require_bool("heater_cooler_on", heater_cooler_on)
         water_c = bounded_number("heater-cooler target", water_target_c, 18.0, 38.5, unit="°C")
         sevo = bounded_number("oxygenator sevoflurane", sweep_sevo_percent, 0.0, 8.0, unit="%")
         lv_v = bounded_number("LV vent flow", lv_vent_l_min, 0.0, 3.0, unit="L/min")
         fco2 = bounded_number("sweep FCO2", sweep_fco2, 0.0, 0.10)
         v_clamp = bounded_number("venous clamp", venous_clamp_open, 0.0, 1.0)
-        return mem, area, prime, art_fr, ven_fr, q_flow, sweep, fio2, water_c, sevo, lv_v, fco2, v_clamp
+        prime = 0.0 if prime <= 1e-9 else prime
+        q_flow = 0.0 if q_flow <= 1e-9 else q_flow
+        sweep = 0.0 if sweep <= 1e-9 else sweep
+        sevo = 0.0 if sevo <= 1e-6 else sevo
+        lv_v = 0.0 if lv_v <= 1e-9 else lv_v
+        fco2 = 0.0 if fco2 <= 1e-9 else fco2
+        v_clamp = 0.0 if v_clamp <= 1e-9 else v_clamp
+        return mem, area, prime, art_fr, ven_fr, q_flow, sweep, fio2, hc_on, water_c, sevo, lv_v, fco2, v_clamp
 
     def _begin_session(
         self,
@@ -209,7 +218,7 @@ class ExtracorporealSystem:
         core_temp_c: float = 37.0,
     ) -> tuple[bool, float]:
         (
-            mem, area, prime, art_fr, ven_fr, q_flow, sweep, fio2, water_c, sevo, lv_v, fco2, v_clamp,
+            mem, area, prime, art_fr, ven_fr, q_flow, sweep, fio2, hc_on, water_c, sevo, lv_v, fco2, v_clamp,
         ) = self._validate_session_params(
             membrane_type=membrane_type,
             membrane_area_m2=membrane_area_m2,
@@ -219,6 +228,7 @@ class ExtracorporealSystem:
             blood_flow_l_min=blood_flow_l_min,
             sweep_gas_l_min=sweep_gas_l_min,
             sweep_fio2=sweep_fio2,
+            heater_cooler_on=heater_cooler_on,
             water_target_c=water_target_c,
             arterial_cannula_fr=arterial_cannula_fr,
             venous_cannula_fr=venous_cannula_fr,
@@ -241,7 +251,7 @@ class ExtracorporealSystem:
         self.state.effective_blood_flow_l_min = q_flow
         self.state.sweep_gas_l_min = sweep
         self.state.sweep_fio2 = fio2
-        self.state.heater_cooler_on = require_bool("heater_cooler_on", heater_cooler_on)
+        self.state.heater_cooler_on = hc_on
         self.state.water_target_c = water_c
         self.state.sweep_sevo_percent = sevo
         self.state.lv_vent_l_min = lv_v
@@ -303,6 +313,7 @@ class ExtracorporealSystem:
             strategy = self._parse_bg_strategy(blood_gas_strategy)
             max_cpb_vol = min(3000.0, self.config.cpb_reservoir_max_ml)
             res_init = bounded_number("initial reservoir volume", initial_reservoir_ml, 0.0, max_cpb_vol, unit="mL")
+            res_init = 0.0 if res_init <= 1e-9 else res_init
             return (
                 ExtracorporealMode.CPB, CannulationType.CENTRAL, self.config.cpb_prime_volume_ml, max_cpb_vol,
                 DEFAULT_ARTERIAL_CANNULA_FR if arterial_cannula_fr is None else arterial_cannula_fr,
@@ -326,13 +337,16 @@ class ExtracorporealSystem:
         prime_volume_ml: float | None = None,
         initial_reservoir_ml: float = 800.0,
         blood_gas_strategy: BloodGasManagement | str = BloodGasManagement.ALPHA_STAT,
+        heater_cooler_on: bool = True,
         water_target_c: float = 37.0,
         lv_vent_l_min: float = 0.0,
         venous_clamp_open: float = 1.0,
+        bypass_alarm_mode: bool = True,
         arterial_cannula_fr: int | None = None,
         venous_cannula_fr: int | None = None,
     ) -> None:
         """Validate session start parameters atomically before stopping or mutating an active circuit."""
+        require_bool("bypass_alarm_mode", bypass_alarm_mode)
         _, _, def_prime, max_prime, art_fr, ven_fr, _, _ = self._resolve_mode_defaults(
             mode,
             cannulation=cannulation,
@@ -350,6 +364,7 @@ class ExtracorporealSystem:
             blood_flow_l_min=blood_flow_l_min,
             sweep_gas_l_min=sweep_gas_l_min,
             sweep_fio2=sweep_fio2,
+            heater_cooler_on=heater_cooler_on,
             water_target_c=water_target_c,
             arterial_cannula_fr=art_fr,
             venous_cannula_fr=ven_fr,
@@ -544,7 +559,8 @@ class ExtracorporealSystem:
     def set_blood_flow(self, l_min: float) -> None:
         if not self.is_active:
             raise ValueError("Extracorporeal blood flow can only be adjusted during active support")
-        self.state.target_blood_flow_l_min = bounded_number("extracorporeal blood flow", l_min, 0.0, 8.0, unit="L/min")
+        val = bounded_number("extracorporeal blood flow", l_min, 0.0, 8.0, unit="L/min")
+        self.state.target_blood_flow_l_min = 0.0 if val <= 1e-9 else val
         if self.is_cpb:
             gate = clamp01(self.state.reservoir_volume_ml / 100.0)
             self.state.blood_flow_l_min = self.state.target_blood_flow_l_min * gate
@@ -614,7 +630,8 @@ class ExtracorporealSystem:
     def set_sweep_gas(self, l_min: float) -> None:
         if not self.is_active:
             raise ValueError("Sweep gas flow can only be adjusted during active support")
-        self.state.sweep_gas_l_min = bounded_number("sweep gas flow", l_min, 0.0, 15.0, unit="L/min")
+        val = bounded_number("sweep gas flow", l_min, 0.0, 15.0, unit="L/min")
+        self.state.sweep_gas_l_min = 0.0 if val <= 1e-9 else val
         self._sync_zero_flow_outputs()
 
     def set_sweep_fio2(self, fio2: float) -> None:
@@ -625,13 +642,14 @@ class ExtracorporealSystem:
     def set_sweep_fco2(self, fco2: float) -> None:
         if not self.is_cpb:
             raise ValueError("Sweep CO2 addition is only available during CPB")
-        self.state.sweep_fco2 = bounded_number("sweep FCO2", fco2, 0.0, 0.10)
+        val = bounded_number("sweep FCO2", fco2, 0.0, 0.10)
+        self.state.sweep_fco2 = 0.0 if val <= 1e-9 else val
 
     def set_sweep_sevo(self, percent: float) -> None:
         if not self.is_active:
             raise ValueError("Oxygenator sevoflurane can only be adjusted during active support")
         val = bounded_number("oxygenator sevoflurane", percent, 0.0, 8.0, unit="%")
-        self.state.sweep_sevo_percent = val
+        self.state.sweep_sevo_percent = 0.0 if val <= 1e-6 else val
         self._sync_zero_flow_outputs()
 
     def clear_last_pass(self) -> None:
@@ -682,7 +700,8 @@ class ExtracorporealSystem:
     def set_venous_clamp(self, open_fraction: float) -> None:
         if not self.is_cpb:
             raise ValueError("Venous line clamp can only be adjusted during active CPB")
-        self.state.venous_clamp_open = bounded_number("venous clamp", open_fraction, 0.0, 1.0)
+        val = bounded_number("venous clamp", open_fraction, 0.0, 1.0)
+        self.state.venous_clamp_open = 0.0 if val <= 1e-9 else val
 
     @staticmethod
     def _validate_cannula_fr(label: str, value: int | float, low: int, high: int) -> int:
@@ -908,7 +927,7 @@ class ExtracorporealSystem:
         """Start an antegrade or retrograde Buckberg or del Nido cardioplegia dose."""
         if not self.is_cpb:
             raise ValueError("Cardioplegia can only be delivered during active CPB")
-        if self.state.blood_flow_l_min <= 1e-6 and self.state.venous_clamp_open <= 0.0:
+        if self.state.blood_flow_l_min <= 1e-6 and self.state.venous_clamp_open <= 1e-9:
             raise ValueError("Cardioplegia cannot be delivered while CPB circuit is isolated")
         rec_preview = self.cardioplegia.recipe(protocol, phase)
         blood_frac = 1.0 - rec_preview.crystalloid_fraction
@@ -945,8 +964,6 @@ class ExtracorporealSystem:
         dt: float,
         *,
         core_temp_c: float,
-        patient_k_meq_l: float = 4.0,
-        patient_mg_mmol_l: float = 0.9,
         coronary_flow_reserve: float = 3.5,
         viscosity_ratio: float = 1.0,
         max_delivered_ml: float | None = None,
@@ -959,8 +976,6 @@ class ExtracorporealSystem:
             dt,
             cross_clamped=self.is_cpb and self.state.aortic_cross_clamp,
             core_temp_c=core_temp_c,
-            patient_k_meq_l=patient_k_meq_l,
-            patient_mg_mmol_l=patient_mg_mmol_l,
             coronary_flow_reserve=coronary_flow_reserve,
             viscosity_ratio=viscosity_ratio,
             max_delivered_ml=max_delivered_ml,
@@ -973,6 +988,7 @@ class ExtracorporealSystem:
 
     def set_lv_vent(self, l_min: float) -> None:
         val = bounded_number("LV vent flow", l_min, 0.0, 3.0, unit="L/min")
+        val = 0.0 if val <= 1e-9 else val
         if val > 0.0 and not self.is_arterial_support:
             raise ValueError("LV vent requires active VA ECMO or CPB")
         self.state.lv_vent_l_min = val
@@ -1046,7 +1062,7 @@ class ExtracorporealSystem:
         ):
             return 0.0
         avail_patient_ml = max(0.0, patient_blood_volume_ml - min_patient_blood_volume_ml)
-        if avail_patient_ml <= 1e-6 or st.venous_clamp_open <= 0.0:
+        if avail_patient_ml <= 1e-6 or st.venous_clamp_open <= 1e-9:
             return 0.0
         stressed = max(0.0, patient_stressed_vol_ml)
         fill_gate = clamp01(stressed / 250.0)
@@ -1078,6 +1094,7 @@ class ExtracorporealSystem:
         if not self.is_cpb or not math.isfinite(dt) or dt <= 0.0:
             return 0.0, st.blood_flow_l_min if self.is_active else 0.0
 
+        dt = min(dt, 3600.0)
         n_sub = max(1, math.ceil(dt / 0.25))
         sub_dt = dt / n_sub
         res_ml = st.reservoir_volume_ml

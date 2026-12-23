@@ -141,7 +141,9 @@ class ArrhythmiaModel:
         if rhythm == RhythmType.SINUS_BRADY and self._recovering_brady:
             self._brady_s += dt
             rate_recovered = hr is not None and hr >= 65.0
-            if rate_recovered or (self._brady_s >= POST_SHOCK_BRADY_S and stress < 0.5 and energy_failure < 0.2):
+            if rate_recovered or (
+                self._brady_s + 1e-9 >= POST_SHOCK_BRADY_S and stress < 0.5 and energy_failure < 0.2
+            ):
                 self._recovering_brady = False
                 rhythm = RhythmType.SINUS
                 self._rhythm = rhythm
@@ -170,8 +172,12 @@ class ArrhythmiaModel:
         # A nearly exhausted myocardium slows to asystole instead.
         viable = clamp01((0.8 - energy_failure) / 0.3)
         substrate = clamp01((stress - 0.6) / 0.4) * viable
+        toxic_substrate = clamp01((toxic_stress - 0.75) / 0.25) * viable
         hyperk = clamp01(hyperkalemia)
         hypotherm = clamp01(hypothermia)
+        lb = clamp01(last_block) if math.isfinite(last_block) else (1.0 if last_block > 0.0 else 0.0)
+        mg_val = clamp_finite(float(magnesium_mmol_l), 0.0, 20.0, 0.85)
+        mg_block = clamp01((mg_val - 5.5) / 7.1)
         hyperk_conv_keep = clamp01((0.25 - hyperk) / 0.10)
         lido, amio = antiarrhythmic_effects(lidocaine, amiodarone, last_block=last_block)
         events: tuple[tuple[str, float, RhythmType], ...]
@@ -183,7 +189,13 @@ class ArrhythmiaModel:
         )
         drug_delivery = clamp01(coronary_perfusion) if coronary_perfusion is not None else (1.0 if perfusing else 0.0)
         if rhythm == RhythmType.ASYSTOLE:
-            pacemaker = clamp01(1.0 - 1.15 * energy_failure) * (1.0 - 0.90 * hypotherm) * (1.0 - 0.90 * hyperk)
+            pacemaker = (
+                clamp01(1.0 - 1.15 * energy_failure)
+                * (1.0 - 0.90 * hypotherm)
+                * (1.0 - 0.90 * hyperk)
+                * (1.0 - 0.90 * lb)
+                * (1.0 - 0.90 * mg_block)
+            )
             if energy_reserve <= 0.0 and not compressions:
                 exhausted_keep = clamp01((0.35 - energy_failure) / 0.35)
                 perf_support = clamp01(drug_delivery / 0.25)
@@ -195,7 +207,12 @@ class ArrhythmiaModel:
                       ("escape", pacemaker / POST_SHOCK_ASYSTOLE_TAU_S, escape_target))
         elif rhythm == RhythmType.VTACH:
             degeneration = VT_DEGENERATION_RATE * max(
-                substrate, hyperk * viable, hypotherm * viable, 0.75 * hypok * viable, 0.65 * hypoca * viable,
+                substrate,
+                hyperk * viable,
+                hypotherm * viable,
+                0.75 * hypok * viable,
+                0.65 * hypoca * viable,
+                toxic_substrate,
             )
             # Drugs convert VT proportionally to coronary drug delivery, attenuated as potassium rises.
             conversion = (
@@ -210,9 +227,7 @@ class ArrhythmiaModel:
             # Without coronary perfusion (PEA, arrest, or aortic cross-clamp), ischemia
             # progresses toward silence while severe hyperkalemia, hypothermia, or ATP-replete
             # local anesthetic toxicity can still precipitate VT/VF in viable myocardium.
-            toxic_substrate = clamp01((toxic_stress - 0.75) / 0.25) * viable
             toxic_onset = (1.0 / 240.0) * toxic_substrate
-            mg_val = clamp_finite(float(magnesium_mmol_l), 0.0, 20.0, 0.85)
             # Hypomagnesemia (<0.65 mmol/L) raises ventricular arrhythmia susceptibility;
             # therapeutic IV MgSO4 (1.5-2.5 mmol/L) stabilizes membrane excitability.
             hypomag_mult = 1.0 + 1.2 * clamp01((0.65 - mg_val) / 0.35)

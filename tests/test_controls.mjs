@@ -114,11 +114,15 @@ function setupControls(t, { info = {}, send } = {}) {
     ? async (name, args) => { sent.push([name, args]); return send(name, args); }
     : async (name, args) => { sent.push([name, args]); return {}; };
   const controls = new Controls(makeInfo(info), sendFn);
-  t.after(() => {
+  let disposed = false;
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
     controls.destroy();
     cleanup();
-  });
-  return { controls, $, sent, document: doc };
+  };
+  t.after(dispose);
+  return { controls, $, sent, document: doc, dispose };
 }
 
 test("lipid and fluid controls submit doses, respect PRBC storage age, and reset on re-bind", async (t) => {
@@ -290,6 +294,14 @@ test("machine sync gates APL, reservoir bag, O2 flush, and FGF O2 fail-safe / 25
   controls.sync(makeState({ airway: "Mask", bag_mask: false, apl: 20, vent: { on: false } }), 0);
   assert.equal($("c-bag-breath").disabled, false);
 
+  // Manual breath stays disabled below deliverable APL, mask seal, or tidal volume floors.
+  controls.sync(makeState({ airway: "Mask", mask_seal: 100, bag_mask: false, apl: 0.2, vent: { on: false } }), 0);
+  assert.equal($("c-bag-breath").disabled, true);
+  controls.sync(makeState({ airway: "Mask", mask_seal: 0, bag_mask: false, apl: 20, vent: { on: false } }), 0);
+  assert.equal($("c-bag-breath").disabled, true);
+  controls.sync(makeState({ airway: "Mask", mask_seal: 100, bag_mask: false, apl: 20, bag: { rr: 12, tv: 10 }, vent: { on: false } }), 0);
+  assert.equal($("c-bag-breath").disabled, true);
+
   controls.sync(makeState({ airway: "Mask", bag_mask: false, vent: { on: true } }), 0);
   assert.equal($("c-apl-state").textContent, "Standby");
   assert.equal($("c-bag-breath").disabled, true);
@@ -373,6 +385,10 @@ test("medications tab builds specialty bolus cards and filters/restores groups a
     assert.deepEqual(sent.at(-1), [cmd, fractionalArgs]);
   }
 
+  assert.ok(controls.medicationRows.has("albuterol"));
+  await controls.medicationRows.get("albuterol").card.querySelector("button").onclick();
+  assert.deepEqual(sent.at(-1), ["albuterol", { puffs: 4 }]);
+
   const rescueGroup = controls.medicationGroups.find((g) => g.keys.includes("sodium_bicarbonate"));
   assert.equal(rescueGroup.section.open, false);
 
@@ -455,6 +471,7 @@ test("extracorporeal controls gate mode fields, submit SettingsEditor diffs, and
   assert.equal($("ecmo-active-panel").hidden, false);
   assert.equal($("ecmo-lv-vent-row").hidden, false);
   assert.equal($("c-ecmo-lv-vent").disabled, false);
+  assert.equal($("c-ecmo-fio2").step, "1");
   assert.equal($("c-ecmo-sevo").disabled, false);
   assert.equal($("c-ecmo-venous-clamp").disabled, true);
   assert.equal($("c-ecmo-bg-strategy").disabled, true);
@@ -483,6 +500,7 @@ test("extracorporeal controls gate mode fields, submit SettingsEditor diffs, and
   controls.state = makeState({ extracorporeal: cpbState });
   controls.syncExtracorporeal(cpbState);
   assert.equal($("c-ecmo-lv-vent").disabled, false);
+  assert.equal($("c-ecmo-fio2").step, "1");
   assert.equal($("c-ecmo-sevo").disabled, false);
   assert.equal($("c-ecmo-venous-clamp").disabled, false);
   assert.equal($("c-ecmo-bg-strategy").disabled, false);
@@ -701,6 +719,17 @@ test("airway tools and crisis procedures bind, reset on re-bind, and sync state"
   assert.match($("crisis-proc-feedback").textContent, /0:45.*Chest decompression/);
   controls.syncCrisisProcedures({ pneumothorax: { decompressed: true }, embolism: { thrombolysis: true } });
   assert.match($("crisis-proc-summary").textContent, /Chest vented.*Lysis running/);
+
+  // Airway adjunct buttons disable appropriately by airway mode.
+  controls.sync(makeState({ airway: "Mask" }), 0);
+  assert.equal($("c-opa").disabled, false);
+  assert.equal($("c-two-hand").disabled, false);
+  controls.sync(makeState({ airway: "ETT" }), 0);
+  assert.equal($("c-opa").disabled, true);
+  assert.equal($("c-two-hand").disabled, true);
+  controls.sync(makeState({ airway: "None" }), 0);
+  assert.equal($("c-opa").disabled, false);
+  assert.equal($("c-two-hand").disabled, true);
 });
 
 test("neuraxial controls update drug defaults, preserve epidural draft rate, and sync block readouts", async (t) => {
@@ -721,13 +750,18 @@ test("neuraxial controls update drug defaults, preserve epidural draft rate, and
   assert.equal($("c-epidural-epi").checked, false);
   assert.equal($("c-epidural-rate").value, "0");
 
-  // Drug switches update default doses, concentrations, and infusion label.
+  // Drug switches update default doses, concentration ceilings, and infusion label.
   $("c-spinal-drug").value = "lidocaine";
   $("c-spinal-drug").onchange();
   assert.equal($("c-spinal-dose").value, "50");
 
+  $("c-epidural-drug").value = "bupivacaine";
+  $("c-epidural-drug").onchange();
+  assert.equal(Math.max(...$("c-epidural-conc").options.map((o) => Number(o.value))), 0.5);
+
   $("c-epidural-drug").value = "lidocaine";
   $("c-epidural-drug").onchange();
+  assert.equal(Math.max(...$("c-epidural-conc").options.map((o) => Number(o.value))), 2.0);
   assert.equal($("c-epidural-conc").value, "2");
   assert.match($("c-epidural-rate-label").textContent, /0\.5%/);
 
@@ -771,6 +805,18 @@ test("neuraxial controls update drug defaults, preserve epidural draft rate, and
   assert.deepEqual(sent.at(-1), ["neuraxial_epidural_catheter", { placed: false }]);
   controls.syncNeuraxial({ active: true, last_check: null, epidural_catheter: false, epidural_rate: 0 });
   assert.equal($("c-epidural-remove").hidden, true);
+
+  // Mid-infusion reload syncs active epidural drug and concentration into the display.
+  controls.sync(makeState({
+    neuraxial: {
+      epidural_catheter: true,
+      epidural_rate: 8.0,
+      epidural_drug: "ropivacaine",
+      epidural_conc: 0.2,
+    },
+  }), 10);
+  assert.equal($("c-epidural-drug").value, "ropivacaine");
+  assert.match($("neuraxial-summary").textContent, /0\.2% ropivacaine/);
 });
 
 test("gas supply binds valve and drive commands and syncs cylinder and degraded supply states", async (t) => {
@@ -817,6 +863,7 @@ test("gas supply binds valve and drive commands and syncs cylinder and degraded 
 });
 
 test("temporary pacemaker binds commands and enforces transcutaneous vs epicardial route limits", async (t) => {
+  const { nudgeNumber } = await import("../anasim/web_assets/stepping.js");
   const { controls, $, sent } = setupControls(t);
   controls.state = makeState();
 
@@ -841,16 +888,19 @@ test("temporary pacemaker binds commands and enforces transcutaneous vs epicardi
   assert.match($("c-pace-readout").textContent, /capture/i);
 
   controls.syncPacemaker({
-    mode: "ddd", route: "epicardial", rate: 80, output_ma: 10, capture: true,
-    threshold_ma: 4, inhibited: false, async_competition: false,
+    mode: "ddd", route: "epicardial", rate: 80, output_ma: 3.5, capture: true,
+    threshold_ma: 2.0, inhibited: false, async_competition: false,
   });
   assert.equal($("c-pace-output").max, "25");
   assert.equal($("c-pace-output").step, "any");
+  assert.equal($("c-pace-output").dataset.step, "0.5");
   assert.ok(paceMode.options.every((opt) => !opt.disabled));
+  nudgeNumber($("c-pace-output"), -1);
+  assert.equal($("c-pace-output").value, "3");
 });
 
-test("non-pregnant position row reveals for neuraxial or VAE triggers and submits changes", async (t) => {
-  const { controls, $, sent } = setupControls(t);
+test("position row reveals for neuraxial or VAE triggers and stays visible in pregnancy", async (t) => {
+  const { controls, $, sent, dispose } = setupControls(t);
   assert.equal($("c-position-row").hidden, true);
   controls.sync(makeState({ position: "supine" }), 0);
   assert.equal($("c-position-row").hidden, true);
@@ -866,6 +916,17 @@ test("non-pregnant position row reveals for neuraxial or VAE triggers and submit
   assert.deepEqual(sent.at(-1), ["position", { position: "supine" }]);
   controls.sync(makeState({ position: "supine", embolism: { vae_active: false, vae_air_ml: 0 } }), 0);
   assert.equal($("c-position-row").hidden, true);
+  dispose();
+
+  // Pregnant patients keep the maternal position row visible at baseline.
+  const preg = setupControls(t, { info: { patient: { sex: "female", gestational_age_weeks: 36 } } });
+  assert.equal(preg.$("c-position-row").hidden, false);
+  preg.controls.sync(makeState({ position: "supine" }), 0);
+  assert.equal(preg.$("c-position-row").hidden, false);
+  assert.equal(preg.$("c-position-label").textContent, "Maternal position");
+  preg.$("c-position").value = "left_lateral";
+  await preg.$("c-position").onchange();
+  assert.deepEqual(preg.sent.at(-1), ["position", { position: "left_lateral" }]);
 });
 
 test("pneumoperitoneum selector includes 15 mmHg, toggles IAP, and updates stimulation event badge", async (t) => {
@@ -952,19 +1013,6 @@ test("LAST and MetHb agent selects lock while active and reset on re-bind", (t) 
   assert.equal($("c-methb-agent").value, "benzocaine");
 });
 
-test("pregnant patient keeps maternal position row visible at baseline", async (t) => {
-  const { controls, $, sent } = setupControls(t, {
-    info: { patient: { sex: "female", gestational_age_weeks: 36 } },
-  });
-  assert.equal($("c-position-row").hidden, false);
-  controls.sync(makeState({ position: "supine" }), 0);
-  assert.equal($("c-position-row").hidden, false);
-  assert.equal($("c-position-label").textContent, "Maternal position");
-  $("c-position").value = "left_lateral";
-  await $("c-position").onchange();
-  assert.deepEqual(sent.at(-1), ["position", { position: "left_lateral" }]);
-});
-
 test("ventilator Pmax stays visible across pressure modes with PEEP bounds and integer dial steps", (t) => {
   const { controls, $ } = setupControls(t);
   for (const mode of ["PCV", "SIMV-PC", "PSV"]) {
@@ -975,47 +1023,26 @@ test("ventilator Pmax stays visible across pressure modes with PEEP bounds and i
   controls.sync(makeState({ vent: { mode: "CPAP", peep: 10, p_max: 35 } }), 0);
   assert.equal($("c-peep").max, "50");
   assert.equal($("c-tv").step, "1");
-  assert.equal($("c-ecmo-fio2").step, "1");
 });
 
-test("the resuscitation module opens by itself for arrest rhythms but not for pulseless electrical activity", (t) => {
+test("the resuscitation module opens for arrest rhythms, ignores non-arrest hypotension, and reopens on recurrence", (t) => {
   const { controls, $ } = setupControls(t);
-  $("resus-module").open = false;
+  const resus = $("resus-module");
+  resus.open = false;
   controls.sync(makeState({ ecg_rhythm: "Sinus rhythm" }), 0, false, { MAP: "low", MAPExtreme: "low" });
   controls.syncTick(1, false, { MAP: "low", MAPExtreme: "low" });
-  assert.equal($("resus-module").open, false);
+  assert.equal(resus.open, false);
+
   controls.syncTick(2, false, { VFIB: "high" });
-  assert.equal($("resus-module").open, true);
-});
+  assert.equal(resus.open, true);
 
-test("airway adjunct buttons disable appropriately by airway mode", (t) => {
-  const { controls, $ } = setupControls(t);
-  controls.sync(makeState({ airway: "Mask" }), 0);
-  assert.equal($("c-opa").disabled, false);
-  assert.equal($("c-two-hand").disabled, false);
-  controls.sync(makeState({ airway: "ETT" }), 0);
-  assert.equal($("c-opa").disabled, true);
-  assert.equal($("c-two-hand").disabled, true);
-  controls.sync(makeState({ airway: "None" }), 0);
-  assert.equal($("c-opa").disabled, false);
-  assert.equal($("c-two-hand").disabled, true);
-});
+  // Clearing urgent alarms resets resusWasUrgent so a recurrent arrest reopens the panel.
+  resus.open = false;
+  controls.syncTick(3, false, {});
+  assert.equal(resus.open, false);
 
-test("epidural concentration limits and catheter removal handle drug options and null responses", async (t) => {
-  const { controls, $ } = setupControls(t, {
-    info: { modules: { neuraxial: true } },
-    send: async (cmd) => (cmd === "neuraxial_epidural_catheter" ? null : {}),
-  });
-  $("c-epidural-drug").value = "bupivacaine";
-  $("c-epidural-drug").onchange();
-  assert.equal(Math.max(...$("c-epidural-conc").options.map((o) => Number(o.value))), 0.5);
-  $("c-epidural-drug").value = "lidocaine";
-  $("c-epidural-drug").onchange();
-  assert.equal(Math.max(...$("c-epidural-conc").options.map((o) => Number(o.value))), 2.0);
-  controls.sync(makeState({ neuraxial: { epidural_catheter: true, epidural_rate: 8 } }), 5);
-  controls.epiduralRateDraft = true;
-  await $("c-epidural-remove").onclick();
-  assert.equal(controls.epiduralRateDraft, false);
+  controls.syncTick(4, false, { Asystole: "high" });
+  assert.equal(resus.open, true);
 });
 
 test("completed heparinized ROTEM with flatlined INTEM retains heparin-effect summary", (t) => {
@@ -1114,6 +1141,22 @@ test("gas supply UI prioritizes delivered FGF and distinguishes low pressure fro
   assert.equal($("c-o2-flush").disabled, true);
   assert.equal($("c-o2-supply-alert").textContent, "O₂ supply lost");
   assert.match($("gas-supply-summary").textContent, /O₂ lost/);
+
+  // N2O hypoxic guard tracks the 3:1 O2 ratio without false positives on N2O brownout.
+  controls.sync(makeState({ fgf: { o2: 1.0, air: 0, n2o: 6.0 }, o2_connected: true }), 10);
+  assert.equal($("c-n2o-guard").hidden, false);
+  assert.match($("c-n2o-guard").textContent, /3\.0 L\/min/);
+
+  controls.sync(makeState({ fgf: { o2: 2.0, air: 0, n2o: 4.0 }, o2_connected: true }), 20);
+  assert.equal($("c-n2o-guard").hidden, true);
+
+  controls.sync(makeState({
+    fgf: { o2: 2.0, air: 0, n2o: 2.0 },
+    fgf_delivered: { o2: 2.0, air: 0, n2o: 1.0 },
+    o2_connected: true,
+    gas_supply: { o2_available: true, o2_scale: 1.0, n2o_available: false, n2o_scale: 0.5 },
+  }), 25);
+  assert.equal($("c-n2o-guard").hidden, true);
 });
 
 test("ended cases keep controls disabled across state sync", (t) => {
@@ -1144,7 +1187,7 @@ test("ended cases keep controls disabled across state sync", (t) => {
   }
 });
 
-test("JS ROTEM SVG trace rendering narrows EXTEM under hyperfibrinolysis while preserving APTEM", (t) => {
+test("JS ROTEM SVG trace rendering narrows EXTEM under hyperfibrinolysis and stays wide with minimal lysis", (t) => {
   const { controls, $ } = setupControls(t);
   controls.ended = false;
   controls.rotems = [{
@@ -1185,20 +1228,6 @@ test("JS ROTEM SVG trace rendering narrows EXTEM under hyperfibrinolysis while p
   controls.showRotems();
   const wideExtem = polyHeights($("rotem-traces").querySelectorAll("polygon")[0]);
   assert.ok(wideExtem.end > 14.0, `expected non-lytic EXTEM end half-height > 14 px, got ${wideExtem.end}`);
-});
-
-test("epidural drug and concentration sync updates display on mid-infusion reload", (t) => {
-  const { controls, $ } = setupControls(t);
-  controls.sync(makeState({
-    neuraxial: {
-      epidural_catheter: true,
-      epidural_rate: 8.0,
-      epidural_drug: "ropivacaine",
-      epidural_conc: 0.2,
-    },
-  }), 10);
-  assert.equal($("c-epidural-drug").value, "ropivacaine");
-  assert.match($("neuraxial-summary").textContent, /0\.2% ropivacaine/);
 });
 
 test("Controls keeps action button disabled while actionBusy and across ended or destroyed state", async (t) => {
@@ -1257,31 +1286,6 @@ test("drug cards apply ISO 26825:2020 syringe-label classes", (t) => {
   controls.filterMedications();
 });
 
-test("N2O hypoxic guard badge tracks 3:1 O2 ratio without false positives on N2O brownout", (t) => {
-  const { controls, $ } = setupControls(t);
-  controls.sync(makeState({
-    fgf: { o2: 1.0, air: 0, n2o: 6.0 },
-    o2_connected: true,
-  }), 10);
-  assert.equal($("c-n2o-guard").hidden, false);
-  assert.match($("c-n2o-guard").textContent, /3\.0 L\/min/);
-
-  controls.sync(makeState({
-    fgf: { o2: 2.0, air: 0, n2o: 4.0 },
-    o2_connected: true,
-  }), 20);
-  assert.equal($("c-n2o-guard").hidden, true);
-
-  // N2O pipeline brownout within the 3:1 O2 ratio must not falsely display the hypoxic guard.
-  controls.sync(makeState({
-    fgf: { o2: 2.0, air: 0, n2o: 2.0 },
-    fgf_delivered: { o2: 2.0, air: 0, n2o: 1.0 },
-    o2_connected: true,
-    gas_supply: { o2_available: true, o2_scale: 1.0, n2o_available: false, n2o_scale: 0.5 },
-  }), 25);
-  assert.equal($("c-n2o-guard").hidden, true);
-});
-
 test("pending fluid and blood infusion counters and NIBP interval sync with controls", (t) => {
   const { controls, $ } = setupControls(t);
   controls.sync(makeState({
@@ -1323,53 +1327,53 @@ test("venous pre-oxygenator blood gas switches labels and suppresses arterial ga
   assert.equal(vRows.get("Lactate").className, "abg-high");
 });
 
-test("term pregnancy uses gestational ABG reference ranges without flagging normal maternal physiology", (t) => {
-  const { controls, $ } = setupControls(t, { info: { patient: { sex: "female", gestational_age_weeks: 38 } } });
-  controls.bloodGases = [{
+test("pregnancy ABG reference ranges adapt by gestational age", (t) => {
+  const term = setupControls(t, { info: { patient: { sex: "female", gestational_age_weeks: 38 } } });
+  term.controls.bloodGases = [{
     drawn_at: 10, ready_at: 20, site: "arterial", ph: 7.43, pa_co2: 30, pao2: 105,
     hco3: 20.0, base_excess: -3.0, lactate: 1.1, sodium: 137, potassium: 3.9,
     chloride: 105, ionized_calcium: 1.18, magnesium: 0.80, glucose: 95,
     sao2: 98.5, methb_pct: 0.4, hb: 11.2, fio2: 0.21,
   }];
-  controls.shownBloodGases = null;
-  controls.time = 40;
-  controls.showBloodGases();
-  const pRows = new Map(
-    $("abg-results").querySelector("table").tBodies[0].children.map((tr) => [tr.children[0].textContent, tr]),
+  term.controls.shownBloodGases = null;
+  term.controls.time = 40;
+  term.controls.showBloodGases();
+  const termRows = new Map(
+    term.$("abg-results").querySelector("table").tBodies[0].children.map((tr) => [tr.children[0].textContent, tr]),
   );
-  assert.equal(pRows.get("PaCO₂").children[1].textContent, "25–33");
-  assert.equal(pRows.get("PaCO₂").children[2].className, "");
-  assert.equal(pRows.get("HCO₃⁻").children[1].textContent, "16–22");
-  assert.equal(pRows.get("HCO₃⁻").children[2].className, "");
-  assert.equal(pRows.get("Base excess").children[1].textContent, "−5 to 0");
-  assert.equal(pRows.get("Base excess").children[2].className, "");
-  assert.equal(pRows.get("Hb").children[1].textContent, "9.5–15.0");
-  assert.equal(pRows.get("Hb").children[2].className, "");
-});
+  assert.equal(termRows.get("PaCO₂").children[1].textContent, "25–33");
+  assert.equal(termRows.get("PaCO₂").children[2].className, "");
+  assert.equal(termRows.get("HCO₃⁻").children[1].textContent, "16–22");
+  assert.equal(termRows.get("HCO₃⁻").children[2].className, "");
+  assert.equal(termRows.get("Base excess").children[1].textContent, "−5 to 0");
+  assert.equal(termRows.get("Base excess").children[2].className, "");
+  assert.equal(termRows.get("Hb").children[1].textContent, "9.5–15.0");
+  assert.equal(termRows.get("Hb").children[2].className, "");
+  term.dispose();
 
-test("early first-trimester pregnancy uses 1st-trimester Hb without prematurely flagging PaCO2/HCO3", (t) => {
-  const { controls, $ } = setupControls(t, { info: { patient: { sex: "female", gestational_age_weeks: 8 } } });
-  controls.bloodGases = [{
+  // Early first-trimester pregnancy uses 1st-trimester Hb without prematurely flagging PaCO2/HCO3.
+  const early = setupControls(t, { info: { patient: { sex: "female", gestational_age_weeks: 8 } } });
+  early.controls.bloodGases = [{
     drawn_at: 10, ready_at: 20, site: "arterial", ph: 7.42, pa_co2: 36, pao2: 102,
     hco3: 23.1, base_excess: -1.0, lactate: 1.0, sodium: 139, potassium: 4.0,
     chloride: 103, ionized_calcium: 1.20, magnesium: 0.85, glucose: 92,
     sao2: 98.5, methb_pct: 0.4, hb: 13.5, fio2: 0.21,
   }];
-  controls.shownBloodGases = null;
-  controls.time = 40;
-  controls.showBloodGases();
-  const rows = new Map(
-    $("abg-results").querySelector("table").tBodies[0].children.map((tr) => [tr.children[0].textContent, tr]),
+  early.controls.shownBloodGases = null;
+  early.controls.time = 40;
+  early.controls.showBloodGases();
+  const earlyRows = new Map(
+    early.$("abg-results").querySelector("table").tBodies[0].children.map((tr) => [tr.children[0].textContent, tr]),
   );
-  assert.equal(rows.get("PaCO₂").children[1].textContent, "35–45");
-  assert.equal(rows.get("PaCO₂").children[2].className, "");
-  assert.equal(rows.get("HCO₃⁻").children[1].textContent, "22–26");
-  assert.equal(rows.get("HCO₃⁻").children[2].className, "");
-  assert.equal(rows.get("Hb").children[1].textContent, "11.6–13.9");
-  assert.equal(rows.get("Hb").children[2].className, "");
+  assert.equal(earlyRows.get("PaCO₂").children[1].textContent, "35–45");
+  assert.equal(earlyRows.get("PaCO₂").children[2].className, "");
+  assert.equal(earlyRows.get("HCO₃⁻").children[1].textContent, "22–26");
+  assert.equal(earlyRows.get("HCO₃⁻").children[2].className, "");
+  assert.equal(earlyRows.get("Hb").children[1].textContent, "11.6–13.9");
+  assert.equal(earlyRows.get("Hb").children[2].className, "");
 });
 
-test("CasePanel renders exempt outcomes distinctly from met and missed outcomes", (t) => {
+test("CasePanel renderReview distinguishes outcome statuses and shows the 12-hour time-limit banner", (t) => {
   const { $ } = setupIndexDoc(t);
   const prevWin = globalThis.window;
   globalThis.window = { addEventListener: () => {}, print: () => {} };
@@ -1403,6 +1407,45 @@ test("CasePanel renders exempt outcomes distinctly from met and missed outcomes"
     assert.match(rows[1].children[1].className, /\bis-exempt\b/);
     assert.equal(rows[2].children[1].textContent, "Met");
     assert.match(rows[2].children[1].className, /\bis-met\b/);
+
+    panel.renderReview({
+      name: "TIVA induction",
+      mode: "guided",
+      reason: "time_limit",
+      duration: 43200,
+      hints_used: 0,
+      outcomes: [],
+      safety_events: [],
+      learning_points: [],
+      physiology: { lowest_map: 80, lowest_spo2: 98, hypotension_s: 0, hypoxemia_s: 0 },
+      timeline: [],
+    });
+    const banner = $("case-review-content").children.find((el) => el.className === "case-arrest-banner");
+    assert.ok(banner);
+    assert.equal(banner.textContent, "The case ended at the 12-hour simulation limit.");
+  } finally {
+    panel.destroy();
+  }
+});
+
+test("CasePanel instructions collapse on request and reopen at the next step", (t) => {
+  const { $ } = setupIndexDoc(t);
+  const prevWin = globalThis.window;
+  globalThis.window = { addEventListener: () => {}, print: () => {} };
+  t.after(() => { globalThis.window = prevWin; });
+  $("case-review-dialog").close = () => {};
+  $("case-review-dialog").showModal = () => {};
+
+  const panel = new CasePanel(async () => ({}), () => {}, BASE_INFO);
+  try {
+    const step = (index) => ({ index, mode: "guided", complete: false, briefing: "", observations: [], hint: null, actions: [] });
+    panel.update(step(0));
+    $("case-collapse").onclick();
+    panel.update(step(0));
+    assert.equal($("scenario").dataset.collapsed, "true");
+    assert.equal($("case-collapse").getAttribute("aria-expanded"), "false");
+    panel.update(step(1));
+    assert.equal($("scenario").dataset.collapsed, undefined);
   } finally {
     panel.destroy();
   }
@@ -1439,27 +1482,18 @@ test("Controls destroyed or ended blocks send and stops mid-sequence airway upda
   assert.equal(sent.length, 1);
 });
 
-test("drug cards and pacemaker output expose route-appropriate keyboard stepping increments", async (t) => {
-  const { nudgeNumber } = await import("../anasim/web_assets/stepping.js");
+test("drug cards expose dose-appropriate keyboard stepping increments", (t) => {
   const { controls, $ } = setupControls(t);
-
   assert.equal(controls.drugs.vaso.rate.dataset.step, "0.01");
   assert.equal(controls.drugs.remi.rate.dataset.step, "0.05");
   assert.equal(controls.drugs.naloxone.bolus.dataset.step, "0.01");
   assert.equal($("c-lipid-bolus").dataset.step, "10");
-
-  // Epicardial pacing uses 0.5 mA steps instead of transcutaneous 5 mA steps.
-  controls.syncPacemaker({
-    mode: "vvi", route: "epicardial", rate: 75, output_ma: 3.5, capture: true,
-    threshold_ma: 2.0, inhibited: false, async_competition: false,
-  });
-  assert.equal($("c-pace-output").dataset.step, "0.5");
-  nudgeNumber($("c-pace-output"), -1);
-  assert.equal($("c-pace-output").value, "3");
 });
 
-test("neuraxial forms reject blank inputs without sending zero doses", async (t) => {
-  const { $, sent } = setupControls(t, { info: { modules: { neuraxial: true } } });
+test("neuraxial forms reject blank inputs and clear epidural draft on null catheter removal", async (t) => {
+  const { controls, $, sent } = setupControls(t, {
+    send: async (cmd) => (cmd === "neuraxial_epidural_catheter" ? null : {}),
+  });
   assert.equal($("c-spinal-dose").required, true);
   assert.equal($("c-epidural-vol").required, true);
   assert.equal($("c-epidural-rate").required, true);
@@ -1471,6 +1505,11 @@ test("neuraxial forms reject blank inputs without sending zero doses", async (t)
   $("c-epidural-rate").value = "";
   await $("c-epidural-rate-apply").onclick();
   assert.equal(sent.length, countBefore);
+
+  controls.sync(makeState({ neuraxial: { epidural_catheter: true, epidural_rate: 8 } }), 5);
+  controls.epiduralRateDraft = true;
+  await $("c-epidural-remove").onclick();
+  assert.equal(controls.epiduralRateDraft, false);
 });
 
 test("CasePanel freezeControls disables panel inputs, buttons, and ECG lead selector until destroy", (t) => {
@@ -1545,15 +1584,8 @@ test("JS ROTEM C1-Hermite amplitude and ML match Python coagulation.py across ly
   }
 });
 
-test("manual breath honors sub-deliverable APL/mask floors and rigidity banner distinguishes opioid chest-wall rigidity", (t) => {
+test("patient observation banner distinguishes opioid chest-wall rigidity from generalized rigidity", (t) => {
   const { controls, $ } = setupControls(t);
-  controls.sync(makeState({ airway: "Mask", mask_seal: 100, bag_mask: false, apl: 0.2, vent: { on: false } }), 0);
-  assert.equal($("c-bag-breath").disabled, true);
-  controls.sync(makeState({ airway: "Mask", mask_seal: 0, bag_mask: false, apl: 20, vent: { on: false } }), 0);
-  assert.equal($("c-bag-breath").disabled, true);
-  controls.sync(makeState({ airway: "Mask", mask_seal: 100, bag_mask: false, apl: 20, bag: { rr: 12, tv: 10 }, vent: { on: false } }), 0);
-  assert.equal($("c-bag-breath").disabled, true);
-
   controls.sync(makeState({ muscle_rigidity: false, chest_wall_rigidity: true }), 0);
   assert.match($("patient-observation").textContent, /Chest-wall rigidity/);
   assert.doesNotMatch($("patient-observation").textContent, /Generalized muscle rigidity/);
@@ -1563,7 +1595,7 @@ test("blocked lipid and defibrillator shock responses display clinical feedback 
   const blockedFeedback = { level: "blocked", code: "test_block", message: "Blocked for safety." };
   const { controls, $, sent } = setupControls(t, {
     send: async (cmd, args) => {
-      if ((cmd === "fluid" && args?.kind === "lipid") || cmd === "lipid_rate" || cmd === "shock") {
+      if ((cmd === "fluid" && args?.kind === "lipid") || cmd === "shock") {
         return { feedback: blockedFeedback };
       }
       return {};
@@ -1584,34 +1616,154 @@ test("blocked lipid and defibrillator shock responses display clinical feedback 
   assert.deepEqual(sent.map(([cmd]) => cmd), ["fluid", "shock"]);
 });
 
-test("albuterol MDI card renders in medications tab and submits puff dose", async (t) => {
-  const { controls, sent } = setupControls(t, {
-    send: async () => ({
-      medication: { id: 1, time: 10, key: "albuterol", text: "Albuterol MDI 4 puffs given" },
-    }),
-  });
-  assert.ok(controls.medicationRows.has("albuterol"));
-  const card = controls.medicationRows.get("albuterol").card;
-  const giveBtn = card.querySelector("button");
-  await giveBtn.onclick();
-  assert.equal(sent.length, 1);
-  assert.equal(sent[0][0], "albuterol");
-  assert.equal(sent[0][1].puffs, 4);
+test("Controls.syncTick advances streaming ROTEM until complete_at and keeps resusWasUrgent aligned with CPR/PEA", (t) => {
+  const { controls, $ } = setupControls(t);
+  const ch = ROTEM_CASES[0].ch;
+  controls.rotems = [{
+    drawn_at: 0,
+    started_at: 60,
+    ready_at: 60,
+    complete_at: 2760,
+    extem: ch,
+    intem: ch,
+    heptem: ch,
+    fibtem: ch,
+    aptem: ch,
+  }];
+  controls.openTab("Labs");
+  controls.sync(makeState(), 120, false, {});
+  assert.match($("rotem-pending").textContent, /1:00 \/ 45:00/);
+  assert.equal($("rotem-preliminary").hidden, false);
+
+  // Past ready_at (60 s) but before complete_at (2760 s), syncTick keeps advancing the trace.
+  controls.syncTick(660, false, {});
+  assert.match($("rotem-pending").textContent, /10:00 \/ 45:00/);
+  controls.syncTick(2760, false, {});
+  assert.match($("rotem-pending").textContent, /Complete/);
+  assert.equal($("rotem-preliminary").hidden, true);
+
+  // Active CPR or PEA keeps resusWasUrgent true in syncTick so collapsing resus does not reopen on next sync.
+  const resus = $("resus-module");
+  controls.sync(makeState({ compressions: { active: true, since: 100 } }), 2765, false, {});
+  assert.equal(resus.open, true);
+  assert.equal(controls.resusWasUrgent, true);
+  resus.open = false;
+  controls.syncTick(2770, false, {});
+  assert.equal(controls.resusWasUrgent, true);
+  assert.equal(resus.open, false);
+
+  controls.sync(makeState({ compressions: { active: false }, ecg_rhythm: "PEA" }), 2775, false, {});
+  resus.open = false;
+  controls.syncTick(2780, false, {});
+  assert.equal(controls.resusWasUrgent, true);
+  assert.equal(resus.open, false);
 });
 
-test("Controls.syncTick clears resusWasUrgent when an urgent alarm resolves so recurrence reopens resus", (t) => {
-  const { controls, $ } = setupControls(t);
-  const resus = $("resus-module");
-  controls.sync(makeState(), 1, false, {});
-  assert.equal(resus.open, false);
+test("practice cases disable #c-vent-drive, session end hides feedback while allowing dismiss_feedback, and freezeControls disables #run", async (t) => {
+  const { controls, $, sent } = setupControls(t, {
+    info: { scenario: { name: "Induction", mode: "guided", total: 3 } },
+  });
+  assert.equal($("c-vent-drive").disabled, true);
+  controls.sync(makeState({ gas_supply: { vent_drive_mode: "o2_only" } }), 1, false, {});
+  assert.equal($("c-vent-drive").disabled, true);
 
-  controls.syncTick(2, false, { Asystole: { high: true } });
-  assert.equal(resus.open, true);
+  // Ending the session hides #clinical-feedback and blocks normal commands while still allowing dismiss_feedback.
+  controls.showClinicalFeedback({ level: "warning", message: "Check ventilation." });
+  assert.equal($("clinical-feedback").hidden, false);
+  controls.sync(makeState({ clinical_feedback: { level: "warning", message: "Check ventilation." } }), 5, true, {});
+  assert.equal($("clinical-feedback").hidden, true);
+  controls.showClinicalFeedback({ level: "blocked", message: "Late feedback." });
+  assert.equal($("clinical-feedback").hidden, true);
 
-  resus.open = false;
-  controls.syncTick(3, false, {});
-  assert.equal(resus.open, false);
+  const blockedCmd = await controls.send("airway", { mode: "Mask" });
+  assert.equal(blockedCmd, undefined);
+  assert.equal(sent.length, 0);
+  const dismissed = await controls.send("dismiss_feedback", {});
+  assert.notEqual(dismissed, undefined);
+  assert.deepEqual(sent, [["dismiss_feedback", {}]]);
 
-  controls.syncTick(4, false, { Asystole: { high: true } });
-  assert.equal(resus.open, true);
+  // CasePanel.freezeControls disables #run and always hides #clinical-feedback even if already frozen.
+  const prevWin = globalThis.window;
+  globalThis.window = { addEventListener: () => {}, print: () => {} };
+  t.after(() => { globalThis.window = prevWin; });
+  $("case-review-dialog").close = () => {};
+  $("case-review-dialog").showModal = () => {};
+  const panel = new CasePanel(async () => ({}), () => {}, BASE_INFO);
+  assert.equal($("run").disabled, false);
+  panel.freezeControls();
+  assert.equal($("run").disabled, true);
+  $("clinical-feedback").hidden = false;
+  panel.freezeControls();
+  assert.equal($("clinical-feedback").hidden, true);
+  panel.destroy();
+  assert.equal($("run").disabled, false);
+});
+
+test("focused select reverts on rejection, pace-route defers output cap, ASRA clears epidural draft, and ropivacaine offers 0.75%", async (t) => {
+  let paceResolver = null;
+  const { controls, $, document } = setupControls(t, {
+    send: (name) => {
+      if (name === "bair_hugger") return Promise.resolve(undefined);
+      if (name === "pacing") return new Promise((resolve) => { paceResolver = resolve; });
+      if (name === "neuraxial_epidural_rate") {
+        return Promise.resolve({
+          feedback: { level: "blocked", code: "neuraxial_coagulopathy", message: "ASRA blocked" },
+        });
+      }
+      return Promise.resolve({});
+    },
+  });
+  controls.sync(makeState({
+    bair_hugger: 0,
+    pacemaker: { mode: "off", route: "transcutaneous", rate_bpm: 70, output_ma: 60 },
+    neuraxial: { active: false, epidural_catheter: false, epidural_rate: 0 },
+  }), 1, false, {});
+
+  // 1. Focused direct-onchange <select> reverts even while focused when command is rejected.
+  const bair = $("c-bair");
+  document.activeElement = bair;
+  bair.value = "43";
+  await bair.onchange();
+  assert.equal(bair.value, "0");
+  document.activeElement = null;
+
+  // 2. #c-pace-route defers #c-pace-output max/step change until command resolves.
+  const route = $("c-pace-route");
+  const paceOut = $("c-pace-output");
+  assert.equal(paceOut.max, "200");
+  route.value = "epicardial";
+  const blockedPacing = route.onchange();
+  assert.equal(paceOut.max, "200");
+  paceResolver({ feedback: { level: "blocked", message: "Blocked" } });
+  await blockedPacing;
+  assert.equal(route.value, "transcutaneous");
+  assert.equal(paceOut.max, "200");
+
+  route.value = "epicardial";
+  const okPacing = route.onchange();
+  assert.equal(paceOut.max, "200");
+  paceResolver({});
+  await okPacing;
+  assert.equal(paceOut.max, "25");
+  assert.equal(paceOut.dataset.step, "0.5");
+
+  // 3. #c-epidural-conc includes 0.75% for ropivacaine (not bupivacaine), and ASRA block clears draft.
+  const epiDrug = $("c-epidural-drug");
+  const epiConc = $("c-epidural-conc");
+  epiDrug.value = "ropivacaine";
+  epiDrug.onchange();
+  const ropiVals = epiConc.children.map((opt) => opt.value);
+  assert.ok(ropiVals.includes("0.75"));
+  epiDrug.value = "bupivacaine";
+  epiDrug.onchange();
+  const bupiVals = epiConc.children.map((opt) => opt.value);
+  assert.ok(!bupiVals.includes("0.75"));
+
+  const epiRate = $("c-epidural-rate");
+  epiRate.value = "10";
+  epiRate.oninput();
+  assert.equal(controls.epiduralRateDraft, true);
+  await $("c-epidural-rate-apply").onclick();
+  assert.equal(controls.epiduralRateDraft, false);
+  assert.equal(epiRate.value, "0");
 });

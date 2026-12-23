@@ -66,7 +66,6 @@ def test_bicarbonate_acute_etco2_spike_and_apneic_co2_retention(engine_factory, 
         config=SimulationConfig(mode="steady_state", maintenance_fluid_ml_hr=0.0, rng_seed=1),
         start=True,
     )
-    advance_time(vented, 120.0, dt=1.0, monitors=False)
     ctrl = copy.deepcopy(vented)
     vented.give_sodium_bicarbonate(50.0)
     peak_delta_etco2 = 0.0
@@ -106,14 +105,14 @@ def test_bicarbonate_rate_dependent_hyperosmolar_and_alkalemic_vasodilation(engi
         config=SimulationConfig(mode="steady_state", maintenance_fluid_ml_hr=0.0, rng_seed=1),
         start=True,
     )
-    advance_time(base, 120.0, dt=1.0, monitors=False)
     rapid = copy.deepcopy(base)
     slow = copy.deepcopy(base)
 
     # Rapid 1 mEq/kg (70 mEq) bolus over 5 s vs slow 60 s push.
     rapid_min_svr = rapid.state.svr
     rapid_min_map = rapid.state.map
-    slow_min_factor = 1.0
+    slow_min_svr = slow.state.svr
+    slow_min_map = slow.state.map
     for sec in range(120):
         if sec < 5:
             rapid.hemo.add_volume(70.0 / 5.0, label="bicarbonate")
@@ -124,12 +123,16 @@ def test_bicarbonate_rate_dependent_hyperosmolar_and_alkalemic_vasodilation(engi
         if sec < 30:
             rapid_min_svr = min(rapid_min_svr, rapid.state.svr)
             rapid_min_map = min(rapid_min_map, rapid.state.map)
-        slow_min_factor = min(slow_min_factor, slow.hemo._hyperosmolar_svr_factor)
+        slow_min_svr = min(slow_min_svr, slow.state.svr)
+        slow_min_map = min(slow_min_map, slow.state.map)
     assert rapid_min_svr < base.state.svr * 0.90
     assert rapid_min_map < base.state.map * 0.92
     # Transient hyperosmolar vasodilation recovers by 2 min and stays much milder on a 60 s push.
     assert rapid.state.svr > rapid_min_svr + 0.08 * base.state.svr
-    assert slow_min_factor > 0.92
+    assert slow_min_svr > base.state.svr * 0.90
+    assert slow_min_svr > rapid_min_svr + 0.05 * base.state.svr
+    assert slow_min_map > base.state.map * 0.92
+    assert slow_min_map > rapid_min_map + 3.0
 
     # Calibrated alkalemia above pH 7.50 produces direct alkalemic vasodilation.
     alk = copy.deepcopy(base)
@@ -184,15 +187,21 @@ def test_bicarbonate_vfib_zero_flow_isolates_arterial_sodium_without_rosc_shock(
         config=SimulationConfig(mode="steady_state", dt=2.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
         start=True,
     )
+    ctrl = copy.deepcopy(arrest)
     abg0 = arrest.draw_blood_gas()
     arrest.set_rhythm(RhythmType.VFIB)
+    ctrl.set_rhythm(RhythmType.VFIB)
     arrest.give_sodium_bicarbonate(100.0)
     advance_time(arrest, 60.0, dt=2.0, monitors=False)
+    advance_time(ctrl, 60.0, dt=2.0, monitors=False)
     abg1 = arrest.draw_blood_gas()
     assert abg1.sodium == pytest.approx(abg0.sodium, abs=1e-6)
     arrest.set_rhythm(RhythmType.SINUS)
+    ctrl.set_rhythm(RhythmType.SINUS)
     advance_time(arrest, 1.0, dt=1.0, monitors=False)
-    assert arrest.hemo._hyperosmolar_svr_factor > 0.88
+    advance_time(ctrl, 1.0, dt=1.0, monitors=False)
+    assert arrest.state.svr > ctrl.state.svr * 0.92
+    assert arrest.state.map >= ctrl.state.map - 2.0
 
 
 @pytest.mark.invariant
@@ -411,10 +420,40 @@ def test_blumberg_1988_esrd_hyperkalemia_bicarbonate_minimal(engine_factory, adv
     esrd.hemo.fluids.cell_k_mmol *= scale
     advance_time(esrd, 60.0, dt=5.0, monitors=False)
     ctrl = copy.deepcopy(esrd)
-    for _ in range(360):
+    # Verify full-engine infusion wiring for 10 min, then continue direct coupled stepping to 60 min.
+    for _ in range(60):
         esrd.hemo.add_volume(240.0 / 360.0, label="bicarbonate")
         advance_time(esrd, 10.0, dt=10.0, monitors=False)
-        advance_time(ctrl, 10.0, dt=10.0, monitors=False)
+
+    def _step_direct(eng, n_steps: int, *, infuse_bicarb: bool) -> None:
+        hemo = eng.hemo
+        fb = hemo.fluids
+        resp = eng.resp
+        for _ in range(n_steps):
+            if infuse_bicarb:
+                hemo.add_volume(240.0 / 360.0, label="bicarbonate")
+            resp.update_fluid_balance(hemo.hb_conc, hemo.get_hematocrit(), hemo.blood_volume)
+            rs = resp.step(
+                10.0, 0.0, 0.0,
+                cardiac_output=hemo.state.co,
+                hb_g_dl=hemo.hb_conc,
+                blood_volume_ml=hemo.blood_volume,
+            )
+            hemo.step(10.0, 0.0, 0.0, 0.0, -2.0, rs.pa_co2, rs.p_arterial_o2, ph=rs.ph)
+            fb.step(
+                10.0, ph=rs.ph, paco2=rs.pa_co2, resting_paco2=resp.paco2_setpoint,
+                renal_function=eng.patient.renal_function,
+                renal_clearance_factor=eng.patient.renal_clearance_factor,
+                renal_perfusion=hemo.renal_perfusion,
+                hepatic_function=eng.patient.hepatic_function,
+                oxygen_supply=resp.oxygen_supply_fraction,
+                epinephrine=0.0,
+            )
+
+    _step_direct(esrd, 300, infuse_bicarb=True)
+    _step_direct(ctrl, 360, infuse_bicarb=False)
+    advance_time(esrd, 10.0, dt=10.0, monitors=False)
+    advance_time(ctrl, 10.0, dt=10.0, monitors=False)
     assert esrd.state.ph > ctrl.state.ph + 0.07
     assert esrd.state.hco3 > ctrl.state.hco3 + 9.0
     assert esrd.state.sodium > ctrl.state.sodium + 3.5

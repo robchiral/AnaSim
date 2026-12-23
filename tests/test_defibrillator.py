@@ -1,3 +1,5 @@
+import copy
+
 import numpy as np
 import pytest
 
@@ -104,12 +106,11 @@ def test_r_on_t_risk_follows_rendered_t_wave_including_irregular_rr(rhythm, shoc
 
 @pytest.mark.invariant
 @pytest.mark.parametrize("dt", [0.01, 0.1, 1.0])
-def test_sync_fires_on_next_r_at_waveform_resolution(engine_factory, monkeypatch, dt):
+def test_sync_fires_on_next_r_at_waveform_resolution(engine_factory, advance_time, monkeypatch, dt):
     engine = engine_factory(start=True)
     engine.set_rhythm("SVT")
     engine.charge_defibrillator()
-    for _ in range(5):
-        engine.step(1)
+    advance_time(engine, 5.0, dt=1.0, monitors=False)
     # Start the next beat away from its R peak, with a stable known interval.
     sample = engine.cardiac_cycle.seed(180, RhythmType.SVT)
     engine.ecg.step(0.01, sample)
@@ -126,8 +127,7 @@ def test_sync_fires_on_next_r_at_waveform_resolution(engine_factory, monkeypatch
     monkeypatch.setattr(engine, "_deliver_shock", capture)
     assert engine.defibrillate(synchronized=True) == ShockResult.PENDING
     assert not engine.actions.since_case(ACTION_SHOCK)
-    for _ in range(round(1 / dt)):
-        engine.step(dt)
+    advance_time(engine, 1.0, dt=dt, monitors=False)
     records = engine.actions.since_case(ACTION_SHOCK)
     assert len(records) == 1
     assert records[0].time == pytest.approx(requested + 60 / 180 - 0.1, abs=1e-8)
@@ -138,20 +138,20 @@ def test_sync_fires_on_next_r_at_waveform_resolution(engine_factory, monkeypatch
 def test_pending_sync_can_be_cancelled_and_does_not_fire_on_vf_or_compressions(engine_factory, advance_time):
     engine = engine_factory(start=True)
     engine.charge_defibrillator()
-    advance_time(engine, CHARGE_TIME_S - 0.5, dt=0.5)
+    advance_time(engine, CHARGE_TIME_S - 0.5, dt=0.5, monitors=False)
     assert engine.defibrillate() == ShockResult.NOT_READY
     assert not engine.actions.since_case(ACTION_SHOCK)
-    engine.step(0.5)
+    advance_time(engine, 0.5, dt=0.5, monitors=False)
     assert engine.defibrillate(synchronized=True) == ShockResult.PENDING
     engine.disarm_defibrillator()
-    engine.step(1)
+    advance_time(engine, 1.0, dt=1.0, monitors=False)
     assert not engine.actions.since_case(ACTION_SHOCK)
     engine.charge_defibrillator()
-    advance_time(engine, CHARGE_TIME_S, dt=0.5)
+    advance_time(engine, CHARGE_TIME_S, dt=0.5, monitors=False)
     assert engine.defibrillate(synchronized=True) == ShockResult.PENDING
     engine.set_rhythm("VFIB")
     engine.set_chest_compressions(True)
-    engine.step(1)
+    advance_time(engine, 1.0, dt=1.0, monitors=False)
     assert not engine.actions.since_case(ACTION_SHOCK)
     assert engine.defibrillator.status(engine.state.time) == "ready"
     assert engine.defibrillate(synchronized=True) == ShockResult.NOT_DELIVERED
@@ -167,7 +167,7 @@ def test_synchronized_shocks_wait_for_r_waves_cannot_fire_twice_and_project_stat
     assert engine.defibrillate() == ShockResult.NOT_READY
     engine.set_rhythm("VFIB")
     engine.charge_defibrillator()
-    advance_time(engine, CHARGE_TIME_S, dt=1.0)
+    advance_time(engine, CHARGE_TIME_S, dt=1.0, monitors=False)
     assert engine.defibrillate(synchronized=True) == ShockResult.NOT_DELIVERED
     assert engine.defibrillator.status(engine.state.time) == "ready"
     assert not engine.actions.since_case(ACTION_SHOCK)
@@ -175,7 +175,7 @@ def test_synchronized_shocks_wait_for_r_waves_cannot_fire_twice_and_project_stat
     for rhythm in ("SVT", "AFIB", "VTACH"):
         engine.set_rhythm(rhythm)
         engine.charge_defibrillator()
-        advance_time(engine, CHARGE_TIME_S, dt=1.0)
+        advance_time(engine, CHARGE_TIME_S, dt=1.0, monitors=False)
         requested = engine.state.time
         count = len(engine.actions.since_case(ACTION_SHOCK))
         assert engine.defibrillate(synchronized=True) == ShockResult.PENDING
@@ -183,7 +183,7 @@ def test_synchronized_shocks_wait_for_r_waves_cannot_fire_twice_and_project_stat
         assert engine.hemo.rhythm_type != RhythmType.SINUS
         assert len(engine.actions.since_case(ACTION_SHOCK)) == count
         for _ in range(200):
-            engine.step(0.01)
+            advance_time(engine, 0.01, dt=0.01, monitors=False)
             if engine.defibrillator.last_shock and engine.defibrillator.last_shock[0] > requested:
                 break
         assert engine.hemo.rhythm_type == RhythmType.SINUS
@@ -197,12 +197,12 @@ def test_synchronized_shocks_wait_for_r_waves_cannot_fire_twice_and_project_stat
     svt = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
     svt._shock_rng = shock_succeeds
     svt.set_rhythm("SVT")
-    advance_time(svt, 5.0, dt=0.5)
+    advance_time(svt, 5.0, dt=0.5, monitors=False)
     svt.charge_defibrillator()
-    advance_time(svt, CHARGE_TIME_S, dt=0.5)
+    advance_time(svt, CHARGE_TIME_S, dt=0.5, monitors=False)
     assert svt.defibrillate(synchronized=True) == ShockResult.PENDING
     for _ in range(5):
-        svt.step(0.5)
+        advance_time(svt, 0.5, dt=0.5, monitors=False)
         if svt.defibrillator.last_shock is not None:
             assert svt.hemo.rhythm_type == RhythmType.SINUS
             assert svt.state.hr == pytest.approx(svt.hemo.state.hr, abs=1e-6)
@@ -225,7 +225,7 @@ def test_selectable_shock_energy_charge_time_and_dial_disarm():
 @pytest.mark.clinical
 def test_biphasic_energy_and_bmi_cardioversion_efficacy():
     """Biphasic conversion efficacy scales with energy and BMI across AFib, SVT, and VF
-    (Mittal 1999; Mittal 2000; Glover 2008; Stec 2011; Schmidt 2020)."""
+    (Mittal 1999; Mittal 2000; Stiell 2007; Glover 2008; Koster 2008; Stec 2011; Schmidt 2020)."""
     af_50 = _shock_rate(RhythmType.AFIB, 50.0)
     af_100 = _shock_rate(RhythmType.AFIB, 100.0)
     af_200 = _shock_rate(RhythmType.AFIB, 200.0)
@@ -239,10 +239,9 @@ def test_biphasic_energy_and_bmi_cardioversion_efficacy():
     assert _shock_rate(RhythmType.SVT, 50.0) > af_50 + 0.20
     vf_200 = _shock_rate(RhythmType.VFIB, 200.0, synced=False)
     assert _shock_rate(RhythmType.VFIB, 50.0, synced=False) < 0.45
-    assert vf_200 > 0.85
+    assert 0.85 <= vf_200 <= 0.94
 
 
-@pytest.mark.clinical
 def test_reversible_causes_antiarrhythmics_and_vt_shock_efficacy():
     """Hypothermia and hyperkalemia suppress VF defibrillation, antiarrhythmics facilitate
     conversion without certainty, and unsynchronized VT shock efficacy ignores perfusion status."""
@@ -303,19 +302,63 @@ def test_higher_shock_energy_increases_post_shock_stunning(engine_factory, advan
 
 @pytest.mark.invariant
 def test_mid_step_sync_shock_conversion_refreshes_unpaced_pacing_spike(engine_factory, advance_time):
-    """Mid-step synchronized cardioversion from VTach to Sinus under subthreshold VVI emits spikes in the same step."""
+    """Mid-step synchronized cardioversion from VTach to Sinus under subthreshold VVI renders a pacing spike in the same step."""
     class _AlwaysConvertRng:
         def random(self):
             return 0.01
 
-    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=19), start=True)
-    eng._shock_rng = _AlwaysConvertRng()
-    eng.set_rhythm("VTACH")
-    eng.set_pacing(mode="vvi", route="transcutaneous", rate_bpm=95.0, output_ma=20.0)
-    advance_time(eng, 5.0, dt=0.5)
-    eng.charge_defibrillator(150.0)
-    advance_time(eng, 6.0, dt=0.5)
+    unpaced = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=19), start=True)
+    unpaced._shock_rng = _AlwaysConvertRng()
+    unpaced.set_rhythm("VTACH")
+    paced = copy.deepcopy(unpaced)
+    paced.set_pacing(mode="vvi", route="transcutaneous", rate_bpm=95.0, output_ma=20.0)
+    for eng in (unpaced, paced):
+        advance_time(eng, 5.0, dt=0.5, monitors=False)
+        eng.charge_defibrillator(150.0)
+        advance_time(eng, 6.0, dt=0.5, monitors=False)
+        eng.output_buffer.clear()
+        assert eng.defibrillate(synchronized=True) == ShockResult.PENDING
+        eng.step(1.5)
+        assert eng.hemo.rhythm_type == RhythmType.SINUS
+    diffs = [
+        p.ecg_voltage - u.ecg_voltage
+        for p, u in zip(paced.output_buffer, unpaced.output_buffer, strict=True)
+    ]
+    assert max(diffs) > 1.0
+
+
+@pytest.mark.invariant
+def test_failed_sync_cardioversion_preserves_cardiac_cycle_phase(engine_factory, advance_time, monkeypatch):
+    """A failed synchronized cardioversion preserves the live cardiac-cycle phase and R-R interval."""
+    class _ShockFails:
+        def random(self) -> float:
+            return 0.999
+
+    eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.05, rng_seed=3), start=True)
+    eng._shock_rng = _ShockFails()
+    eng.set_rhythm("AFIB")
+    eng.charge_defibrillator(20.0)
+    advance_time(eng, 3.5, dt=0.05, monitors=False)  # Exceeds the 3.2 s charge time at 20 J.
+
+    captured: list[tuple[float, float, float, float]] = []
+    deliver = eng._deliver_shock
+
+    def _capture(time: float, *, synchronized: bool) -> None:
+        before = eng.cardiac_cycle.current
+        deliver(time, synchronized=synchronized)
+        after = eng.cardiac_cycle.current
+        captured.append((before.phase, after.phase, before.rr_interval_s, after.rr_interval_s))
+
+    monkeypatch.setattr(eng, "_deliver_shock", _capture)
     assert eng.defibrillate(synchronized=True) == ShockResult.PENDING
-    eng.step(1.5)
-    assert eng.hemo.rhythm_type == RhythmType.SINUS
-    assert eng.pacemaker._spike_elapsed_s > 0.0
+    for _ in range(200):
+        advance_time(eng, 0.01, dt=0.01, monitors=False)
+        if captured:
+            break
+    assert len(captured) == 1
+    assert eng.defibrillator.last_shock is not None
+    assert eng.hemo.rhythm_type == RhythmType.AFIB
+    before_phase, after_phase, before_rr, after_rr = captured[0]
+    assert before_phase > 0.0
+    assert after_phase == pytest.approx(before_phase, abs=1e-9)
+    assert after_rr == pytest.approx(before_rr, abs=1e-9)

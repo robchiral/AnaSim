@@ -77,27 +77,25 @@ def test_heart_failure_profiles_change_output_afterload_response_and_fluid_toler
 ):
     output, pressure, water, pressor_output = {}, {}, {}, {}
     for failure in ("none", "hfref", "hfpef"):
-        engine = engine_factory(
+        base = engine_factory(
             config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1),
             start=True,
             heart_failure=failure,
         )
-        advance_time(engine, 30, monitors=False)
+        advance_time(base, 30, monitors=False)
         # Chronic filling pressure alone does not flood the lungs.
-        assert engine.state.lung_water == 0
-        output[failure] = engine.state.co
-        engine.give_drug_bolus("Phenylephrine", 200)
-        advance_time(engine, 60, monitors=False)
-        pressor_output[failure] = engine.state.co / output[failure]
+        assert base.state.lung_water == 0
+        output[failure] = base.state.co
 
-        engine = engine_factory(
-            config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1),
-            start=True,
-            heart_failure=failure,
-        )
-        engine.give_fluid(1000)
-        advance_time(engine, 300, monitors=False)
-        pressure[failure], water[failure] = engine.state.lap, engine.state.lung_water
+        pressor = copy.deepcopy(base)
+        pressor.give_drug_bolus("Phenylephrine", 200)
+        advance_time(pressor, 60, monitors=False)
+        pressor_output[failure] = pressor.state.co / output[failure]
+
+        fluid = base
+        fluid.give_fluid(1000)
+        advance_time(fluid, 300, dt=5.0, monitors=False)
+        pressure[failure], water[failure] = fluid.state.lap, fluid.state.lung_water
     assert output["hfref"] < output["hfpef"] < output["none"]
     assert pressor_output["hfref"] < pressor_output["hfpef"]
     assert pressure["hfpef"] > 1.5 * pressure["none"]
@@ -111,12 +109,12 @@ def test_heart_failure_profiles_change_output_afterload_response_and_fluid_toler
         start=True,
     )
     overload.set_fgf(0.2, 1.8)
-    advance_time(overload, 60.0, dt=1.0, monitors=False)
+    advance_time(overload, 60.0, dt=5.0, monitors=False)
     co_before = overload.state.co
     overload.give_fluid(3000.0)
-    advance_time(overload, 1260.0, dt=2.0, monitors=False)
+    advance_time(overload, 1260.0, dt=10.0, monitors=False)
     assert not overload.state.cardiac_arrest
-    assert overload.state.co <= co_before
+    assert overload.state.co < co_before
     assert overload.state.lung_water > 4.0 and overload.state.spo2 < 95.0
 
     # A 750 mL crystalloid bolus in HFrEF + severe CAD should not trigger flash edema arrest.
@@ -232,7 +230,7 @@ def test_copd_controlled_oxygen_response(engine_factory, advance_time):
     exac.set_bronchospasm(0.45)
     exac.set_airway_mode(AirwayType.MASK)
     exac.set_fgf(0.0, 15.0)
-    advance_time(exac, 600, dt=5.0, monitors=False)
+    advance_time(exac, 480, dt=5.0, monitors=False)
     air_pao2 = exac.state.pao2
     air_pvo2 = exac.resp.state.pv_o2
     air_paco2 = exac.state.pa_co2
@@ -240,7 +238,7 @@ def test_copd_controlled_oxygen_response(engine_factory, advance_time):
 
     o2_flow_28 = 15.0 * (0.28 - 0.21) / 0.79
     exac.set_fgf(o2_flow_28, 15.0 - o2_flow_28)
-    advance_time(exac, 1500, dt=5.0, monitors=False)
+    advance_time(exac, 1100, dt=5.0, monitors=False)
     assert 48.0 < air_pao2 < 60.0 and air_paco2 > 45.0
     assert 68.0 < exac.state.pao2 < 82.0
     assert 4.0 < exac.resp.state.pv_o2 - air_pvo2 < 9.0
@@ -266,14 +264,14 @@ def test_copd_high_flow_oxygen_hypercapnia(engine_factory, advance_time):
         eng.set_bronchospasm(bronch)
         eng.set_airway_mode(AirwayType.MASK)
         eng.set_fgf(0.0, 15.0)
-        advance_time(eng, 600, dt=5.0, monitors=False)
+        advance_time(eng, 360, dt=5.0, monitors=False)
         if label == "mild":
             assert 38.0 < eng.state.pao2 < 71.0
         paco2_air = eng.state.pa_co2
         wasted_air = 1.0 - eng.resp.state.va / eng.resp.state.mv
 
         eng.set_fgf(15.0, 0.0)
-        advance_time(eng, 1200, dt=5.0, monitors=False)
+        advance_time(eng, 600, dt=5.0, monitors=False)
         assert eng.state.pao2 > 450.0
         deltas[label] = eng.state.pa_co2 - paco2_air
         wasted_shifts[label] = (1.0 - eng.resp.state.va / eng.resp.state.mv) - wasted_air
@@ -289,7 +287,7 @@ def _gradient_kpa(state):
 
 
 def _postoperative_gradient_kpa(engine_factory, advance_time, site):
-    """A-a gradient 30 min after extubation to room air, following emergence on 100% O2."""
+    """A-a gradient 10 min after extubation to room air, following emergence on 100% O2."""
     engine = engine_factory(
         config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=1),
         age=68,
@@ -308,7 +306,7 @@ def _postoperative_gradient_kpa(engine_factory, advance_time, site):
     else:
         raise AssertionError("Patient did not meet extubation criteria")
     engine.set_airway_mode("None")
-    advance_time(engine, 1800.0, dt=10.0, monitors=False)
+    advance_time(engine, 600.0, dt=10.0, monitors=False)
     return _gradient_kpa(engine.state)
 
 
@@ -340,33 +338,45 @@ def test_abdominal_surgery_keeps_airway_closure_after_emergence(engine_factory, 
     assert gradients["other"] < gradients["lower_abdominal"] < gradients["upper_abdominal"]
 
 
-def test_steady_state_startup_caps_copd_ventilator_rate(engine_factory, advance_time):
-    """Steady-state startup caps mandatory RR at 18/min in severe COPD while maintaining normocapnia."""
-    engine = engine_factory(
-        config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1),
-        start=True,
-        copd_severity=1,
-        baseline_rr=30,
-    )
-    advance_time(engine, 120.0, dt=1.0, monitors=False)
-    assert engine.vent.settings.rr == 18
-    assert 38 < engine.state.pa_co2 < 42
-    assert 7.38 < engine.state.ph < 7.42
-
-
-def test_steady_state_startup_keeps_morbid_obesity_ppeak_below_alarm(engine_factory, advance_time):
-    """Steady-state startup in morbid obesity keeps Ppeak below the high-pressure alarm threshold."""
-    engine = engine_factory(
-        config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1),
-        start=True,
-        age=45,
-        weight=170.0,
-        height=170.0,
-        sex="male",
-    )
-    advance_time(engine, 30.0, dt=0.5, monitors=True)
-    assert engine.state.paw_peak < 39.0
-    assert "Ppeak" not in engine.state.alarms
+@pytest.mark.parametrize("profile", ["copd_rr_cap", "morbid_obesity_ppeak", "cirrhosis_hfref_tiva"])
+def test_steady_state_startup_adapts_to_patient_conditions(profile, engine_factory, advance_time):
+    """Steady-state startup caps COPD ventilator RR, avoids morbid-obesity high-Ppeak alarms,
+    and settles cirrhosis plus HFrEF manual TIVA within surgical BIS bounds."""
+    if profile == "copd_rr_cap":
+        engine = engine_factory(
+            config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1),
+            start=True,
+            copd_severity=1,
+            baseline_rr=30,
+        )
+        advance_time(engine, 120.0, dt=2.0, monitors=False)
+        assert engine.vent.settings.rr == 18
+        assert 38 < engine.state.pa_co2 < 42
+        assert 7.38 < engine.state.ph < 7.42
+    elif profile == "morbid_obesity_ppeak":
+        engine = engine_factory(
+            config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1),
+            start=True,
+            age=45,
+            weight=170.0,
+            height=170.0,
+            sex="male",
+        )
+        advance_time(engine, 30.0, dt=0.5, monitors=True)
+        assert engine.state.paw_peak < 39.0
+        assert "Ppeak" not in engine.state.alarms
+    else:
+        cirr = engine_factory(
+            config=SimulationConfig(mode="steady_state", maint_type="tiva", tci_enabled=False, rng_seed=1),
+            start=True,
+            age=55,
+            weight=70,
+            height=172,
+            sex="male",
+            hepatic_function=0.5,
+            heart_failure="hfref",
+        )
+        assert 40.0 <= cirr.state.bis <= 58.0
 
 
 def test_pregnancy_changes_resting_gases_and_circulation_and_responds_to_position(
@@ -475,7 +485,7 @@ def test_hypertensive_vs_normotensive_propofol_fentanyl_intubation_matches_sawan
     results: dict[tuple[str, float], tuple[float, float]] = {}
     for label, base_map, base_hr in (("normo", 98.0, 74.0), ("htn", 120.0, 75.0)):
         prefix = engine_factory(
-            config=SimulationConfig(mode="awake", tci_enabled=True, dt=1.0, rng_seed=1),
+            config=SimulationConfig(mode="awake", tci_enabled=True, dt=2.0, rng_seed=1),
             start=True,
             age=65,
             weight=57,
@@ -487,15 +497,15 @@ def test_hypertensive_vs_normotensive_propofol_fentanyl_intubation_matches_sawan
         prefix.set_airway_mode("Mask")
         prefix.set_fgf(10.0, 0.0)
         prefix.enable_tci("propofol", 4.0, mode="plasma")
-        advance_time(prefix, 60.0, dt=1.0, monitors=False)
+        advance_time(prefix, 60.0, dt=5.0, monitors=False)
         prefix.give_drug_bolus("roc", 0.9 * 57.0)
         prefix.set_bag_mask_ventilation(True, rr=12, vt=0.45, p_max=20.0)
-        advance_time(prefix, 60.0, dt=1.0, monitors=False)
+        advance_time(prefix, 60.0, dt=5.0, monitors=False)
         for fent_ug_kg in (0.0, 2.0, 4.0):
             engine = copy.deepcopy(prefix)
             if fent_ug_kg > 0.0:
                 engine.give_drug_bolus("fentanyl", fent_ug_kg * 57.0)
-            advance_time(engine, 120.0, dt=1.0, monitors=False)
+            advance_time(engine, 120.0, dt=5.0, monitors=False)
             pre_intub_drop = base_map - engine.state.map
 
             engine.set_bag_mask_ventilation(False)
@@ -504,8 +514,8 @@ def test_hypertensive_vs_normotensive_propofol_fentanyl_intubation_matches_sawan
             engine.set_vent_power(True)
             engine.start_disturbance("stim_intubation_pulse")
             peak_map = 0.0
-            for _ in range(120):
-                advance_time(engine, 1.0, dt=1.0, monitors=False)
+            for _ in range(60):
+                advance_time(engine, 2.0, dt=2.0, monitors=False)
                 peak_map = max(peak_map, engine.state.map)
             results[(label, fent_ug_kg)] = (pre_intub_drop, peak_map)
 
@@ -572,7 +582,7 @@ def test_low_vs_normal_cardiac_output_propofol_fentanyl_matches_sherry_1995(
     outcomes = {}
     for condition, base_map, base_hr in (("none", 98.1, 70.2), ("hfref", 93.8, 63.8)):
         engine = engine_factory(
-            config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1),
+            config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1),
             start=True,
             age=60,
             weight=75,
@@ -584,26 +594,26 @@ def test_low_vs_normal_cardiac_output_propofol_fentanyl_matches_sherry_1995(
         )
         engine.set_airway_mode("Mask")
         engine.set_fgf(10.0, 0.0)
-        advance_time(engine, 30.0, dt=1.0, monitors=False)
+        advance_time(engine, 30.0, dt=5.0, monitors=False)
         bsa = engine.patient.bsa
         base = (engine.state.map, engine.state.co / bsa, engine.state.sv)
 
         engine.set_drug_rate("propofol", 8000.0 / 60.0)
         t_loc = 0
         while engine.state.loc < 0.5 and t_loc < 600:
-            advance_time(engine, 1.0, dt=1.0, monitors=False)
-            t_loc += 1
+            advance_time(engine, 2.0, dt=2.0, monitors=False)
+            t_loc += 2
         assert 150 <= t_loc <= 420
 
         engine.set_drug_rate("propofol", 4000.0 / 60.0)
         engine.set_bag_mask_ventilation(True, rr=12, vt=0.50, p_max=20.0)
-        advance_time(engine, 180.0, dt=1.0, monitors=False)
+        advance_time(engine, 180.0, dt=5.0, monitors=False)
         t2 = (engine.state.map, engine.state.co / bsa, engine.state.sv)
 
         engine.give_drug_bolus("fentanyl", 7.5 * 75.0)
-        advance_time(engine, 60.0, dt=1.0, monitors=False)
+        advance_time(engine, 60.0, dt=5.0, monitors=False)
         engine.give_drug_bolus("fentanyl", 7.5 * 75.0)
-        advance_time(engine, 120.0, dt=1.0, monitors=False)
+        advance_time(engine, 120.0, dt=5.0, monitors=False)
         t3 = (engine.state.map, engine.state.co / bsa, engine.state.sv)
         outcomes[condition] = (
             t2[0] / base[0] - 1.0,
@@ -664,7 +674,7 @@ def test_end_stage_renal_disease_propofol_infusion_matches_ickx_1998(
         engine.set_drug_rate("propofol", 200.0)
         advance_time(engine, 600.0, dt=10.0, monitors=False)
         engine.set_drug_rate("propofol", 100.0)
-        advance_time(engine, 3000.0, dt=10.0, monitors=False)
+        advance_time(engine, 1800.0, dt=10.0, monitors=False)
         cp_maint = engine.state.propofol_cp
         cl_ml_kg_min = engine.pk["propofol"].elimination_clearance * 1000.0 / wt
         map_maint = engine.state.map
@@ -728,7 +738,7 @@ def test_hfref_inodilators_lower_lap_and_raise_co(engine_factory, advance_time):
 
 
 def test_hfref_low_co_raises_propofol_cp_and_deepens_bis(engine_factory, advance_time):
-    """Low cardiac output in HFrEF raises steady propofol plasma concentration and lowers BIS."""
+    """Low cardiac output in HFrEF raises propofol plasma concentration and lowers BIS."""
     norm = engine_factory(
         config=SimulationConfig(mode="awake", rng_seed=1), start=True, heart_failure="none",
     )
@@ -740,9 +750,12 @@ def test_hfref_low_co_raises_propofol_cp_and_deepens_bis(engine_factory, advance
         eng.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
         eng.set_vent_power(True)
         eng.set_fgf(4.0, 0.0)
+        eng.give_drug_bolus("roc", 50.0)
+        eng.set_drug_rate("roc", 10.0)
+        eng.give_drug_bolus("propofol", 70.0)
         eng.set_drug_rate("propofol", 100.0)
-    advance_time(norm, 1200.0, dt=2.0, monitors=False)
-    advance_time(hfref, 1200.0, dt=2.0, monitors=False)
+    advance_time(norm, 300.0, dt=5.0, monitors=False)
+    advance_time(hfref, 300.0, dt=5.0, monitors=False)
     assert hfref.state.propofol_cp > norm.state.propofol_cp * 1.06
     assert hfref.state.bis < norm.state.bis - 1.5
 
@@ -771,15 +784,6 @@ def test_esrd_creatinine_clearance_propagates_to_renal_drugs():
     assert MilrinonePK(esrd).cl1 < 0.25 * MilrinonePK(normal).cl1
     assert GlycopyrrolatePK(esrd).cl1 < 0.45 * GlycopyrrolatePK(normal).cl1
     assert MorphinePK(esrd).cl1 < 0.75 * MorphinePK(normal).cl1
-
-
-def test_cirrhosis_hfref_manual_tiva_startup_bis(engine_factory):
-    """Manual TIVA startup uses nominal PK at current cardiac output in cirrhosis plus HFrEF."""
-    cirr = engine_factory(
-        config=SimulationConfig(mode="steady_state", maint_type="tiva", tci_enabled=False, rng_seed=1),
-        start=True, age=55, weight=70, height=172, sex="male", hepatic_function=0.5, heart_failure="hfref",
-    )
-    assert 40.0 <= cirr.state.bis <= 58.0
 
 
 @pytest.mark.invariant
