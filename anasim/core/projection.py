@@ -17,6 +17,7 @@ from anasim.patient.pd.anesthesia import (
     EXTUBATION_INTENSITY,
     KETAMINE_MAC_EQUIVALENT,
     LARYNGOSCOPY_INTENSITY,
+    PROPOFOL_BIS_C50_REF_40,
     PROPOFOL_LOC_TRANSFER,
     PROPOFOL_LOSS_OF_RESPONSE,
     _nonneg_drug_value,
@@ -873,12 +874,17 @@ def depth_monitor_inputs(
 def thermal_hypnotic_ce(engine: SimulationEngine) -> float:
     """Propofol-equivalent Ce (mcg/mL) for thermoregulation and redistribution.
 
+    Normalizes propofol Ce by age- and pregnancy-adjusted BIS Ce50 anchored at
+    age 40 (mirroring VolatilePK.mac_age without IIV) so older and pregnant TIVA
+    patients maintain full metabolic and thermoregulatory anesthetic depth.
     Kurz 1995b: 300 ng/mL plasma midazolam lowers the shivering threshold by
     0.6 °C (35.9 to 35.3 °C), far less than general anesthetics.
     Ikeda 2001: ketamine preserves peripheral vasoconstriction and limits 1st-h
     core redistribution drop (~0.5 °C vs 1.4 °C with propofol).
     """
     state = engine.state
+    prop_scale = PROPOFOL_BIS_C50_REF_40 / max(1e-6, engine.bis.c50_typical)
+    propofol = max(0.0, state.propofol_ce) * prop_scale
     etomidate = (
         max(0.0, state.etomidate_ce)
         * PROPOFOL_LOSS_OF_RESPONSE
@@ -886,7 +892,7 @@ def thermal_hypnotic_ce(engine: SimulationEngine) -> float:
     )
     midaz = effective_midazolam_ce(engine, state.midazolam_ce)
     ketamine = 0.25 * engine.thermal.tuning.depth_propofol_scale * max(0.0, state.ketamine_ce) / KETAMINE_MAC_EQUIVALENT
-    return max(0.0, state.propofol_ce) + etomidate + ketamine + 1.80 * midaz / (midaz + 150.0)
+    return propofol + etomidate + ketamine + 1.80 * midaz / (midaz + 150.0)
 
 
 def thermal_mac(engine: SimulationEngine) -> float:
@@ -2073,11 +2079,12 @@ def step_respiration(
         )
     lung_volume_l = cache.lung_volume_l if cache is not None else engine.aeration.frc
     spirometry = engine.vent.monitors
+    bellows_ready = engine.circuit.bellows_fraction > 0.05
     supported_share = (
         (
             min(1.0, spirometry.mv_supported / spirometry.mv_exp)
             if spirometry.mv_exp > 0.0
-            else (1.0 if assisted_positive_pressure(engine) else 0.0)
+            else (1.0 if (bellows_ready and assisted_positive_pressure(engine)) else 0.0)
         )
         if sealed
         else 0.0
@@ -2150,6 +2157,17 @@ def step_respiration(
         morph_hydro_hvr = 1.0
         morph_hydro_ctrl = 1.0
         morph_hydro_rate = 1.0
+    has_dex = engine._pk_dexmedetomidine.state.ce_response > 0.0
+    resp_unconscious = (
+        loss_of_response(engine, dexmedetomidine=False)
+        if has_dex
+        else state.loc
+    )
+    ga_unconscious = (
+        loss_of_response(engine, dex_sedation=False)
+        if has_dex
+        else state.loc
+    )
     resp_state = engine.resp.step(
         dt,
         ce_prop=ce_prop_resp,
@@ -2184,11 +2202,7 @@ def step_respiration(
         blood_volume_ml=mix_bv_ml,
         cardiac_output=cardiac_output,
         metabolic_factor=max(0.12, engine.thermal.metabolic_factor),
-        unconscious=(
-            loss_of_response(engine, dexmedetomidine=False)
-            if engine._pk_dexmedetomidine.state.ce_response > 0.0
-            else state.loc
-        ),
+        unconscious=resp_unconscious,
         lung_volume_l=lung_volume_l,
         shunt_fraction=engine.aeration.shunt_fraction,
         temp_c=state.temp_c,
@@ -2216,8 +2230,8 @@ def step_respiration(
             (1.0 - engine.embolism.alveolar_deadspace)
             * (1.0 - engine.pneumoperitoneum.alveolar_deadspace)
         ),
-        ppv_alveolar_deadspace=engine.resp.ppv_alveolar_deadspace * clamp01(state.loc) * supported_share,
-        exogenous_co2_ml_min=engine.pneumoperitoneum.co2_absorption_ml_min(engine.resp.vco2),
+        ppv_alveolar_deadspace=engine.resp.ppv_alveolar_deadspace * clamp01(ga_unconscious) * supported_share,
+        exogenous_co2_ml_min=engine.pneumoperitoneum.co2_absorption_for_bsa_ml_min(engine.patient.bsa),
         methb_fraction=engine.methemoglobin.methb_fraction,
         arterial_methb_fraction=engine.methemoglobin.arterial_methb_fraction,
         extracorporeal_flow_l_min=extracorporeal_flow_l_min,
@@ -2227,6 +2241,7 @@ def step_respiration(
             if nociceptive_drive is None
             else nociceptive_drive
         ),
+        closure_shunt=engine.aeration.closure_absorption_shunt,
     )
     if dt > 0.0:
         gas_vol = engine.resp.gas_volume_l

@@ -504,9 +504,13 @@ class HemodynamicConfig:
     # 50 mg lowered HR for 3 h but BP for under 30 min (Abernethy 1987).
     labetalol_kb_beta: float = 40.0
     labetalol_kb_alpha: float = 276.0
-    # Fractions removed at full block, calibrated for AnaSim. Anesthesia lowers
-    # resting sympathetic tone, so the resting fractions fall with depth.
-    beta_block_hr: float = 0.30  # Resting HR
+    # Beta-1 HR reduction at full block (Hiatt 1985; Abernethy 1987; Daneshmend and Roberts 1982;
+    # Menigaux 2002; Reilly 1985; Gold 1989; Gray 1987). Below the 78 bpm resting cutoff
+    # (age-invariant basal HR in Jose and Collison 1970), anesthesia attenuates resting tone;
+    # excess tachycardia above 78 bpm stays beta-1-responsive awake and under GA.
+    beta_block_hr: float = 0.24  # Resting HR fraction <= beta_block_hr_ref
+    beta_block_hr_excess: float = 0.60  # Excess sympathetic HR fraction > beta_block_hr_ref
+    beta_block_hr_ref: float = 78.0  # bpm; calibrated resting-vs-excess HR cutoff
     beta_block_sv: float = 0.10
     beta_block_reflex: float = 0.8  # Reflex and stimulation tachycardia
     alpha_block_tpr: float = 0.22
@@ -562,13 +566,9 @@ class HemodynamicConfig:
     unstim_sv_unload: float = 0.18
     unstim_sv_tau_s: float = 150.0
 
-    # Kanaya 2002 (propofol enhances ephedrine's pressor response over awake and
-    # sevoflurane 2%), Meng 2011 (5-20 mg TIVA), Michelsen 1998 (0.1 vs 0.2 mg/kg
-    # modest incremental gain and 60-min persistence), Rådström 1995 (awake),
-    # and Sjøen 2026 (0.1 mg/kg TCI induction). Tolerance timing and Hill slope
-    # use Persky 2004 oral data; IV tolerance potency and maximum are calibrated.
-    # HR combines Persky's sustained slope (fraction of baseline per ng/mL)
-    # with a peak response that shares the vascular tolerance.
+    # Ephedrine PK/PD (Kanaya 2002; Meng 2011; Michelsen 1998; Rådström 1995; Sjøen 2026).
+    # Multiplicative partial tolerance (t1/2 20 min, IC50 75 ng/mL, max 0.60; adapted from
+    # Persky 2004) blunts repeat doses while preserving monotonic single boluses (Ngan Kee 2000; Dings 2026).
     ephedrine_c50: float = 85.0
     ephedrine_gamma: float = 1.45
     ephedrine_emax_svr: float = 0.21
@@ -578,10 +578,10 @@ class HemodynamicConfig:
     ephedrine_emax_sv: float = 0.23
     ephedrine_hr_slope: float = 0.00050
     ephedrine_emax_hr: float = 0.30
-    ephedrine_tolerance_half_min: float = 15.0
-    ephedrine_tolerance_c50: float = 70.0
-    ephedrine_tolerance_gamma: float = 3.2
-    ephedrine_tolerance_max: float = 0.9
+    ephedrine_tolerance_half_min: float = 20.0
+    ephedrine_tolerance_c50: float = 75.0
+    ephedrine_tolerance_gamma: float = 1.8
+    ephedrine_tolerance_max: float = 0.60
 
     # Ketamine (mcg/mL) raises central sympathetic outflow and depresses
     # baroreflex gain at anesthetic doses (rat data in Akine 2001). Without

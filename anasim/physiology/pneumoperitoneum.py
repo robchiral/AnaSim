@@ -6,12 +6,12 @@ Paw +6-7 cmH2O), volume-dependent abdominal Starling-resistor venous return
 (canine data in Takata 1990 Zone II/III diaphragmatic IVC collapse; Kashtan 1981
 hypovolemic CO -53%, normovolemic -17%, hypervolemic +50%), IAP-dependent renal
 perfusion and oliguria (human/animal review in Demyttenaere 2007: ~60-64% UO drop at 12-15 mmHg, ~75-80% at
-20 mmHg), additive chest-wall elastance mechanics (Fahy 1995; Sprung 2002;
-Loring 2014: +9.2 cmH2O/L chest-wall elastance at 15 mmHg IAP and PEEP 7
-without changing lung elastance), intraperitoneal CO2 absorption kinetics (Tan
-1992; Mullett 1993: ~30% VCO2 rise plateauing over 15-20 min with gradual
-washout after desufflation), and paired VitalDB laparoscopic vs open supine
-cohorts.
+20 mmHg), PEEP-unloaded additive chest-wall elastance and airway resistance
+(Fahy 1995; Sprung 2002; Valenza 2007; Loring 2014: +10.9 cmH2O/L Ecw at ZEEP
+and +9.2 at PEEP 7 under 15 mmHg IAP without changing lung elastance;
+Mazzinari 2020), intraperitoneal CO2 absorption kinetics (Tan 1992; Mullett 1993:
+~30% reference VCO2 rise plateauing over 15-20 min with gradual washout after
+desufflation), and paired VitalDB laparoscopic vs open supine cohorts.
 """
 
 from __future__ import annotations
@@ -138,17 +138,32 @@ class PneumoperitoneumModel:
             return 0.0
         return -12.0 * clamp01(self._vagal_stretch)
 
-    @property
-    def chest_wall_elastance_add_cmh2o_l(self) -> float:
-        """Additive diaphragmatic/chest-wall elastance (cmH2O/L at 60 kg PBW; Loring 2014).
+    def _peep_relief(self, peep_cmh2o: float) -> float:
+        """Concave fraction of IAP counterbalanced by end-expiratory pressure (Loring 2014; Mazzinari 2020)."""
+        peep = clamp_finite(float(peep_cmh2o), 0.0, 50.0, 0.0)
+        iap_cmh2o = max(10.0, 1.35951 * self.iap_mmhg)
+        return -math.expm1(-peep / (0.50 * iap_cmh2o))
 
-        Loring 2014 (Table 1, PEEP 7 cmH2O) measured +9.2 cmH2O/L Ecw at 15 mmHg IAP
-        with unchanged lung elastance, avoiding multiplicative inflation in obesity
-        (Fahy 1995; Sprung 2002).
+    def chest_wall_elastance_add_for_peep(self, peep_cmh2o: float = 7.0) -> float:
+        """PEEP-unloaded additive chest-wall elastance (cmH2O/L at 60 kg PBW).
+
+        Anchored to +10.8 cmH2O/L at 15 mmHg IAP / ZEEP with ~21% unloading by PEEP 5
+        (Loring 2014; Valenza 2007; Mazzinari 2020; Fahy 1995; Sprung 2002).
         """
         if self.iap_mmhg <= 1e-6:
             return 0.0
-        return 9.2 * (self.iap_mmhg / 15.0)
+        return 10.8 * (self.iap_mmhg / 15.0) * (1.0 - 0.45 * self._peep_relief(peep_cmh2o))
+
+    def airway_resistance_add_for_peep(self, peep_cmh2o: float, bmi: float = 25.0) -> float:
+        """IAP-induced ohmic airway resistance increase from cranial diaphragm shift (cmH2O/(L/s)).
+
+        Flat across BMI (Fahy 1995; Valenza 2007); viscoelastic resistance scales separately
+        with static elastance (Sprung 2002; Nguyen 2004).
+        """
+        _ = bmi
+        if self.iap_mmhg <= 1e-6:
+            return 0.0
+        return 1.95 * (self.iap_mmhg / 15.0) * (1.0 - 0.50 * self._peep_relief(peep_cmh2o))
 
     @property
     def closing_pressure_add_cmh2o(self) -> float:
@@ -159,10 +174,10 @@ class PneumoperitoneumModel:
 
     @property
     def alveolar_deadspace(self) -> float:
-        """Parallel alveolar dead-space fraction widening the PaCO2-EtCO2 gradient."""
+        """Modest parallel alveolar dead-space fraction widening the PaCO2-EtCO2 gradient (Nguyen 2004; Kazama 1996)."""
         if self.iap_mmhg <= 0.0:
             return 0.0
-        return 0.055 * clamp01(self._iap_norm)
+        return 0.025 * clamp01(self._iap_norm)
 
     def co2_absorption_ml_min(self, baseline_vco2_ml_min: float) -> float:
         """Exogenous peritoneal CO2 load entering venous blood (mL/min STPD)."""
@@ -170,6 +185,14 @@ class PneumoperitoneumModel:
         if self._co2_load_fraction <= 1e-6 or vco2 <= 0.0:
             return 0.0
         return 0.30 * vco2 * self._co2_load_fraction
+
+    def co2_absorption_for_bsa_ml_min(self, bsa_m2: float) -> float:
+        """Peritoneal CO2 absorption scaled as sqrt(BSA / 1.81) from 30% of reference 70 kg VCO2
+        (201.6 mL/min; Tan 1992; Mullett 1993; Nguyen 2004) so morbid obesity does not over-scale diffusion."""
+        if self._co2_load_fraction <= 1e-6:
+            return 0.0
+        bsa = clamp_finite(float(bsa_m2), 0.5, 4.0, 1.81)
+        return self.co2_absorption_ml_min(201.6 * ((bsa / 1.81) ** 0.5))
 
     def start(self, iap_mmhg: float = DEFAULT_IAP_MMHG) -> None:
         """Begin or update laparoscopic CO2 insufflation at the target IAP (mmHg)."""

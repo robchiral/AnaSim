@@ -4076,9 +4076,13 @@ class HemodynamicModel:
             self._anemia_sv_factor = 1.0 + 0.55 * hct_drop
             anemia_hr_target = 22.0 * hb_drop * (1.0 - 0.85 * anesthetic_depth) * sympathetic_hr_response * viability
 
+            # Pulmonary/arterial volatile MAC blunts hypoxic pulmonary vasoconstriction
+            # rapidly relative to brain effect-site equilibration, with modest inhibition
+            # near 1 MAC and steeper blunting above 1.5-2 MAC (Lumb and Slinger 2015;
+            # Beck 2001; Kellow 1995).
             sevo_hpv_inhib = (
-                0.48 * hill_function(self.ce_sevo, 1.35, 2.2)
-                if self.ce_sevo > 0.0
+                0.60 * hill_function(mac_sevo, 1.80, 3.0)
+                if mac_sevo > 0.0
                 else 0.0
             )
             self._hpv_keep_factor = max(0.25, (1.0 - sevo_hpv_inhib) * (1.0 - mil_hpv_inhib))
@@ -4606,10 +4610,15 @@ class HemodynamicModel:
                     pit=step_pit,
                     electrically_silent=electrically_silent_now,
                 )
-            # Elevated anesthetized sinus rate (>68 bpm) reflects active cardiac
-            # sympathetic tone rather than anesthetic sympatholysis (Gold 1989; Miller 1991).
+            # Split resting sinus tone (<=78 bpm, attenuated under GA) from excess sympathetic
+            # tachycardia (>78 bpm; Reilly 1985; Gray 1987; Gold 1989), scaled by age chronotropy (Abernethy 1987).
             hr_star_now = self.hr_tone * self._drug_hr
-            hr_resting_tone = (resting_tone + (1.0 - resting_tone) * clamp01((hr_star_now - 68.0) / 25.0)) * viability
+            hr_base_part = min(hr_star_now, cfg.beta_block_hr_ref)
+            hr_excess_part = max(0.0, hr_star_now - cfg.beta_block_hr_ref)
+            beta_hr_term = (
+                cfg.beta_block_hr * resting_tone * hr_base_part
+                + cfg.beta_block_hr_excess * hr_excess_part
+            ) * beta_occ * viability * self._age_chronotropy
             anaph_hr_raw = (
                 cfg.anaphylaxis_hr_increase * (clamp01((anaph_vaso_sev - 0.55) / 0.45) ** 1.4)
                 if anaph_vaso_sev > 0.55
@@ -4626,7 +4635,7 @@ class HemodynamicModel:
                 ) * sympathetic_hr_response
                 + shiver_hr
                 + self._hyperthermia_hr_add(temp_c, sepsis_sev)
-                - cfg.beta_block_hr * beta_occ * hr_resting_tone * hr_star_now
+                - beta_hr_term
                 + vagal_hr
             )
             self.vasopressor_sv_factor = combined_sv_factor
@@ -5001,7 +5010,7 @@ class HemodynamicModel:
         self._alkalosis_vasodilation = 1.0 - 0.25 * clamp01((ph_init - 7.50) / 0.20)
         self._hpv_keep_factor = max(
             0.25,
-            1.0 - (0.48 * hill_function(mac_sevo_pos, 1.35, 2.2) if mac_sevo_pos > 0.0 else 0.0),
+            1.0 - (0.60 * hill_function(mac_sevo_pos, 1.80, 3.0) if mac_sevo_pos > 0.0 else 0.0),
         )
         paco2_pvr_init = float(paco2) if (paco2 is not None and math.isfinite(paco2)) else self._paco2_set
         d_paco2_pvr_init = paco2_pvr_init - self._paco2_set

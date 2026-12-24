@@ -678,21 +678,21 @@ def compute_step_ephedrine(
     hf_hr = _finite_nonneg(hf_beta_hr, 1.0)
     hf_sv = _finite_nonneg(hf_beta_sv, 1.0)
     cp = _finite_nonneg(ce_prop)
+    tol_half = _finite_pos(cfg.ephedrine_tolerance_half_min, 20.0)
     new_tol_ce = tol_in + (ce_raw - tol_in) * (
-        -math.expm1(-math.log(2.0) * dt_m * circ / cfg.ephedrine_tolerance_half_min)
+        -math.expm1(-math.log(2.0) * dt_m * circ / tol_half)
     )
     # Shift potency via eff_ce_ephedrine (which includes acidosis_factor), matching sibling
     # catecholamines whose Emax is attenuated once outside by catechol_gain.
     ephedrine = _finite_nonneg(eff_ce_ephedrine) / ag_shift
-    tol = cfg.ephedrine_tolerance_max * hill_function(
+    tol_max = _finite_nonneg(cfg.ephedrine_tolerance_max)
+    tol = tol_max * hill_function(
         new_tol_ce, cfg.ephedrine_tolerance_c50, cfg.ephedrine_tolerance_gamma,
     )
-    ephedrine_alpha_effect = max(
-        0.0, hill_function(ephedrine / a_dr, cfg.ephedrine_c50, cfg.ephedrine_gamma) - tol,
-    )
-    ephedrine_beta_effect = max(
-        0.0, hill_function(ephedrine / b1_dr, cfg.ephedrine_c50, cfg.ephedrine_gamma) - tol,
-    )
+    # Multiplicative partial tolerance keeps a direct-agonist floor and monotonic dose response (Persky 2004; Ngan Kee 2000).
+    tol_keep = clamp01(1.0 - tol)
+    ephedrine_alpha_effect = hill_function(ephedrine / a_dr, cfg.ephedrine_c50, cfg.ephedrine_gamma) * tol_keep
+    ephedrine_beta_effect = hill_function(ephedrine / b1_dr, cfg.ephedrine_c50, cfg.ephedrine_gamma) * tol_keep
     prop_svr_gain = (
         1.0 + cfg.ephedrine_propofol_svr_gain * hill_function(cp, 2.0, 1.5)
         if cp > 0.0

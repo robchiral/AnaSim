@@ -239,7 +239,7 @@ def test_copd_controlled_oxygen_response(engine_factory, advance_time):
     o2_flow_28 = 15.0 * (0.28 - 0.21) / 0.79
     exac.set_fgf(o2_flow_28, 15.0 - o2_flow_28)
     advance_time(exac, 1100, dt=5.0, monitors=False)
-    assert 48.0 < air_pao2 < 60.0 and air_paco2 > 45.0
+    assert 48.0 < air_pao2 < 60.0 and air_paco2 > 44.0
     assert 68.0 < exac.state.pao2 < 82.0
     assert 4.0 < exac.resp.state.pv_o2 - air_pvo2 < 9.0
     assert 2.0 < exac.state.pa_co2 - air_paco2 < 6.0

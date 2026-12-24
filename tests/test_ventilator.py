@@ -2401,3 +2401,38 @@ def test_cpr_segment_sga_rohrer_directional_resistance_and_extreme_bounds():
     assert vent_ext._effort_cap == pytest.approx(ventilator.MAX_EFFORT_CAP_CMH2O)
     assert math.isfinite(lung_ext.volume) and math.isfinite(lung_ext.p2)
     assert math.isfinite(vent_ext.monitors.paw_peak) and math.isfinite(vent_ext.monitors.tv_exp)
+
+
+@pytest.mark.invariant
+@pytest.mark.parametrize(
+    ("mode", "extra", "effort"),
+    [
+        ("VCV", {"tv": 500.0}, (13.0, 0.25)),
+        ("PCV", {"p_insp": 12.0}, (11.0, 0.30)),
+        ("PCV-VG", {"tv": 500.0}, (11.0, 0.30)),
+        ("SIMV-PC", {"p_insp": 14.0, "trigger": 4.0}, (14.0, 0.12)),
+        ("SIMV-VG", {"tv": 500.0, "trigger": 4.0}, (11.0, 0.10)),
+    ],
+)
+def test_upgraded_early_expiring_spont_breath_retains_mandatory_support_accounting(mode, extra, effort):
+    """Upgrading a small early-expiring spontaneous breath to any mandatory mode sets inspiring=True
+    and preserves it across pressure-ramp recoil so support_area and supported_vte stay intact."""
+    lung = RespiratoryMechanics(compliance=0.055, resistance=8.0)
+    vent = AnesthesiaVentilator()
+    vent.is_on = True
+    vent.update_settings(mode=mode, rr=12.0, peep=5.0, ie="1:2", **extra)
+    lung.effort.set_drive(*effort)
+    for _ in range(90):
+        vent.step(1.0, lung, "vent")
+    assert vent.monitors.mv_exp > 4.0
+    assert vent.monitors.mv_supported / vent.monitors.mv_exp > 0.90
+
+    if mode == "VCV":
+        vent._begin_measurement(lung, "SPONT", False)
+        assert vent._measured is not None
+        vent._measured.inspiring = False
+        vent._measured.expired = 0.01
+        vent._begin_measurement(lung, "VC", True)
+        assert vent._measured.kind == "VC"
+        assert vent._measured.mandatory is True
+        assert vent._measured.inspiring is True

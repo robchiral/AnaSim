@@ -1138,8 +1138,10 @@ class AnesthesiaVentilator:
         b = self._measured
         if b is not None and not b.mandatory and (b.inspiring or (b.expired < MIN_EXPIRATION_L and kind != "SPONT")):
             # Detection can precede the support trigger. Keep gas already
-            # inspired in this breath when PS or a mandatory stroke takes over.
+            # inspired in this breath when PS or a mandatory stroke takes over,
+            # and resume inspiratory accounting if brief early exhalation started.
             b.kind, b.mandatory = kind, mandatory
+            b.inspiring = True
             return
         had_prior = b is not None
         if self._manual_settled:
@@ -2971,7 +2973,7 @@ class AnesthesiaVentilator:
                     if self._cpr_active and measured.kind == "SPONT" and measured.inspiring:
                         pmus_m = lung.effort.pmus()
                         spont_cpr_active = pmus_m[0] > 0.0 or pmus_m[1] > 0.0
-                    if not ((self._cpr_active and b is not None and b.inspiring) or spont_cpr_active):
+                    if not ((b is not None and b.inspiring and (b.kind != "SPONT" or self._cpr_active)) or spont_cpr_active):
                         measured.inspiring = False
                 if b is not None and b.inspiring and b.kind != "SPONT":
                     measured.net_insp_end = measured.net_volume

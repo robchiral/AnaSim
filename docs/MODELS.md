@@ -904,11 +904,11 @@ Michelsen 1998). Propofol enhances its pressor response relative to awake and
 sevoflurane states (Kanaya 2002), a moderate Hill slope keeps 5 to 10 mg boluses
 and 0.1 to 0.2 mg/kg prophylactic doses from overshooting, and peak and early
 post-induction responses are checked against Meng 2011 and Sjøen 2026. Alpha
-and beta blockade shift its vascular and cardiac curves separately. Repeated
-doses build presynaptic tachyphylaxis regardless of receptor blockade (checked
-against repeated clinical obstetric and perioperative dosing in Ngan Kee 2000
-and Dings 2026), reducing
-pressor and peak HR responses while leaving a smaller saturating HR effect.
+and beta blockade shift its vascular and cardiac curves separately. Repeated doses build multiplicative partial presynaptic tachyphylaxis regardless
+of receptor blockade (onset half-life and curve adapted from Persky 2004;
+monotonic bolus ordering and repeat-dose decay checked against Ngan Kee 2000 and
+Dings 2026), attenuating the indirect-release pressor and peak HR responses
+while preserving a direct-agonist floor and a smaller saturating HR effect.
 
 ### Other vasoactive drugs
 
@@ -961,9 +961,15 @@ roughly sevenfold higher intravenous potency at beta than alpha receptors and
 alpha-mediated vasodilation calibrated to bolus responses (Richards 1977).
 Competitive antagonists scale effective agonist concentrations according to
 receptor occupancy, so higher agonist doses can overcome blockade. Antagonist
-occupancy also lowers resting sympathetic tone, reflex and stimulation
-responses, and ventricular rate in atrial fibrillation and supraventricular
-tachycardia. Labetalol's beta-2 blockade also blunts epinephrine-driven
+occupancy also lowers resting sympathetic tone, splitting heart-rate slowing
+between a smaller resting-rate component at or below a calibrated 78 bpm
+reference (age-invariant basal adult resting HR in Jose and Collison 1970,
+scaled by age-dependent beta-1 chronotropy in Abernethy 1987) and a stronger
+sympathetic-excess component above 78 bpm (checked across awake resting,
+anesthetized, and tachycardic trials in Hiatt 1985, Abernethy 1987, Daneshmend
+and Roberts 1982, Reilly 1985, Gray 1987, Gold 1989, and Menigaux 2002),
+alongside reflex and stimulation attenuation and ventricular-rate control in
+atrial fibrillation and supraventricular tachycardia. Labetalol's beta-2 blockade also blunts epinephrine-driven
 hypokalemia and hyperlactatemia.
 
 ### Antimuscarinics
@@ -1675,13 +1681,23 @@ epinephrine is blunted in older adults (awake volunteers in Marker 1998). Genera
 attenuates the cardiovascular response to hypoglycemic epinephrine surges as a
 model calibration. Sevoflurane suppresses
 glucose-stimulated insulin secretion across 0.5 to 1.5 MAC (measured with
-nitrous oxide before incision in Tanaka 2005), and surgical stimulation blunts
-hepatic suppression during dextrose infusion (Schricker 2004, with added
-peripheral resistance in the model). Neuraxial afferent blockade matching the
-surgical site attenuates intraoperative surgical hyperglycemia by a calibrated
-up to 70% while leaving a residual humoral stress floor (anchored to epidural
-colorectal-surgery glucose attenuation in Lattermann 2002), and high-dose
-opioid analgesia (>3 ng/mL remifentanil equivalent) provides additional
+nitrous oxide before incision in Tanaka 2005). General anesthesia independently
+reduces obligate central-nervous-system glucose uptake by up to a calibrated
+30% at full anesthetic depth alongside cerebral metabolic suppression (Kaisti
+2003; persistent intraoperative glucose clearance reductions of 24 to 29% in
+Lattermann 2002 and Schricker 2001, 2004) and suppresses basal hepatic
+endogenous glucose production by up to a calibrated 20%, keeping unstimulated
+general anesthesia near baseline glycemia (isoflurane anesthesia in Diltoer and
+Camu 1988 and isoflurane versus propofol in Cok 2011, extended to sevoflurane;
+epidural-anesthetized colorectal surgery in Lattermann 2002). Surgical
+stimulation adds a moderate endogenous glucose production rise (12-minute onset
+time constant) and blunts hepatic suppression during dextrose infusion
+(Schricker 2004, with added peripheral resistance in the model). Neuraxial
+afferent blockade matching the surgical site suppresses surgical endogenous
+glucose production by up to a calibrated 85% while leaving a 15% residual
+humoral floor alongside the persistent anesthetic clearance reduction (anchored
+to epidural colorectal-surgery kinetics in Lattermann 2002), and high-dose
+opioid analgesia (>2.5 ng/mL remifentanil equivalent) provides additional
 attenuation (Schricker 2001). Sepsis doubles basal glucose production
 with insulin resistance (Revelly 2005), and hypothermic cardiopulmonary bypass
 suppresses insulin during cooling with further hyperglycemia and rebound
@@ -1858,23 +1874,49 @@ overdistend aerated units and add alveolar dead space, widening the PaCO₂-to-E
 gradient.
 
 In unconscious patients, anesthesia adds a small basal low-V/Q dispersion
-(~0.5%), and low-V/Q perfusion rises linearly with age (Gunnarsson 1991),
-modeled as dependent airway closure starting at a calibrated age-30 threshold. Volatile anesthetics and
-milrinone also blunt hypoxic pulmonary vasoconstriction, slightly increasing
-venous admixture across collapsed or hypoxic lung regions compared with propofol
-at equivalent anesthetic depth (Lumb and Slinger 2015; Beck 2001; Kellow 1995;
-Pruszkowski 2007). AnaSim calibrates the
-opening-PEEP threshold at 6.0 cmH₂O (rising with BMI above 25 kg/m²; informed
-by age-dependent closing capacity in Bergman and Tien 1983 and review
-thresholds in Hedenstierna and Edmark 2015). Positive-pressure
+(~0.5%), and dependent airway closure raises low-V/Q perfusion linearly with age
+above 30 years (Gunnarsson 1991) and with BMI across overweight (25 to 32 kg/m²,
+Rothen 1998) and obese ranges up to 50 kg/m² (Hedenstierna 2020; Santesson
+1976; preoperative saturation in Bluth 2019), attenuated when COPD
+hyperinflation opposes obesity's restrictive FRC loss (Ora 2009).
+Supine female FRC scales by 0.85 relative to height-matched men (aligned with
+supine pre-induction FRC in Edmark 2003). Volatile
+anesthetics (driven by pulmonary/arterial MAC with a steep Hill threshold above
+1.5 MAC) and milrinone blunt hypoxic pulmonary vasoconstriction and raise venous
+admixture across flooded, bronchospastic, or extra parenchymal shunt regions,
+while leaving basal induction atelectasis shunt unchanged at routine volatile
+MAC relative to propofol (Lumb and Slinger 2015; Beck 2001; Kellow 1995;
+Pruszkowski 2007; Hedenstierna 2020). AnaSim calibrates the
+opening-PEEP threshold at 6.0 cmH₂O (rising at 0.45 cmH₂O per BMI unit above
+25 kg/m²; informed by mechanical-ventilation closing pressure in Hedenstierna
+and McCarthy 1980, age-dependent closing capacity in Bergman and Tien 1983, and
+review thresholds in Hedenstierna and Edmark 2015). Positive-pressure
 ventilation at ZEEP retains a calibrated small intrinsic end-expiratory
 distending pressure (~1.8 cmH₂O, tapering off by PEEP 5 cmH₂O; 2.5 cmH₂O
 intrinsic ventilator PEEP at ZEEP reported in Weingarten 2010). Older patients
 therefore oxygenate worse under anesthesia without PEEP.
-Anesthetized positive-pressure ventilation also adds age-dependent parallel
-alveolar dead space (Nunn and Hill 1960; Fletcher and Jonson 1984; Maisch
-2008), reducing effective alveolar ventilation and widening the
-PaCO₂-to-EtCO₂ gradient proportionally across ventilation levels. When pulmonary
+Conducting dead space scales at 2.2 mL/kg predicted body weight on native
+airways (`None` or `Mask`), whereas secured airways (`ETT`, `SGA`, or `FONA`)
+bypass extrathoracic dead space to ~1.1 mL/kg predicted body weight
+intrathoracic volume (Nunn 1959; Nunn and Hill 1960) plus 75 mL fixed adult
+apparatus dead space covering the tube lumen, elbow, and in-vivo heat and
+moisture exchanger (ICU HME/HMEF measurements in Le Bourdellès 1996, Prat 2003,
+and Morán 2006 applied to adult OR circuits), synced with `Capnograph` while
+keeping chemoreflex-driven spontaneous compensation separate from open-loop
+tidal volume. Anesthetized positive-pressure ventilation also adds age-dependent
+parallel alveolar dead space (`0.015 + 0.0022 * age`, clamped to 0.06 to 0.26;
+Nunn and Hill 1960; Fletcher and Jonson 1984; Maisch 2008), reducing effective
+alveolar ventilation and widening the PaCO₂-to-EtCO₂ gradient across
+ventilation levels, together with sequential Phase III alveolar dead space
+(`0.5 * (15 / 38) * VT_alv`, capped at 0.14; Fletcher 1981; Fletcher and Jonson
+1984) that accounts for volume-weighted mean expired alveolar PCO₂ sitting below
+peak end-tidal PCO₂ without adding parallel dilution to EtCO₂ or end-tidal
+volatile fractions. On the capnogram, this anesthetized alveolar dead space
+persists across spontaneous breathing and ventilator pauses (Nunn and Hill
+1960), scales with alveolar tidal volume along Phase III (Fletcher 1981;
+Fletcher and Jonson 1984), widens during shallow breaths that fail to clear
+conducting dead space, and narrows during late pregnancy (Bhavani-Shankar
+1992). When pulmonary
 perfusion falls under positive-pressure ventilation, West Zone 1 dead space
 expands and further dilutes end-tidal CO₂ (halothane IPPV human data in Askrog
 1966; canine hemorrhagic-shock inert-gas data in Robinson 1983), with a smooth
@@ -1883,14 +1925,24 @@ After upper abdominal surgery, FRC stays depressed after emergence so this
 closure persists (Wahba 1975; Putensen-Himmer 1992). Lower abdominal surgery
 causes persistent postoperative hypoxemia, atelectasis, and about a one-third
 decline in FVC and FEV₁ (Lindberg 1992), which AnaSim models by retaining
-roughly a third of anesthetic airway closure after emergence.
+roughly half (0.55) of anesthetic airway closure after emergence.
 
 ### Gas transport and stores
 
 [Gas transport](../anasim/physiology/gas_transport.py) moves oxygen, CO₂, and
 buffer base through pulmonary capillary, arterial, and mixed venous blood
 bidirectionally (including reverse alveolar oxygen diffusion during hyperoxic
-venovenous ECMO lung rest) while shunt bypasses the lungs. Two tissue pools and an extracellular pool store CO₂,
+venovenous ECMO lung rest) while shunt bypasses the lungs. Resting awake oxygen consumption and CO₂ production anchor to 252 mL/min O₂
+(263 ± 54 mL/min preoperative mean in Jakobsson 2019; older-adult indirect
+calorimetry in Jakobsson 2021) and scale across sex, weight, and height by
+Mifflin-St Jeor resting energy expenditure relative to the default 40-year,
+70 kg, 170 cm male (Mifflin 1990; lowest-bias adult REE basis across
+validation cohorts in Frankenfield 2005, 2013; Weijs 2008; Cioffi 2021)
+evaluated on an adult plateau through age 60 followed by a 0.7%/year decline
+above age 60 (doubly labeled water and basal expenditure trajectory in Pontzer
+2021; consistent with age bands in Henry 2005), shared symmetrically with
+`ThermalModel` and reduced by 20% at normothermic surgical depth (Jakobsson
+2019, 2021). Two tissue pools and an extracellular pool store CO₂,
 equilibrating over 30 to 60 minutes (or longer during controlled ventilation)
 after ventilation or metabolic changes (Henneberg 1987; Taskar 1995;
 Magor-Elliott 2021). Blood flow governs exchange with tissue stores, and
@@ -2032,23 +2084,36 @@ Bates and Irvin 2002 and clinical data in Pelosi 1999, Maisch 2008, and Reinius
 small-airway resistance (Pelosi 1999), and improves compliance without clearing
 dense atelectatic shunt until a recruitment maneuver is performed (which also
 clears bronchospasm-induced absorption shunt), matching pre-incision PEEP
-compliance steps. High-volume alveolar overdistension
-stiffening depends on lung transpulmonary inflation rather than chest-wall
-elastance, so abdominal insufflation and obese chest-wall loading raise airway
-pressure linearly without adding parenchymal overdistension stiffening (Loring
-2014). Inert gas in the alveoli slows
-recollapse, and atelectatic shunt evolves separately from bulk FRC and
-compliance (Rothen 1995). Preoxygenation and induction apnea leave roughly a 5%
-shunt, which is also the starting point for maintenance sessions. CT atelectasis
-scales with BMI across 18 to 30 kg/m² before flattening in obesity, and peaks
-near middle age (47 to 50 years) before tapering in older adults whose earlier
-small-airway closure retains alveolar nitrogen (Hedenstierna 2020), mapped onto
-atelectatic shunt via Rothen 1998. In
+compliance steps. High-volume alveolar overdistension stiffening and small-airway opening and
+closing thresholds depend on lung mechanics rather than chest-wall elastance, so
+abdominal insufflation raises airway pressure linearly via additive chest-wall
+elastance without shifting lung elastance or collapsing reversible small airways
+(Loring 2014), while its elevated dependent closing pressure still promotes
+gas-absorption atelectasis on high FiO₂ (Andersson 2005). Gas-dependent
+absorption collapse is evaluated against end-expiratory pressure relative to
+dependent closing pressure while alveolar inert gas slows recollapse, and
+atelectatic shunt evolves separately from bulk FRC and compliance (Rothen 1995;
+Neumann 1999; Akça 1999; Edmark 2003, 2011; Östberg 2018). Under high FiO₂ with
+low alveolar nitrogen, cyclic airway-closure low-V/Q units also reversibly
+convert into true shunt while conserving total closed-airway perfusion
+(Dantzker 1975; Lundh and Hedenstierna 1984). Preoxygenation and induction apnea leave roughly a 5%
+shunt in non-obese adults, with maintenance-start post-induction atelectatic
+fraction scaling gently upward above BMI 30 kg/m² (Eichenberger 2002; Reinius
+2009). CT atelectasis scales with BMI across 18 to 30 kg/m² before flattening
+in obesity, and peaks near middle age (47 to 50 years) before tapering in older
+adults whose earlier small-airway closure retains alveolar nitrogen
+(Hedenstierna 2020), mapped onto atelectatic shunt via Rothen 1998. In
 normal-weight lungs, 5 cmH₂O PEEP prevents further dense absorption collapse,
 whereas higher closing pressures in overweight and obese patients still allow
 absorption atelectasis on 100% oxygen at 5 cmH₂O PEEP (Hedenstierna and Edmark
-2015) without double-counting obesity's baseline compliance reduction (Behazin
-2010). Atelectasis carries into emergence and early recovery (Benoît 2002;
+2015; individualized PEEP requirements in Nestler 2017) without double-counting
+obesity's baseline compliance reduction (Behazin 2010). Above BMI 30 kg/m²,
+excess chest-wall and abdominal load also drives gas-independent compressive
+atelectatic recollapse whenever end-expiratory pressure falls below dependent
+closing pressure beyond a calibrated 22% deficit threshold (recollapse at ZEEP
+or PEEP 5 versus preservation at PEEP 10 on 50% oxygen in Reinius 2009 and
+Talab 2009; ZEEP-to-PEEP oxygenation in Santesson 1976; attenuated by COPD
+hyperinflation in Ora 2009). Atelectasis carries into emergence and early recovery (Benoît 2002;
 Östberg 2019). After extubation, most atelectasis clears over the first 24
 hours, fastest after nonabdominal surgery and slowest after upper abdominal
 surgery (Strandberg 1986; Putensen-Himmer 1992). A smaller dependent fraction
@@ -2064,10 +2129,18 @@ tandem and partially offsets volatile vasoconstriction suppression (sweating and
 vasoconstriction shifts during IL-2 fever under desflurane in Lenhardt 1999,
 extended to shivering, sevoflurane, and sepsis in AnaSim), whereas general
 anesthetics widen the interthreshold range by slightly raising the sweating
-threshold while markedly lowering cold-defense thresholds (Sessler 2000). Basal heat production scales with body weight to the 0.75
-power, and excess body fat lowers mean specific heat capacity. Temperature
+threshold while markedly lowering cold-defense thresholds (Sessler 2000). Basal heat production scales across age, sex, weight, and height via the
+adult-plateau Mifflin-St Jeor and post-60 trajectory anchored to the default
+adult (Mifflin 1990; Frankenfield 2005, 2013; Weijs 2008; Henry 2005; Pontzer
+2021; Cioffi 2021), shared symmetrically with `RespiratoryModel.vco2`, and
+excess body fat lowers mean specific heat capacity. Anesthetized baseline
+thermal conductance scales with the adult-plateau resting metabolic rate rather
+than declining above age 60, so women and men cool comparably after accounting
+for body size and adiposity (Kurz 1995a; Ozaki 1997) while older adults cool
+faster from lower metabolic heat production. Temperature
 scales metabolic heat production by 0.93 per °C (Q10 roughly 2.1) into deep
-hypothermic bypass, where adding 20% anesthetic depression brings 20 °C uptake
+hypothermic bypass, where adding 20% anesthetic depression (normothermic
+general-anesthesia VO₂ reduction in Jakobsson 2019) brings 20 °C uptake
 near 23% of awake normothermic VO₂ (consistent with the 20 °C human CPB
 asymptote of 35 mL/min/m² versus a 160 mL/min/m² normothermic animal composite,
 apparent Q10 near 2.4, in Fox 1982), down to a calibrated 12% floor for deep
@@ -2091,10 +2164,16 @@ path-dependent drift.
 General anesthetics suppress thermoregulation, reduce metabolic heat
 production, and redistribute heat from the core to the periphery;
 redistribution halts during cardiac arrest or anoxic brainstem failure and
-clears gradually during awake normothermia. This redistribution follows propofol-fentanyl data (Matsukawa
-1995a) and is extended to sevoflurane and etomidate as a model assumption,
-whereas ketamine largely preserves peripheral vasoconstriction and spares
-redistribution cooling (Ikeda 2001) and midazolam shifts thermoregulatory
+clears gradually during awake normothermia. Propofol's thermal depth index
+normalizes effect-site concentration against age- and pregnancy-adjusted BIS
+Ce50 (Eleveld 2018; Mongardon 2009) so older and pregnant patients reach
+equivalent vasoconstriction shifts and heat redistribution at lower
+concentrations, while whole-body metabolic suppression reaches full effect at
+surgical propofol concentrations (3.0 µg/mL, extending IV-versus-inhaled parity
+in Jakobsson 2019 to propofol TIVA). This redistribution follows
+propofol-fentanyl data (Matsukawa 1995a) and is extended to sevoflurane and
+etomidate as a model assumption, whereas ketamine largely preserves peripheral
+vasoconstriction and spares redistribution cooling (Ikeda 2001) and midazolam shifts thermoregulatory
 thresholds much less (Kurz 1995b). Neuraxial anesthesia likewise causes
 lower-body vasodilation and core-to-peripheral heat redistribution (epidural
 data in Matsukawa 1995b), attenuates lower-body thermoregulatory vasoconstriction
@@ -2316,20 +2395,25 @@ descents to mean right atrial pressure (teaching calibration), with a 6-second
 averaged numeric readout (`display_cvp`). The a wave disappears without
 organized atrial activity, and compressions transmit 80% of each pulse.
 
-The arterial waveform reflects MAP, stroke volume, non-obese body surface area,
-peripheral systolic wave-reflection amplification (McEniery 2005),
-and structural arterial elastance (Mahdi 2017; Franklin 1997), keeping beat-foot
-continuity across rhythm transitions. Because cross-sectional arterial compliance
-does not expand with excess adiposity (Zebekakis 2005), compliance body-size
-scaling caps effective weight at BMI 25 kg/m² while stroke volume grows with total
-BSA. Chronic hypertension above normal resting MAP (100 mmHg) adds structural
-wall elastance in parallel with age-related stiffening (Reference Values for
-Arterial Stiffness' Collaboration 2010), persisting even when acute pressure falls
-under anesthesia. Acute compliance increases as distending pressure drops
-(in vitro human cadaveric aorta data in Langewouters 1984), so pulse pressure narrows in hypotension and widens with
-vasopressors. Under propofol, systolic pressure falls roughly twice as much as
-diastolic pressure (compared with three to four times in Ebert 1992 and
-Jeleazcov 2015). Epinephrine's inotropic effect widens pulse pressure beyond
+The arterial waveform reflects MAP, stroke volume, body surface area,
+peripheral systolic wave-reflection amplification (lower effective peripheral
+compliance than aortic-root compliance in Chemla 1998), convex post-40
+fixed-MAP age stiffening with additional post-40 stiffening in women (McEniery
+2005; Mitchell 2004; Franklin 1997; Zebekakis 2005), and structural arterial
+elastance (Mahdi 2017), keeping beat-foot continuity across rhythm transitions. Because
+local muscular and carotid compliance stay flat with excess adiposity while
+aortic pulse-wave velocity changes little (Zebekakis 2005), AnaSim scales total
+systemic compliance sub-proportionally with BSA above BMI 25 kg/m² while stroke
+volume grows with total BSA, modestly widening obese pulse pressure. Chronic
+hypertension above normal resting MAP (100 mmHg) adds structural wall elastance
+in parallel with age-related stiffening (Reference Values for Arterial
+Stiffness' Collaboration 2010), persisting even when acute pressure falls under
+anesthesia. Acute compliance increases as distending pressure drops (in vitro
+human cadaveric aorta data in Langewouters 1984), so pulse pressure narrows in
+hypotension and widens with vasopressors. Under propofol, systolic pressure
+falls roughly twice as much as diastolic pressure (compared with roughly 3.9
+times in Ebert 1992 and 2.4 times raw or 3.0 times fitted Emax in Jeleazcov
+2015). Epinephrine's inotropic effect widens pulse pressure beyond
 stroke volume alone, consistent with human dobutamine data (Piccioli 2023).
 Catheter and transducer dynamics filter the displayed trace, requiring
 confirmed pulse excursions across rising baselines while rejecting nonpulsatile
@@ -2817,16 +2901,23 @@ relocating intracardiac air, with no human data).
 
 [`pneumoperitoneum.py`](../anasim/physiology/pneumoperitoneum.py) models
 carbon dioxide insufflation across intra-abdominal pressures from 4 to 25 mmHg
-(default 14 mmHg). Insufflation adds chest-wall elastance via cephalad
-diaphragmatic elevation while leaving lung elastance unchanged (Loring 2014),
-so static compliance falls and peak and plateau airway pressures rise without
-multiplicatively inflating elastance in obesity (Fahy 1995; Sprung 2002; Joris
-1993), while raising dependent airway closing pressure and expanding atelectatic
-shunt (Andersson 2005). Mild alveolar dead-space expansion widens the PaCO₂-to-EtCO₂ gradient.
-Peritoneal CO₂ absorption adds a
-pure venous CO₂ load without extra oxygen consumption, rising over several
-minutes toward a plateau near 30% of resting production and washing out slowly
-after desufflation (Tan 1992; Mullett 1993).
+(default 14 mmHg). Insufflation adds concave PEEP-unloaded chest-wall elastance via cephalad
+diaphragmatic elevation (+10.8 cmH₂O/L at 15 mmHg IAP and ZEEP, exponentially
+unloaded as PEEP offsets intra-abdominal pressure; Loring 2014; Valenza 2007;
+Mazzinari 2020) while leaving lung elastance unchanged (Loring 2014), so static
+compliance falls and plateau airway pressure rises without multiplicatively
+inflating elastance in obesity (Fahy 1995; Sprung 2002; Joris 1993). Supine
+insufflation also adds modest BMI-flat ohmic airway resistance relieved by PEEP
+(Fahy 1995; Valenza 2007; viscoelastic component handled automatically by
+tissue elastance in Sprung 2002 and Nguyen 2004), raises dependent airway
+closing pressure, and expands atelectatic shunt (Andersson 2005). Modest alveolar
+dead-space expansion widens the PaCO₂-to-EtCO₂ gradient only slightly beyond
+cardiac-output perfusion effects (Nguyen 2004; Kazama 1996). Peritoneal CO₂
+absorption adds a pure venous CO₂ load without extra oxygen consumption, scaled
+with the square root of body surface area (relative to the default 1.81 m²
+adult, avoiding adipose over-scaling in morbid obesity; Nguyen 2004) and rising
+over several minutes toward a plateau near 30% of default resting production
+before washing out slowly after desufflation (Tan 1992; Mullett 1993).
 
 Hemodynamically, pneumoperitoneum triggers a neurohumoral surge in systemic and
 pulmonary vascular resistance driven by posterior-pituitary vasopressin release

@@ -92,10 +92,12 @@ class GlucoseModel:
       clearance suppression, insulin suppression (>400 pg/mL), and age attenuation.
     - DeFronzo 2013: higher renal TmG in T2D (420 vs 317 mg/min excluding one
       outlier; 160/185 mg/dL onset and osmotic diuresis are model calibrations).
-    - Tanaka 2005 / Schricker 2004 / Revelly 2005 / Lehot 1992: volatile suppression
-      of stimulated insulin secretion across 0.5-1.5 MAC, surgical hepatic EGP
-      resistance, septic 2x basal Ra with insulin resistance, and hypothermic CPB
-      cooling suppression with rewarming rebound.
+    - Tanaka 2005 / Diltoer and Camu 1988 / Cok 2011 / Schricker 2001, 2004 /
+      Lattermann 2002 / Revelly 2005 / Lehot 1992: volatile suppression of
+      stimulated insulin secretion across 0.5-1.5 MAC, coupled unstimulated GA
+      suppression of CNS glucose uptake and basal hepatic EGP, surgical hepatic
+      EGP resistance, septic 2x basal Ra with insulin resistance, and hypothermic
+      CPB cooling suppression with rewarming rebound.
     """
 
     def __init__(
@@ -273,7 +275,13 @@ class GlucoseModel:
             return 0.0
         return min(15.0, 6.0 * (uge_mg_min / MG_PER_MMOL))
 
-    def reset_to_baseline(self, fluids=None) -> None:
+    def reset_to_baseline(
+        self,
+        fluids=None,
+        *,
+        anesthetic_depth: float = 0.0,
+        temp_c: float = 37.0,
+    ) -> None:
         """Reset glucose pool and hormonal states back to configured baseline (for hidden settle)."""
         target_fluids = self._fluids if fluids is None else fluids
         if target_fluids is not None:
@@ -299,6 +307,9 @@ class GlucoseModel:
         self._circulation = 1.0
         self._arterial_glucose_mg_dl = self.baseline_glucose_mg_dl
         self._last_central_glucose_mg_dl = self.baseline_glucose_mg_dl
+        clamped_t = clamp_finite(temp_c, 18.0, 42.0, 37.0)
+        temp_q10 = 2.0 ** ((clamped_t - 37.0) / 10.0) if clamped_t != 37.0 else 1.0
+        ga_depth = clamp_finite(anesthetic_depth, 0.0, 1.0, 0.0)
         init_uge = self._compute_glycosuria_mg_min(self.baseline_glucose_mg_dl, renal_perfusion=1.0)
         st = self.state
         st.glucose_mg_dl = self.baseline_glucose_mg_dl
@@ -317,7 +328,8 @@ class GlucoseModel:
             sepsis_severity=0.0,
             surg_stress=0.0,
             oxygen_supply=1.0,
-            temp_q10=1.0,
+            temp_q10=temp_q10,
+            anesthetic_depth=ga_depth,
         )
         st.rd_mg_kg_min = self._compute_rd_mg_kg_min(
             self.baseline_glucose_mg_dl,
@@ -325,7 +337,8 @@ class GlucoseModel:
             epi_met=0.0,
             sepsis_severity=0.0,
             surg_stress=0.0,
-            temp_q10=1.0,
+            temp_q10=temp_q10,
+            anesthetic_depth=ga_depth,
         )
 
     def sync_exogenous_insulin(self, exo_insulin_cp: float, *, circulation: float | None = None) -> None:
@@ -449,11 +462,12 @@ class GlucoseModel:
         sepsis_severity: float,
         surg_stress: float,
         temp_q10: float,
+        anesthetic_depth: float = 0.0,
     ) -> float:
         g = max(0.0, glucose_mg_dl)
-        # Obligate CNS + non-insulin uptake (~1.05 mg/kg/min at 90 mg/dL, with calibrated
-        # GLUT1/3 low-glucose saturation Km ~18 mg/dL) plus modest glucose effectiveness.
-        rc = 1.26 * g / (g + 18.0)
+        # Obligate CNS + non-insulin uptake (~1.05 mg/kg/min at 90 mg/dL, Km 18 mg/dL),
+        # reduced 30% under GA (Kaisti 2003; Lattermann 2002; Schricker 2001, 2004), plus glucose effectiveness.
+        rc = 1.26 * (1.0 - 0.30 * clamp01(anesthetic_depth)) * g / (g + 18.0)
         sg = 0.0050 * g
         # Insulin-mediated peripheral disposal (Rizza 1981; Kolterman 1981; Alvestrand 1984; Letiexhe 1993).
         ins = max(0.0, remote_insulin_mu_l)
@@ -514,6 +528,7 @@ class GlucoseModel:
         oxygen_supply: float,
         temp_q10: float,
         shock_stress: float = 0.0,
+        anesthetic_depth: float = 0.0,
     ) -> float:
         # Hepatic suppression by fast hepatic insulin (Rizza 1981; Insel 1975).
         ins_supp = self._hepatic_insulin_suppression(hepatic_insulin_mu_l)
@@ -527,7 +542,9 @@ class GlucoseModel:
             if g_excess > 0.0
             else 0.0
         )
-        basal_egp = self._egp_uninf_cap * max(0.0, 1.0 - eff_ins_supp) * (1.0 - g_autoreg)
+        # Unstimulated GA lowers basal hepatic EGP by 20% (Diltoer and Camu 1988; Cok 2011; Lattermann 2002).
+        ga_egp_factor = 1.0 - 0.20 * clamp01(anesthetic_depth)
+        basal_egp = self._egp_uninf_cap * max(0.0, 1.0 - eff_ins_supp) * (1.0 - g_autoreg) * ga_egp_factor
 
         hep_reserve = self._hep_reserve
         oxy_gate = 0.25 + 0.75 * clamp01(oxygen_supply)
@@ -550,9 +567,10 @@ class GlucoseModel:
             if ins_over > 0.0
             else 1.0
         )
-        # Sepsis doubles basal Ra (Revelly 2005); surgical/CPB stress raises EGP (Schricker 2004; Lehot 1992).
+        # Sepsis doubles basal Ra (Revelly 2005); surgical/CPB stress raises EGP
+        # modestly while blunting hepatic suppression (Lattermann 2002; Schricker 2001, 2004; Lehot 1992).
         sepsis_egp = 1.25 * self._rest_egp_mg_kg_min * clamp01(sepsis_severity) * hep_reserve
-        surg_egp = 0.85 * surg * hep_reserve
+        surg_egp = 0.52 * surg * hep_reserve
         shock_egp = 0.45 * clamp01(shock_stress) * hep_reserve
 
         return (basal_egp + (glucagon_egp + epi_egp) * counterreg_scale + sepsis_egp + surg_egp + shock_egp) * temp_q10 * oxy_gate
@@ -633,6 +651,7 @@ class GlucoseModel:
         exo_epinephrine_ng_ml: float = 0.0,
         beta2_dose_ratio: float = 1.0,
         mac_sevo: float = 0.0,
+        anesthetic_depth: float = 0.0,
         surgical_stimulation: float = 0.0,
         sepsis_severity: float = 0.0,
         cpb_active: bool = False,
@@ -699,6 +718,7 @@ class GlucoseModel:
             co_ratio_safe = clamp_finite(co_ratio, 0.1, 10.0, 1.0)
             renal_perf_safe = clamp_finite(renal_perfusion, 0.0, 2.0, 1.0)
         temp_q10 = 2.0 ** ((clamped_t - 37.0) / 10.0) if clamped_t != 37.0 else 1.0
+        ga_depth = clamp_finite(float(anesthetic_depth), 0.0, 1.0, 0.0)
         sepsis = clamp01(sepsis_severity)
         viability = clamp01(brainstem_viability)
         urine_gate = clamp_finite(urine_output_gate, 0.0, 1.0, 1.0)
@@ -763,7 +783,7 @@ class GlucoseModel:
             # Stress-hormone and counterregulatory endocrine transport halt during zero-flow arrest.
             if circ > 0.0:
                 if stress_target != self._surg_stress:
-                    tau_s = 20.0 if stress_target > self._surg_stress else 45.0
+                    tau_s = 12.0 if stress_target > self._surg_stress else 45.0
                     self._surg_stress += (stress_target - self._surg_stress) * -math.expm1(-h_min * circ / tau_s)
 
                 # Hypoglycemic counterregulation below 68 mg/dL (Mitrakou 1991; Rizza 1979).
@@ -843,6 +863,7 @@ class GlucoseModel:
                 oxygen_supply=oxy_supply,
                 temp_q10=temp_q10,
                 shock_stress=non_septic_shock,
+                anesthetic_depth=ga_depth,
             ) + cpb_oxy_scale * self._surg_stress
             rd_rate = self._compute_rd_mg_kg_min(
                 g_now,
@@ -851,6 +872,7 @@ class GlucoseModel:
                 sepsis_severity=sepsis,
                 surg_stress=self._surg_stress,
                 temp_q10=temp_q10,
+                anesthetic_depth=ga_depth,
             )
             uge_mg_min = (
                 self._compute_glycosuria_mg_min(g_now, renal_perfusion=renal_perf_safe)

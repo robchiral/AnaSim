@@ -699,7 +699,9 @@ class SimulationEngine(DrugControllerMixin):
         self.opioid_toxicity = OpioidToxicityModel()
         self.methemoglobin = MethemoglobinModel(self.patient.weight)
         if self.config.mode == "steady_state":
-            self.aeration = LungAeration(self.patient, recruited=0.9, atelectatic=LungAeration.INDUCTION_ATELECTASIS)
+            self.aeration = LungAeration(
+                self.patient, recruited=0.9, atelectatic=LungAeration.induction_atelectasis(self.patient),
+            )
         else:
             self.aeration = LungAeration(self.patient)
         self.resp_mech = RespiratoryMechanics(
@@ -737,6 +739,7 @@ class SimulationEngine(DrugControllerMixin):
             bsa=self.patient.bsa,
             bmi=self.patient.bmi,
             baseline_map=self.patient.baseline_map,
+            sex=self.patient.sex,
         )
         resting_sbp, resting_dbp = self.arterial_waveform.reference_pressures(
             self.patient.baseline_map, self.hemo.base_sv, self.hemo.base_hr,
@@ -1691,6 +1694,11 @@ class SimulationEngine(DrugControllerMixin):
                 peep_rebased = True
         if abs(active_lung.peep - prev_peep) > 1e-6:
             peep_rebased = True
+        if self.pneumoperitoneum.iap_mmhg > 1e-6:
+            new_elast = self.pneumoperitoneum.chest_wall_elastance_add_for_peep(self.resp_mech.peep)
+            if abs(new_elast - self.aeration.chest_wall_elastance_add) > 1e-9:
+                self.aeration.chest_wall_elastance_add = new_elast
+                self._sync_resp_mech_after_aeration_jump()
         if peep_rebased and not self.running and not esophageal:
             self._sync_pulmonary_pressures()
             self.state.cvp = self.state.display_cvp = float(self.hemo.state.venous_pressure)
@@ -1985,7 +1993,9 @@ class SimulationEngine(DrugControllerMixin):
             + self.pneumothorax.chest_wall_stiffness_add
             + self.opioid_toxicity.chest_wall_stiffness_add
         )
-        self.aeration.chest_wall_elastance_add = self.pneumoperitoneum.chest_wall_elastance_add_cmh2o_l
+        self.aeration.chest_wall_elastance_add = self.pneumoperitoneum.chest_wall_elastance_add_for_peep(
+            self.resp_mech.peep
+        )
         if (
             abs(self.aeration.pleural_collapse - prev_collapse) > 1e-9
             or abs(self.aeration.chest_wall_stiffness - prev_stiff) > 1e-9
@@ -2860,6 +2870,11 @@ class SimulationEngine(DrugControllerMixin):
                 self._reset_esophageal_monitors(entering=False)
         self._sync_paused_respiratory_projection()
 
+    def _sync_airway_dead_space(self) -> None:
+        """Keep respiratory and capnograph conducting dead space aligned with the active airway device."""
+        if self.resp.set_airway_mode(self.state.airway_mode.value):
+            self.capno.set_dead_space(self.resp.vd_deadspace)
+
     def set_airway_mode(self, mode_str: str):
         """Set the connection directly; learner tube placement uses attempt_intubation."""
         previous_mode = self.state.airway_mode
@@ -2871,6 +2886,7 @@ class SimulationEngine(DrugControllerMixin):
             raise ValueError(
                 f"Unsupported airway mode {mode_str!r}; choose one of: {choices}"
             ) from exc
+        self._sync_airway_dead_space()
         if (
             previous_mode in (AirwayType.ETT, AirwayType.SGA, AirwayType.FONA)
             and self.state.airway_mode != previous_mode

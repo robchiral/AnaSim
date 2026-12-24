@@ -121,8 +121,12 @@ class ThermalTuning:
     bair_hugger_sat_delta_c: float = 3.5
     # Assumed; removes about 350 W at 39 °C, falling to zero at temp_min_c.
     surface_cooling_w_per_c: float = 25.0
+    # Normothermic GA metabolic drop (~25.6% at 36 °C; Jakobsson 2019: -21% to -25%).
     metabolic_reduction_max: float = 0.2
+    # Propofol Ce (mcg/mL) for full thermoregulatory redistribution (Matsukawa 1995a).
     depth_propofol_scale: float = 4.0
+    # Surgical propofol Ce (mcg/mL) for full metabolic suppression (matches 1 MAC volatile; extended from Jakobsson 2019).
+    metabolic_propofol_scale: float = 3.0
     specific_heat_j_kg_k: float = 3470.0
     temp_min_c: float = 25.0
     temp_max_c: float = 42.0

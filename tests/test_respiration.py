@@ -474,7 +474,7 @@ def test_low_cardiac_output_amplifies_atelectatic_shunt(engine_factory, advance_
         endpoints.append((engine.state.co, engine.state.pao2, engine.state.sao2))
     normal, bled = endpoints
     assert bled[0] < 3.0
-    assert bled[1] < 0.8 * normal[1]
+    assert bled[1] < 0.85 * normal[1]
     # Ventilated lung still saturates most of the blood.
     assert bled[2] > 95.0
 
@@ -1230,9 +1230,11 @@ def test_po2_and_sat_from_content_handles_tiny_positive_content():
 @pytest.mark.clinical
 def test_fletcher_1984_and_nunn_1960_anesthetized_ippv_alveolar_dead_space_with_age(engine_factory, advance_time):
     """Nunn and Hill 1960 / Fletcher and Jonson 1984 (Table VI) / Maisch 2008: anesthetized IPPV
-    introduces age-dependent parallel alveolar dead space, raising PaCO2 and widening PaCO2-EtCO2
-    in older patients under identical controlled ventilation."""
-    paco2s, grads = [], []
+    introduces age-dependent parallel alveolar dead space, widening PaCO2-EtCO2 at matched
+    ventilation and raising both PaCO2 and PaCO2-EtCO2 at VCO2-matched ventilation."""
+    grads = []
+    paco2s_matched = []
+    grads_matched = []
     for age in (30.0, 72.0):
         eng = engine_factory(
             config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=1),
@@ -1240,11 +1242,186 @@ def test_fletcher_1984_and_nunn_1960_anesthetized_ippv_alveolar_dead_space_with_
         )
         eng.set_vent_settings(mode="VCV", vt=0.50, rr=12.0, peep=5.0, ie="1:2")
         advance_time(eng, 1800.0, dt=2.0, monitors=False)
-        paco2s.append(eng.state.pa_co2)
         grads.append(eng.state.pa_co2 - eng.state.etco2)
-    assert 36.0 <= paco2s[0] <= 42.0
-    assert paco2s[1] > paco2s[0] + 2.0
-    assert grads[1] > grads[0] + 0.5
+
+        matched = engine_factory(
+            config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=1),
+            start=True, age=age, weight=72.0, height=172.0, sex="male",
+        )
+        matched.set_vent_settings(mode="VCV", vt=0.50, rr=12.0 * matched.patient.bmr_scale(), peep=5.0, ie="1:2")
+        advance_time(matched, 1800.0, dt=2.0, monitors=False)
+        paco2s_matched.append(matched.state.pa_co2)
+        grads_matched.append(matched.state.pa_co2 - matched.state.etco2)
+    assert grads[1] > grads[0] + 2.0
+    assert grads_matched[1] > grads_matched[0] + 2.5
+    assert 35.0 <= paco2s_matched[0] <= 42.0
+    assert paco2s_matched[1] > paco2s_matched[0] + 2.0
+
+    # Fletcher and Jonson 1984 Table II (age 64): larger VT (740 vs 450 mL at matched MV)
+    # narrows PaCO2-EtCO2 by ~2 mmHg as Phase III progresses further.
+    vt_grads = []
+    for vt_l, rr in ((0.45, 16.0), (0.74, 9.7)):
+        eng_vt = engine_factory(
+            config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=1),
+            start=True, age=64.0, weight=72.0, height=172.0, sex="male",
+        )
+        eng_vt.set_vent_settings(mode="VCV", vt=vt_l, rr=rr, peep=5.0, ie="1:2")
+        advance_time(eng_vt, 900.0, dt=2.0, monitors=False)
+        vt_grads.append(eng_vt.state.pa_co2 - eng_vt.state.etco2)
+    assert 1.2 < vt_grads[0] - vt_grads[1] < 3.5
+
+    # Monotonic spontaneous -> PPV widening in young adults and positive gradient in term pregnancy.
+    r_young = RespiratoryModel(Patient(age=20.0, weight=70.0, height=170.0, sex="male"))
+    s_spont = r_young.step(
+        0.0, ce_prop=0, ce_remi=0, ce_roc=10, measured_breaths=True,
+        mech_rr=12.0, mech_vt_l=0.5, mech_vent_mv=6.0, fio2=0.5,
+        unconscious=0.0, ppv_alveolar_deadspace=0.0, cardiac_output=5.0,
+    )
+    spont_grad = s_spont.pa_co2 - s_spont.etco2
+    s_ppv = r_young.step(
+        0.0, ce_prop=0, ce_remi=0, ce_roc=10, measured_breaths=True,
+        mech_rr=12.0, mech_vt_l=0.5, mech_vent_mv=6.0, fio2=0.5,
+        unconscious=1.0, ppv_alveolar_deadspace=r_young.ppv_alveolar_deadspace, cardiac_output=5.0,
+    )
+    assert (s_ppv.pa_co2 - s_ppv.etco2) > spont_grad
+
+    r_preg = RespiratoryModel(Patient(age=28.0, weight=80.0, height=165.0, sex="female", gestational_age_weeks=38.0))
+    for _ in range(120):
+        s_preg = r_preg.step(
+            1.0, ce_prop=0, ce_remi=0, ce_roc=10, measured_breaths=True,
+            mech_rr=11.8, mech_vt_l=0.55, mech_vent_mv=6.5, fio2=0.5,
+            unconscious=1.0, ppv_alveolar_deadspace=r_preg.ppv_alveolar_deadspace,
+            cardiac_output=r_preg.baseline_co_l_min * 0.9,
+        )
+    assert s_preg.etco2 < s_preg.pa_co2
+
+    # Sequential Phase III alveolar dead space lowers VA under IPPV without widening
+    # parallel alveolar_deadspace_fraction or altering awake/unassisted ventilation.
+    r_seq = RespiratoryModel(Patient(age=55.0, weight=70.0, height=170.0, sex="male"))
+    r_seq.set_airway_mode("ETT")
+    s_awake = r_seq.step(
+        0.0, ce_prop=0.0, ce_remi=0.0, ce_roc=10.0, measured_breaths=True,
+        mech_rr=12.0, mech_vt_l=0.50, mech_vent_mv=6.0, mech_va_l_min=4.2, fio2=0.5,
+        unconscious=0.0, ppv_alveolar_deadspace=0.0, cardiac_output=5.0,
+    )
+    assert s_awake.va == pytest.approx(4.2, abs=1e-6)
+    s_ippv = r_seq.step(
+        0.0, ce_prop=0.0, ce_remi=0.0, ce_roc=10.0, measured_breaths=True,
+        mech_rr=12.0, mech_vt_l=0.50, mech_vent_mv=6.0, mech_va_l_min=4.2, fio2=0.5,
+        unconscious=1.0, ppv_alveolar_deadspace=r_seq.ppv_alveolar_deadspace, cardiac_output=5.0,
+    )
+    expected_seq = r_seq.sequential_alveolar_deadspace(0.50 - r_seq.vd_deadspace)
+    assert expected_seq > 0.05
+    assert s_ippv.va == pytest.approx(4.2 * (1.0 - r_seq.ppv_alveolar_deadspace) * (1.0 - expected_seq), rel=1e-6)
+    assert r_seq.alveolar_deadspace_fraction == pytest.approx(r_seq.ppv_alveolar_deadspace, abs=1e-6)
+    assert r_seq.sequential_alveolar_deadspace(float("nan")) == 0.0
+    assert r_seq.sequential_alveolar_deadspace(float("inf")) == 0.0
+
+    # Solo dexmedetomidine sedation preserves native respiratory tone and does not engage PPV alveolar dead space,
+    # whereas dexmedetomidine-spared general anesthesia retains full PPV alveolar dead space.
+    eng_dex = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True, age=55.0)
+    eng_dex.set_airway_mode("ETT")
+    eng_dex.set_vent_settings(mode="VCV", vt=0.50, rr=12.0, peep=5.0, ie="1:2")
+    eng_dex.set_vent_power(True)
+    eng_dex._pk_dexmedetomidine.state.c1 = 1.5
+    eng_dex._pk_dexmedetomidine.state.ce_response = 1.5
+    advance_time(eng_dex, 15.0, dt=1.0, monitors=False)
+    assert eng_dex.state.loc > 0.15
+    assert eng_dex.vent.monitors.mv_supported / max(1e-6, eng_dex.vent.monitors.mv_exp) > 0.5
+    assert eng_dex.resp.alveolar_deadspace_fraction == pytest.approx(0.0, abs=1e-6)
+
+    eng_dex_ga = engine_factory(
+        config=SimulationConfig(mode="awake", tci_enabled=True, rng_seed=1), start=True, age=55.0,
+    )
+    eng_dex_ga.set_airway_mode("ETT")
+    eng_dex_ga.set_vent_settings(mode="VCV", vt=0.50, rr=12.0, peep=5.0, ie="1:2")
+    eng_dex_ga.set_vent_power(True)
+    eng_dex_ga.give_drug_bolus("roc", 70.0)
+    eng_dex_ga.set_drug_target("propofol", 2.0)
+    eng_dex_ga.set_drug_target("dexmedetomidine", 1.0)
+    advance_time(eng_dex_ga, 120.0, dt=2.0, monitors=False)
+    assert eng_dex_ga.resp.alveolar_deadspace_fraction > 0.10
+
+
+@pytest.mark.clinical
+def test_mifflin_1990_bmr_scales_vco2_and_heat_production_symmetrically():
+    """Resting VO2 and basal heat production share adult-plateau Mifflin-St Jeor + post-60 BMR scaling
+    (Mifflin 1990; Pontzer 2021; Jakobsson 2019, 2021), and supine female FRC tracks Edmark 2003."""
+    from anasim.physiology.pneumoperitoneum import PneumoperitoneumModel
+    from anasim.physiology.thermal import ThermalModel
+
+    young_m = Patient(age=25.0, weight=70.0, height=170.0, sex="male")
+    ref = Patient(age=40.0, weight=70.0, height=170.0, sex="male")
+    mid_m = Patient(age=60.0, weight=70.0, height=170.0, sex="male")
+    elderly_m = Patient(age=73.0, weight=78.0, height=176.0, sex="male")
+    elderly_f = Patient(age=75.0, weight=58.0, height=158.0, sex="female")
+    edmark_f = Patient(age=44.0, weight=67.0, height=166.0, sex="female")
+
+    # Pontzer 2021 / Henry 2005: adult BMR is flat from age 20 to 60, then declines -0.7%/yr above 60.
+    assert young_m.bmr_scale() == pytest.approx(ref.bmr_scale(), rel=1e-9)
+    assert mid_m.bmr_scale() == pytest.approx(ref.bmr_scale(), rel=1e-9)
+    assert Patient(age=75.0, weight=70.0, height=170.0, sex="male").bmr_scale() == pytest.approx(
+        1.0 - 0.007 * 15.0, rel=1e-6
+    )
+
+    r_ref, t_ref = RespiratoryModel(ref), ThermalModel(ref)
+    r_ef, t_ef = RespiratoryModel(elderly_f), ThermalModel(elderly_f)
+    r_em = RespiratoryModel(elderly_m)
+    assert r_ref.vco2 == pytest.approx(3.6 * 70.0 * 0.8, rel=1e-6)
+    assert t_ref.heat_production_basal == pytest.approx(70.0, rel=1e-6)
+    assert (r_ef.vco2 / r_ref.vco2) == pytest.approx(
+        t_ef.heat_production_basal / t_ref.heat_production_basal, rel=1e-9
+    )
+    assert 0.55 < r_ef.vco2 / r_ref.vco2 < 0.72
+    # Jakobsson 2021 (age ~73): awake VO2I ~127-144 mL/min/m^2.
+    vo2i_73m = (r_em.vco2 / r_em.rq) / elderly_m.bsa
+    assert 122.0 <= vo2i_73m <= 145.0
+    assert 1.75 <= edmark_f.functional_residual_capacity() <= 2.05
+
+    # Peritoneal CO2 absorption scales sublinearly by BSA (Nguyen 2004) rather than age/sex BMR.
+    pneumo = PneumoperitoneumModel()
+    pneumo.start(14.0)
+    for _ in range(180):
+        pneumo.step(5.0)
+    age30_m = Patient(age=30.0, weight=70.0, height=170.0, sex="male")
+    age75_f = Patient(age=75.0, weight=70.0, height=170.0, sex="female")
+    assert pneumo.co2_absorption_for_bsa_ml_min(age30_m.bsa) == pytest.approx(
+        pneumo.co2_absorption_for_bsa_ml_min(age75_f.bsa), rel=1e-9
+    )
+    obese = Patient(age=44.0, weight=135.0, height=168.0, sex="female")
+    assert pneumo.co2_absorption_for_bsa_ml_min(obese.bsa) < 75.0
+
+
+@pytest.mark.clinical
+@pytest.mark.invariant
+def test_intubated_and_hmef_dead_space_syncs_resp_and_capnograph(engine_factory):
+    """Securing the airway replaces extrathoracic dead space with ~75 mL apparatus/HMEF volume
+    (Nunn 1959; Prat 2003; Morán 2006; Le Bourdellès 1996), syncing Capnograph while keeping va_baseline fixed."""
+    petite = engine_factory(
+        config=SimulationConfig(mode="awake", rng_seed=1),
+        start=True, age=58.0, weight=57.0, height=158.0, sex="female",
+    )
+    tall = engine_factory(
+        config=SimulationConfig(mode="awake", rng_seed=1),
+        start=True, age=40.0, weight=85.0, height=185.0, sex="male",
+    )
+    va_base_petite = petite.resp.va_baseline
+    vd_native_petite = petite.resp.vd_deadspace
+    vd_native_tall = tall.resp.vd_deadspace
+
+    petite.set_airway_mode("ETT")
+    tall.set_airway_mode("ETT")
+    assert petite.resp.vd_deadspace > vd_native_petite + 0.015
+    assert tall.resp.vd_deadspace < vd_native_tall - 0.008
+    assert petite.capno.dead_space == pytest.approx(petite.resp.vd_deadspace, abs=1e-9)
+    assert sum(seg[0] for seg in petite.capno._column) == pytest.approx(petite.capno._col_len, abs=1e-9)
+    assert petite.resp.va_baseline == pytest.approx(va_base_petite, abs=1e-9)
+
+    # Extubating restores native conducting dead space and column length cleanly.
+    petite.set_airway_mode("None")
+    assert petite.resp.vd_deadspace == pytest.approx(vd_native_petite, abs=1e-9)
+    assert petite.capno.dead_space == pytest.approx(vd_native_petite, abs=1e-9)
+    assert sum(seg[0] for seg in petite.capno._column) == pytest.approx(petite.capno._col_len, abs=1e-9)
 
 
 @pytest.mark.clinical

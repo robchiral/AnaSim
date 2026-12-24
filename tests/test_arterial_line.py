@@ -12,6 +12,7 @@ from anasim.monitors.arterial import (
     NO_PULSE_TIMEOUT_S,
     ArterialLineMonitor,
     ArterialPressureSample,
+    ArterialWaveformConfig,
     ArterialWaveformRenderer,
 )
 from anasim.monitors.cardiac_cycle import CardiacCycle
@@ -65,21 +66,29 @@ def test_waveform_mean_and_pulse_pressure_match_su_targets():
 
 @pytest.mark.clinical
 def test_pulse_pressure_rises_with_age_after_45():
-    """Franklin 1997, normotensive groups: pulse pressure is flat from 30 to 45
-    and 27-42% higher at 65-74 than at 40-44."""
-    pulse = {age: np.ptp(_render_beat(age=age, map_value=90.0, hr=70.0, sv=70.0)[0]) for age in (25, 40, 70)}
+    """Fixed-MAP peripheral pulse pressure is flat through age 40, then widens quadratically
+    (+4% at 50, +19% at 70, +30% at 80; McEniery 2005; Mitchell 2004)."""
+    pulse = {age: np.ptp(_render_beat(age=age, map_value=90.0, hr=70.0, sv=70.0)[0]) for age in (25, 40, 50, 70, 80)}
 
     assert pulse[25] == pytest.approx(pulse[40])
-    assert 1.27 < pulse[70] / pulse[40] < 1.42
+    assert 1.01 < pulse[50] / pulse[40] < 1.06
+    assert 1.14 < pulse[70] / pulse[40] < 1.24
+    assert 1.25 < pulse[80] / pulse[40] < 1.35
+    # Convex acceleration: decade rise 70->80 exceeds 40->50.
+    assert (pulse[80] - pulse[70]) > 2.0 * (pulse[50] - pulse[40])
+
+    for bad_val in (-0.001, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="compliance_age_slope"):
+            ArterialWaveformConfig(compliance_age_slope=bad_val)
+        with pytest.raises(ValueError, match="compliance_age_quad"):
+            ArterialWaveformConfig(compliance_age_quad=bad_val)
 
 
 @pytest.mark.clinical
 def test_obesity_and_chronic_hypertension_arterial_compliance(engine_factory):
-    """Zebekakis 2005 (n=1,306): cross-sectional arterial compliance does not expand
-    with excess adiposity above BMI 25, so higher obese SV widens pulse pressure.
-    Reference Values for Arterial Stiffness' Collaboration 2010 (n=11,092): chronic
-    hypertension above normal MAP (100 mmHg) adds structural stiffening that persists
-    when acute MAP falls."""
+    """Compliance scales sub-proportionally with BSA above BMI 25 (Zebekakis 2005) so obese SV widens PP,
+    and chronic hypertension above MAP 100 adds structural stiffening that persists when acute MAP falls
+    (Reference Values for Arterial Stiffness' Collaboration 2010)."""
     eng_lean = engine_factory(
         config=SimulationConfig(mode="awake", rng_seed=1), start=True,
         age=45, weight=72.25, height=170, sex="male", baseline_map=90.0,
@@ -89,13 +98,17 @@ def test_obesity_and_chronic_hypertension_arterial_compliance(engine_factory):
         age=45, weight=110, height=170, sex="male", baseline_map=90.0,
     )
 
-    # Compliance plateaus at BMI 25 (BMI 25 vs BMI 38 share compliance) while obese SV widens pulse pressure.
-    assert eng_obese.arterial_waveform.arterial_compliance == pytest.approx(
-        eng_lean.arterial_waveform.arterial_compliance, rel=1e-4,
-    )
+    # Compliance expands sub-proportionally to BSA above BMI 25 while obese SV widens pulse pressure.
+    c_ratio = eng_obese.arterial_waveform.arterial_compliance / eng_lean.arterial_waveform.arterial_compliance
+    bsa_ratio = eng_obese.patient.bsa / eng_lean.patient.bsa
+    assert 1.0 < c_ratio < bsa_ratio
     pp_lean = eng_lean.state.sbp - eng_lean.state.dbp
     pp_obese = eng_obese.state.sbp - eng_obese.state.dbp
-    assert pp_obese > pp_lean + 5.0
+    assert pp_obese > pp_lean + 2.0
+
+    for bad_exp in (-0.1, 0.5, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="compliance_bmi_exponent"):
+            ArterialWaveformConfig(compliance_bmi_exponent=bad_exp)
 
     # Normotensive patients (baseline_map <= 100) get no structural hypertension penalty.
     r_90 = ArterialWaveformRenderer(age=55, bsa=1.8, bmi=24.0, baseline_map=90.0)
@@ -115,6 +128,26 @@ def test_obesity_and_chronic_hypertension_arterial_compliance(engine_factory):
     assert (r75_h.arterial_compliance / r75_n.arterial_compliance) > (
         r45_h.arterial_compliance / r45_n.arterial_compliance
     )
+
+    # Post-40 female stiffening (McEniery 2005; Mitchell 2004; Franklin 1997; Zebekakis 2005):
+    # equal at age <= 40, steeper stiffening above 40, and male matches sex=None default.
+    r40_m = ArterialWaveformRenderer(age=40, bsa=1.8, bmi=24.0, baseline_map=90.0, sex="male")
+    r40_f = ArterialWaveformRenderer(age=40, bsa=1.8, bmi=24.0, baseline_map=90.0, sex="female")
+    r70_n = ArterialWaveformRenderer(age=70, bsa=1.8, bmi=24.0, baseline_map=90.0)
+    r70_m = ArterialWaveformRenderer(age=70, bsa=1.8, bmi=24.0, baseline_map=90.0, sex="male")
+    r70_f = ArterialWaveformRenderer(age=70, bsa=1.8, bmi=24.0, baseline_map=90.0, sex="female")
+    assert r40_f.arterial_compliance == pytest.approx(r40_m.arterial_compliance, rel=1e-12)
+    assert r70_m.arterial_compliance == pytest.approx(r70_n.arterial_compliance, rel=1e-12)
+    assert r70_f.arterial_compliance < r70_m.arterial_compliance
+    assert r70_f.reference_pulse_pressure(90.0, 70.0, 70.0) > r70_m.reference_pulse_pressure(90.0, 70.0, 70.0) + 2.0
+    for bad_sex in ("other", True, 1):
+        with pytest.raises(ValueError, match="sex"):
+            ArterialWaveformRenderer(age=40, sex=bad_sex)  # type: ignore[arg-type]
+    for bad_val in (-0.01, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="compliance_female_age_slope"):
+            ArterialWaveformConfig(compliance_female_age_slope=bad_val)
+        with pytest.raises(ValueError, match="compliance_female_age_max_add"):
+            ArterialWaveformConfig(compliance_female_age_max_add=bad_val)
 
 
 @pytest.mark.invariant

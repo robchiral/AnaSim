@@ -10,6 +10,12 @@
   coagulation and monitor sync helpers.
 - Refined airway-device resistance, ARDS viscoelastic mechanics, capnogram
   morphology, and cardiogenic respiratory oscillations.
+- Refined ephedrine tachyphylaxis, beta-blocker heart-rate scaling, and
+  age- and sex-dependent arterial pulse-pressure compliance.
+- Refined high-FiO₂ absorption shunt, obese and routine oxygenation, volatile
+  HPV partitioning, laparoscopic mechanics, dead space, and EtCO₂ gradients.
+- Updated adult-plateau basal metabolic scaling, anesthetized thermal
+  conductance, propofol thermal depth, and anesthetic glucose kinetics.
 - Updated the patient monitor with adjustable priority-coded alarms, apnea
   detection, extreme-low HR and MAP alarms, lead V5, and optional CVP.
 - Updated the browser workspace onto one screen with separate patient and

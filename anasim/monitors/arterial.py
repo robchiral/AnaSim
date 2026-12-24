@@ -37,27 +37,26 @@ _EXP = math.exp
 class ArterialWaveformConfig:
     """Parameters for the arterial pulse renderer."""
 
-    # Peripheral brachial/radial reference compliance (1.46 mL/mmHg vs central ~1.5)
+    # Brachial/radial reference compliance (vs ~1.84-1.91 mL/mmHg aortic root in Chemla 1998)
     # reflects young-adult peripheral systolic amplification (McEniery 2005).
     compliance_ref_ml_mmhg: float = 1.46
-    # Peripheral compliance falls 0.72%/yr after 40 as central stiffening offsets
-    # waning young-adult peripheral systolic amplification (Franklin 1997; McEniery 2005):
-    # flat until 40, then ~28% higher pulse pressure by 70.
+    # Structural elastance (1 / C) stays flat through age 40, then rises quadratically
+    # (+4% at 50, +19% at 70, +30% at 80 at fixed MAP; McEniery 2005; Mitchell 2004).
     compliance_age_ref: float = 40.0
-    compliance_age_slope: float = 0.0072
+    compliance_age_slope: float = 0.0028
+    compliance_age_quad: float = 0.000118
+    # Steeper post-40 female peripheral PP widening (McEniery 2005; Mitchell 2004; Franklin 1997; Zebekakis 2005).
+    compliance_female_age_slope: float = 0.003
+    compliance_female_age_max_add: float = 0.10
     compliance_age_min_factor: float = 0.5
     compliance_age_max_factor: float = 1.0
-    # Arterial compliance rises as distending pressure falls (Langewouters 1984),
-    # so pulse pressure narrows with MAP at a fixed stroke volume; the reference
-    # compliance applies at MAP 93 mmHg. Propofol lowers SBP roughly three to
-    # four times as much as DBP in Ebert 1992 and Jeleazcov 2015 (exponent 0.5
-    # gives roughly twice as much; steeper exponents break epinephrine bolus SBP fits).
+    # Compliance rises as MAP falls around 93 mmHg (Langewouters 1984); exponent 0.5
+    # widens SBP-to-DBP fall (~2x; Ebert 1992; Jeleazcov 2015) without drifting pressor fits.
     compliance_pressure_ref_mmhg: float = 93.0
     compliance_pressure_exponent: float = 0.5
-    # Zebekakis 2005 (n=1,306): cross-sectional arterial compliance does not expand
-    # with excess BMI because wall stiffening offsets lumen dilation; cap Du Bois BSA
-    # weight at BMI 25 kg/m² while cardiac output and SV still scale with total BSA.
+    # Compliance grows sub-proportionally to BSA above BMI 25 (net BMI^0.245 vs SV ~ BMI^0.425; Zebekakis 2005).
     compliance_bmi_ref_kg_m2: float = 25.0
+    compliance_bmi_exponent: float = 0.18
     # Reference Values for Arterial Stiffness' Collaboration 2010 (n=11,092, Tables 5-6):
     # chronic hypertension above normal BP (130/85, MAP 100 mmHg) adds structural
     # large-artery stiffening beyond acute distending pressure, persisting under anesthesia.
@@ -75,7 +74,14 @@ class ArterialWaveformConfig:
         if finite_number("compliance_ref_ml_mmhg", self.compliance_ref_ml_mmhg) <= 0.0:
             raise ValueError("compliance_ref_ml_mmhg must be positive and finite")
         finite_number("compliance_age_ref", self.compliance_age_ref)
-        finite_number("compliance_age_slope", self.compliance_age_slope)
+        if finite_number("compliance_age_slope", self.compliance_age_slope) < 0.0:
+            raise ValueError("compliance_age_slope cannot be negative")
+        if finite_number("compliance_age_quad", self.compliance_age_quad) < 0.0:
+            raise ValueError("compliance_age_quad cannot be negative")
+        if finite_number("compliance_female_age_slope", self.compliance_female_age_slope) < 0.0:
+            raise ValueError("compliance_female_age_slope cannot be negative")
+        if finite_number("compliance_female_age_max_add", self.compliance_female_age_max_add) < 0.0:
+            raise ValueError("compliance_female_age_max_add cannot be negative")
         age_min = finite_number("compliance_age_min_factor", self.compliance_age_min_factor)
         age_max = finite_number("compliance_age_max_factor", self.compliance_age_max_factor)
         if not (0.0 < age_min <= age_max):
@@ -86,6 +92,9 @@ class ArterialWaveformConfig:
             raise ValueError("compliance_pressure_exponent must be non-negative and finite")
         if finite_number("compliance_bmi_ref_kg_m2", self.compliance_bmi_ref_kg_m2) <= 0.0:
             raise ValueError("compliance_bmi_ref_kg_m2 must be greater than zero")
+        bmi_exp = finite_number("compliance_bmi_exponent", self.compliance_bmi_exponent)
+        if not (0.0 <= bmi_exp <= 0.425):
+            raise ValueError("compliance_bmi_exponent must be in [0, 0.425]")
         if finite_number("compliance_htn_map_ref_mmhg", self.compliance_htn_map_ref_mmhg) <= 0.0:
             raise ValueError("compliance_htn_map_ref_mmhg must be greater than zero")
         if finite_number("compliance_htn_exponent", self.compliance_htn_exponent) < 0.0:
@@ -141,6 +150,7 @@ class ArterialWaveformRenderer:
         bsa: float = 1.8,
         bmi: float | None = None,
         baseline_map: float | None = None,
+        sex: str | None = None,
     ):
         self.config = ArterialWaveformConfig() if config is None else config
         if not isinstance(self.config, ArterialWaveformConfig):
@@ -153,21 +163,40 @@ class ArterialWaveformRenderer:
         ):
             if isinstance(param_val, bool):
                 raise ValueError(f"{param_name} must be a number, not a boolean")
+        sex_norm: str | None = None
+        if sex is not None:
+            if not isinstance(sex, str):
+                raise ValueError("sex must be 'male', 'female', or None")
+            sex_norm = sex.strip().lower()
+            if sex_norm not in ("male", "female"):
+                raise ValueError("sex must be 'male', 'female', or None")
         safe_age = clamp_finite(age, 0.0, 200.0, self.config.compliance_age_ref)
-        age_factor = 1.0 - self.config.compliance_age_slope * (
-            safe_age - self.config.compliance_age_ref
+        age_delta = safe_age - self.config.compliance_age_ref
+        age_over_ref = max(0.0, age_delta)
+        female_age_add = (
+            min(
+                self.config.compliance_female_age_max_add,
+                self.config.compliance_female_age_slope * age_over_ref,
+            )
+            if sex_norm == "female"
+            else 0.0
         )
-        age_factor = clamp(
-            age_factor,
-            self.config.compliance_age_min_factor,
-            self.config.compliance_age_max_factor,
+        age_elastance = clamp(
+            1.0
+            + self.config.compliance_age_slope * age_delta
+            + self.config.compliance_age_quad * age_over_ref * age_over_ref
+            + female_age_add,
+            1.0 / self.config.compliance_age_max_factor,
+            1.0 / self.config.compliance_age_min_factor,
         )
         safe_bsa = clamp_finite(bsa, 0.5, 10.0, 1.8)
         effective_bsa = safe_bsa
         if bmi is not None and not math.isnan(bmi):
             safe_bmi = clamp_finite(bmi, 5.0, 200.0, self.config.compliance_bmi_ref_kg_m2)
-            if safe_bmi > self.config.compliance_bmi_ref_kg_m2:
-                effective_bsa *= (self.config.compliance_bmi_ref_kg_m2 / safe_bmi) ** 0.425
+            if safe_bmi > self.config.compliance_bmi_ref_kg_m2 and self.config.compliance_bmi_exponent > 0.0:
+                effective_bsa *= (
+                    self.config.compliance_bmi_ref_kg_m2 / safe_bmi
+                ) ** self.config.compliance_bmi_exponent
         size_factor = max(0.5, effective_bsa) / 1.8
         # Structural arterial elastance (1 / C) adds chronic hypertensive collagen
         # stiffening in parallel with age-related stiffening (Reference Values for
@@ -183,7 +212,7 @@ class ArterialWaveformRenderer:
                     ** self.config.compliance_htn_exponent
                     - 1.0,
                 )
-        structural_factor = 1.0 / ((1.0 / age_factor) + htn_elastance)
+        structural_factor = 1.0 / (age_elastance + htn_elastance)
         self.arterial_compliance = (
             self.config.compliance_ref_ml_mmhg * structural_factor * size_factor
         )

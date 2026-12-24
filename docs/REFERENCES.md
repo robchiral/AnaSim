@@ -517,7 +517,9 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Feneck (1992). *J Cardiothorac Vasc Anesth*. [Intravenous milrinone hemodynamics and pulmonary vascular resistance after cardiac surgery](https://pubmed.ncbi.nlm.nih.gov/1421066/).
 - DailyMed (2026). [Milrinone injection prescribing information](https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=88f78780-399f-4780-be19-205739db1682).
 - Sum et al. (1983). *Clin Pharmacol Ther*. [Esmolol PK and beta blockade](https://pubmed.ncbi.nlm.nih.gov/6617063/).
+- Reilly et al. (1985). *Clin Pharmacol Ther*. [Ultra-short-acting beta-blockade with esmolol compared with propranolol](https://pubmed.ncbi.nlm.nih.gov/2865029/).
 - de Bruijn et al. (1987). *Anesthesiology*. [Esmolol pharmacokinetics in anesthetized surgical patients](https://pubmed.ncbi.nlm.nih.gov/2881504/).
+- Gray et al. (1987). *Am J Cardiol*. [Esmolol versus nitroprusside for acute post-cardiac surgical hypertension](https://pubmed.ncbi.nlm.nih.gov/2881481/).
 - Flaherty et al. (1989). *Clin Pharmacol Ther*. [Esmolol clearance and half-life in healthy subjects and renal failure](https://pubmed.ncbi.nlm.nih.gov/2563962/).
 - Gold et al. (1989). *Anesth Analg*. [Esmolol for intraoperative sinus tachycardia](https://pubmed.ncbi.nlm.nih.gov/2563314/).
 - Oxorn et al. (1990). *Can J Anaesth*. [Bolus esmolol for perioperative hypertension and tachycardia](https://pubmed.ncbi.nlm.nih.gov/1968784/).
@@ -796,7 +798,9 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - DeFronzo et al. (2013). *Diabetes Care*. [Renal glucose reabsorption and TmG in healthy and type 2 diabetic adults](https://pubmed.ncbi.nlm.nih.gov/23735727/).
 - Mitrakou et al. (1991). *Am J Physiol*. [Hierarchy of glycemic thresholds for counterregulation, symptoms, and cerebral dysfunction](https://pubmed.ncbi.nlm.nih.gov/1987794/).
 - Pramming et al. (1988). *Br Med J (Clin Res Ed)*. [Glycemic threshold for EEG slowing during hypoglycemia in type 1 diabetes](https://pubmed.ncbi.nlm.nih.gov/3128361/).
+- Diltoer and Camu (1988). *Anesthesiology*. [Glucose homeostasis and insulin secretion during isoflurane anesthesia in humans](https://pubmed.ncbi.nlm.nih.gov/3288006/).
 - Tanaka et al. (2005). *J Anesth*. [Impaired insulin secretion and glucose utilization under sevoflurane and isoflurane](https://pubmed.ncbi.nlm.nih.gov/16261463/).
+- Cok et al. (2011). *Minerva Anestesiol*. [Glucose response during craniotomy under propofol-remifentanil versus isoflurane-remifentanil](https://pubmed.ncbi.nlm.nih.gov/21602751/).
 - Schricker et al. (2001). *J Appl Physiol*. [Integrated protein and glucose metabolism during surgery under remifentanil anesthesia](https://pubmed.ncbi.nlm.nih.gov/11717214/).
 - Lattermann et al. (2002). *Anesthesiology*. [Epidural blockade attenuation of perioperative endogenous glucose production](https://pubmed.ncbi.nlm.nih.gov/12151927/).
 - Schricker et al. (2004). *JPEN J Parenter Enteral Nutr*. [Glucose metabolism during intravenous dextrose infusion and surgery](https://pubmed.ncbi.nlm.nih.gov/15141406/).
@@ -859,6 +863,15 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 ## Gas exchange and blood chemistry
 
 - Ronco et al. (1993). *JAMA*. [Critical oxygen delivery and extraction in septic and nonseptic humans](https://pubmed.ncbi.nlm.nih.gov/8411504/).
+- Mifflin et al. (1990). *Am J Clin Nutr*. [Predictive equation for resting energy expenditure in healthy adults](https://pubmed.ncbi.nlm.nih.gov/2305711/).
+- Frankenfield et al. (2005). *J Am Diet Assoc*. [Systematic review of resting metabolic rate equations in non-obese and obese adults](https://pubmed.ncbi.nlm.nih.gov/15883556/).
+- Henry (2005). *Public Health Nutr*. [Basal metabolic rate studies in humans and Oxford predictive equations](https://pubmed.ncbi.nlm.nih.gov/16277825/).
+- Weijs (2008). *Am J Clin Nutr*. [Validity of resting energy expenditure equations in overweight and obese US and Dutch adults](https://pubmed.ncbi.nlm.nih.gov/18842782/).
+- Frankenfield (2013). *Clin Nutr*. [Bias and accuracy of resting metabolic rate equations in non-obese and obese adults](https://pubmed.ncbi.nlm.nih.gov/23631843/).
+- Cioffi et al. (2021). *Clin Nutr*. [Systematic review of resting energy expenditure prediction in healthy older adults](https://pubmed.ncbi.nlm.nih.gov/33288302/).
+- Pontzer et al. (2021). *Science*. [Daily energy expenditure through the human life course](https://pubmed.ncbi.nlm.nih.gov/34385400/).
+- Jakobsson et al. (2019). *Acta Anaesthesiol Scand*. [Effects of general anesthesia on whole-body oxygen consumption](https://pubmed.ncbi.nlm.nih.gov/30238445/).
+- Jakobsson et al. (2021). *Eur J Anaesthesiol*. [Perioperative oxygen consumption in elderly patients undergoing major abdominal surgery](https://pubmed.ncbi.nlm.nih.gov/32858583/).
 - Loer et al. (1997). *Anesthesiology*. [Oxygen consumption of the human lung](https://pubmed.ncbi.nlm.nih.gov/9066318/).
 - Dunham et al. (1991). *Crit Care Med*. [Oxygen debt, lactate, and base deficit during canine hemorrhagic shock](https://pubmed.ncbi.nlm.nih.gov/1989759/).
 - Ward et al. (2010). *Resuscitation*. [Oxygen transport, lactate, and base excess during simulated hemorrhage in humans](https://pubmed.ncbi.nlm.nih.gov/20418009/).
@@ -877,7 +890,12 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Brackett et al. (1965). *N Engl J Med*. [Whole-body acute hypercapnic buffering](https://pubmed.ncbi.nlm.nih.gov/14219220/).
 - Arbus et al. (1969). *N Engl J Med*. [Human acute respiratory alkalosis ranges](https://pubmed.ncbi.nlm.nih.gov/5782512/).
 - Crapo et al. (1999). *Am J Respir Crit Care Med*. [Arterial blood gas and A-a gradient reference values](https://pubmed.ncbi.nlm.nih.gov/10556115/).
+- Nunn et al. (1959). *J Appl Physiol*. [Anatomical subdivisions of respiratory dead space and effect of jaw position](https://pubmed.ncbi.nlm.nih.gov/13641137/).
 - Nunn and Hill (1960). *J Appl Physiol*. [Respiratory dead space and arterial-to-end-tidal CO₂ difference during anesthesia](https://pubmed.ncbi.nlm.nih.gov/14427915/).
+- Le Bourdellès et al. (1996). *Chest*. [Heat and moisture exchangers versus heated humidifiers during mechanical ventilation weaning](https://pubmed.ncbi.nlm.nih.gov/8915237/).
+- Prat et al. (2003). *Intensive Care Med*. [Influence of humidification device dead space on arterial CO₂ in ARDS](https://pubmed.ncbi.nlm.nih.gov/12904858/).
+- Morán et al. (2006). *Intensive Care Med*. [Heat and moisture exchangers versus heated humidifiers in acute lung injury and ARDS](https://pubmed.ncbi.nlm.nih.gov/16498531/).
+- Fletcher et al. (1981). *Br J Anaesth*. [Single-breath CO₂ test and physiological dead space subdivisions](https://pubmed.ncbi.nlm.nih.gov/6779846/).
 - Fletcher and Jonson (1984). *Br J Anaesth*. [Alveolar dead space and age dependence during controlled ventilation](https://pubmed.ncbi.nlm.nih.gov/6419753/).
 - Askrog (1966). *J Appl Physiol*. [Arterial-to-alveolar CO₂ difference and pulmonary artery pressure in anesthetized humans](https://pubmed.ncbi.nlm.nih.gov/5916666/).
 - Robinson et al. (1983). *J Appl Physiol Respir Environ Exerc Physiol*. [Ventilation-perfusion relationships after canine hemorrhage and resuscitation](https://pubmed.ncbi.nlm.nih.gov/6303995/).
@@ -898,7 +916,10 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 ## Lung aeration and airway patency
 
 - Gunnarsson et al. (1991). *Br J Anaesth*. [Age, low V/Q, and atelectasis during anesthesia](https://pubmed.ncbi.nlm.nih.gov/2025468/).
+- Hedenstierna and McCarthy (1980). *Acta Anaesthesiol Scand*. [Airway closure and closing pressure during mechanical ventilation](https://pubmed.ncbi.nlm.nih.gov/7468117/).
 - Bergman and Tien (1983). *Anesthesiology*. [Contribution of pulmonary unit closure to impaired oxygenation during anesthesia](https://pubmed.ncbi.nlm.nih.gov/6356992/).
+- Dantzker et al. (1975). *J Appl Physiol*. [Instability of lung units with low V/Q ratios during oxygen breathing](https://doi.org/10.1152/jappl.1975.38.5.886).
+- Lundh and Hedenstierna (1984). *Acta Anaesthesiol Scand*. [Ventilation-perfusion relationships and inspired oxygen during halothane anesthesia](https://pubmed.ncbi.nlm.nih.gov/6428137/).
 - Hedenstierna and Edmark (2015). *Best Pract Res Clin Anaesthesiol*. [FRC, airway closure, atelectasis, and gas exchange under anesthesia](https://pubmed.ncbi.nlm.nih.gov/26643094/).
 - Hedenstierna et al. (2020). *Br J Anaesth*. [Age, BMI, and CT atelectasis during general anesthesia](https://pubmed.ncbi.nlm.nih.gov/31918847/).
 - Rothen et al. (1998). *Br J Anaesth*. [Airway closure, atelectasis, and gas exchange during general anesthesia](https://pubmed.ncbi.nlm.nih.gov/10193276/).
@@ -909,6 +930,9 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Rodríguez-Roisin et al. (1989). *Am Rev Respir Dis*. [Gas exchange and hyperoxic absorption shunt in mechanically ventilated status asthmaticus](https://pubmed.ncbi.nlm.nih.gov/2923373/).
 - Elliott et al. (2020). *Physiol Rep*. [Ventilation-perfusion heterogeneity and oxygen-induced shunt response in COPD](https://pubmed.ncbi.nlm.nih.gov/32638530/).
 - Edmark et al. (2003). *Anesthesiology*. [Inspired O₂ during induction, atelectasis, and apnea time](https://pubmed.ncbi.nlm.nih.gov/12502975/).
+- Edmark et al. (2011). *Acta Anaesthesiol Scand*. [Inspired oxygen concentration and progressive atelectasis during anesthesia](https://pubmed.ncbi.nlm.nih.gov/21039356/).
+- Neumann et al. (1999). *Acta Anaesthesiol Scand*. [PEEP prevention of atelectasis during high inspired oxygen anesthesia](https://pubmed.ncbi.nlm.nih.gov/10081535/).
+- Akça et al. (1999). *Anesthesiology*. [Postoperative atelectasis after 30% versus 80% inspired oxygen during colon resection](https://pubmed.ncbi.nlm.nih.gov/10519502/).
 - Rothen et al. (1993). *Br J Anaesth*. [Inflation pressure and CT atelectasis](https://pubmed.ncbi.nlm.nih.gov/8280539/).
 - Rothen et al. (1995). *Anesthesiology*. [Oxygen concentration and recurrent atelectasis](https://pubmed.ncbi.nlm.nih.gov/7717553/).
 - Rothen et al. (1999). *Br J Anaesth*. [Time course of recruitment](https://pubmed.ncbi.nlm.nih.gov/10472221/).
@@ -916,7 +940,12 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Brismar et al. (1985). *Anesthesiology*. [Pulmonary densities during anesthesia with muscular relaxation](https://pubmed.ncbi.nlm.nih.gov/3885791/).
 - Pelosi et al. (1999). *Anesthesiology*. [PEEP and respiratory function in obese versus normal subjects during anesthesia](https://pubmed.ncbi.nlm.nih.gov/10551570/).
 - Maisch et al. (2008). *Anesth Analg*. [Compliance and dead space fraction for optimal PEEP after recruitment](https://pubmed.ncbi.nlm.nih.gov/18165575/).
+- Santesson (1976). *Acta Anaesthesiol Scand*. [Oxygen transport and venous admixture in extreme obesity with and without PEEP](https://pubmed.ncbi.nlm.nih.gov/793287/).
 - Reinius et al. (2009). *Anesthesiology*. [Prevention of atelectasis in morbidly obese patients during general anesthesia](https://pubmed.ncbi.nlm.nih.gov/19809292/).
+- Talab et al. (2009). *Anesth Analg*. [Intraoperative ventilatory strategies for preventing atelectasis in obese laparoscopic bariatric surgery](https://pubmed.ncbi.nlm.nih.gov/19843790/).
+- Nestler et al. (2017). *Br J Anaesth*. [Individualized PEEP in obese patients during general anesthesia using electrical impedance tomography](https://pubmed.ncbi.nlm.nih.gov/29045567/).
+- Bluth et al. (2019). *JAMA*. [PROBESE trial of intraoperative high PEEP with recruitment maneuvers versus low PEEP in obese patients](https://pubmed.ncbi.nlm.nih.gov/31157366/).
+- Ora et al. (2009). *Am J Respir Crit Care Med*. [Combined effects of obesity and COPD on lung volumes and mechanics](https://pubmed.ncbi.nlm.nih.gov/19897773/).
 - Malo et al. (1984). *J Appl Physiol Respir Environ Exerc Physiol*. [PEEP and shunt in pulmonary edema](https://pubmed.ncbi.nlm.nih.gov/6389451/).
 - Benoît et al. (2002). *Anesth Analg*. [Inspired O₂ before extubation and postoperative atelectasis](https://pubmed.ncbi.nlm.nih.gov/12456458/).
 - Wahba et al. (1975). *Can Anaesth Soc J*. [Lung volumes after upper abdominal surgery](https://pubmed.ncbi.nlm.nih.gov/1095163/).
@@ -924,6 +953,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Putensen-Himmer et al. (1992). *Anesthesiology*. [FRC and blood gases after open and laparoscopic cholecystectomy](https://pubmed.ncbi.nlm.nih.gov/1416164/).
 - Strandberg et al. (1986). *Acta Anaesthesiol Scand*. [Atelectasis during anesthesia and in the postoperative period](https://pubmed.ncbi.nlm.nih.gov/3705902/).
 - Eichenberger et al. (2002). *Anesth Analg*. [Morbid obesity and postoperative atelectasis](https://pubmed.ncbi.nlm.nih.gov/12456460/).
+- Östberg et al. (2018). *Anesthesiology*. [PEEP prevention of atelectasis during nonabdominal surgery](https://pubmed.ncbi.nlm.nih.gov/29462011/).
 - Östberg et al. (2019). *Anesthesiology*. [PEEP during emergence and postoperative atelectasis](https://pubmed.ncbi.nlm.nih.gov/31107276/).
 - Eastwood et al. (2005). *Anesthesiology*. [Propofol and airway closing pressure](https://pubmed.ncbi.nlm.nih.gov/16129969/).
 - Hillman et al. (2009). *Anesthesiology*. [Airway collapse at loss of consciousness](https://pubmed.ncbi.nlm.nih.gov/19512872/).
@@ -996,6 +1026,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 
 - Mahdi et al. (2017). *Physiol Meas*. [Synthetic arterial pressure waveform](https://pubmed.ncbi.nlm.nih.gov/28176674/).
 - Franklin et al. (1997). *Circulation*. [Pulse pressure by age in the Framingham Heart Study](https://pubmed.ncbi.nlm.nih.gov/9236450/).
+- Chemla et al. (1998). *Am J Physiol*. [Total arterial compliance from stroke volume to aortic pulse pressure ratio in humans](https://pubmed.ncbi.nlm.nih.gov/9486253/).
+- Mitchell et al. (2004). *Hypertension*. [Arterial stiffness and wave reflection with advancing age in the Framingham Heart Study](https://pubmed.ncbi.nlm.nih.gov/15123572/).
 - McEniery et al. (2005). *J Am Coll Cardiol*. [Normal vascular aging, peripheral pulse amplification, and wave reflection](https://pubmed.ncbi.nlm.nih.gov/16256881/).
 - Langewouters et al. (1984). *J Biomech*. [Pressure dependence of human aortic compliance](https://pubmed.ncbi.nlm.nih.gov/6480618/).
 - Zebekakis et al. (2005). *J Hypertens*. [Obesity and large-artery stiffness across vascular territories](https://pubmed.ncbi.nlm.nih.gov/16148607/).
@@ -1147,7 +1179,11 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Melville et al. (1985). *Br J Surg*. [Peritoneal and visceral stimuli for vasopressin release during intra-abdominal surgery](https://pubmed.ncbi.nlm.nih.gov/4084755/).
 - Fahy et al. (1995). *Anesth Analg*. [Respiratory mechanics during laparoscopic CO₂ pneumoperitoneum](https://pubmed.ncbi.nlm.nih.gov/7574004/).
 - Sprung et al. (2002). *Anesth Analg*. [Respiratory mechanics during pneumoperitoneum in normal-weight and morbidly obese patients](https://pubmed.ncbi.nlm.nih.gov/11973218/).
+- Nguyen et al. (2004). *Surg Endosc*. [Effects of pneumoperitoneum on intraoperative pulmonary mechanics and gas exchange during laparoscopic gastric bypass](https://pubmed.ncbi.nlm.nih.gov/14625752/).
+- Kazama et al. (1996). *Br J Anaesth*. [Carbon dioxide output in laparoscopic cholecystectomy](https://pubmed.ncbi.nlm.nih.gov/8652326/).
+- Valenza et al. (2007). *Anesthesiology*. [Beach-chair position, PEEP, and pneumoperitoneum effects on respiratory mechanics in morbid obesity](https://pubmed.ncbi.nlm.nih.gov/18073547/).
 - Loring et al. (2014). *J Appl Physiol*. [Chest-wall versus lung elastance during pneumoperitoneum in obese adults](https://pubmed.ncbi.nlm.nih.gov/25213641/).
+- Mazzinari et al. (2020). *Anesthesiology*. [Intra-abdominal pressure targeted PEEP during laparoscopic surgery](https://pubmed.ncbi.nlm.nih.gov/32011334/).
 - Andersson et al. (2005). *Anesthesiology*. [Carbon dioxide pneumoperitoneum and atelectasis on spiral computed tomography](https://pubmed.ncbi.nlm.nih.gov/15681942/).
 - Tan et al. (1992). *Can J Anaesth*. [CO₂ absorption and gas exchange during pelvic laparoscopy](https://pubmed.ncbi.nlm.nih.gov/1394755/).
 - Mullett et al. (1993). *Anesth Analg*. [Pulmonary CO₂ elimination during intraperitoneal and extraperitoneal insufflation](https://pubmed.ncbi.nlm.nih.gov/8452278/).

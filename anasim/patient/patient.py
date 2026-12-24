@@ -204,6 +204,35 @@ class Patient:
         """Devine predicted body weight (kg), which tracks lung size."""
         return (50.0 if self.sex == "male" else 45.5) + 0.91 * (self.height - 152.4)
 
+    @staticmethod
+    def bmr_age_factor(age: float) -> float:
+        """Pontzer 2021 / Henry 2005 adult metabolic age factor (flat ages 20-60, -0.7%/yr above 60)."""
+        return max(0.50, 1.0 - 0.007 * max(0.0, age - 60.0))
+
+    @staticmethod
+    def mifflin_bmr_scale(age: float, weight: float, height: float, sex: str) -> float:
+        """Adult resting energy expenditure relative to a 40 yr, 70 kg, 170 cm male (1570 kcal/d).
+
+        Uses Mifflin-St Jeor Eq. 3 (Mifflin 1990; Frankenfield 2005, 2013; Weijs 2008; Cioffi 2021)
+        on the age 20-60 adult plateau with a -0.7%/yr decline above 60 (Pontzer 2021; Henry 2005).
+        """
+        age_f = bounded_number("age", age, *AGE_RANGE_YEARS, unit="years")
+        weight_f = bounded_number("weight", weight, *WEIGHT_RANGE_KG, unit="kg")
+        height_f = bounded_number("height", height, *HEIGHT_RANGE_CM, unit="cm")
+        if not isinstance(sex, str):
+            raise ValueError("sex must be 'male' or 'female'")
+        sex_norm = sex.strip().lower()
+        if sex_norm not in ("male", "female"):
+            raise ValueError("sex must be 'male' or 'female'")
+        sex_offset = 5.0 if sex_norm == "male" else -161.0
+        ree_adult_kcal_day = 9.99 * weight_f + 6.25 * height_f - 4.92 * 40.0 + sex_offset
+        age_factor = Patient.bmr_age_factor(age_f)
+        return max(0.25, (ree_adult_kcal_day * age_factor) / 1570.0)
+
+    def bmr_scale(self) -> float:
+        """Resting basal metabolic rate multiplier relative to a 40 yr, 70 kg, 170 cm male."""
+        return self.mifflin_bmr_scale(self.age, self.weight, self.height, self.sex)
+
     def respiratory_compliance(self) -> float:
         """Static respiratory-system compliance (L/cmH2O) anesthetized and supine at PEEP 5.
 
@@ -223,13 +252,18 @@ class Patient:
         return 1.09 * apparent * (1.0 + 0.15 * self.copd_severity) * self.pregnancy.compliance
 
     def functional_residual_capacity(self) -> float:
-        """Supine FRC (L), scaled by lung size, BMI, COPD, and pregnancy.
+        """Supine FRC (L), scaled by lung size, sex, BMI, COPD, and pregnancy.
 
-        The BMI dependence follows Pelosi 1998, using its saturating curve above
-        BMI 32; the coefficient, reference volume, and COPD hyperinflation are
-        teaching estimates.
+        BMI follows Pelosi 1998 (saturating above 32); female supine scale 0.85 matches
+        Edmark 2003 (~1.8-1.9 L vs ~2.5 L in men, Hedenstierna and Edmark 2015).
         """
-        frc = 2.5 * (self.predicted_body_weight() / 65.0) ** 0.8 * math.exp(-0.04 * (min(self.bmi, 32.0) - 24.0))
+        sex_factor = 0.85 if self.sex == "female" else 1.0
+        frc = (
+            2.5
+            * sex_factor
+            * (self.predicted_body_weight() / 65.0) ** 0.8
+            * math.exp(-0.04 * (min(self.bmi, 32.0) - 24.0))
+        )
         if self.bmi > 32.0:
             frc *= (11.97 * math.exp(-0.096 * self.bmi) + 0.46) / (11.97 * math.exp(-0.096 * 32.0) + 0.46)
         return frc * (1.0 + self.copd_severity) * self.pregnancy.frc

@@ -350,7 +350,8 @@ class TestCapnography:
         )
         apneic.give_drug_bolus("roc", 80.0)
         apneic.set_vent_power(False)
-        advance_time(apneic, 3.0, dt=0.5)
+        # Allow passive exhalation from PEEP 5 to APL 0 (~3.8 s) to finish before checking apnea hold.
+        advance_time(apneic, 4.0, dt=0.5)
         sevo_0, o2_0 = apneic.state.et_sevo, apneic.state.et_o2
         assert sevo_0 > 1.0 and o2_0 > 25.0
         apneic.pk_sevo.state.p_alv = 0.001
@@ -358,7 +359,7 @@ class TestCapnography:
         assert apneic.state.etco2_signal_valid
         assert apneic.state.et_sevo == pytest.approx(sevo_0, rel=1e-4)
         assert apneic.state.et_o2 == pytest.approx(o2_0, rel=1e-4)
-        advance_time(apneic, 7.0, dt=0.5)
+        advance_time(apneic, 6.0, dt=0.5)
         assert apneic.state.capno_co2 == 0.0
         advance_time(apneic, 6.0, dt=0.5)
         assert apneic.state.vt == apneic.state.rr == apneic.state.mv == 0.0

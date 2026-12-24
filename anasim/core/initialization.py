@@ -11,6 +11,7 @@ from anasim.patient.patient import Patient
 from anasim.patient.pd import BISModel, ClinicalResponseModel
 from anasim.patient.pd.anesthesia import (
     FENTANYL_REMI_POTENCY,
+    PROPOFOL_BIS_C50_REF_40,
     SEVO_BIS_AGE_REF,
     hypothermia_narcosis_fraction,
 )
@@ -99,6 +100,7 @@ def initialize_engine_state(engine: SimulationEngine) -> None:
 
 def _initialize_awake(engine: SimulationEngine) -> None:
     engine.state.airway_mode = AirwayType.NONE
+    engine._sync_airway_dead_space()
     engine.resp.state.apnea = False
     engine.set_vent_power(False)
     pbw = engine.patient.predicted_body_weight()
@@ -200,6 +202,7 @@ def _initialize_steady_state(engine: SimulationEngine) -> None:
     targets = _solve_startup_targets(engine, profile, nominal_patient=nominal_patient)
 
     engine.state.airway_mode = AirwayType.ETT
+    engine._sync_airway_dead_space()
     runtime_core.update_airway_complications(engine, 0.0)
     engine.resp.state.apnea = True
     _configure_controlled_ventilation(engine, targets)
@@ -300,16 +303,21 @@ def _solve_startup_targets(
     )
 
 
+def _thermal_propofol_ce(engine: SimulationEngine, prop_ce: float) -> float:
+    """Return age- and pregnancy-normalized propofol Ce matching thermal_hypnotic_ce."""
+    return max(0.0, prop_ce) * (PROPOFOL_BIS_C50_REF_40 / max(1e-6, engine.bis.c50_typical))
+
+
 def _configure_controlled_ventilation(engine: SimulationEngine, targets: StartupTargets) -> None:
     resp = engine.resp
     # COPD keeps a lower rate to leave time for exhalation, tapering smoothly from 0 to 0.25.
     rate_limit = 30.0 - 12.0 * clamp01(engine.patient.copd_severity / 0.25)
     baseline_rr = clamp(resp.rr_0, 1.0, rate_limit)
     _depth_index, metabolic_factor = engine.thermal.depth_and_metabolism(
-        engine.patient.baseline_temp, targets.prop_ce, targets.mac,
+        engine.patient.baseline_temp, _thermal_propofol_ce(engine, targets.prop_ce), targets.mac,
     )
     target_paco2 = resp.paco2_setpoint * resp._pco2_temp_scale_now
-    target_va = (
+    base_va = (
         resp.co2_constant * resp.vco2 * metabolic_factor
         / max(10.0, target_paco2)
         / ((1.0 - resp.copd_alveolar_deadspace) * (1.0 - resp.ppv_alveolar_deadspace))
@@ -319,9 +327,19 @@ def _configure_controlled_ventilation(engine: SimulationEngine, targets: Startup
     # to avoid excessive peak pressures) and the rate rises instead.
     vt_per_kg_pbw = 0.008 - 0.002 * clamp01((engine.patient.bmi - 35.0) / 15.0)
     max_vt = min(0.8, vt_per_kg_pbw * engine.patient.predicted_body_weight())
-    vent_vt = clamp(resp.vd_deadspace + target_va / baseline_rr, 0.25, max_vt)
-    target_rr = target_va / max(0.05, vent_vt - resp.vd_deadspace)
-    vent_rr = min(rate_limit, max(baseline_rr, target_rr))
+    vent_vt = clamp(resp.vd_deadspace + base_va / baseline_rr, 0.25, max_vt)
+    unclamped_vt = vent_vt
+    for _ in range(8):
+        seq_ds = resp.sequential_alveolar_deadspace(max(0.0, vent_vt - resp.vd_deadspace))
+        target_va = base_va / max(0.2, 1.0 - seq_ds)
+        unclamped_vt = resp.vd_deadspace + target_va / baseline_rr
+        vent_vt = clamp(unclamped_vt, 0.25, max_vt)
+    if unclamped_vt > max_vt:
+        seq_ds = resp.sequential_alveolar_deadspace(max(0.0, vent_vt - resp.vd_deadspace))
+        target_va = base_va / max(0.2, 1.0 - seq_ds)
+        vent_rr = min(rate_limit, max(baseline_rr, target_va / max(0.05, vent_vt - resp.vd_deadspace)))
+    else:
+        vent_rr = baseline_rr
     engine.set_vent_settings(rr=vent_rr, vt=vent_vt, peep=5.0, ie="1:2", mode="VCV")
     engine.set_vent_power(True)
 
@@ -410,7 +428,7 @@ def _seed_steady_state_subsystems(
     )
     fi_agent = 0.0
     if profile.primary_hypnotic == "volatile":
-        fi_agent = _seed_volatile_history(engine, targets.mac, profile.history_minutes)
+        fi_agent = _seed_volatile_history(engine, targets, profile.history_minutes)
         # Start at the untreated anesthetic steady state so the hidden settle
         # handles only circuit and monitor transients.
         mac_sevo_art = engine.pk_sevo.state.p_art * 100.0 / engine.pk_sevo.mac_age
@@ -427,7 +445,7 @@ def _seed_steady_state_subsystems(
                 temp_c=engine.patient.baseline_temp,
                 shivering=engine.thermal.shiver_level,
             )
-            fi_agent = _seed_volatile_history(engine, targets.mac, profile.history_minutes)
+            fi_agent = _seed_volatile_history(engine, targets, profile.history_minutes)
         engine.tof_pd.seed_volatile_equilibration(
             engine.pk_sevo.state.mac, engine.pk_n2o.state.mac,
         )
@@ -516,17 +534,18 @@ def _seed_tci_history(
 
 def _oxygen_uptake_l_min(engine: SimulationEngine, targets: StartupTargets) -> float:
     _, metabolic_factor = engine.thermal.depth_and_metabolism(
-        engine.patient.baseline_temp, targets.prop_ce, targets.mac,
+        engine.patient.baseline_temp, _thermal_propofol_ce(engine, targets.prop_ce), targets.mac,
     )
     return engine.resp.vco2 * metabolic_factor / engine.resp.rq / 1000.0
 
 
-def _seed_volatile_history(engine: SimulationEngine, target_mac: float, duration_min: float) -> float:
+def _seed_volatile_history(engine: SimulationEngine, targets: StartupTargets, duration_min: float) -> float:
     """Seed tissue partial pressures after an anesthetic maintenance history.
 
     Sets the vaporizer to the dial that holds alveolar partial pressure constant
     at the seeded uptake, and returns the inspired fraction.
     """
+    target_mac = targets.mac
     pk = engine.pk_sevo
     state = pk.state
     corrected_mac = pk.mac_at_temp(engine.patient.baseline_temp)
@@ -574,11 +593,14 @@ def _seed_volatile_history(engine: SimulationEngine, target_mac: float, duration
     # Lung balance VA (Fi - FA) = (1 - s) Q λ (FA - Fv), then STPD circle balance
     # vapor_flow - uptake = (FGF + vapor_flow - total_uptake) * Fi.
     settings = engine.vent.settings
+    vt_alv_l = max(0.0, settings.tv / 1000.0 - engine.resp.vd_deadspace)
+    seq_ds = engine.resp.sequential_alveolar_deadspace(vt_alv_l)
     va = (
         settings.rr
-        * max(0.0, settings.tv / 1000.0 - engine.resp.vd_deadspace)
+        * vt_alv_l
         * (1.0 - engine.resp.copd_alveolar_deadspace)
         * (1.0 - engine.resp.ppv_alveolar_deadspace)
+        * (1.0 - seq_ds)
         * engine.airway_status.ventilation_efficiency
     )
     pk._temp_c = float(engine.patient.baseline_temp)
@@ -593,7 +615,7 @@ def _seed_volatile_history(engine: SimulationEngine, target_mac: float, duration
     state.p_et = clamp01((1.0 - alv_ds) * state.p_alv + alv_ds * state.p_ds)
     uptake_stpd = uptake_btps * engine.resp._btps_to_stpd
     fgf = max(engine.circuit.fgf_total(), 0.1)
-    o2_up = _oxygen_uptake_l_min(engine, StartupTargets(mac=target_mac))
+    o2_up = _oxygen_uptake_l_min(engine, targets)
     vapor_flow = max(0.0, (fgf - o2_up) * fi_agent / max(1e-6, 1.0 - fi_agent) + uptake_stpd)
     dial_pct = 100.0 * vapor_flow / (fgf + vapor_flow)
     engine.set_vaporizer(dial_pct)
@@ -658,6 +680,7 @@ def _run_hidden_settle(
             projection_core.thermal_hypnotic_ce(engine),
             projection_core.thermal_mac(engine),
             shiver_level=thermal.shiver_level,
+            ce_dex=engine._pk_dexmedetomidine.state.ce_response,
         )
         runtime_core.update_pk_covariates(engine, engine.state.co)
         if nom_pk:
@@ -731,7 +754,11 @@ def _run_hidden_settle(
     engine.hemo.reset_settle_accumulators(
         engine.pk_nore.state.ce, engine.state.temp_c, engine.sepsis.severity,
     )
-    engine.glucose.reset_to_baseline(engine.hemo.fluids)
+    engine.glucose.reset_to_baseline(
+        engine.hemo.fluids,
+        anesthetic_depth=clamp01(engine.thermal.depth_index),
+        temp_c=engine.state.temp_c,
+    )
     lac_base = engine.lactate.base_removed_mmol
     if lac_base != 0.0:
         engine.resp.remove_buffer_base(-lac_base, venous_only=False)

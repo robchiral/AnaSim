@@ -10,6 +10,7 @@ from anasim.core.state import AirwayType, SimulationConfig
 from anasim.machine.ventilator import AnesthesiaVentilator
 from anasim.patient.patient import Patient
 from anasim.physiology.lung import LungAeration
+from anasim.physiology.pneumoperitoneum import PneumoperitoneumModel
 from anasim.physiology.resp_mech import ExpiratorySegment, RespiratoryMechanics
 from anasim.physiology.respiration import RespiratoryModel
 
@@ -112,7 +113,7 @@ def test_copd_and_airway_closure_have_separate_oxygen_responses_across_step_size
     airway closure under anesthesia have a V/Q of 0.05.
     """
     outcomes = []
-    for copd, unconscious in ((0.75, 0.0), (0.0, 1.0)):
+    for copd, unconscious in ((0.55, 0.0), (0.0, 1.0)):
         model = RespiratoryModel(Patient(age=70, copd_severity=copd))
         values = []
         for fio2, pressure in ((0.21, 0), (0.28, 0), (0.4, 0), (1.0, 0), (0.4, 8)):
@@ -136,7 +137,7 @@ def test_copd_and_airway_closure_have_separate_oxygen_responses_across_step_size
 
     step_check = []
     for dt in (0.2, 1.0):
-        model = RespiratoryModel(Patient(age=70, copd_severity=0.75))
+        model = RespiratoryModel(Patient(age=70, copd_severity=0.55))
         for _ in range(round(240.0 / dt)):
             state = model.step(
                 dt, ce_prop=0, ce_remi=0, ce_roc=10, measured_breaths=True,
@@ -822,6 +823,58 @@ def test_loring_2014_and_fahy_1995_additive_pneumoperitoneum_elastance_across_bm
     assert 6.5 <= deltas_e[1] <= 11.0
     assert rel_c[1] > rel_c[0] + 0.05
 
+    # Loring 2014 / Valenza 2007 / Mazzinari 2020: higher PEEP partially unloads
+    # pneumoperitoneum diaphragmatic elastance and raises compliance; supine pneumoperitoneum
+    # also adds modest ohmic airway resistance (Fahy 1995; Valenza 2007; Sprung 2002),
+    # and paused PEEP adjustments sync elastance immediately.
+    eng_peep = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=1),
+        start=True, age=45.0, weight=120.0, height=170.0, sex="male",
+    )
+    eng_peep.set_vent_settings(mode="VCV", vt=0.50, rr=12.0, peep=0.0, ie="1:2")
+    advance_time(eng_peep, 90.0, dt=2.0, monitors=False)
+    r_pre = eng_peep.resp_mech.reference_resistance
+    eng_peep.start_pneumoperitoneum(15.0)
+    advance_time(eng_peep, 242.0, dt=2.0, monitors=False)
+    # Pause during expiration so set_vent_settings rebases PEEP immediately.
+    while eng_peep.vent.inspiring:
+        advance_time(eng_peep, 0.5, dt=0.5, monitors=False)
+    e_zeep = eng_peep.aeration.chest_wall_elastance_add
+    r_zeep = eng_peep.resp_mech.reference_resistance
+    assert r_zeep > r_pre + 1.5
+    eng_peep.running = False
+    eng_peep.set_vent_settings(mode="VCV", vt=0.50, rr=12.0, peep=12.0, ie="1:2")
+    assert eng_peep.aeration.chest_wall_elastance_add < e_zeep - 2.0
+    assert eng_peep.resp_mech.reference_resistance < r_zeep
+    # Ohmic pneumoperitoneum airway resistance is flat across BMI (Valenza 2007 vs Fahy 1995),
+    # and concave PEEP unloading reduces elastance ~18-24% from ZEEP to PEEP 5 at 12 mmHg.
+    pneumo_r = eng_peep.pneumoperitoneum
+    assert pneumo_r.airway_resistance_add_for_peep(5.0, bmi=22.0) == pytest.approx(
+        pneumo_r.airway_resistance_add_for_peep(5.0, bmi=45.0), abs=1e-9
+    )
+    pneumo_12 = PneumoperitoneumModel()
+    pneumo_12.iap_mmhg = 12.0
+    e_p0 = pneumo_12.chest_wall_elastance_add_for_peep(0.0)
+    e_p5 = pneumo_12.chest_wall_elastance_add_for_peep(5.0)
+    assert 0.18 <= (e_p0 - e_p5) / e_p0 <= 0.24
+    # Paused esophageal intubation drops lung PEEP to 0 and immediately re-syncs elastance.
+    eng_peep.set_esophageal_intubation(True)
+    assert eng_peep.aeration.chest_wall_elastance_add == pytest.approx(e_zeep, abs=0.05)
+
+    # Closing-pressure elevation from pneumoperitoneum drives gas-absorption atelectasis
+    # without collapsing small-airway opening mechanics at matched airway pressure (Loring 2014).
+    obese_pt = Patient(age=45.0, weight=125.0, height=170.0, sex="male")
+    a_ctl, a_lap = LungAeration(obese_pt), LungAeration(obese_pt)
+    for a in (a_ctl, a_lap):
+        a.unconscious = 1.0
+        a.inert_fraction = 0.0
+    a_lap.closing_pressure_add = 4.0
+    for _ in range(180):
+        a_ctl.advance(1.0, 5.0)
+        a_lap.advance(1.0, 5.0)
+    assert a_lap.small_airway_open == pytest.approx(a_ctl.small_airway_open, abs=1e-9)
+    assert a_lap.atelectatic > a_ctl.atelectatic + 0.01
+
 
 @pytest.mark.clinical
 def test_hedenstierna_2020_age_bmi_shunt_and_elderly_zeep_oxygenation(engine_factory, advance_time):
@@ -847,6 +900,8 @@ def test_hedenstierna_2020_age_bmi_shunt_and_elderly_zeep_oxygenation(engine_fac
     resp_obese = RespiratoryModel(Patient(age=50, weight=101.0, height=170.0, sex="male"))
     assert 6.0 <= resp_norm.airway_opening_pressure <= 8.0
     assert resp_obese.airway_opening_pressure > resp_norm.airway_opening_pressure + 3.0
+    # Rothen 1998: obesity increases dependent low-V/Q airway closure.
+    assert resp_obese.low_vq_closure > resp_norm.low_vq_closure + 0.015
 
     # Elderly ZEEP PPV at FiO2 0.5 preserves realistic P/F while responding to PEEP 5.
     base = engine_factory(
@@ -864,6 +919,107 @@ def test_hedenstierna_2020_age_bmi_shunt_and_elderly_zeep_oxygenation(engine_fac
     pf_peep5 = pao2_by_peep[1][0] / pao2_by_peep[1][1]
     assert pf_zeep > 250.0
     assert pf_peep5 > pf_zeep + 30.0
+
+    # Hedenstierna 2020 (Fig. 4): above BMI 30, P/F continues declining through BMI 45-50
+    # from dependent airway closure and compressive atelectasis, and awake PaO2 is lower.
+    awake_norm = engine_factory(
+        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1),
+        start=True, age=45.0, weight=72.0, height=170.0, sex="male",
+    )
+    awake_ob = engine_factory(
+        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1),
+        start=True, age=45.0, weight=130.0, height=170.0, sex="male",
+    )
+    advance_time(awake_norm, 30.0, dt=1.0, monitors=False)
+    advance_time(awake_ob, 30.0, dt=1.0, monitors=False)
+    assert awake_ob.state.pao2 < awake_norm.state.pao2 - 1.0
+
+    pf_by_bmi = {}
+    for wt in (101.0, 130.0):
+        eng = engine_factory(
+            config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=1),
+            start=True, age=45.0, weight=wt, height=170.0, sex="male",
+        )
+        eng.set_fgf(2.4, 7.6)
+        eng.set_vent_settings(mode="VCV", vt=0.50, rr=12.0, peep=0.0, ie="1:2")
+        advance_time(eng, 1200.0, dt=2.0, monitors=False)
+        pf_by_bmi[wt] = eng.state.pao2 / eng.state.fio2
+    assert pf_by_bmi[130.0] < pf_by_bmi[101.0] - 25.0
+
+
+@pytest.mark.clinical
+@pytest.mark.invariant
+def test_reinius_2009_and_talab_2009_morbid_obesity_recollapse_and_peep_protection(engine_factory, advance_time):
+    """Reinius 2009 (n=30, BMI 45, FiO2 0.50): RM 55 cmH2O + ZEEP recollapses within 20 min
+    (P/F 225 +/- 82) while RM + PEEP 10 preserves oxygenation (P/F 412 +/- 99). Talab 2009
+    (n=58, BMI 38-45, FiO2 0.50, pneumoperitoneum): VCM + PEEP 5 recollapses near ZEEP while
+    PEEP 10 holds recruitment open. Also checks dt-invariance of compressive recollapse."""
+    def _post_rm_engine(weight_kg: float, dt: float = 1.0):
+        eng = engine_factory(
+            config=SimulationConfig(mode="steady_state", maint_type="tiva", dt=dt, rng_seed=1),
+            start=True, age=40.0, weight=weight_kg, height=170.0, sex="male",
+        )
+        eng.set_fgf(3.7, 6.3)
+        # Simulate recruitment maneuver clearing induction atelectasis.
+        for _ in range(100):
+            eng.aeration.advance(0.1, 5.5)
+        return eng
+
+    reinius_zeep = _post_rm_engine(130.0)
+    reinius_peep10 = copy.deepcopy(reinius_zeep)
+    reinius_zeep.set_vent_settings(mode="VCV", vt=0.55, rr=12.0, peep=0.0, ie="1:2")
+    reinius_peep10.set_vent_settings(mode="VCV", vt=0.55, rr=12.0, peep=10.0, ie="1:2")
+    advance_time(reinius_zeep, 1200.0, dt=2.0, monitors=False)
+    advance_time(reinius_peep10, 1200.0, dt=2.0, monitors=False)
+    assert reinius_zeep.aeration.atelectatic > 0.25
+    assert reinius_zeep.state.pao2 / reinius_zeep.state.fio2 < 275.0
+    assert reinius_peep10.aeration.atelectatic < 0.12
+    assert reinius_peep10.state.pao2 / reinius_peep10.state.fio2 > 380.0
+
+    # Talab 2009: under pneumoperitoneum on FiO2 0.50, PEEP 10 preserves recruitment much better than PEEP 5.
+    talab_5 = _post_rm_engine(124.0)
+    talab_10 = copy.deepcopy(talab_5)
+    talab_5.set_vent_settings(mode="VCV", vt=0.50, rr=12.0, peep=5.0, ie="1:2")
+    talab_10.set_vent_settings(mode="VCV", vt=0.50, rr=12.0, peep=10.0, ie="1:2")
+    talab_5.start_pneumoperitoneum(13.0)
+    talab_10.start_pneumoperitoneum(13.0)
+    advance_time(talab_5, 1800.0, dt=2.0, monitors=False)
+    advance_time(talab_10, 1800.0, dt=2.0, monitors=False)
+    assert talab_5.aeration.atelectatic > talab_10.aeration.atelectatic + 0.10
+    assert (talab_10.state.pao2 / talab_10.state.fio2) > (talab_5.state.pao2 / talab_5.state.fio2) + 80.0
+
+    # Eichenberger 2002 / Reinius 2009 / Santesson 1976: steady_state post-induction atelectasis
+    # scales upward above BMI 30, and post-RM PEEP 5 triggers end-expiratory compressive collapse
+    # in class III obesity (BMI 42) even without pneumoperitoneum.
+    assert LungAeration.induction_atelectasis(Patient(weight=70.0, height=170.0)) == pytest.approx(
+        LungAeration.INDUCTION_ATELECTASIS
+    )
+    assert LungAeration.induction_atelectasis(Patient(weight=130.0, height=170.0)) > (
+        LungAeration.INDUCTION_ATELECTASIS + 0.04
+    )
+    ob42_p5 = _post_rm_engine(121.4)
+    ob42_p10 = copy.deepcopy(ob42_p5)
+    ob42_p5.set_vent_settings(mode="VCV", vt=0.50, rr=12.0, peep=5.0, ie="1:2")
+    ob42_p10.set_vent_settings(mode="VCV", vt=0.50, rr=12.0, peep=10.0, ie="1:2")
+    advance_time(ob42_p5, 1200.0, dt=2.0, monitors=False)
+    advance_time(ob42_p10, 1200.0, dt=2.0, monitors=False)
+    assert ob42_p5.aeration.atelectatic > 0.18
+    assert ob42_p10.aeration.atelectatic < 0.08
+    assert (ob42_p10.state.pao2 / ob42_p10.state.fio2) > (ob42_p5.state.pao2 / ob42_p5.state.fio2) + 60.0
+
+    # Step-size invariance for gas-independent compressive recollapse (dt = 0.05 vs 1.0 s)
+    # including explicit end_expiratory_pressure sub-interval accumulation.
+    pt = Patient(age=40.0, weight=130.0, height=170.0, sex="male")
+    a_fine, a_coarse = LungAeration(pt, recruited=0.95, atelectatic=0.05), LungAeration(pt, recruited=0.95, atelectatic=0.05)
+    for a in (a_fine, a_coarse):
+        a.unconscious = 1.0
+        a.inert_fraction = 0.50
+    for _ in range(6000):
+        a_fine.advance(0.05, 0.45, end_expiratory_pressure=5.0)
+    for _ in range(300):
+        a_coarse.advance(1.0, 9.0, end_expiratory_pressure=5.0)
+    assert a_fine.atelectatic == pytest.approx(a_coarse.atelectatic, abs=1e-6)
+    assert a_fine.atelectatic > 0.15
 
 
 @pytest.mark.invariant
@@ -959,8 +1115,17 @@ def test_pneumoperitoneum_atelectasis_andersson_2005(engine_factory, advance_tim
 
 @pytest.mark.clinical
 def test_volatile_and_milrinone_blunt_hpv_shunt(engine_factory, advance_time):
-    """Lumb and Slinger 2015 / Beck 2001 / Kellow 1995: high-MAC sevoflurane and milrinone
-    blunt HPV and raise venous admixture when parenchymal shunt exists."""
+    """Lumb and Slinger 2015 / Beck 2001 / Kellow 1995 / Hedenstierna 2020: high-MAC
+    sevoflurane and milrinone blunt HPV and raise parenchymal venous admixture, while basal
+    induction atelectasis shunt stays invariant to volatile HPV inhibition."""
+    # Basal atelectasis shunt is unaffected by HPV inhibition when extra/flooded shunt is absent.
+    basal = LungAeration(Patient(age=45, weight=72.0, height=170.0, sex="male"))
+    basal.atelectatic = 0.8
+    basal.hpv_keep_factor = 1.0
+    shunt_intact = basal.shunt_fraction
+    basal.hpv_keep_factor = 0.65
+    assert basal.shunt_fraction == pytest.approx(shunt_intact, abs=1e-9)
+
     base = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     base.set_fgf(4.0, 4.0, 0.0)
     base.aeration.extra_shunt = 0.20
@@ -978,3 +1143,69 @@ def test_volatile_and_milrinone_blunt_hpv_shunt(engine_factory, advance_time):
     assert milri.hemo.hpv_keep_factor < tiva.hemo.hpv_keep_factor - 0.10
     assert sevo.aeration.shunt_fraction > tiva.aeration.shunt_fraction + 0.015
     assert milri.aeration.shunt_fraction > tiva.aeration.shunt_fraction + 0.010
+
+
+@pytest.mark.clinical
+@pytest.mark.invariant
+def test_lundh_1984_dantzker_1975_high_fio2_closure_shunt_and_eep_absorption(engine_factory, advance_time):
+    """Dantzker 1975 / Lundh and Hedenstierna 1984 / Edmark 2011: high FiO2 converts closing
+    low-V/Q perfusion into reversible true shunt while conserving total impaired perfusion,
+    halts during zero pulmonary perfusion, clears on recruitment, and evaluates gas-absorption
+    atelectasis against end-expiratory pressure rather than mean airway pressure."""
+    eng = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=2.0, rng_seed=1),
+        start=True, age=65.0, weight=70.0, height=172.5, sex="male",
+    )
+    eng.set_vent_settings(mode="VCV", vt=0.55, rr=11.0, peep=0.0, ie="1:2")
+    stages = {}
+    for label, o2_frac in (("29_init", 0.29), ("53", 0.53), ("85", 0.85), ("29_ret", 0.29)):
+        air = 12.0 * max(0.0, (1.0 - o2_frac) / 0.79)
+        eng.set_fgf(12.0 - air, air, 0.0)
+        advance_time(eng, 1800.0, dt=2.0, monitors=False)
+        stages[label] = (
+            eng.aeration.shunt_fraction,
+            eng.aeration.closure_absorption_shunt,
+            eng.resp.low_vq_fraction,
+            eng.state.pao2,
+        )
+    # Minimal closure shunt at FiO2 <= 0.53, reversible rise at FiO2 0.85 with conserved low-V/Q + shunt.
+    assert stages["53"][1] < 0.002
+    assert stages["85"][1] > 0.012
+    assert stages["85"][0] > stages["53"][0] + 0.018
+    assert stages["85"][2] < stages["53"][2] - 0.012
+    assert (stages["85"][1] + stages["85"][2]) == pytest.approx(stages["53"][1] + stages["53"][2], abs=0.002)
+    assert stages["29_ret"][1] < 0.002
+    assert stages["29_ret"][0] < stages["85"][0] - 0.010
+
+    # Standalone dt-invariance, zero-perfusion halt, and high-pressure recruitment clearance.
+    vals_dt = []
+    for dt in (0.05, 0.2, 1.0):
+        ae = LungAeration(Patient(age=65.0, weight=70.0, height=172.5, sex="male"))
+        ae.unconscious = 1.0
+        ae.inert_fraction = 0.0
+        for _ in range(round(600.0 / dt)):
+            ae.advance(dt, 3.0 * dt, end_expiratory_pressure=0.0)
+        vals_dt.append(ae.closure_absorption_shunt)
+    assert vals_dt[0] > 0.02
+    assert vals_dt[1] == pytest.approx(vals_dt[0], abs=1e-6)
+    assert vals_dt[2] == pytest.approx(vals_dt[0], abs=1e-6)
+
+    ae_zero = LungAeration(Patient(age=65.0, weight=70.0, height=172.5, sex="male"))
+    ae_zero.unconscious = 1.0
+    ae_zero.inert_fraction = 0.0
+    ae_zero.pulmonary_circulation = 0.0
+    for _ in range(600):
+        ae_zero.advance(1.0, 3.0, end_expiratory_pressure=0.0)
+    assert ae_zero.closure_absorption_shunt == 0.0
+
+    # End-expiratory pressure governs gas absorption: at PEEP 5 and FiO2 1.0, BMI 30
+    # (closing_pressure 6.5 cmH2O) absorbs despite mean Paw ~8.2 cmH2O, whereas lean BMI 24 does not.
+    lean_ae = LungAeration(Patient(age=40.0, weight=70.0, height=170.0, sex="male"), recruited=0.9, atelectatic=0.25)
+    ob_ae = LungAeration(Patient(age=40.0, weight=87.0, height=170.0, sex="male"), recruited=0.9, atelectatic=0.25)
+    for ae in (lean_ae, ob_ae):
+        ae.unconscious = 1.0
+        ae.inert_fraction = 0.0
+        for _ in range(1200):
+            ae.advance(1.0, 8.2, end_expiratory_pressure=5.0)
+    assert lean_ae.atelectatic == pytest.approx(0.25, abs=1e-6)
+    assert ob_ae.atelectatic > 0.32

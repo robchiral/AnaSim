@@ -30,9 +30,9 @@ COPD_EXPIRATORY_RESISTANCE = 18.0  # cmH2O/(L/s) dynamic expiratory collapse sca
 # Share of anesthetized airway closure that persists after emergence. After
 # upper abdominal surgery, supine FRC is 66-78% of its preoperative value
 # (Putensen-Himmer 1992 at 6 h; Wahba 1975), at or below its value under
-# anesthesia. The lower abdominal share (0.3) is calibrated to postoperative
-# hypoxemia and ~1/3 spirometric loss 2 h after lower abdominal surgery at mean age 68 (Lindberg 1992).
-SURGICAL_SITE_CLOSURE = {"other": 0.0, "lower_abdominal": 0.3, "upper_abdominal": 1.0}
+# anesthesia. The lower abdominal share (0.55) is calibrated to postoperative
+# hypoxemia 2 h after lower abdominal surgery at mean age 68 (Lindberg 1992).
+SURGICAL_SITE_CLOSURE = {"other": 0.0, "lower_abdominal": 0.55, "upper_abdominal": 1.0}
 
 
 @dataclass(frozen=True, slots=True)

@@ -1085,7 +1085,9 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
         + engine.pneumothorax.chest_wall_stiffness_add
         + engine.opioid_toxicity.chest_wall_stiffness_add
     )
-    engine.aeration.chest_wall_elastance_add = engine.pneumoperitoneum.chest_wall_elastance_add_cmh2o_l
+    engine.aeration.chest_wall_elastance_add = engine.pneumoperitoneum.chest_wall_elastance_add_for_peep(
+        engine.resp_mech.peep
+    )
     engine.aeration.closing_pressure_add = engine.pneumoperitoneum.closing_pressure_add_cmh2o
     engine.aeration.pleural_collapse = engine.pneumothorax.lung_collapse_fraction
     engine.aeration.crisis_shunt = 1.0 - (
@@ -1419,8 +1421,23 @@ def step_mechanics(
     lung = engine.resp_mech
     aeration = engine.aeration
     seal_scale = mask_seal_factor(engine)
+    esophageal = is_esophageal_intubation(engine)
     aeration.pressure_transmission = seal_scale if connected else 0.0
-    aeration.unconscious = engine.state.loc
+    aeration.unconscious = (
+        loss_of_response(engine, dexmedetomidine=False)
+        if engine._pk_dexmedetomidine.state.ce_response > 0.0
+        else engine.state.loc
+    )
+    spirometry = engine.vent.monitors
+    bellows_ready = engine.circuit.bellows_fraction > 0.05
+    if connected and not esophageal:
+        aeration.ppv_stent_share = (
+            min(1.0, spirometry.mv_supported / spirometry.mv_exp)
+            if spirometry.mv_exp > 0.0
+            else (1.0 if (bellows_ready and assisted_positive_pressure(engine)) else 0.0)
+        )
+    else:
+        aeration.ppv_stent_share = 0.0
     aeration.bronchospasm = lung.bronchospasm
     aeration.lung_water = engine.hemo.lung_water_ml_kg
     aeration.hpv_keep_factor = engine.hemo.hpv_keep_factor
@@ -1449,7 +1466,7 @@ def step_mechanics(
     # and fatigue cap mechanical pressure inside PatientEffort._begin().
     lung.effort.set_drive(resp.neural_rr, resp.neural_vt / 1000.0)
     cpr_mech_active = bool(engine.hemo.state.compressions)
-    if is_esophageal_intubation(engine):
+    if esophageal:
         # Ventilator/bag cycles into the esophagus/stomach; patient lungs receive no circuit pressure.
         aeration.pressure_transmission = 0.0
         aeration.glottic_intact = True
@@ -3462,6 +3479,7 @@ def update_airway_complications(engine: SimulationEngine, dt: float) -> None:
     obesity_r_relief = (
         0.55 * 0.23 * max(0.0, engine.patient.bmi - 32.0) * engine.aeration.small_airway_open
     )
+    engine._sync_airway_dead_space()
     if state.airway_mode == AirwayType.ETT:
         device_lin_offset = -0.95
         glottic_exp_r = 0.0
@@ -3513,8 +3531,11 @@ def update_airway_complications(engine: SimulationEngine, dt: float) -> None:
         else 0.0
     )
     r_buck = 12.0 * engine._ett_bucking if engine._ett_bucking > 1e-4 else 0.0
-    engine.resp_mech.reference_resistance = base_r
-    engine.resp_mech.resistance = base_r + r_upper + r_bronch + r_buck
+    r_pneumo = engine.pneumoperitoneum.airway_resistance_add_for_peep(
+        engine.resp_mech.peep, bmi=engine.patient.bmi,
+    )
+    engine.resp_mech.reference_resistance = base_r + r_pneumo
+    engine.resp_mech.resistance = base_r + r_pneumo + r_upper + r_bronch + r_buck
     engine.resp_mech.collapse_resistance = r_collapse
     engine.resp_mech.bronchospasm = bronch
     engine.resp_mech.bronch_resistance = r_bronch
@@ -4005,20 +4026,18 @@ def step_physiology(
         else (0.5 if dist_spec is not None else 0.0)
     )
     if base_surg_stim > 0.0:
-        # Neuraxial afferent block cuts intraoperative hyperglycemia by ~65-70% while
-        # leaving a residual humoral/cytokine stress floor (Lattermann 2002); high-dose
-        # opioid analgesia above routine doses (>3 ng/mL remi-equiv) further blunts
-        # endogenous glucose production (Schricker 2001) while routine GA preserves Schricker 2004.
+        # Neuraxial block (Lattermann 2002) and high-dose opioids (>2.5 ng/mL remi-equiv; Schricker 2001)
+        # blunt surgical EGP, while routine GA preserves surgical stress resistance (Schricker 2004).
         is_somatic_surg = dist_spec is not None and dist_spec.airway_stimulus_s <= 0.0 and not dist_spec.cranial_reflex
         nx_stress_keep = (
-            0.30 + 0.70 * (1.0 - engine.neuraxial.surgical_analgesia(engine.patient.surgical_site))
+            0.15 + 0.85 * (1.0 - engine.neuraxial.surgical_analgesia(engine.patient.surgical_site))
             if is_somatic_surg
             else 1.0
         )
         op_ce_safe = _nonneg_drug_value(state.opioid_ce)
         op_stress_keep = (
-            1.0 - 0.45 * hill_function(op_ce_safe - 3.0, 6.0, 1.5)
-            if op_ce_safe > 3.0
+            1.0 - 0.55 * hill_function(op_ce_safe - 2.5, 4.0, 1.5)
+            if op_ce_safe > 2.5
             else 1.0
         )
         surg_stim = base_surg_stim * nx_stress_keep * op_stress_keep
@@ -4054,6 +4073,7 @@ def step_physiology(
         exo_epinephrine_ng_ml=state.epi_ce + neuraxial.absorbed_epi_ng_ml,
         beta2_dose_ratio=beta2_dr,
         mac_sevo=mac_sevo,
+        anesthetic_depth=clamp01(engine.thermal.depth_index),
         surgical_stimulation=surg_stim,
         sepsis_severity=hemo.sepsis_severity,
         cpb_active=ecmo_cpb,

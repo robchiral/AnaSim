@@ -70,6 +70,7 @@ from .fluid_balance import (
 )
 from .gas_transport import GasTransport, TransportPlan
 from .hemo_config import HemodynamicConfig
+from .lung import airway_closure_low_vq, airway_opening_pressure_cmh2o
 from .plasma_buffers import PlasmaBuffers, buffer_bases
 
 _HB_G_DL_PER_MMOL_L = 1.61145  # Heme monomer, 16.1145 g/mmol.
@@ -235,13 +236,19 @@ class RespiratoryModel:
         # Pandit 1999). Age curves are calibrated to García-Río 2007 and Poulin
         # 1993; other protocols show equal hypoxic and CO2 declines (Peterson
         # 1981) or rising hypoxic responses in older men (Lhuissier 2012).
+        # Divide out BMR age decline when baseline_vt follows VCO2 so age does not double-scale chemoreflex gains.
+        bmr_scale = patient.bmr_scale()
+        bmr_age40 = Patient.mifflin_bmr_scale(40.0, patient.weight, patient.height, patient.sex)
+        self._chemoreflex_age_norm = (bmr_age40 / bmr_scale) if patient.baseline_vt is None else 1.0
         self.hcvr_slope_baseline = 2.2 * (1.0 - 0.22 * clamp01((patient.age - 60.0) / 15.0))
-        self.hypoxic_gain = self.HYPOXIC_GAIN * (1.0 - 0.60 * clamp01((patient.age - 62.0) / 13.0))
+        self.hypoxic_gain = (
+            self.HYPOXIC_GAIN * self._chemoreflex_age_norm * (1.0 - 0.60 * clamp01((patient.age - 62.0) / 13.0))
+        )
         self.paco2_setpoint = patient.pregnancy.paco2
         self.rq = 0.8
 
-        # Resting VO2 3.6 mL/kg/min at 70 kg, scaled with weight^0.75.
-        self.vco2 = 3.6 * 70.0 * (patient.weight / 70.0) ** 0.75 * self.rq * patient.pregnancy.metabolism  # mL/min
+        # 3.6 mL/kg/min resting VO2 at 40 yr, 70 kg, 170 cm male (252 mL/min; Jakobsson 2019, 2021).
+        self.vco2 = 3.6 * 70.0 * bmr_scale * self.rq * patient.pregnancy.metabolism  # mL/min
         self.frc = patient.functional_residual_capacity()
         # COPD hyperinflation traps poorly communicating gas; rapidly exchangeable
         # alveolar reserve does not double with emphysema severity.
@@ -257,16 +264,18 @@ class RespiratoryModel:
         self._pending_mech_absorption_btps_l = 0.0
         self.baseline_blood_volume_ml = patient.estimate_blood_volume()
 
-        # Conducting-airway (anatomic) dead space scales with PBW (with only mild
-        # airway-dilation serial addition in COPD); COPD primarily adds parallel
-        # alveolar dead space and low V/Q perfusion (Wagner 1977) so shallow
-        # volatile breaths retain positive alveolar exchange.
-        self.vd_deadspace = 2.2 * patient.predicted_body_weight() / 1000.0 * (1.0 + 0.15 * patient.copd_severity)  # L
+        # Native conducting dead space scales with PBW (2.2 mL/kg). Secured airways bypass ~1.1 mL/kg
+        # extrathoracic volume (Nunn 1959; Nunn and Hill 1960) and add ~75 mL for the ETT, elbow,
+        # and HMEF (Prat 2003; Morán 2006; Le Bourdellès 1996). COPD mainly adds alveolar dead space (Wagner 1977).
+        pbw_copd = patient.predicted_body_weight() / 1000.0 * (1.0 + 0.15 * patient.copd_severity)
+        self._vd_anatomical = 2.2 * pbw_copd  # L
+        self._vd_intubated = 1.1 * pbw_copd + 0.075  # L
+        self._vd_device_delta = 0.0
+        self._last_airway_mode = "None"
+        self.vd_deadspace = self._vd_anatomical  # L
         self.copd_alveolar_deadspace = 0.22 * patient.copd_severity
-        # Anesthetized supine IPPV parallel alveolar dead space excluding shunt/low-V/Q
-        # already modeled explicitly (Nunn and Hill 1960; Fletcher and Jonson 1984 Table VI
-        # age slope 0.0019-0.0025/yr; Maisch 2008 PEEP 5 baseline ~8.5-12% at age 41).
-        self.ppv_alveolar_deadspace = clamp(0.04 + 0.0018 * patient.age, 0.08, 0.24)
+        # Anesthetized IPPV parallel alveolar dead space (Nunn and Hill 1960; Fletcher and Jonson 1984; Maisch 2008).
+        self.ppv_alveolar_deadspace = clamp(0.015 + 0.0022 * patient.age, 0.06, 0.26)
         self.alveolar_deadspace_fraction = self.copd_alveolar_deadspace
 
         self.atm_p = 760.0
@@ -329,19 +338,20 @@ class RespiratoryModel:
         # units with little shunt (Wagner 1977), 14% of output at severity 1 for
         # a room-air PaO2 near 70 mmHg at age 65.
         self.aa_grad_base = 5.0
-        self.low_vq_awake = 0.001 * max(0.0, patient.age - 34.0)
+        # Dependent airway closure rises with age and BMI (Hedenstierna 2020; Santesson 1976; Bluth 2019),
+        # blunted when COPD hyperinflation offsets obesity's FRC loss (Ora 2009).
+        ob_copd_keep = 1.0 - patient.copd_severity
+        self.low_vq_awake = (
+            0.001 * max(0.0, patient.age - 34.0)
+            + 0.0006 * max(0.0, min(patient.bmi, 50.0) - 25.0) * ob_copd_keep
+        )
         self.low_vq_copd = 0.14 * patient.copd_severity
-        # Basal PEEP-resistant low-V/Q dispersion under general anesthesia even in young
-        # adults (Gunnarsson 1991 Table III nonzero low-V/Q at age 25; Pelosi 1999) plus
-        # age-related dependent airway closure matching Gunnarsson's Table III low-V/Q and A-a slope.
+        # Basal PEEP-resistant low-V/Q dispersion under GA (Gunnarsson 1991; Pelosi 1999).
         self.low_vq_anesthesia_base = 0.005
-        self.low_vq_closure = 0.0024 * max(0.0, patient.age - 30.0)
+        self.low_vq_closure = airway_closure_low_vq(patient)
         self.postoperative_closure = SURGICAL_SITE_CLOSURE[patient.surgical_site]
         self._anesthetized = 0.0  # Deepest unconsciousness so far; surgery follows it
-        # Calibrated airway opening pressure (6.0 cmH2O at BMI <= 25 and 8.0 at BMI 30;
-        # Hedenstierna and Edmark 2015 6-8 cmH2O rule of thumb and Bergman and Tien 1983),
-        # so PEEP 5 opens ~83% of closure in lean adults while obesity needs higher PEEP.
-        self.airway_opening_pressure = 6.0 + 0.4 * max(0.0, patient.bmi - 25.0)
+        self.airway_opening_pressure = airway_opening_pressure_cmh2o(patient)
         self._low_vq_units = (_LowVQUnit(self.LOW_VQ_RATIO), _LowVQUnit(self.COPD_VQ_RATIO))
         self._p50 = self._temperature_p50(patient.baseline_temp)
         self._temperature_p50_now = self._p50
@@ -1254,10 +1264,39 @@ class RespiratoryModel:
         return (hb, hct, plasma.albumin_g_l, plasma.phosphate_mmol_l, plasma.cellular_mmol_l,
                 interstitial.albumin_g_l, interstitial.phosphate_mmol_l, interstitial.cellular_mmol_l)
 
+    def set_airway_mode(self, airway: str) -> bool:
+        """Update conducting dead space for secured airways (intrathoracic + apparatus) vs native airway."""
+        if airway == self._last_airway_mode:
+            return False
+        mode = airway.strip().upper()
+        self._last_airway_mode = airway
+        secured = mode in ("ETT", "SGA", "FONA")
+        target_delta = (self._vd_intubated - self._vd_anatomical) if secured else 0.0
+        if target_delta == self._vd_device_delta:
+            return False
+        new_vd = max(0.01, self.vd_deadspace + (target_delta - self._vd_device_delta))
+        self._vd_device_delta += new_vd - self.vd_deadspace
+        self.vd_deadspace = new_vd
+        self._resting_pco2 = None
+        self._resting_pco2_cache = None
+        self._rate_pco2_cache = None
+        return True
+
+    @staticmethod
+    def sequential_alveolar_deadspace(vt_alv_l: float) -> float:
+        """Sequential Phase III alveolar dead-space fraction under anesthetized IPPV.
+
+        Integrates the Phase III triangle using Capnograph's slope (15 / 38 = 0.395 L^-1;
+        Fletcher 1981 Eq. 10; Fletcher and Jonson 1984; Maisch 2008).
+        """
+        if not math.isfinite(vt_alv_l) or vt_alv_l <= 0.0:
+            return 0.0
+        return float(clamp(0.5 * (15.0 / 38.0) * vt_alv_l, 0.0, 0.14))
+
     @property
     def va_baseline(self) -> float:
         """Resting alveolar ventilation derived from baseline breath rate and volume."""
-        return max(0.1, (self.vt_0 / 1000.0 - self.vd_deadspace) * self.rr_0)
+        return max(0.1, (self.vt_0 / 1000.0 - (self.vd_deadspace - self._vd_device_delta)) * self.rr_0)
 
     def _set_low_vq(
         self,
@@ -1265,6 +1304,7 @@ class RespiratoryModel:
         airway_pressure: float,
         vq_mismatch: float = 0.0,
         pao2_alv: float | None = None,
+        closure_shunt: float = 0.0,
     ) -> None:
         unconscious = clamp01(unconscious)
         self._anesthetized = max(self._anesthetized, unconscious)
@@ -1280,11 +1320,14 @@ class RespiratoryModel:
         # expands under hyperoxia as HPV releases (Ballester 1989; Rodríguez-Roisin 1989).
         bronch_vq = (self.LOW_VQ_AIRWAY + 0.10 * vq_clamped) * vq_clamped
         bronch_vq *= 1.0 + hyperoxia * (1.05 - 0.85 * vq_clamped)
+        # Conserve total impaired perfusion when high FiO2 collapses closing low-V/Q
+        # units into true shunt in LungAeration (Dantzker 1975; Lundh and Hedenstierna 1984).
+        closure_vq = max(0.0, closure * self.low_vq_closure - clamp01(closure_shunt))
         airway = min(
             0.35,
             self.low_vq_awake
             + unconscious * self.low_vq_anesthesia_base
-            + closure * self.low_vq_closure
+            + closure_vq
             + bronch_vq,
         )
         self.low_vq_fraction = min(0.85, airway + self.low_vq_copd)
@@ -2959,7 +3002,8 @@ class RespiratoryModel:
              naloxone_dr: float = 1.0,
              opioid_hvr_fraction: float | None = None,
              nociceptive_drive: float = 0.0,
-             ce_dex: float = 0.0) -> RespState:
+             ce_dex: float = 0.0,
+             closure_shunt: float = 0.0) -> RespState:
         """Advance ventilatory control and blood-lung gas exchange by dt seconds."""
         if not math.isfinite(dt) or dt < 0.0:
             return self.state
@@ -2974,7 +3018,7 @@ class RespiratoryModel:
             + central_drive_fraction + ketamine_cp + ketamine_ce + n2o_uptake_l_min
             + mech_supported_fraction + muscle_fatigue + embolic_alveolar_deadspace
             + ppv_alveolar_deadspace + exogenous_co2_ml_min + methb_fraction + naloxone_dr
-            + cardiac_output + shunt_fraction + nociceptive_drive
+            + cardiac_output + shunt_fraction + nociceptive_drive + closure_shunt
         ):
             if ce_prop > 1e6:
                 ce_prop = 1e6
@@ -3041,6 +3085,10 @@ class RespiratoryModel:
                 shunt_fraction = 0.0
             elif shunt_fraction > 0.95:
                 shunt_fraction = 0.95
+            if closure_shunt < 0.0:
+                closure_shunt = 0.0
+            elif closure_shunt > 1.0:
+                closure_shunt = 1.0
         else:
             ce_prop = clamp_finite(ce_prop, 0.0, 1e6, 0.0)
             ce_remi = clamp_finite(ce_remi, 0.0, 1e6, 0.0)
@@ -3076,6 +3124,7 @@ class RespiratoryModel:
             cardiac_output = clamp_finite(cardiac_output, 0.0, 60.0, 0.0)
             shunt_fraction = clamp_finite(shunt_fraction, 0.0, 0.95, self.shunt_fraction)
             nociceptive_drive = clamp_finite(nociceptive_drive, 0.0, 1.0, 0.0)
+            closure_shunt = clamp_finite(closure_shunt, 0.0, 1.0, 0.0)
         if hb_g_dl is not None:
             hb_g_dl = None if math.isnan(hb_g_dl) else clamp_finite(hb_g_dl, 1.0, 25.0, self.baseline_hb)
         if hematocrit is not None:
@@ -3203,7 +3252,6 @@ class RespiratoryModel:
         perfusion_ratio = 1.0
         if self.baseline_co_l_min > 0:
             perfusion_ratio = clamp(pulm_co / self.baseline_co_l_min, 0.05, 1.2)
-        perfusion_excess = self.perfusion_deadspace_gain * clamp01(1.0 - perfusion_ratio)
         hb = self.baseline_hb if hb_g_dl is None else hb_g_dl
         hct = self.baseline_hct if hematocrit is None else hematocrit
         methb = clamp(float(methb_fraction), 0.0, 0.85)
@@ -3290,7 +3338,10 @@ class RespiratoryModel:
             pco2_scale = self._pco2_temp_scale_now
         self._alveolar_pco2_scale = pco2_scale
         self.shunt_fraction = clamp(shunt_fraction, 0.0, 0.95)
-        self._set_low_vq(unconscious, airway_pressure, vq_mismatch, pao2_alv=state.p_alveolar_o2)
+        self._set_low_vq(
+            unconscious, airway_pressure, vq_mismatch,
+            pao2_alv=state.p_alveolar_o2, closure_shunt=closure_shunt,
+        )
         # Above the critical delivery, extraction rises to hold consumption at
         # demand. Below it, consumption and aerobic CO2 production fall together.
         base_production = self.vco2 * metabolic_factor / 1000.0
@@ -3393,7 +3444,7 @@ class RespiratoryModel:
                 curr_awake_metabolism = max(0.25, TEMP_METABOLIC_COEFFICIENT ** (37.0 - self._temp_c))
                 common_state = (
                     round(self._metabolic_compensation, 4), round(self._central_drive_fraction, 4),
-                    self.vco2, self.rr_0, self.vt_0, self.vd_deadspace,
+                    self.vco2, self.rr_0, self.vt_0, self.vd_deadspace, self._vd_device_delta,
                     self.paco2_setpoint, self.hcvr_slope_baseline, round(curr_awake_metabolism, 4),
                     round(self._temp_c, 2),
                 )
@@ -3514,6 +3565,15 @@ class RespiratoryModel:
                 )
             if airway_patency <= 0.0:
                 total_va_l_min = 0.0
+            if measured_breaths:
+                vt_for_gradient_l = mech_vt_l
+            elif mech_rr > 0:
+                vt_for_gradient_l = max(mech_vt_l, current_vt / 1000.0)
+            else:
+                vt_for_gradient_l = current_vt / 1000.0
+            breath_active = clamp01(vt_for_gradient_l / 0.05)
+            vt_l = max(0.05, vt_for_gradient_l)
+            vt_alv_l = max(0.0, vt_l - vd)
             # Acute COPD bronchospasm, pulmonary embolism, and hyperoxic HPV release
             # during bronchospasm (Ballester 1989; Rodríguez-Roisin 1989) add alveolar dead space.
             copd_alv_ds = clamp01(
@@ -3530,7 +3590,11 @@ class RespiratoryModel:
             total_alv_ds = (
                 1.0 - (1.0 - chronic_alv_ds) * (1.0 - emb_alv_ds) * (1.0 - bronch_hyperoxic_ds)
             )
-            state.va = total_va_l_min * (1.0 - total_alv_ds)
+            # Phase III sequential dead space reduces effective VA (mean expired PCO2 < PETCO2;
+            # Fletcher 1981; Fletcher and Jonson 1984) without diluting EtCO2 or EtSevo.
+            ppv_seq_share = clamp01(ppv_alv_ds / max(1e-6, self.ppv_alveolar_deadspace))
+            seq_alv_ds = self.sequential_alveolar_deadspace(vt_alv_l) * ppv_seq_share
+            state.va = total_va_l_min * (1.0 - total_alv_ds) * (1.0 - seq_alv_ds)
 
             low_flow_ppv_deficit = clamp01((0.70 - perfusion_ratio) / 0.50)
             ppv_zone1_weight = clamp01(ppv_alv_ds / 0.08)
@@ -3543,28 +3607,29 @@ class RespiratoryModel:
             vq_va_residual = min(1.0, (1.0 - 0.6 * vq_mismatch) / max(0.1, applied_bronch_eff))
             self._last_va_ratio = vq_va_residual * (1.0 - zone1_frac)
             effective_va = state.va * self._last_va_ratio
-            # EtCO2 samples diluted alveolar CO2. The PaCO2-EtCO2 gap widens
-            # with dead space, V/Q mismatch, obstruction, and low cardiac output
-            # (Russell 1990; Luján 2008; Kim 2019).
-            if measured_breaths:
-                vt_for_gradient_l = mech_vt_l
-            elif mech_rr > 0:
-                vt_for_gradient_l = max(mech_vt_l, current_vt / 1000.0)
-            else:
-                vt_for_gradient_l = current_vt / 1000.0
-            vt_l = max(0.05, vt_for_gradient_l)
-            anatomic_vd_vt = min(0.95, vd / vt_l)
-            vd_vt = min(0.95, anatomic_vd_vt + (1.0 - anatomic_vd_vt) * chronic_alv_ds)
-            # Baseline 4 mmHg gradient already covers healthy young adult PPV dead space (~0.10);
-            # age-related PPV dead-space widening (Fletcher and Jonson 1984) and COPD add above that baseline.
-            vd_vt_ref = 0.30 + 0.70 * min(0.10, ppv_alv_ds)
-            vd_vt_excess = max(0.0, vd_vt - vd_vt_ref + perfusion_excess)
+            # EtCO2 samples alveolar gas diluted by parallel alveolar dead space,
+            # V/Q mismatch, obstruction, and low cardiac output (Fletcher 1981;
+            # Fletcher and Jonson 1984; Bhavani-Shankar 1992).
             # Term pregnancy narrows the baseline (a-ET)PCO2 gradient as higher CO
             # and steeper Phase III bring PETCO2 close to PaCO2 (Bhavani-Shankar 1992).
             preg_late = clamp01((self.patient.gestational_age_weeks - 13.0) / 24.0)
-            base_grad = 4.0 - 2.5 * preg_late
-            etco2_gradient = min(
-                20.0, base_grad + 15.0 * vd_vt_excess + 8.0 * vq_mismatch + 6.0 * (1.0 - ventilation_efficiency)
+            preg_scale = 1.0 - 0.65 * preg_late
+            # Keep anesthetized alveolar dead space during spontaneous breathing and pauses (Nunn and Hill 1960).
+            et_ga_alv_ds = max(ppv_alv_ds, self.ppv_alveolar_deadspace * unconscious)
+            et_chronic_alv_ds = 1.0 - (1.0 - copd_alv_ds) * (1.0 - et_ga_alv_ds)
+            # Blend parallel alveolar dead space with the 5% awake baseline via L4 smooth-max, scaled
+            # by alveolar VT along Phase III (larger VT narrows PaCO2-EtCO2; Fletcher and Jonson 1984).
+            vt_phase3_mult = 0.85 + breath_active * clamp(1.00 * (0.28 - vt_alv_l), -0.25, 0.25)
+            et_alv_base = ((0.05 ** 4) + (et_chronic_alv_ds * vt_phase3_mult) ** 4) ** 0.25 * preg_scale
+            # Shallow breaths (<120 mL alveolar VT) fail to clear Phase II; capped above normocapnia.
+            washout_raw = 0.42 * breath_active * clamp01((0.12 - vt_alv_l) / 0.12)
+            # Resting anesthetized CO (~0.78 baseline) is built into baseline dead space; lower perfusion widens the gradient.
+            et_perf_excess = self.perfusion_deadspace_gain * clamp01((0.78 - perfusion_ratio) / 0.78)
+            base_alv_ds_core = (
+                et_alv_base
+                + 0.38 * et_perf_excess
+                + 0.20 * vq_mismatch
+                + 0.15 * (1.0 - ventilation_efficiency)
             )
             # Mitochondrial respiration continues down to a PO2 near 1 mmHg.
             lung_supply = clamp01(state.p_alveolar_o2)
@@ -3681,9 +3746,12 @@ class RespiratoryModel:
                 state.rr, state.vt, state.mv = current_rr, current_vt, current_rr * current_vt / 1000.0
                 alveolar_co2_in_vivo = self._blood_pressures[0] * pco2_scale
                 state.p_alveolar_co2 = alveolar_co2_in_vivo
-                base_alv_ds = clamp(
-                    etco2_gradient / max(self.paco2_setpoint, alveolar_co2_in_vivo), 0.0, 0.70,
+                washout_eff = (
+                    washout_raw * (self.paco2_setpoint / max(self.paco2_setpoint, alveolar_co2_in_vivo))
+                    if washout_raw > 0.0
+                    else 0.0
                 )
+                base_alv_ds = clamp(base_alv_ds_core + washout_eff, 0.0, 0.70)
                 eff_alv_keep = (1.0 - base_alv_ds) * (1.0 - emb_alv_ds) * (1.0 - zone1_frac)
                 pulm_flow_frac = pulm_co / max(0.5, self.baseline_co_l_min) if self.baseline_co_l_min > 0.0 else 1.0
                 zero_flow_co2_frac = clamp01((0.35 - pulm_flow_frac) / 0.35) ** 2
@@ -3912,9 +3980,12 @@ class RespiratoryModel:
             # alveolar dead-space fraction so low-PACO2 CPB/ECMO preserves EtCO2 and EtO2 gradients.
             alveolar_co2_in_vivo = state.p_alveolar_co2 * pco2_scale
             state.p_alveolar_co2 = alveolar_co2_in_vivo
-            base_alv_ds = clamp(
-                etco2_gradient / max(self.paco2_setpoint, alveolar_co2_in_vivo), 0.0, 0.70,
+            washout_eff = (
+                washout_raw * (self.paco2_setpoint / max(self.paco2_setpoint, alveolar_co2_in_vivo))
+                if washout_raw > 0.0
+                else 0.0
             )
+            base_alv_ds = clamp(base_alv_ds_core + washout_eff, 0.0, 0.70)
             eff_alv_keep = (1.0 - base_alv_ds) * (1.0 - emb_alv_ds) * (1.0 - zone1_frac)
             pulm_flow_frac = pulm_co / max(0.5, self.baseline_co_l_min) if self.baseline_co_l_min > 0.0 else 1.0
             zero_flow_co2_frac = clamp01((0.35 - pulm_flow_frac) / 0.35) ** 2
@@ -4366,13 +4437,15 @@ class RespiratoryModel:
         """Sensed alveolar PCO2 at which unassisted breathing removes the CO2 produced.
 
         Sensed PCO2 includes metabolic compensation, as in _unassisted. The
-        opioid controller is taken at equilibrium. Without drugs this is the set point.
+        opioid controller is taken at equilibrium. Without drugs or added apparatus
+        dead space this is the set point.
         """
         produced = self.co2_constant * self.vco2 * metabolic_factor / self._pco2_temp_scale_now
         comp = self._metabolic_compensation
         inv_comp = 1.0 / comp
         setpoint = self.paco2_setpoint
         dead_space = self.vd_deadspace
+        vd_native = max(0.01, dead_space - self._vd_device_delta)
         alv_keep = 1.0 - self.copd_alveolar_deadspace
 
         # Hoist loop-invariant terms shared across all evaluations of _unassisted().
@@ -4420,6 +4493,7 @@ class RespiratoryModel:
         rate_add_scale = min(1.0, 12.0 / max(1.0, self.rr_0))
         one_minus_ocf = 1.0 - opioid_controller_fraction
         inv_setpoint = 1.0 / setpoint
+        chemoreflex_age_norm = self._chemoreflex_age_norm
 
         def removed(sensed: float) -> float:
             reference = 1.0 + gain * (sensed - setpoint)
@@ -4431,7 +4505,7 @@ class RespiratoryModel:
             if controller == 0.0:
                 return 0.0
             base_co2_response = 1.0 if sensed <= setpoint else (sensed * inv_setpoint) ** co2_exponent
-            co2_response = 1.0 + (base_co2_response - 1.0) * opioid_slope_keep * dex_hcvr_keep
+            co2_response = 1.0 + (base_co2_response - 1.0) * chemoreflex_age_norm * opioid_slope_keep * dex_hcvr_keep
             drive = controller / reference * co2_response * drive_scale
             if drive > max_drive:
                 drive = max_drive
@@ -4453,7 +4527,7 @@ class RespiratoryModel:
                 rr = rr_max
             if rr <= 0.0:
                 return 0.0
-            vt = (dead_space + va_base * drive / rr) * 1000.0
+            vt = (vd_native + va_base * drive / rr) * 1000.0
             if central_keep != 1.0:
                 rr *= central_keep
                 vt *= central_keep
@@ -4553,7 +4627,9 @@ class RespiratoryModel:
             ) / self.OPIOID_OVERDOSE_THRESHOLD
         pco2_ratio = min(pco2 / self.paco2_setpoint, 100.0) if pco2 > self.paco2_setpoint else 1.0
         base_co2_response = 1.0 if pco2 <= self.paco2_setpoint else pco2_ratio ** co2_exponent
-        co2_response = 1.0 + (base_co2_response - 1.0) * opioid_slope_keep * dex_hcvr_keep
+        co2_response = (
+            1.0 + (base_co2_response - 1.0) * self._chemoreflex_age_norm * opioid_slope_keep * dex_hcvr_keep
+        )
         response_fraction = controller / opioid_reference * co2_response
         noc_drive_mult = 1.0 + 0.30 * noc if noc > 0.0 else 1.0
         drive = min(self.MAX_ALVEOLAR_DRIVE,
@@ -4599,9 +4675,9 @@ class RespiratoryModel:
         cold_medulla_keep = 1.0 - 0.35 * clamp01((31.0 - self._temp_c) / 6.0)
         rr = min(self.RR_MAX, self.rr_0 * rel_hypo_scale * cold_medulla_keep * rate_fraction)
         va_base = self.va_baseline * rel_hypo_scale * cold_medulla_keep
-        # Add dead space after allocating the alveolar demand to breaths.
-        # Applying drug depression to total VT would subtract dead space twice.
-        vt = (self.vd_deadspace + va_base * drive / rr) * 1000.0 if rr > 0.0 else 0.0
+        # Neural VT uses native conducting dead space so added apparatus dead space raises VE via CO2 feedback (Le Bourdellès 1996).
+        vd_native = max(0.01, self.vd_deadspace - self._vd_device_delta)
+        vt = (vd_native + va_base * drive / rr) * 1000.0 if rr > 0.0 else 0.0
         vt *= muscle_factor
         if self._central_drive_fraction != 1.0:
             central_keep = math.sqrt(self._central_drive_fraction)
@@ -4632,7 +4708,7 @@ class RespiratoryModel:
             else:
                 # Apply the apneic taper to alveolar tidal volume only so dead
                 # space is not subtracted twice above the apneic threshold.
-                vd_base = min(vt, self.vd_deadspace * 1000.0 * muscle_factor)
+                vd_base = min(vt, vd_native * 1000.0 * muscle_factor)
                 vt = vd_base + (vt - vd_base) * kept
         below = self.paco2_setpoint - pco2
         if below > 0.0:

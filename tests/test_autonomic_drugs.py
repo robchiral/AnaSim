@@ -30,11 +30,11 @@ def _tiva(engine_factory):
 
 @pytest.mark.clinical
 def test_labetalol_lowers_heart_rate_longer_than_blood_pressure():
-    """Abernethy 1987, 50 mg over 10 min in young hypertensive adults (32 y, 95 kg):
-    HR fell up to 17 bpm and SBP up to 25 mmHg; BP recovered within 30 min, and
-    HR stayed low for 3 h. In AnaSim the ~23 mmHg SBP fall recovers more than
-    halfway by 60 min (slower than Abernethy's 30 min) while HR depression
-    persists at 3 h.
+    """Abernethy 1987, 50 mg over 10 min in young hypertensive adults (32 y, 95 kg; elderly
+    cohort 67 ± 4 y, 84 ± 17 kg): young HR fell up to 17 bpm and SBP up to 25 mmHg while
+    elderly HR slowing was smaller despite slower clearance; BP recovered within 30 min and
+    HR stayed low for 3 h. In AnaSim the ~23 mmHg SBP fall recovers more than halfway by
+    60 min while HR depression persists at 3 h and a 70 y comparator slows less than 32 y.
     """
     patient = Patient(age=32, weight=95, height=180)
     hemo = HemodynamicModel(patient)
@@ -72,6 +72,25 @@ def test_labetalol_lowers_heart_rate_longer_than_blood_pressure():
     assert changes[59][1] > 0.5 * max_sbp_fall
     # The paper reports a persistent decrease at 3 h, without a fixed peak ratio.
     assert changes[179][0] < -3.0
+
+    # Elderly comparator (age 70): blunted chronotropic sensitivity gives a smaller peak HR drop.
+    elder = Patient(age=70, weight=95, height=180)
+    hemo_e = HemodynamicModel(elder)
+    pk_e = LabetalolPK(elder)
+    state_e = hemo_e.step(0.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
+    base_hr_e = state_e.hr
+    base_bv_e = hemo_e.blood_volume_0
+    base_co_e = hemo_e.base_co_l_min / hemo_e.failure.output_factor
+    elder_hr_fall = 0.0
+    for minute in range(60):
+        if minute < 10:
+            pk_e.state.c1 += 5000.0 / pk_e.v1
+        for _ in range(12):
+            pk_e.update_hemodynamics(hemo_e.blood_volume / base_bv_e, state_e.co / base_co_e, hemo_e.renal_perfusion)
+            ce_e = pk_e.step(5.0, 0.0).ce
+            state_e = hemo_e.step(5.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, ce_labetalol=ce_e)
+        elder_hr_fall = min(elder_hr_fall, state_e.hr - base_hr_e)
+    assert max_hr_fall + 1.0 < elder_hr_fall < -4.0
 
 
 @pytest.mark.clinical
@@ -214,8 +233,8 @@ def test_ephedrine_competitive_blockade_and_acidosis_blunting(patient):
         tol_norm.step(5.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, ce_ephedrine=500.0, ph=7.40)
         tol_acid.step(5.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, ce_ephedrine=500.0, ph=6.85)
     for model in (tol_norm, tol_acid, naive):
-        for _ in range(60):
-            model.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, ce_ephedrine=0.0, ph=7.40)
+        for _ in range(120):
+            model.step(5.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, ce_ephedrine=0.0, ph=7.40)
     base_maps = [m.state.map for m in (tol_norm, tol_acid, naive)]
     for model in (tol_norm, tol_acid, naive):
         for _ in range(15):
@@ -384,7 +403,8 @@ def test_labetalol_pk_matches_mcneil_1984_and_daneshmend_1982():
 
 @pytest.mark.clinical
 def test_esmolol_rapidly_slows_anesthetized_tachycardia_gold_1989(engine_factory, advance_time):
-    """Gold 1989: esmolol 80 mg + 12 mg/min rapidly slows anesthetized sinus tachycardia by ~20%."""
+    """Gold 1989 (n=30, 80 mg + 12 mg/min): placebo-adjusted HR fell ~15 bpm at 75 s and
+    12-14 bpm at 2-5 min (raw -26 bpm vs placebo -14 bpm as surgical stimulation waned)."""
     gold_eng = engine_factory(
         config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=1),
         start=True, age=55.0, weight=75.0, height=172.0, sex="male", baseline_map=125.0, baseline_hr=112.0,
@@ -400,7 +420,59 @@ def test_esmolol_rapidly_slows_anesthetized_tachycardia_gold_1989(engine_factory
     advance_time(gold_eng, 165.0, dt=1.0, monitors=False)
     drop_4m = hr0 - gold_eng.state.hr
     assert drop_75s > 12.0
-    assert 16.0 < drop_4m < 32.0
+    assert 12.0 < drop_4m < 28.0
+
+
+@pytest.mark.clinical
+def test_esmolol_gray_1987_awake_hyperadrenergic_tachycardia_and_ga_monotonicity(engine_factory, advance_time):
+    """Gray 1987 (n=20 awake post-cardiac-surgery, age 64, HR 97, 147 mcg/kg/min esmolol):
+    HR fell 14 bpm (-14%). Excess sympathetic tachycardia above the calibrated 78 bpm
+    resting cutoff stays beta-1-responsive awake and under GA without an awake-vs-GA inversion."""
+    gray = engine_factory(
+        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1),
+        start=True, age=64.0, weight=75.0, height=170.0, sex="male",
+        baseline_map=104.0, baseline_hr=97.0,
+    )
+    advance_time(gray, 60.0, dt=1.0, monitors=False)
+    hr0 = gray.state.hr
+    gray.give_drug_bolus("esmolol", 37.5)
+    gray.set_drug_rate("esmolol", 147.0)
+    advance_time(gray, 600.0, dt=2.0, monitors=False)
+    drop_gray = hr0 - gray.state.hr
+    assert 10.0 < drop_gray < 18.0
+
+    # Awake esmolol slowing increases monotonically across HR 70 -> 95 -> 115 and exceeds
+    # 1 MAC sevoflurane slowing at matched pre-esmolol tachycardia (~115 bpm).
+    awake_drops = []
+    awake_pres = []
+    for base_hr in (70.0, 95.0, 115.0):
+        eng = engine_factory(
+            config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1),
+            start=True, age=55.0, weight=75.0, height=172.0, sex="male",
+            baseline_map=95.0, baseline_hr=base_hr,
+        )
+        advance_time(eng, 60.0, dt=1.0, monitors=False)
+        h_pre = eng.state.hr
+        eng.give_drug_bolus("esmolol", 50.0)
+        advance_time(eng, 120.0, dt=1.0, monitors=False)
+        awake_pres.append(h_pre)
+        awake_drops.append(h_pre - eng.state.hr)
+    assert awake_drops[0] < awake_drops[1] < awake_drops[2]
+
+    ga_tachy = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=1),
+        start=True, age=55.0, weight=75.0, height=172.0, sex="male",
+        baseline_map=105.0, baseline_hr=127.0,
+    )
+    ga_tachy.infusion_rates["remi"] = 0.0
+    ga_tachy.pk["remi"].state.c1 = ga_tachy.pk["remi"].state.c2 = ga_tachy.pk["remi"].state.c3 = ga_tachy.pk["remi"].state.ce = 0.0
+    advance_time(ga_tachy, 180.0, dt=1.0, monitors=False)
+    ga_pre = ga_tachy.state.hr
+    assert abs(ga_pre - awake_pres[2]) < 2.0
+    ga_tachy.give_drug_bolus("esmolol", 50.0)
+    advance_time(ga_tachy, 120.0, dt=1.0, monitors=False)
+    ga_drop = ga_pre - ga_tachy.state.hr
+    assert awake_drops[2] > ga_drop
 
 
 def test_labetalol_promptly_attenuates_active_phenylephrine_and_epinephrine(engine_factory, advance_time):

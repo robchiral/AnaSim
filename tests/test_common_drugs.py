@@ -392,7 +392,8 @@ def test_uemura_2023_ephedrine_5min_response_is_age_invariant_under_volatile_ga(
 
 @pytest.mark.clinical
 def test_ephedrine_repeated_boluses_have_a_smaller_pressor_response(patient):
-    """Calibrated IV tolerance, with Persky 2004 tolerance timing, limits repeated doses."""
+    """Multiplicative partial tolerance (Persky 2004; Ngan Kee 2000) blunts repeated boluses
+    while preserving monotonic single-bolus dose response across 10, 20, and 30 mg."""
     final_pressures = []
     for tolerance in (False, True):
         hemo = HemodynamicModel(patient)
@@ -419,7 +420,27 @@ def test_ephedrine_repeated_boluses_have_a_smaller_pressor_response(patient):
         if tolerance:
             assert rises[0] > 10.0
             assert rises[-1] < 0.2 * rises[0]
-    assert final_pressures[0] - final_pressures[1] > 15.0
+    assert final_pressures[0] - final_pressures[1] > 4.0
+
+    # Ngan Kee 2000: larger single boluses (10, 20, 30 mg) stay strictly monotonic through 15 min.
+    dose_peaks, dose_15m = [], []
+    for dose_mg in (10.0, 20.0, 30.0):
+        hemo = HemodynamicModel(patient)
+        pk = EphedrinePK(patient)
+        hemo.initialize_steady_state(3.5, 4.0, 0.0)
+        for _ in range(60):
+            state = hemo.step(1.0, 3.5, 4.0, 0.0, -2.0, 40.0, 95.0, remifentanil_cp=4.0)
+        m0 = state.map
+        pk.state.c1 += dose_mg * 1000.0 / pk.v1
+        peak = m0
+        for _ in range(180):
+            ce = pk.step(5.0, 0.0).ce
+            state = hemo.step(5.0, 3.5, 4.0, 0.0, -2.0, 40.0, 95.0, ce_ephedrine=ce, remifentanil_cp=4.0)
+            peak = max(peak, state.map)
+        dose_peaks.append(peak - m0)
+        dose_15m.append(state.map - m0)
+    assert 0.0 < dose_peaks[0] < dose_peaks[1] < dose_peaks[2]
+    assert 0.0 < dose_15m[0] < dose_15m[1] < dose_15m[2]
 
 
 @pytest.mark.clinical

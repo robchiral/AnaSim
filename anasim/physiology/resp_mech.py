@@ -133,7 +133,7 @@ class RespiratoryMechanics:
             vol_pos = self.volume if self.volume > 0.0 else 0.0
             if vol_pos < self._prev_ee_excess_l:
                 self._prev_ee_excess_l = vol_pos
-        if not aeration.advance(dt, pressure_area):
+        if not aeration.advance(dt, pressure_area, end_expiratory_pressure=peep):
             return 0.0
         recoil, compliance = aeration.static_mechanics(absolute)
         volume = compliance * (recoil - peep)

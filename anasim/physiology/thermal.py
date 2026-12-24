@@ -56,7 +56,8 @@ class ThermalModel:
 
     def __init__(self, patient: Patient, tuning: ThermalTuning | None = None):
         self.tuning = tuning or ThermalTuning()
-        self.heat_production_basal = 70.0 * (patient.weight / 70.0) ** 0.75 * patient.pregnancy.metabolism  # W
+        # 70 W baseline for a 40 yr, 70 kg, 170 cm male; shares Patient.bmr_scale() with RespiratoryModel.
+        self.heat_production_basal = 70.0 * patient.bmr_scale() * patient.pregnancy.metabolism  # W
         # Excess adipose tissue above BMI 25 has lower specific heat (~2300 J/kg/K)
         # than normal body composition (~3470 J/kg/K).
         normal_weight = 25.0 * (patient.height / 100.0) ** 2
@@ -82,9 +83,18 @@ class ThermalModel:
             self.heat_production_basal * basal_temp_factor
             / max(1.0, conductance_ref_temp - self.tuning.ambient_temp_c)
         )
+        # Scale anesthetized conductance from adult-plateau awake conductance so cooling
+        # matches across sex (Kurz 1995a; Ozaki 1997) while post-60 BMR decline speeds cooling.
+        ref_bsa_scale = (0.007184 * (70.0**0.425) * (170.0**0.725)) / 1.9
+        ref_awake_conductance = 70.0 / max(1.0, 37.0 - self.tuning.ambient_temp_c)
+        anesthetized_ratio = max(
+            1.12,
+            (self.tuning.anesthetized_conductance_w_per_c * ref_bsa_scale) / ref_awake_conductance,
+        )
+        adult_awake_conductance = self.awake_conductance / Patient.bmr_age_factor(patient.age)
         self._anesthetized_conductance = max(
             1.12 * self.awake_conductance,
-            self.tuning.anesthetized_conductance_w_per_c * self._bsa_scale,
+            anesthetized_ratio * adult_awake_conductance,
         )
         self._plateau_conductance = 0.72 * self.awake_conductance
         self.baseline_temp = patient.baseline_temp
@@ -290,14 +300,15 @@ class ThermalModel:
             safe_mac = clamp_finite(mac, 0.0, 1e6, 0.0)
         safe_shiver = clamp01(shiver_level)
         depth_index = safe_mac + safe_prop / tuning.depth_propofol_scale
+        met_depth = safe_mac + safe_prop / tuning.metabolic_propofol_scale
         metabolic_factor = TEMP_METABOLIC_COEFFICIENT ** (37.0 - safe_temp) if safe_temp != 37.0 else 1.0
-        metabolic_factor *= 1.0 - tuning.metabolic_reduction_max * clamp01(depth_index)
+        metabolic_factor *= 1.0 - tuning.metabolic_reduction_max * clamp01(met_depth)
         dex_safe = clamp_finite(ce_dex, 0.0, 1e6, 0.0)
         if dex_safe > 0.0:
             # Belleville 1992: 1-2 mcg/kg dexmedetomidine lowers VO2 ~17.5% at 60 min
             # (overlapping sub-additively with GA metabolic suppression).
             dex_met_drop = 0.16 * hill_function(dex_safe, 0.50, 1.2)
-            metabolic_factor *= 1.0 - dex_met_drop * (1.0 - clamp01(depth_index))
+            metabolic_factor *= 1.0 - dex_met_drop * (1.0 - clamp01(met_depth))
         # 0.93/°C gives Q10 ~2.07; combined with 20% anesthetic depression, 20 °C VO2 is ~23%
         # of awake normothermic baseline (matching Fox 1982: 20 °C human CPB asymptote 35 vs
         # 160 mL/min/m^2 normothermic animal composite, ~22%, apparent Q10 ~2.4); 0.12 floor preserves DHCA to 15-18 °C.

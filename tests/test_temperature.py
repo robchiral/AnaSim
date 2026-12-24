@@ -126,11 +126,43 @@ def test_zero_flow_arrest_accelerates_passive_core_cooling(engine_factory, advan
 
 @pytest.mark.invariant
 def test_thermal_etomidate_age_invariance(engine_factory):
-    """Etomidate thermal redistribution equivalent does not double-scale with BIS age_factor."""
+    """Etomidate thermal redistribution equivalent does not double-scale with BIS age_factor,
+    while steady-state TIVA normalizes propofol thermal depth across age and pregnancy and
+    preserves downward elderly vasoconstriction shift (Kurz 1995a; Ozaki 1997)."""
     young = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), age=25)
     elderly = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), age=80)
     young.state.etomidate_ce = elderly.state.etomidate_ce = 0.4
     assert thermal_hypnotic_ce(young) == pytest.approx(thermal_hypnotic_ce(elderly), rel=1e-9)
+
+    # Steady-state TIVA keeps age-invariant depth_index/metabolic_factor and lower elderly VC threshold.
+    tiva_25 = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=1), start=True, age=25,
+    )
+    tiva_75 = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=1), start=True, age=75,
+    )
+    assert tiva_75.thermal.depth_index == pytest.approx(tiva_25.thermal.depth_index, abs=0.02)
+    assert tiva_75.thermal.metabolic_factor == pytest.approx(tiva_25.thermal.metabolic_factor, abs=0.01)
+    assert tiva_75.thermal.vasoconstriction_threshold() < tiva_25.thermal.vasoconstriction_threshold() - 0.25
+
+    # Steady-state propofol TIVA and balanced sevoflurane reach similar metabolic suppression (Jakobsson 2019).
+    bal_40 = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=1), start=True, age=40,
+    )
+    tiva_40 = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=1), start=True, age=40,
+    )
+    assert tiva_40.thermal.metabolic_factor == pytest.approx(bal_40.thermal.metabolic_factor, abs=0.015)
+
+    # Anesthetized-to-awake conductance ratio is sex-invariant at age 40 (Kurz 1995a; Ozaki 1997),
+    # while aging above 60 lowers heat production without adding skin insulation (Ozaki 1997).
+    tm_40m = ThermalModel(Patient(age=40, weight=70, height=170, sex="male"))
+    tm_40f = ThermalModel(Patient(age=40, weight=58, height=160, sex="female"))
+    tm_75m = ThermalModel(Patient(age=75, weight=70, height=170, sex="male"))
+    assert (tm_40f._anesthetized_conductance / tm_40f.awake_conductance) == pytest.approx(
+        tm_40m._anesthetized_conductance / tm_40m.awake_conductance, rel=1e-9,
+    )
+    assert tm_75m._anesthetized_conductance == pytest.approx(tm_40m._anesthetized_conductance, rel=1e-9)
 
 
 @pytest.mark.invariant

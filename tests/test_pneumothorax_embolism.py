@@ -482,7 +482,7 @@ def test_joris_1993_and_tan_1992_pneumoperitoneum_hemodynamics_and_gas_exchange(
     paco2_5 = eng.state.pa_co2
     advance_time(eng, 900.0, dt=5.0, monitors=False)
     assert eng.state.pa_co2 > paco2_5 + 3.0
-    assert eng.pneumoperitoneum.co2_absorption_ml_min(eng.resp.vco2) > 40.0
+    assert eng.pneumoperitoneum.co2_absorption_for_bsa_ml_min(eng.patient.bsa) > 40.0
     assert eng.resp._pulmonary_o2_uptake <= base_vo2 * 1.05
 
     # Over-insufflation (22 mmHg) causes IVC compression and marked cardiac output fall.
@@ -495,7 +495,9 @@ def test_joris_1993_and_tan_1992_pneumoperitoneum_hemodynamics_and_gas_exchange(
     advance_time(eng, 300.0, dt=5.0, monitors=False)
     assert eng.state.pneumoperitoneum_iap == pytest.approx(0.0, abs=0.1)
     assert eng.aeration.static_compliance == pytest.approx(base_comp, rel=0.05)
-    assert eng.state.co / eng.patient.bsa > m5_ci * 1.15
+    desuff_ci = eng.state.co / eng.patient.bsa
+    assert desuff_ci > m5_ci * 1.10
+    assert desuff_ci >= 0.92 * base_ci
 
 
 @pytest.mark.clinical

@@ -3,12 +3,42 @@
 import math
 from typing import ClassVar
 
-from anasim.core.utils import clamp, clamp01
+from anasim.core.utils import clamp, clamp01, clamp_finite
+from anasim.patient.conditions import SURGICAL_SITE_CLOSURE
 from anasim.patient.domain import finite_number
 from anasim.patient.patient import Patient
 
 _R20 = 36.0 + (20.0 ** 3) / 1400.0
 _R20_HEADROOM = 65.0 - _R20
+
+
+def airway_closure_low_vq(patient: Patient) -> float:
+    """Anesthetized cyclic dependent-airway closure low-V/Q perfusion fraction.
+
+    Matches Gunnarsson 1991's age slope, Rothen 1998's BMI slope through BMI 32,
+    and continued cyclic closure above BMI 32 (Hedenstierna 2020 Fig. 4;
+    Santesson 1976; Pelosi 1998), attenuated by COPD hyperinflation (Ora 2009).
+    """
+    ob_copd_keep = 1.0 - patient.copd_severity
+    bmi_below25 = min(patient.bmi, 25.0) - 25.0
+    bmi_25_32 = max(0.0, min(patient.bmi, 32.0) - 25.0)
+    bmi_32_50 = max(0.0, min(patient.bmi, 50.0) - 32.0) * ob_copd_keep
+    return max(
+        0.0,
+        0.0019 * max(0.0, patient.age - 30.0)
+        + 0.0025 * bmi_below25
+        + 0.0040 * bmi_25_32
+        + 0.0014 * bmi_32_50,
+    )
+
+
+def airway_opening_pressure_cmh2o(patient: Patient) -> float:
+    """End-expiratory pressure (cmH2O) that holds closing small airways open.
+
+    Anchored at 6.0 cmH2O for BMI <= 25 (Hedenstierna and McCarthy 1980;
+    Hedenstierna and Edmark 2015 6-8 cmH2O rule of thumb; Bergman and Tien 1983).
+    """
+    return 6.0 + 0.45 * max(0.0, patient.bmi - 25.0)
 
 
 class LungAeration:
@@ -42,9 +72,24 @@ class LungAeration:
     SMALL_AIRWAY_OPEN_RATE = 0.30  # /s above opening pressure
     SMALL_AIRWAY_CLOSE_RATE = 0.019  # /s at zero distending pressure
     SMALL_AIRWAY_COMPLIANCE_WEIGHT = 0.21  # Compliance share in normal-BMI adults
-    # Gas-dependent closure calibrated to Rothen 1995.
-    ABSORPTION_RATE = 0.02  # /s at zero distending pressure without inert gas
-    INERT_GAS_PROTECTION = 9.0  # Aggregate gas effect
+    # Gas-dependent absorption collapse at end-expiratory pressure (Rothen 1995; Neumann 1999; Edmark 2003, 2011; Akça 1999).
+    ABSORPTION_RATE = 0.010  # /s at zero end-expiratory pressure without inert gas
+    INERT_GAS_PROTECTION = 8.0  # Aggregate inert-gas splinting exponent
+    # Reversible high-FiO2 conversion of closing low-V/Q units into true shunt
+    # (Dantzker 1975; Lundh and Hedenstierna 1984: FiO2 0.53 -> 0.85 raised shunt 7 -> 10%).
+    CLOSURE_SHUNT_MAX_FRAC = 0.75
+    CLOSURE_SHUNT_FN2_MID = 0.15
+    CLOSURE_SHUNT_FN2_WIDTH = 0.08
+    CLOSURE_SHUNT_TAU_ON = 600.0  # s
+    CLOSURE_SHUNT_TAU_OFF = 600.0  # s
+    CLOSURE_SHUNT_TAU_OPEN = 180.0  # s, faster clearance when PEEP >= opening pressure or awake
+    _CLOSURE_SIG0 = 1.0 / (1.0 + math.exp(-CLOSURE_SHUNT_FN2_MID / CLOSURE_SHUNT_FN2_WIDTH))
+    # Gas-independent compressive recollapse above BMI 30 when end-expiratory pressure falls below
+    # closing pressure (Reinius 2009; Talab 2009; Santesson 1976; Eichenberger 2002; Hedenstierna 2020).
+    OBESITY_COLLAPSE_RATE = 0.0055  # /s at full closing-pressure deficit
+    OBESITY_COMPRESSION_SHARE = 0.68  # Gas-independent share of max_atelectatic
+    OBESITY_COMPRESSION_ONSET_DEFICIT = 0.22  # End-expiratory deficit threshold for recollapse
+    OBESITY_COMPRESSION_SAT_DEFICIT = 0.70  # Deficit fraction for full dependent compression
     FLOOD_ONSET = 3.0  # mL/kg lung water above normal
     FLOOD_SLOPE = 0.05  # Flooded fraction per mL/kg
     FLOOD_MAX = 0.6
@@ -74,6 +119,13 @@ class LungAeration:
         "upper_abdominal": 0.265,
     }
     PERSISTENT_CLEARANCE_TAU_S = 259200.0  # s
+
+    @classmethod
+    def induction_atelectasis(cls, patient: Patient) -> float:
+        """Post-induction atelectatic fraction scaled for obesity above BMI 30 (Eichenberger 2002; Reinius 2009)."""
+        ob_eff = max(0.0, patient.bmi - 30.0) * (1.0 - patient.copd_severity)
+        collapse_excess = 1.0 - math.exp(-0.075 * ob_eff)
+        return cls.INDUCTION_ATELECTASIS + 0.08 * collapse_excess
 
     def __init__(self, patient: Patient, recruited: float = 1.0, atelectatic: float | None = None):
         recruited_val = finite_number("recruited", recruited)
@@ -121,11 +173,17 @@ class LungAeration:
             self.distending_recoil_scale = 1.0
         self._lean_elastance_scale = (60.0 / max(25.0, patient.predicted_body_weight())) ** 0.69
         self.opening_midpoint = 31.0 + 0.35 * (patient.bmi - 24.0)
-        # Dependent airway closing pressure for gas absorption rises steeply with BMI
-        # (Hedenstierna and Edmark 2015), while bulk compliance recruitment uses a
-        # gentler threshold because patient.respiratory_compliance() already embeds
-        # Pelosi 1998's supine BMI curve (Behazin 2010).
-        self.closing_pressure = 5.0 + 0.30 * max(0.0, patient.bmi - 25.0)
+        # Dependent closing pressure rises with BMI (Behazin 2010; Nestler 2017; Hedenstierna and Edmark 2015),
+        # offset by COPD hyperinflation above BMI 30 (Ora 2009). Bulk compliance uses a fixed 5 cmH2O threshold
+        # because patient.respiratory_compliance() already includes Pelosi 1998's BMI curve.
+        ob_copd_keep = 1.0 - patient.copd_severity
+        obesity_bmi_eff = max(0.0, patient.bmi - 30.0) * ob_copd_keep
+        collapse_excess = 1.0 - math.exp(-0.075 * obesity_bmi_eff)
+        self.closing_pressure = (
+            5.0
+            + 0.30 * max(0.0, min(patient.bmi, 30.0) - 25.0)
+            + 0.45 * obesity_bmi_eff
+        )
         self.bulk_closing_pressure = 5.0
         bmi_factor = clamp01((patient.bmi - 30.0) / 20.0)
         self.small_airway_open = 1.0
@@ -133,14 +191,13 @@ class LungAeration:
         self.small_airway_close_pressure = self.SMALL_AIRWAY_CLOSE_PRESSURE + 0.06 * max(0.0, patient.bmi - 25.0)
         self.small_airway_compliance_weight = self.SMALL_AIRWAY_COMPLIANCE_WEIGHT + 0.08 * bmi_factor
         self.min_recruited = self.MIN_RECRUITED
-        self.max_atelectatic = (1.0 - self.MIN_RECRUITED) + 0.22 * bmi_factor
-        # Hedenstierna 2020 (n=243 CT): atelectasis rises with BMI across 18-30 then
-        # plateaus above 30, and peaks near age 47-50 before declining in older adults
-        # whose small airways close early and retain nitrogen. A Rothen 1998 floor keeps
-        # shunt realistic across age extremes while matching morbid obesity.
+        self.max_atelectatic = (1.0 - self.MIN_RECRUITED) + 0.30 * collapse_excess
+        self._obesity_comp_rate = self.OBESITY_COLLAPSE_RATE * collapse_excess
+        # CT atelectasis rises with BMI through 30 then plateaus, peaking near age 47-50 (Hedenstierna 2020);
+        # anchored at BMI 25 to match ~5% baseline shunt (Gunnarsson 1991; Tokics 1996; Rothen 1998).
         ct_bmi = 10.0 ** (
-            0.0235 * (min(patient.bmi, 30.0) - 23.0)
-            + 0.0029 * max(0.0, patient.bmi - 30.0)
+            0.0235 * (min(patient.bmi, 30.0) - 25.0)
+            + 0.0029 * obesity_bmi_eff
         )
         ct_age = 10.0 ** (
             0.0006 * (patient.age - 47.0)
@@ -153,6 +210,12 @@ class LungAeration:
         self.collapse_deficit = 0.0
         self.bronchospasm = 0.0
         self.bronch_absorption_shunt = 0.0
+        self._low_vq_closure = airway_closure_low_vq(patient)
+        self._airway_opening_pressure = airway_opening_pressure_cmh2o(patient)
+        self._postoperative_closure = SURGICAL_SITE_CLOSURE[patient.surgical_site]
+        self._anesthetized = 0.0
+        self.ppv_stent_share = 0.0
+        self.closure_absorption_shunt = 0.0
         self.lung_water = 0.0  # mL/kg predicted body weight above normal
         self.flooded = 0.0
         self.extra_shunt = 0.0  # Optional parenchymal shunt (e.g. severe ARDS), 0-0.95
@@ -166,6 +229,7 @@ class LungAeration:
         self.pulmonary_circulation = 1.0  # Pulmonary perfusion fraction (0-1) governing gas absorption
         self.elapsed = 0.0
         self.pressure_area = 0.0
+        self._eep_area = 0.0
         self._open_comp_cache_key: tuple[float, float, float, float, float] | None = None
         self._open_comp_cache_val: float = 0.0
         self._sm_raw_c_open: float = -1.0
@@ -190,9 +254,9 @@ class LungAeration:
     def shunt_fraction(self) -> float:
         # Atelectatic and flooded units retain perfusion; closed-airway O2 absorption
         # collapse adds shunt once gas volume falls past closing capacity (~55% of FRC).
-        # Volatile anesthetics and milrinone blunt hypoxic pulmonary vasoconstriction,
-        # increasing blood flow through atelectatic, flooded, and shunted lung units
-        # (Lumb and Slinger 2015; Beck 2001; Kellow 1995; Pruszkowski 2007).
+        # Basal induction atelectasis already reflects two-lung volatile anesthesia (Gunnarsson 1991;
+        # Beck 2001; Pruszkowski 2007); HPV inhibition acts on flooded, bronchospasm, and extra shunt
+        # (Lumb and Slinger 2015; Kellow 1995).
         hpv_keep = (
             clamp(self.hpv_keep_factor, 0.25, 1.0)
             if not math.isnan(self.hpv_keep_factor)
@@ -200,14 +264,18 @@ class LungAeration:
         )
         hpv_shunt_mult = 1.0 + 0.45 * (1.0 - hpv_keep)
         base_shunt = (
-            self.atelectasis_shunt * self.atelectatic + (1.0 - self.atelectatic) * self.flooded
-        ) * hpv_shunt_mult
+            self.atelectasis_shunt * self.atelectatic
+            + (1.0 - self.atelectatic) * self.flooded * hpv_shunt_mult
+        )
         if self.collapse_deficit > 0.36:
             eff_collapse = clamp01((clamp01(self.collapse_deficit) - 0.36) / 0.54)
             collapse_shunt = 0.55 * (eff_collapse ** 1.5)
             base_shunt = min(0.70, base_shunt + (1.0 - base_shunt) * collapse_shunt)
         else:
             base_shunt = min(0.70, base_shunt)
+        if self.closure_absorption_shunt > 0.0:
+            closure_shunt = clamp01(self.closure_absorption_shunt)
+            base_shunt = min(0.75, base_shunt + (1.0 - base_shunt) * closure_shunt)
         if self.bronch_absorption_shunt > 0.0:
             bronch_shunt = clamp01(self.bronch_absorption_shunt * hpv_shunt_mult)
             base_shunt = min(0.75, base_shunt + (1.0 - base_shunt) * bronch_shunt)
@@ -219,17 +287,30 @@ class LungAeration:
             return min(0.95, base_shunt + (1.0 - base_shunt) * extra)
         return base_shunt
 
-    def advance(self, dt: float, pressure_area: float) -> bool:
+    def advance(
+        self,
+        dt: float,
+        pressure_area: float,
+        *,
+        end_expiratory_pressure: float | None = None,
+    ) -> bool:
         """Accumulate distending pressure; change aeration at fixed physical times."""
         if not (dt > 0.0 and math.isfinite(dt + pressure_area)):
             return False
         elapsed = self.elapsed + dt
         self.elapsed = elapsed
         self.pressure_area += pressure_area
+        if end_expiratory_pressure is None or math.isnan(end_expiratory_pressure):
+            self._eep_area += pressure_area if pressure_area > 0.0 else 0.0
+        else:
+            eep_f = float(end_expiratory_pressure)
+            eep_val = 200.0 if eep_f > 200.0 else (0.0 if eep_f < 0.0 else eep_f)
+            self._eep_area += eep_val * dt
         if elapsed < self.INTERVAL - 1e-12:
             return False
         exp_fn = math.exp
         pressure = self.pressure_area / elapsed
+        eep_pressure = self._eep_area / elapsed
         open_arg = (self.opening_midpoint - pressure) / self.OPENING_WIDTH
         if open_arg > 700.0:
             open_arg = 700.0
@@ -240,7 +321,7 @@ class LungAeration:
         recruited = self.recruited
         target = min_rec + (1.0 - min_rec) * fraction
         opening = self.OPENING_RATE if target > recruited else 0.0
-        unconscious = self.unconscious
+        unconscious = clamp_finite(self.unconscious, 0.0, 1.0, 0.0)
         if self.glottic_intact:
             sb = float(self.spontaneous_breathing)
             spont_w = (sb if sb < 1.0 else 1.0) if sb > 0.0 else 0.0
@@ -285,9 +366,8 @@ class LungAeration:
         s_open_frac = 1.0 / (1.0 + exp_fn(s_arg))
         s_open = self.SMALL_AIRWAY_OPEN_RATE * (s_open_frac - 0.02) / 0.98 if s_open_frac > 0.02 else 0.0
         s_awake = 0.015 * awake_spont if awake_spont > 0.0 else 0.0
-        c_add = self.closing_pressure_add
-        closing_add = float(c_add) if (0.0 < c_add < math.inf) else 0.0
-        eff_small_close = self.small_airway_close_pressure + 0.5 * closing_add
+        # Pneumoperitoneum raises chest-wall elastance without shifting lung opening/closing thresholds (Loring 2014).
+        eff_small_close = self.small_airway_close_pressure
         s_min = 1.0 - unconscious
         s_cur = self.small_airway_open
         if pressure < eff_small_close and unconscious > 0.0 and s_cur > s_min:
@@ -326,9 +406,16 @@ class LungAeration:
         closed_max = max_atel * unconscious
         pc_raw = self.pulmonary_circulation
         pulm_circ = (pc_raw if pc_raw < 1.0 else 1.0) if pc_raw > 0.0 else 0.0
+        c_add = self.closing_pressure_add
+        closing_add = float(c_add) if (0.0 < c_add < math.inf) else 0.0
         eff_closing_p = self.closing_pressure + closing_add
-        if pressure < eff_closing_p and closed_max > 0.0 and pulm_circ > 0.0 and (atel < closed_max or p_atel < s * closed_max):
-            inert_f = self.inert_fraction
+        inert_f = clamp_finite(self.inert_fraction, 0.0, 1.0, 0.0)
+        deficit_frac = (
+            min(1.0, (eff_closing_p - eep_pressure) / eff_closing_p)
+            if (eep_pressure < eff_closing_p and eff_closing_p > 0.0)
+            else 0.0
+        )
+        if deficit_frac > 0.0 and closed_max > 0.0 and pulm_circ > 0.0 and (atel < closed_max or p_atel < s * closed_max):
             if inert_f == self._inert_exp_frac:
                 inert_prot = self._inert_exp_val
             else:
@@ -339,17 +426,40 @@ class LungAeration:
                 self.ABSORPTION_RATE
                 * pulm_circ
                 * inert_prot
-                * (eff_closing_p - pressure) / eff_closing_p
+                * deficit_frac
             )
             absorption = raw_absorption if atel < closed_max else 0.0
             absorption_p = raw_absorption if p_atel < s * closed_max else 0.0
         else:
             absorption = absorption_p = 0.0
 
+        comp_rate_base = self._obesity_comp_rate
+        comp_deficit = (
+            min(1.0, (eff_closing_p - eep_pressure) / eff_closing_p)
+            if (eep_pressure < eff_closing_p and eff_closing_p > 0.0)
+            else 0.0
+        )
+        onset = self.OBESITY_COMPRESSION_ONSET_DEFICIT
+        if comp_deficit > onset and comp_rate_base > 0.0 and closed_max > 0.0:
+            spatial_frac = (comp_deficit - onset) / (self.OBESITY_COMPRESSION_SAT_DEFICIT - onset)
+            if spatial_frac > 1.0:
+                spatial_frac = 1.0
+            comp_target = self.OBESITY_COMPRESSION_SHARE * closed_max * spatial_frac
+            raw_comp = comp_rate_base * comp_deficit
+            compression = raw_comp if atel < comp_target else 0.0
+            compression_p = raw_comp if p_atel < s * comp_target else 0.0
+        else:
+            comp_target = 0.0
+            compression = compression_p = 0.0
+
         p0 = p_atel if p_atel < atel else atel
-        p_rate = reopening_p + persistent_rate + absorption_p
+        p_rate = reopening_p + persistent_rate + absorption_p + compression_p
         if p_rate > 0.0:
-            p_eq = (reopening_p * s * closed_target + absorption_p * s * closed_max) / p_rate
+            p_eq = (
+                reopening_p * s * closed_target
+                + absorption_p * s * closed_max
+                + compression_p * s * comp_target
+            ) / p_rate
             dp0 = p0 - p_eq
             if dp0 != 0.0:
                 exp_pers = exp_fn(-p_rate * elapsed)
@@ -363,9 +473,14 @@ class LungAeration:
             exp_pers = 1.0
             p_new = p0
 
-        total = reopening + awake_reopening + absorption
+        total = reopening + awake_reopening + absorption + compression
         if total > 0.0:
-            eq_const = (reopening * closed_target + absorption * closed_max + awake_reopening * p_eq) / total
+            eq_const = (
+                reopening * closed_target
+                + absorption * closed_max
+                + compression * comp_target
+                + awake_reopening * p_eq
+            ) / total
             da0 = atel - eq_const
             if da0 != 0.0 or (awake_reopening > 0.0 and dp0 != 0.0):
                 exp_total = exp_fn(-total * elapsed)
@@ -392,11 +507,47 @@ class LungAeration:
                 self.flooded = flood + (self.flooded - flood) * exp_fn(-self.FLOOD_RATE * elapsed)
         elif self.flooded != 0.0:
             self.flooded *= exp_fn(-self.FLOOD_RATE * elapsed)
+        if unconscious > self._anesthetized:
+            self._anesthetized = unconscious
+        closed_airway = max(unconscious, self._postoperative_closure * self._anesthetized)
+        ppv_stent = clamp_finite(self.ppv_stent_share, 0.0, 1.0, 0.0)
+        eep_closure = eep_pressure + 1.8 * ppv_stent * clamp01((5.0 - eep_pressure) / 5.0)
+        closure_frac = closed_airway * clamp01(1.0 - eep_closure / self._airway_opening_pressure)
+        active_closure_vq = closure_frac * self._low_vq_closure
+        c_cur = clamp_finite(self.closure_absorption_shunt, 0.0, 1.0, 0.0)
+        if c_cur != self.closure_absorption_shunt:
+            self.closure_absorption_shunt = c_cur
+        if active_closure_vq > 0.0 or c_cur > 0.0:
+            sig_arg = (inert_f - self.CLOSURE_SHUNT_FN2_MID) / self.CLOSURE_SHUNT_FN2_WIDTH
+            if sig_arg > 700.0:
+                sig_arg = 700.0
+            elif sig_arg < -700.0:
+                sig_arg = -700.0
+            sig = 1.0 / (1.0 + exp_fn(sig_arg))
+            closure_target = active_closure_vq * self.CLOSURE_SHUNT_MAX_FRAC * (sig / self._CLOSURE_SIG0)
+            rec_raw = (fraction - 0.20) / 0.15
+            recruit_rate = self.OPENING_RATE * fraction * ((rec_raw if rec_raw < 1.0 else 1.0) if rec_raw > 0.0 else 0.0)
+            if closure_target != c_cur or recruit_rate > 0.0:
+                if closure_target > c_cur:
+                    drive_rate = (pulm_circ / self.CLOSURE_SHUNT_TAU_ON) if pulm_circ > 0.0 else 0.0
+                elif closure_target < c_cur:
+                    passive_tau = (
+                        self.CLOSURE_SHUNT_TAU_OPEN
+                        + (self.CLOSURE_SHUNT_TAU_OFF - self.CLOSURE_SHUNT_TAU_OPEN) * closure_frac
+                    )
+                    drive_rate = 1.0 / passive_tau
+                else:
+                    drive_rate = 0.0
+                tot_rate = drive_rate + recruit_rate
+                if tot_rate > 0.0:
+                    eq_shunt = (drive_rate * closure_target) / tot_rate
+                    c_next = eq_shunt + (c_cur - eq_shunt) * exp_fn(-elapsed * tot_rate)
+                    self.closure_absorption_shunt = c_next if c_next > 1e-12 else 0.0
         if self.bronchospasm > 0.25 or self.bronch_absorption_shunt > 0.0:
             if self.bronchospasm > 0.25:
                 sev_raw = (self.bronchospasm - 0.25) / 0.75
                 sev = sev_raw if sev_raw < 1.0 else 1.0
-                bronch_shunt_target = self.BRONCH_SHUNT_MAX * (sev ** 1.8) * exp_fn(-5.0 * self.inert_fraction)
+                bronch_shunt_target = self.BRONCH_SHUNT_MAX * sev * exp_fn(-5.0 * inert_f)
             else:
                 sev = 0.0
                 bronch_shunt_target = 0.0
@@ -418,7 +569,7 @@ class LungAeration:
                 if tot_rate > 0.0:
                     eq_shunt = (drive_rate * bronch_shunt_target) / tot_rate
                     self.bronch_absorption_shunt = eq_shunt + (b_cur - eq_shunt) * exp_fn(-elapsed * tot_rate)
-        self.elapsed = self.pressure_area = 0.0
+        self.elapsed = self.pressure_area = self._eep_area = 0.0
         return True
 
     @property

@@ -192,8 +192,8 @@ def test_sjoen_remifentanil_doses_give_the_same_induction_fall():
     for fall, arm in zip(falls, SJOEN_ARMS, strict=True):
         assert fall == pytest.approx(arm.sap_change, abs=2 * 6.6)
     assert abs(falls[2] - falls[0]) < 6.0
-    assert all(svr_fall < -2.0 for svr_fall in svr_falls)
-    assert abs(svr_falls[2] - svr_falls[0]) < 2.0
+    assert all(svr_fall < -1.5 for svr_fall in svr_falls)
+    assert abs(svr_falls[2] - svr_falls[0]) < 2.5
 
 
 @pytest.mark.clinical

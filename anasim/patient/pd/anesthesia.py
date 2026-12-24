@@ -164,8 +164,8 @@ DEX_MAC_SPARING_MAX = 0.35
 DEX_MAC_SPARING_C50 = 0.75
 DEX_MAC_SPARING_GAMMA = 1.5
 
-# Eleveld-to-Bouillon 2004a propofol scale for loss of response, calibrated to BIS at
-# loss of response during stepped induction (Lysakowski 2009).
+# Shifts Bouillon 2004a's opioid-free hypnosis Ce50 to match stepped-induction BIS
+# (Lysakowski 2009) and arterial loss-of-response concentrations (Doufas 2004).
 PROPOFOL_LOC_TRANSFER = 1.3
 
 # Midazolam converts to a saturating propofol equivalent (mcg/mL). At its
@@ -400,6 +400,10 @@ def opioid_rate_fraction(
     if hydro_v > 0.0:
         units += (hydro_v / (c25 * 0.518)) ** (gamma * 1.08)
     return 1.0 / (1.0 + units / 3.0)
+
+
+# Eleveld 2018 population propofol BIS Ce50 anchored at age 40 (matching VolatilePK.mac_age).
+PROPOFOL_BIS_C50_REF_40 = 3.079446890954557 * math.exp(-0.00634837 * 5.0)
 
 
 class BISModel:
