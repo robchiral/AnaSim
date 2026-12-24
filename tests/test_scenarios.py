@@ -8,7 +8,6 @@ from typing import Any
 import numpy as np
 import pytest
 
-from anasim.core.action_log import ACTION_TCI_TARGET
 from anasim.core.clinical_actions import check_airway_removal
 from anasim.core.enums import RhythmType
 from anasim.core.state import AirwayType, SimulationConfig
@@ -1219,8 +1218,8 @@ def test_manual_ett_bagging_satisfies_tracheal_ventilation_check(advance_time):
     assert not require_tracheal_ventilation(e)[0]
 
 
-def test_high_spinal_credits_colloid_tci_vasopressors_and_early_intubation_prompt(engine_factory):
-    """High-spinal scenario credits colloid fluid boluses and TCI vasopressor targets, and ASSIST_VENTILATION
+def test_high_spinal_credits_colloid_vasopressors_and_early_intubation_prompt(engine_factory):
+    """High-spinal scenario credits colloid fluid boluses and vasopressor infusions, and ASSIST_VENTILATION
     notes cardiostable induction with a neuromuscular blocker for early intubation."""
     from anasim.scenarios.neuraxial import create_high_spinal
 
@@ -1231,7 +1230,7 @@ def test_high_spinal_credits_colloid_tci_vasopressors_and_early_intubation_promp
     sc.trigger_high_spinal()
     sc.give_albumin(500.0)
     assert _fluid_given(sc)
-    sc.set_drug_target("nore", 2.0)
+    sc.set_drug_rate("nore", 4.0)
     assert _vasoactive_given(sc)
 
     assist = _step(create_high_spinal(), "ASSIST_VENTILATION")
@@ -1698,7 +1697,7 @@ def test_va_ecmo_restart_preserves_harlequin_regional_blood_gases():
 
 
 def test_last_contraindicated_drugs_avoided_rules(engine_factory, advance_time):
-    """LAST contraindicated-drug scoring flags TCI vasopressin, neuraxial local anesthetics,
+    """LAST contraindicated-drug scoring flags vasopressin, neuraxial local anesthetics,
     epinephrine > 1 mcg/kg, and propofol once cardiovascular compromise develops (Neal 2018 Table 5)."""
     avoided_outcome = next(o for o in create_last_crisis().outcomes if o.id == "avoided_contraindicated")
 
@@ -1710,10 +1709,6 @@ def test_last_contraindicated_drugs_avoided_rules(engine_factory, advance_time):
     advance_time(base, 20.0, dt=1.0, monitors=False)
     assert _contraindicated_drugs_avoided(base) is True
     assert avoided_outcome.check(base) is True
-
-    vaso_eng = copy.deepcopy(base)
-    vaso_eng.actions.record(vaso_eng.state.time, ACTION_TCI_TARGET, label="vaso", amount=1.0)
-    assert _contraindicated_drugs_avoided(vaso_eng) is False
 
     vaso_inf = copy.deepcopy(base)
     vaso_inf.set_drug_rate("vaso", 0.04)

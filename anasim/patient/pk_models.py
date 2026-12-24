@@ -2708,7 +2708,6 @@ class AlbuterolPK:
         self.circulation: float = 1.0
         self.pulmonary_circulation: float = 1.0
         self._v_scale: float = 1.0
-        self._parked_sys_mass: float = 0.0
 
     def reset(self) -> None:
         self.lung_depot = 0.0
@@ -2718,7 +2717,6 @@ class AlbuterolPK:
         self.circulation = 1.0
         self.pulmonary_circulation = 1.0
         self._v_scale = 1.0
-        self._parked_sys_mass = 0.0
 
     def remove_blood(self, lost_l: float, base_bv_l: float) -> None:
         """Remove systemic albuterol proportionally during blood loss or circuit discard."""
@@ -2735,48 +2733,15 @@ class AlbuterolPK:
         if self.systemic_ce < 1e-9:
             self.systemic_ce = 0.0
 
-    def update_blood_volume(
-        self,
-        v_ratio: float,
-        *,
-        park: bool = False,
-        unpark: bool = False,
-        iso_frac: float = 0.0,
-    ) -> None:
-        """Dilute, park, or unpark systemic albuterol across blood-volume and CPB isolation changes."""
+    def update_blood_volume(self, v_ratio: float) -> None:
+        """Dilute or concentrate systemic albuterol across blood-volume changes."""
         new_v = clamp_finite(v_ratio, 0.1, 2.5, self._v_scale)
         old_v = self._v_scale
-        if unpark:
-            mass = self.systemic_ce * old_v + self._parked_sys_mass
-            self._parked_sys_mass = 0.0
-            self._v_scale = new_v
-            self.systemic_ce = mass / new_v
-        elif park:
-            mass = self.systemic_ce * old_v
-            if old_v > new_v:
-                self._parked_sys_mass += self.systemic_ce * (old_v - new_v)
-                self._v_scale = new_v
-            elif iso_frac > 0.0:
-                frac = clamp01(iso_frac)
-                self._parked_sys_mass += mass * frac
-                self._v_scale = new_v
-                self.systemic_ce = (mass * (1.0 - frac)) / new_v
-            else:
-                self._v_scale = new_v
-                self.systemic_ce = mass / new_v
-        elif abs(new_v - old_v) > 1e-9:
+        if abs(new_v - old_v) > 1e-9:
             self.systemic_ce *= old_v / new_v
             self._v_scale = new_v
         if self.systemic_ce < 1e-9:
             self.systemic_ce = 0.0
-
-    def discard_parked_circuit(self, discard_frac: float) -> None:
-        """Discard a fraction of parked isolated-CPB systemic albuterol mass."""
-        if not math.isfinite(discard_frac) or discard_frac <= 0.0:
-            return
-        self._parked_sys_mass *= 1.0 - clamp01(discard_frac)
-        if self._parked_sys_mass < 1e-12:
-            self._parked_sys_mass = 0.0
 
     def has_mass(self) -> bool:
         return (

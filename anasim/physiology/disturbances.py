@@ -111,6 +111,7 @@ PROFILE_SPECS = {
         finite=True,
         airway_stimulus_s=40.0,
         cranial_reflex=True,
+        user_selectable=False,
         points=np.array([
             # time, BIS, HR (bpm), SVR (Wood units), SV (mL)
             [0.0, 0.0, 0.0, 0.0, 0.0],

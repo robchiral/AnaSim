@@ -717,8 +717,8 @@ def test_coagulation_mass_conservation_across_hemodilution_transfusion_and_bleed
 
 
 @pytest.mark.invariant
-def test_circuit_reinfusion_and_capillary_leak_conserve_coagulation_mass():
-    """Circuit reinfusion and capillary protein leak preserve fibrinogen and platelet concentrations."""
+def test_hemodilution_and_capillary_leak_conserve_coagulation_mass():
+    """Hemodilution and capillary protein leak conserve fibrinogen and platelet mass."""
     pt = Patient()
     hep, prot = HeparinPK(pt), ProtaminePK(pt)
     cm = CoagulationModel()
@@ -728,7 +728,6 @@ def test_circuit_reinfusion_and_capillary_leak_conserve_coagulation_mass():
     cm.record_hemodilution(3000.0, 4400.0, 5000.0, 6400.0)
     assert cm.state.fibrinogen_g_l * 4.4 == pytest.approx(fib0 * 3.0, rel=1e-4)
     assert cm.state.platelets_10e9_l * 6.4 == pytest.approx(plt0 * 5.0, rel=1e-4)
-    cm.record_circuit_reinfusion()
     cm.step(
         1.0, hep, prot, temp_c=37.0, ph=7.40,
         hematocrit=0.31, baseline_hct=0.41, circulation=1.0,
@@ -824,18 +823,6 @@ def test_cohen_1977_hypothermic_heparin_clearance():
     assert 0.37 <= decays[37.0] <= 1.20
     assert 0.09 <= decays[25.0] <= 0.36
     assert decays[25.0] < decays[37.0] * 0.72
-
-
-def test_protamine_neutralization_collapses_predicted_heparin_csht(engine_factory, advance_time):
-    """Protamine neutralization collapses predicted heparin context-sensitive half-time."""
-    eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True)
-    eng.give_drug_bolus("heparin", 21000.0)
-    advance_time(eng, 180.0, dt=1.0, monitors=False)
-    csht_alone = eng.get_predicted_csht("heparin")
-    eng.give_drug_bolus("protamine", 210.0)
-    csht_with_prot = eng.get_predicted_csht("heparin")
-    assert csht_alone > 40.0
-    assert csht_with_prot < 5.0
 
 
 @pytest.mark.clinical

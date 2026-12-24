@@ -25,7 +25,6 @@ def add_volume(
     label: str = "crystalloid",
     *,
     suppress_tde: bool = False,
-    storage_days: float = 21.0,
 ) -> None:
     """Add fluid or blood (positive) or remove blood (negative).
 
@@ -53,19 +52,16 @@ def add_volume(
         available = max(0.0, model.blood_volume - min_bv)
         actual_loss = min(loss_ml, available)
         if actual_loss > 0:
-            iso_vol = model._isolated_cpb_vol_ml
-            iso_rbc = model._isolated_cpb_rbc_ml
-            iso_hb = model._isolated_cpb_hb_g
-            active_bv = max(1e-6, model.blood_volume - iso_vol)
-            active_rbc = max(0.0, model.red_cell_volume_ml - iso_rbc)
-            loss_frac = min(1.0, actual_loss / active_bv)
-            model.fluids.bleed(actual_loss, active_rbc / active_bv)
+            bv = max(1e-6, model.blood_volume)
+            rbc = max(0.0, model.red_cell_volume_ml)
+            loss_frac = min(1.0, actual_loss / bv)
+            model.fluids.bleed(actual_loss, rbc / bv)
             model.crystalloid.central_ml *= (1.0 - loss_frac)
-            model.red_cell_volume_ml = iso_rbc + active_rbc * (1.0 - loss_frac)
+            model.red_cell_volume_ml = rbc * (1.0 - loss_frac)
             model.blood_volume -= actual_loss
             model.total_blood_out_ml += actual_loss
             hb_loss = model.hb_conc * actual_loss / 100.0
-            model.hb_mass = max(iso_hb, model.hb_mass - hb_loss)
+            model.hb_mass = max(0.0, model.hb_mass - hb_loss)
             if not suppress_tde:
                 model.tde_sv = max(0.0, model.tde_sv - actual_loss * gain)
     else:
@@ -117,7 +113,7 @@ def add_volume(
 
         bv_before = model.blood_volume
         model.blood_volume += retained_ml
-        model.fluids.infuse(amount_ml, retained_ml, hematocrit, label, storage_days=storage_days)
+        model.fluids.infuse(amount_ml, retained_ml, hematocrit, label)
         if label == "bicarbonate" and amount_ml > 0.0:
             # 8.4% NaHCO3 (2000 mOsm/L) causes brief rate-dependent hyperosmolar
             # arteriolar vasodilation when pushed rapidly (canine Huseby and Gumprecht 1981;
@@ -169,10 +165,8 @@ def step_intravascular_volume(
     renal_factor = model.renal_perfusion * renal_cl
     # Keep plasma losses within the hematocrit represented by the chemistry model.
     ext_vol = max(0.0, model.extracorporeal_volume_ml)
-    iso_vol = model._isolated_cpb_vol_ml
-    iso_rbc = model._isolated_cpb_rbc_ml
-    active_rbc = max(0.0, model.red_cell_volume_ml - iso_rbc)
-    minimum_blood_volume = max(BLOOD_VOLUME_MIN + ext_vol, iso_vol + active_rbc / MAX_HEMATOCRIT)
+    rbc_ml = max(0.0, model.red_cell_volume_ml)
+    minimum_blood_volume = max(BLOOD_VOLUME_MIN + ext_vol, rbc_ml / MAX_HEMATOCRIT)
     if model.crystalloid.central_ml > 0.0 or model.crystalloid.interstitial_ml > 0.0:
         cryst_elim_scale = (
             renal_cl
@@ -225,7 +219,7 @@ def step_intravascular_volume(
         model.fluids.lose_urine(total_urine_step)
         model.total_urine_out_ml += total_urine_step
     if urine_out_ml > 0.0:
-        plasma_volume = max(1e-6, (model.blood_volume - iso_vol) - active_rbc)
+        plasma_volume = max(1e-6, model.blood_volume - rbc_ml)
         model.crystalloid.central_ml *= max(0.0, 1.0 - urine_out_ml / plasma_volume)
     # Meyfroidt 2019: brain death causes central diabetes insipidus (hypotonic polyuria
     # >2.5-3 mL/kg/h raising serum Na+) reversible with exogenous vasopressin/DDAVP.
@@ -241,7 +235,7 @@ def step_intravascular_volume(
         cdi_out_ml = min(cdi_ml_min * dt_min, max(0.0, blood_volume - minimum_blood_volume))
         if cdi_out_ml > 0.0:
             model.fluids.lose_free_water_urine(cdi_out_ml, solute_fraction=0.20)
-            plasma_volume = max(1e-6, (blood_volume - iso_vol) - active_rbc)
+            plasma_volume = max(1e-6, blood_volume - rbc_ml)
             model.crystalloid.central_ml *= max(0.0, 1.0 - cdi_out_ml / plasma_volume)
             blood_volume -= cdi_out_ml
             model.total_urine_out_ml += cdi_out_ml
@@ -275,7 +269,7 @@ def step_intravascular_volume(
             if leak_ml > 0.0 and anaph_leak_ml > 0.0:
                 model._anaphylaxis_leak_ml += actual_leak * (anaph_leak_ml / leak_ml)
             model.fluids.shift_water(-actual_leak, protein_fraction=1.0)
-            active_plasma = max(1e-6, (blood_volume - iso_vol) - active_rbc)
+            active_plasma = max(1e-6, blood_volume - rbc_ml)
             model.crystalloid.central_ml *= max(0.0, 1.0 - actual_leak / active_plasma)
             blood_volume -= actual_leak
             model.total_third_space_ml += actual_leak
@@ -365,7 +359,7 @@ def step_intravascular_volume(
         model.lung_water_ml += filtration_ml - lung_clearance_ml
         model.fluids.shift_water(lung_clearance_ml - filtration_ml)
         if filtration_ml > 0.0:
-            active_plasma = max(1e-6, (blood_volume - iso_vol) - active_rbc)
+            active_plasma = max(1e-6, blood_volume - rbc_ml)
             model.crystalloid.central_ml *= max(0.0, 1.0 - filtration_ml / active_plasma)
         blood_volume += lung_clearance_ml - filtration_ml
     model.blood_volume = max(BLOOD_VOLUME_MIN, blood_volume)

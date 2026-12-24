@@ -180,7 +180,7 @@ def test_dexmedetomidine_tci_tracking_and_csht(engine_factory, advance_time, mod
         peak_ce = max(peak_ce, eng.state.dexmedetomidine_ce)
     assert 0.85 <= eng.state.dexmedetomidine_ce <= 1.25
     assert peak_ce < 1.50
-    csht = eng.get_predicted_csht("dexmedetomidine")
+    csht = eng.prediction_model("dexmedetomidine").simulate_decay(max_seconds=7200)
     assert 8.0 <= csht <= 65.0
 
 

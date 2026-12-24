@@ -70,7 +70,6 @@ class TCIMode(StrEnum):
 class MaxRateBasis(Enum):
     """Units used to express a TCI pump rate limit."""
 
-    PER_KG_MINUTE = "per_kg_minute"
     PER_KG_HOUR = "per_kg_hour"
     ABSOLUTE_PER_MINUTE = "absolute_per_minute"
 
@@ -81,16 +80,13 @@ class MaxRatePolicy:
 
     basis: MaxRateBasis
     value: float
-    model_unit_scale: float = 1.0
 
     def internal_rate(self, weight_kg: float) -> float:
         weight_kg = max(0.0, weight_kg)
-        if self.basis is MaxRateBasis.PER_KG_MINUTE:
-            return weight_kg * self.value * self.model_unit_scale / 60.0
         if self.basis is MaxRateBasis.PER_KG_HOUR:
-            return weight_kg * self.value * self.model_unit_scale / 3600.0
+            return weight_kg * self.value / 3600.0
         if self.basis is MaxRateBasis.ABSOLUTE_PER_MINUTE:
-            return self.value * self.model_unit_scale / 60.0
+            return self.value / 60.0
         raise ValueError(f"Unsupported max-rate basis: {self.basis}")
 
 
@@ -116,7 +112,6 @@ class DrugSpec:
     internal_rate_unit: str | None = None
     tci_unit: str | None = None
     tci_range: tuple[float, float] | None = None
-    fixed_tci_mode: TCIMode | None = None
     max_rate: MaxRatePolicy | None = None
     bolus_per_kg: bool = False  # default_bolus is per kg of body weight
     default_bolus_max: float | None = None
@@ -124,7 +119,6 @@ class DrugSpec:
     max_bolus: float = 1000.0
     max_c1: float | None = None
     show_in_ui: bool = True
-    ui_tci: bool = False
 
     def default_bolus_for(self, weight_kg: float) -> float:
         dose = round(self.default_bolus * weight_kg, 1) if self.bolus_per_kg else self.default_bolus
@@ -156,12 +150,10 @@ DRUG_REGISTRY = (
         generic_name="Propofol",
         tci_unit="mcg/mL",
         tci_range=(0.0, 10.0),
-        fixed_tci_mode=None,
         # Syringe-pump limit: 1200 mL/h of 10 mg/mL.
         max_rate=MaxRatePolicy(MaxRateBasis.ABSOLUTE_PER_MINUTE, 200.0),
         max_bolus=500.0,
         max_c1=250.0,
-        ui_tci=True,
     ),
     DrugSpec(
         key="remi",
@@ -177,12 +169,10 @@ DRUG_REGISTRY = (
         generic_name="Remifentanil",
         tci_unit="ng/mL",
         tci_range=(0.0, 10.0),
-        fixed_tci_mode=None,
         # Syringe-pump limit: 1200 mL/h of 50 mcg/mL.
         max_rate=MaxRatePolicy(MaxRateBasis.ABSOLUTE_PER_MINUTE, 1000.0),
         max_bolus=200.0,
         max_c1=150.0,
-        ui_tci=True,
     ),
     DrugSpec(
         key="fentanyl",
@@ -201,7 +191,6 @@ DRUG_REGISTRY = (
         # Syringe-pump limit: 1200 mL/h of 50 mcg/mL.
         max_rate=MaxRatePolicy(MaxRateBasis.ABSOLUTE_PER_MINUTE, 1000.0),
         max_c1=400.0,
-        ui_tci=True,
     ),
     DrugSpec(
         key="morphine",
@@ -325,12 +314,10 @@ DRUG_REGISTRY = (
         generic_name="Dexmedetomidine",
         tci_unit="ng/mL",
         tci_range=(0.0, 4.0),
-        fixed_tci_mode=None,
         # 6 mcg/kg/h TCI cap (steps 1-4 ng/mL in Hannivoort 2015 and Colin 2017a, 2017b) limits acute pressor spikes.
         max_rate=MaxRatePolicy(MaxRateBasis.PER_KG_HOUR, 6.0),
         max_bolus=100.0,
         max_c1=150.0,
-        ui_tci=True,
     ),
     DrugSpec(
         key="lidocaine",
@@ -397,10 +384,6 @@ DRUG_REGISTRY = (
         pk_model=_from_patient(NorepinephrinePK),
         ce_field="nore_ce",
         generic_name="Norepinephrine",
-        tci_unit="ng/mL",
-        tci_range=(0.0, 30.0),
-        fixed_tci_mode=TCIMode.PLASMA,
-        max_rate=MaxRatePolicy(MaxRateBasis.PER_KG_MINUTE, 2.0),
         max_bolus=200.0,
         max_c1=250.0,
     ),
@@ -415,14 +398,6 @@ DRUG_REGISTRY = (
         pk_model=_from_patient(VasopressinPK),
         ce_field="vaso_ce",
         generic_name="Vasopressin",
-        tci_unit="mU/L",
-        tci_range=(0.0, 80.0),
-        fixed_tci_mode=TCIMode.PLASMA,
-        max_rate=MaxRatePolicy(
-            MaxRateBasis.ABSOLUTE_PER_MINUTE,
-            0.4,
-            model_unit_scale=1000.0,
-        ),
         max_bolus=40.0,
         max_c1=10000.0,
     ),
@@ -437,10 +412,6 @@ DRUG_REGISTRY = (
         pk_model=_from_patient(PhenylephrinePK),
         ce_field="phenyl_ce",
         generic_name="Phenylephrine",
-        tci_unit="ng/mL",
-        tci_range=(0.0, 120.0),
-        fixed_tci_mode=TCIMode.PLASMA,
-        max_rate=MaxRatePolicy(MaxRateBasis.PER_KG_MINUTE, 20.0),
         max_bolus=500.0,
         max_c1=300.0,
     ),
@@ -455,10 +426,6 @@ DRUG_REGISTRY = (
         pk_model=_from_patient(EpinephrinePK),
         ce_field="epi_ce",
         generic_name="Epinephrine",
-        tci_unit="ng/mL",
-        tci_range=(0.0, 20.0),
-        fixed_tci_mode=TCIMode.PLASMA,
-        max_rate=MaxRatePolicy(MaxRateBasis.PER_KG_MINUTE, 2.0),
         max_c1=5000.0,
     ),
     DrugSpec(
@@ -473,10 +440,6 @@ DRUG_REGISTRY = (
         pk_model=_from_patient(DobutaminePK),
         ce_field="dobu_ce",
         generic_name="Dobutamine",
-        tci_unit="ng/mL",
-        tci_range=(0.0, 500.0),
-        fixed_tci_mode=TCIMode.PLASMA,
-        max_rate=MaxRatePolicy(MaxRateBasis.PER_KG_MINUTE, 40.0),
         max_bolus=10000.0,
         max_c1=1500.0,
     ),
@@ -491,10 +454,6 @@ DRUG_REGISTRY = (
         pk_model=_from_patient(MilrinonePK),
         ce_field="mil_ce",
         generic_name="Milrinone",
-        tci_unit="ng/mL",
-        tci_range=(0.0, 500.0),
-        fixed_tci_mode=TCIMode.PLASMA,
-        max_rate=MaxRatePolicy(MaxRateBasis.PER_KG_MINUTE, 25.0),
         max_bolus=10000.0,
         max_c1=2500.0,
     ),
@@ -560,10 +519,6 @@ DRUG_REGISTRY = (
         bolus_model_scale=1.0,
         pk_model=_from_patient(RocuroniumPK),
         generic_name="Rocuronium",
-        tci_unit="mcg/mL",
-        tci_range=(0.0, 10.0),
-        fixed_tci_mode=TCIMode.PLASMA,
-        max_rate=MaxRatePolicy(MaxRateBasis.PER_KG_MINUTE, 0.6),
         max_bolus=300.0,
         max_c1=150.0,
     ),
@@ -637,8 +592,6 @@ DRUG_REGISTRY = (
         name="Flumazenil 0.1 mg/mL",
         generic_name="Flumazenil",
         pk_model=_from_patient(FlumazenilPK),
-        rate_unit="mg/hr",
-        internal_rate_unit="ug/sec",
         bolus_unit="mg",
         default_bolus=0.2,
         bolus_model_scale=1000.0,
@@ -713,8 +666,6 @@ for _spec in DRUG_REGISTRY:
             raise ValueError(f"Incomplete TCI metadata for {_spec.key}")
         if _spec.tci_range is None or _spec.tci_range[0] < 0.0 or _spec.tci_range[0] >= _spec.tci_range[1]:
             raise ValueError(f"Invalid TCI range for {_spec.key}: {_spec.tci_range!r}")
-    if _spec.ui_tci and not _spec.has_tci:
-        raise ValueError(f"ui_tci requires TCI metadata for {_spec.key}")
     if _spec.default_bolus < 0.0 or _spec.bolus_model_scale <= 0.0:
         raise ValueError(f"Invalid bolus metadata for {_spec.key}")
     if _spec.default_bolus_max is not None and _spec.default_bolus_max <= 0.0:

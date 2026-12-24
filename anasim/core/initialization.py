@@ -154,11 +154,7 @@ def _initialize_awake(engine: SimulationEngine) -> None:
                 ventilation_efficiency=vent_eff,
                 vq_mismatch=vq_mis,
             )
-        transport = engine.resp.gas_transport
-        transport.consumed_o2_l = 0.0
-        transport.produced_l = 0.0
-        transport.exhaled_l = 0.0
-        transport.oxygen_from_air_l = 0.0
+        engine.resp.gas_transport.reset_counters()
         engine.resp.oxygen_deficit_l = 0.0
     else:
         # Project baseline arterial oxygenation (e.g. COPD/shunt) before checking HPV.
@@ -480,7 +476,6 @@ def _seed_tci_history(
     engine_control = max(10.0, engine_sampling)
     reuse_ctrl = (
         abs(max(1, math.ceil(engine_control / engine_sampling - 1e-9)) * engine_sampling - 10.0) <= 1e-9
-        and (spec.fixed_tci_mode is None or spec.fixed_tci_mode.value == "effect_site")
     )
     ctrl = TCIController(
         pump,
@@ -725,11 +720,7 @@ def _run_hidden_settle(
     engine.hemo.config = saved_hemo_config
     engine.maintenance_fluid_rate_ml_min = saved_maintenance_rate
     engine.vaporizer.state.level = saved_vaporizer_level
-    transport = engine.resp.gas_transport
-    transport.consumed_o2_l = 0.0
-    transport.produced_l = 0.0
-    transport.exhaled_l = 0.0
-    transport.oxygen_from_air_l = 0.0
+    engine.resp.gas_transport.reset_counters()
     engine.resp.oxygen_deficit_l = 0.0
     engine.state.temp_c = engine.patient.baseline_temp
     # Redistribution belongs to the maintenance history, not the visible start.
@@ -737,33 +728,9 @@ def _run_hidden_settle(
     engine.state.shivering = float(engine.thermal.shiver_level)
     engine.hemo._shiver_level = float(engine.thermal.shiver_level)
     # Clear hidden-settle drift from acute organ/edema/hypoglycemic-epi/lactate accumulators.
-    engine.hemo._pulmonary_congestion_ml = 0.0
-    engine.hemo.lung_water_ml = 0.0
-    engine.hemo.coronary.ischemia = 0.0
-    engine.hemo.coronary.shock_stunning = 0.0
-    engine.hemo.coronary.injury = 0.0
-    engine.hemo.coronary.energy_reserve = 1.0
-    engine.hemo.coronary.energy_failure = 0.0
-    engine.hemo._epi_pressor_ce = 0.0
-    engine.hemo._epi_high_pressor_ce = 0.0
-    engine.hemo._epi_chrono_effect = 0.0
-    pr_settle, bpr_settle = engine.hemo._nore_preload_reserves()
-    nore_hr_settle = engine.hemo._calc_nore_effects(
-        engine.pk_nore.state.ce,
-        anesthetic_depth=engine.hemo._nore_anesthetic_depth,
-        preload_reserve=pr_settle,
-        basal_preload_reserve=bpr_settle,
-    )[0]
-    engine.hemo.smoothed_epi_hr = (
-        nore_hr_settle
-        + engine.hemo._hyperthermia_hr_add(engine.state.temp_c, engine.sepsis.severity)
+    engine.hemo.reset_settle_accumulators(
+        engine.pk_nore.state.ce, engine.state.temp_c, engine.sepsis.severity,
     )
-    engine.hemo._smoothed_epi_only_hr = 0.0
-    engine.hemo._epi_beta2_effect = 0.0
-    engine.hemo._epi_venous_alpha = 0.0
-    engine.hemo._epi_pulse_factor = 1.0
-    engine.hemo._adrenergic_chrono = max(0.0, nore_hr_settle)
-    engine.hemo.invalidate_state_cache()
     engine.glucose.reset_to_baseline(engine.hemo.fluids)
     lac_base = engine.lactate.base_removed_mmol
     if lac_base != 0.0:
@@ -775,15 +742,7 @@ def _run_hidden_settle(
     engine.state.ph = float(engine.resp.state.ph)
     engine.state.hco3 = float(engine.resp.state.hco3)
     engine.state.base_excess = float(engine.resp.state.base_excess)
-    engine.cerebral.anoxic_s = 0.0
-    engine.cerebral.ischemic_stunning_s = 0.0
-    engine.cerebral.cortical_injury = 0.0
-    engine.cerebral.brainstem_injury = 0.0
-    engine.cerebral.dysfunction = 0.0
-    engine.cerebral.tissue_oxygen = 1.0
-    engine.cerebral._electrical_oxygen = 1.0
-    engine.cerebral.hypercapnic_coma_s = 0.0
-    engine.cerebral.hypoglycemic_dysfunction = 0.0
+    engine.cerebral.reset_injury_state()
     engine._pulseless_s = 0.0
     engine.vent.breath_count = 0
     engine.state.time = saved_time

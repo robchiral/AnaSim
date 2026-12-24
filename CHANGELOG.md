@@ -4,6 +4,10 @@
 
 - Added a 12-hour simulation runtime limit across the engine, CLI, and browser
   app.
+- Removed browser CPR quality and duplicate lab setup controls, cannula sizing,
+  variable red-cell storage age, and non-clinical TCI targets.
+- Simplified TCI discretization, isolated CPB circuit tracking, and internal
+  coagulation and monitor sync helpers.
 - Refined airway-device resistance, ARDS viscoelastic mechanics, capnogram
   morphology, and cardiogenic respiratory oscillations.
 - Updated the patient monitor with adjustable priority-coded alarms, apnea

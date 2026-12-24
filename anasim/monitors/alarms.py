@@ -77,68 +77,13 @@ _KEY_CACHE: dict[str, tuple[str, str, tuple[str, str], tuple[str, str]]] = {
 _INF = math.inf
 
 
-class _TrackedDict(dict):
-    """Dict subclass that bumps an integer version on any in-place mutation."""
-
-    __slots__ = ("_version",)
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self._version = 0
-
-    def __setitem__(self, key, value):
-        super().__setitem__(key, value)
-        self._version += 1
-
-    def __delitem__(self, key):
-        super().__delitem__(key)
-        self._version += 1
-
-    def update(self, *args, **kwargs):
-        super().update(*args, **kwargs)
-        self._version += 1
-
-    def pop(self, *args):
-        res = super().pop(*args)
-        self._version += 1
-        return res
-
-    def popitem(self):
-        res = super().popitem()
-        self._version += 1
-        return res
-
-    def clear(self):
-        super().clear()
-        self._version += 1
-
-    def setdefault(self, key, default=None):
-        if key not in self:
-            self._version += 1
-        return super().setdefault(key, default)
-
-    def __ior__(self, other):  # type: ignore[misc]
-        super().__ior__(other)
-        self._version += 1
-        return self
-
-
 class AlarmSystem:
     """Threshold alarms that sound once a limit violation persists for its delay."""
 
     def __init__(self, delays: dict | None = None, thresholds: dict | None = None):
-        self.delays: dict[str, float] = _TrackedDict(delays if delays is not None else DEFAULT_DELAYS)
-        self.thresholds: dict[str, float] = _TrackedDict({**THRESHOLDS, **(thresholds or {})})
+        self.delays: dict[str, float] = dict(delays if delays is not None else DEFAULT_DELAYS)
+        self.thresholds: dict[str, float] = {**THRESHOLDS, **(thresholds or {})}
         self._violation_s: dict[tuple[str, str], float] = {}
-        self._rules_delays_obj: dict[str, float] | None = None
-        self._rules_delays_ver: int = -1
-        self._rules_thresholds_obj: dict[str, float] | None = None
-        self._rules_thresholds_ver: int = -1
-        self._rules_delays_snapshot: dict[str, float] | None = None
-        self._rules_thresholds_snapshot: dict[str, float] | None = None
-        self._rules: list[
-            tuple[str, float, float | None, float | None, tuple[str, str], tuple[str, str]]
-        ] = []
 
     def set_limits(self, limits: dict) -> dict:
         """Validate and apply adjusted alarm limits; return the full threshold table."""
@@ -154,7 +99,7 @@ class AlarmSystem:
             low, high = updated.get(f"{name}_min"), updated.get(f"{name}_max")
             if low is not None and high is not None and low >= high:
                 raise ValueError(f"The {name} low limit must be below the high limit")
-        self.thresholds = _TrackedDict(updated)
+        self.thresholds = updated
         return dict(updated)
 
     def update(self, values: dict, dt: float) -> dict:
@@ -163,52 +108,19 @@ class AlarmSystem:
         alarms = {}
         thresholds = self.thresholds
         violations = self._violation_s
-        delays = self.delays
-        if (
-            delays is self._rules_delays_obj
-            and type(delays) is _TrackedDict
-            and delays._version == self._rules_delays_ver
-            and thresholds is self._rules_thresholds_obj
-            and type(thresholds) is _TrackedDict
-            and thresholds._version == self._rules_thresholds_ver
-        ):
-            pass
-        elif (
-            type(delays) is _TrackedDict
-            or type(thresholds) is _TrackedDict
-            or delays != self._rules_delays_snapshot
-            or thresholds != self._rules_thresholds_snapshot
-        ):
-            rules = []
-            for name, delay_s in delays.items():
-                keys = _KEY_CACHE.get(name)
-                if keys is None:
-                    keys = (f"{name}_min", f"{name}_max", (name, "low"), (name, "high"))
-                    _KEY_CACHE[name] = keys
-                rules.append((
-                    name,
-                    delay_s,
-                    thresholds.get(keys[0]),
-                    thresholds.get(keys[1]),
-                    keys[2],
-                    keys[3],
-                ))
-            self._rules = rules
-            self._rules_delays_obj = delays
-            self._rules_delays_ver = delays._version if type(delays) is _TrackedDict else -1
-            self._rules_thresholds_obj = thresholds
-            self._rules_thresholds_ver = thresholds._version if type(thresholds) is _TrackedDict else -1
-            if type(delays) is not _TrackedDict:
-                self._rules_delays_snapshot = dict(delays)
-            if type(thresholds) is not _TrackedDict:
-                self._rules_thresholds_snapshot = dict(thresholds)
-        for name, delay_s, limit_low, limit_high, low_key, high_key in self._rules:
+        for name, delay_s in self.delays.items():
+            keys = _KEY_CACHE.get(name)
+            if keys is None:
+                keys = (f"{name}_min", f"{name}_max", (name, "low"), (name, "high"))
+                _KEY_CACHE[name] = keys
+            min_key, max_key, low_key, high_key = keys
             value = values.get(name)
             if value is None or not (-_INF < value < _INF):
                 if step_dt > 0.0 and violations:
                     violations.pop(low_key, None)
                     violations.pop(high_key, None)
                 continue
+            limit_low = thresholds.get(min_key)
             if limit_low is not None and value < limit_low:
                 low_elapsed = violations.get(low_key, 0.0) + step_dt
                 if step_dt > 0.0:
@@ -218,6 +130,7 @@ class AlarmSystem:
                 if step_dt > 0.0 and violations and low_key in violations:
                     del violations[low_key]
                 low_active = False
+            limit_high = thresholds.get(max_key)
             if limit_high is not None and value > limit_high:
                 high_elapsed = violations.get(high_key, 0.0) + step_dt
                 if step_dt > 0.0:

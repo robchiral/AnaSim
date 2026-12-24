@@ -717,3 +717,76 @@ def test_iiv_vpc_replicate_sharding_exact_equivalence():
         assert reps != reps_nn
     finally:
         iiv_vpc._set_residual_sd(prev_sd)
+
+
+def test_sensitivity_shard_slice_and_merge_round_trip():
+    """Sharding and merging calibration sensitivity payloads preserves canonical order and local optimality."""
+    from validation.calibration import sensitivity as sens
+
+    assert sens.parse_shard_spec("1/2") == (1, 2)
+    assert sens.parse_shard_spec("3/3") == (3, 3)
+    with pytest.raises(ValueError):
+        sens.parse_shard_spec("0/2")
+    with pytest.raises(ValueError):
+        sens.parse_shard_spec("3/2")
+
+    specs = sens.build_param_specs()
+    tiva_specs = [s for s in specs if s.domain == "tiva"]
+    sevo_specs = [s for s in specs if s.domain == "sevo"]
+
+    t1 = sens.slice_specs(tiva_specs, 1, 2)
+    t2 = sens.slice_specs(tiva_specs, 2, 2)
+    assert len(t1) + len(t2) == len(tiva_specs)
+    assert [s.key for s in t1 + t2] == [s.key for s in tiva_specs]
+
+    def _fake_entry(spec, d_j: float, ok: bool) -> dict[str, object]:
+        return {
+            "key": spec.key,
+            "label": spec.label,
+            "base": spec.base_desc,
+            "low": {"delta_J": d_j, "rel_delta_J": d_j / 50.0, "guardrails_ok": ok},
+            "high": None,
+        }
+
+    t1_params = [_fake_entry(s, 1.0, True) for s in t1]
+    t2_params = [
+        _fake_entry(s, -0.5 if i == 0 else 0.2, True)
+        for i, s in enumerate(t2)
+    ]
+    sevo_params = [
+        _fake_entry(s, -0.2 if i == 1 else 0.5, i == 1)
+        for i, s in enumerate(sevo_specs)
+    ]
+
+    shard_t1: dict[str, object] = {
+        "mode": "final",
+        "tiva": {"baseline": {"J_TIVA": 50.0}, "parameters": t1_params},
+    }
+    shard_t2: dict[str, object] = {
+        "mode": "final",
+        "tiva": {"baseline": {"J_TIVA": 50.0}, "parameters": t2_params},
+    }
+    shard_sevo: dict[str, object] = {
+        "mode": "final",
+        "sevo": {"baseline": {"J_sevo": 10.0}, "parameters": sevo_params},
+    }
+
+    # Merge out of order to ensure canonical ordering and global local_optimality are restored.
+    merged = sens.merge_shard_payloads([shard_sevo, shard_t2, shard_t1])
+    assert merged["mode"] == "final"
+    assert [p["key"] for p in merged["tiva"]["parameters"]] == [s.key for s in tiva_specs]
+    assert [p["key"] for p in merged["sevo"]["parameters"]] == [s.key for s in sevo_specs]
+    assert merged["tiva"]["local_optimality"]["best_move"]["key"] == t2[0].key
+    assert merged["tiva"]["local_optimality"]["max_guardrail_safe_abs_reduction"] == 0.5
+    assert merged["sevo"]["local_optimality"]["best_move"]["key"] == sevo_specs[1].key
+    assert merged["sevo"]["local_optimality"]["max_guardrail_safe_abs_reduction"] == 0.2
+
+    with pytest.raises(ValueError, match="Duplicate parameter"):
+        sens.merge_shard_payloads([shard_t1, shard_t1, shard_t2])
+    with pytest.raises(ValueError, match="Missing tiva parameters"):
+        sens.merge_shard_payloads([shard_t1])
+    with pytest.raises(ValueError, match="baseline mismatch"):
+        sens.merge_shard_payloads([
+            shard_t1,
+            {"mode": "final", "tiva": {"baseline": {"J_TIVA": 51.0}, "parameters": t2_params}},
+        ])

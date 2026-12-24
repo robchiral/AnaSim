@@ -113,11 +113,6 @@ class LactateModel:
         self.last_cleared_infused_mmol = 0.0
         self._delivered_mmol = 0.0
         self._base_removed_mmol = 0.0
-        self._parked_vol_l = 0.0
-        self._parked_endo = 0.0
-        self._parked_infused = 0.0
-        self._parked_resting_pool = 0.0
-        self._parked_base_removed = 0.0
 
     @property
     def concentration(self) -> float:
@@ -153,68 +148,6 @@ class LactateModel:
         self._base_removed_mmol = 0.0
         self._arterial_conc = self._resting_conc
         self._circulation = 1.0
-        self._parked_vol_l = 0.0
-        self._parked_endo = 0.0
-        self._parked_infused = 0.0
-        self._parked_resting_pool = 0.0
-        self._parked_base_removed = 0.0
-
-    def park_circuit_plasma(self, parked_plasma_l: float) -> None:
-        """Isolate clamped CPB circuit plasma lactate out of active patient lactate distribution."""
-        if not math.isfinite(parked_plasma_l) or parked_plasma_l <= 1e-9 or self._parked_vol_l > 1e-9:
-            return
-        vol_p = clamp(float(parked_plasma_l), 0.0, max(0.0, self.volume_l - 0.1))
-        if vol_p <= 1e-9:
-            return
-        frac = clamp01(vol_p / self.volume_l)
-        self._parked_vol_l = vol_p
-        self._parked_endo = self.endogenous_mmol * frac
-        self._parked_infused = self.infused_mmol * frac
-        self._parked_resting_pool = self._resting_pool_mmol * frac
-        self._parked_base_removed = self._base_removed_mmol * frac
-        self.endogenous_mmol -= self._parked_endo
-        self.infused_mmol -= self._parked_infused
-        self._resting_pool_mmol -= self._parked_resting_pool
-        self._base_removed_mmol -= self._parked_base_removed
-        self.volume_l = max(0.1, self.volume_l - vol_p)
-        self.km_mmol = CLEARANCE_KM_MMOL_L * self.volume_l
-        self.resting_mmol = self._resting_conc * self.volume_l
-
-    def discard_parked_circuit(self, discard_plasma_l: float) -> None:
-        """Discard parked clamped-CPB lactate share without disturbing active patient lactate."""
-        if not math.isfinite(discard_plasma_l) or discard_plasma_l <= 1e-9 or self._parked_vol_l <= 1e-9:
-            return
-        d_vol = min(self._parked_vol_l, float(discard_plasma_l))
-        keep = clamp01(1.0 - d_vol / self._parked_vol_l)
-        self._parked_vol_l = max(0.0, self._parked_vol_l - d_vol)
-        self._parked_endo *= keep
-        self._parked_infused *= keep
-        self._parked_resting_pool *= keep
-        self._parked_base_removed *= keep
-        if self._parked_vol_l <= 1e-9:
-            self._parked_vol_l = self._parked_endo = self._parked_infused = 0.0
-            self._parked_resting_pool = self._parked_base_removed = 0.0
-
-    def unpark_circuit_plasma(self) -> None:
-        """Merge remaining parked clamped-CPB lactate back into the active patient pool."""
-        if self._parked_vol_l <= 1e-9:
-            self._parked_vol_l = self._parked_endo = self._parked_infused = 0.0
-            self._parked_resting_pool = self._parked_base_removed = 0.0
-            return
-        c_before = self.concentration
-        self.volume_l += self._parked_vol_l
-        self.km_mmol = CLEARANCE_KM_MMOL_L * self.volume_l
-        self.resting_mmol = self._resting_conc * self.volume_l
-        self.endogenous_mmol += self._parked_endo
-        self.infused_mmol += self._parked_infused
-        self._resting_pool_mmol += self._parked_resting_pool
-        self._base_removed_mmol += self._parked_base_removed
-        self._parked_vol_l = self._parked_endo = self._parked_infused = 0.0
-        self._parked_resting_pool = self._parked_base_removed = 0.0
-        self._arterial_conc = max(
-            0.0,
-            commit_arterial_step(self._arterial_conc, c_before, self.concentration, self._circulation),
-        )
 
     def sync_circulation(
         self,

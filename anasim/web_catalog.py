@@ -33,8 +33,6 @@ def catalog_data() -> dict:
             "weight": domain.WEIGHT_RANGE_KG,
             "height": domain.HEIGHT_RANGE_CM,
             "baseline_hb": domain.HEMOGLOBIN_RANGE_G_DL,
-            "baseline_glucose": domain.BASELINE_GLUCOSE_RANGE_MG_DL,
-            "creatinine_clearance_ml_min": domain.CREATININE_CLEARANCE_RANGE_ML_MIN,
             "gestational_age_weeks": domain.GESTATIONAL_AGE_RANGE_WEEKS,
         },
     }

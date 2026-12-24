@@ -1,11 +1,10 @@
-"""CPB cardioplegia protocols (Buckberg 4:1 blood and del Nido 1:4) and cannula pressure-flow.
+"""CPB cardioplegia protocols (Buckberg 4:1 blood and del Nido 1:4).
 
 Protocol compositions, dosing volumes, and redose windows follow Buckberg 1995,
 Ikonomidis 1994, Matte and del Nido 2012, and Ad 2018.
 Antegrade versus retrograde myocardial distribution, right-ventricular perfusion
 limits, and coronary sinus pressure ceilings follow Partington 1989 (canine),
 Ikonomidis 1994, and Allen 1995.
-Cannula pressure-flow M-number scaling follows Sinard 1991.
 """
 
 from __future__ import annotations
@@ -20,82 +19,9 @@ CARDIOPLEGIA_PROTOCOLS = ("buckberg", "del_nido")
 CARDIOPLEGIA_ROUTES = ("antegrade", "retrograde")
 CARDIOPLEGIA_PHASES = ("induction", "maintenance", "hot_shot")
 
-# Sinard 1991 Table 2 & 3 cannula M-numbers (DeltaP = 10^M / 7.161e6 * mu^0.25 * Q^1.75 * (rho/0.9982)^0.75).
-ARTERIAL_CANNULA_M: dict[int, float] = {
-    15: 3.30,
-    17: 3.00,
-    19: 2.80,
-    20: 2.70,
-    22: 2.50,
-    24: 2.38,
-}
-VENOUS_CANNULA_M: dict[int, float] = {
-    20: 3.60,
-    24: 3.25,
-    28: 2.85,
-    32: 2.55,
-    36: 2.45,
-}
-DEFAULT_ARTERIAL_CANNULA_FR = 22
-DEFAULT_VENOUS_CANNULA_FR = 32
-ARTERIAL_LINE_HIGH_MMHG = 300.0
 CORONARY_SINUS_HIGH_MMHG = 40.0  # Ikonomidis 1994 safe ceiling <=40 mmHg (50 mmHg max in canine Partington 1989)
-_BLOOD_DENSITY_G_ML = 1.055
-_REFERENCE_VISCOSITY_POISE = 0.030  # Whole blood viscosity at Hct ~41%, 37 °C (Sinard 1991)
 _REF_BLOOD_K_MEQ_L = 4.0  # Normal reference autologous blood [K+] for crystalloid bag stoichiometry
 _REF_BLOOD_MG_MMOL_L = 0.85  # Normal reference autologous blood [Mg2+] for crystalloid bag stoichiometry
-
-
-def cannula_m_number(french: int, table: dict[int, float]) -> float:
-    """Interpolate Sinard 1991 M-number for an arterial or venous cannula French size."""
-    if french in table:
-        return table[french]
-    sizes = sorted(table)
-    fr = clamp(float(french), float(sizes[0]), float(sizes[-1]))
-    for idx in range(len(sizes) - 1):
-        lo, hi = sizes[idx], sizes[idx + 1]
-        if lo <= fr <= hi:
-            t = (fr - lo) / (hi - lo)
-            return table[lo] + t * (table[hi] - table[lo])
-    return table[sizes[-1]]
-
-
-def sinard_pressure_drop_mmhg(
-    flow_ml_min: float,
-    m_number: float,
-    *,
-    viscosity_ratio: float = 1.0,
-    density_g_ml: float = _BLOOD_DENSITY_G_ML,
-) -> float:
-    """Pressure drop (mmHg) across an extracorporeal cannula (Sinard 1991 Eq. 4)."""
-    if (
-        math.isnan(flow_ml_min)
-        or math.isnan(m_number)
-        or math.isnan(viscosity_ratio)
-        or math.isnan(density_g_ml)
-    ):
-        return 0.0
-    q = clamp_finite(flow_ml_min, 0.0, 1e6, 0.0)
-    if q <= 1e-6:
-        return 0.0
-    m_safe = clamp_finite(m_number, -20.0, 20.0, 0.0)
-    mu = max(0.007, _REFERENCE_VISCOSITY_POISE * clamp_finite(viscosity_ratio, 0.25, 1e4, 1.0))
-    rho = clamp_finite(density_g_ml, 0.1, 100.0, _BLOOD_DENSITY_G_ML)
-    return (
-        (10.0 ** m_safe)
-        / 7.161e6
-        * (mu ** 0.25)
-        * (q ** 1.75)
-        * ((rho / 0.9982) ** 0.75)
-    )
-
-
-def venous_drainage_cannula_scale(venous_fr: int) -> float:
-    """Relative CPB gravity venous drainage conductance normalized to a 32 Fr cannula."""
-    m_ref = cannula_m_number(DEFAULT_VENOUS_CANNULA_FR, VENOUS_CANNULA_M)
-    m_cur = cannula_m_number(venous_fr, VENOUS_CANNULA_M)
-    # Conductance scales inversely with (10^M)^(1/1.75) at equal driving head.
-    return clamp((10.0 ** ((m_ref - m_cur) / 1.75)), 0.35, 1.35)
 
 
 @dataclass(frozen=True, slots=True)

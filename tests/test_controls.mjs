@@ -125,7 +125,7 @@ function setupControls(t, { info = {}, send } = {}) {
   return { controls, $, sent, document: doc, dispose };
 }
 
-test("lipid and fluid controls submit doses, respect PRBC storage age, and reset on re-bind", async (t) => {
+test("lipid and fluid controls submit doses and reset on re-bind", async (t) => {
   const { controls, $, sent, document } = setupControls(t, {
     info: { patient: { weight: 60 } },
     send: async (_name, args) => ({
@@ -143,11 +143,10 @@ test("lipid and fluid controls submit doses, respect PRBC storage age, and reset
   await $("c-lipid-stop").onclick();
   assert.deepEqual(sent[1], ["lipid_rate", { ml_min: 0 }]);
 
-  // Non-default PRBC storage age is included in blood payload; blood receipts render in #blood-feedback.
+  // Blood receipts render in #blood-feedback and crystalloid receipts render in #fluid-feedback.
   const bloodBtn = document.querySelector('[data-fluid="blood"]');
-  $("c-prbc-age").value = "42";
   await bloodBtn.onclick();
-  assert.deepEqual(sent[2], ["fluid", { kind: "blood", volume_ml: 300, storage_days: 42 }]);
+  assert.deepEqual(sent[2], ["fluid", { kind: "blood", volume_ml: 300 }]);
   assert.equal($("blood-feedback").hidden, false);
   assert.match($("blood-feedback").textContent, /300 mL/);
   const plBtn = document.querySelector('[data-fluid="plasmalyte"]');
@@ -162,7 +161,6 @@ test("lipid and fluid controls submit doses, respect PRBC storage age, and reset
   assert.equal($("c-lipid-bolus").value, "100");
   assert.equal($("c-lipid-feedback").hidden, true);
   assert.equal($("blood-feedback").hidden, true);
-  assert.equal($("c-prbc-age").value, "21");
 
   await bloodBtn.onclick();
   assert.deepEqual(sent[4], ["fluid", { kind: "blood", volume_ml: 300 }]);
@@ -481,8 +479,6 @@ test("extracorporeal controls gate mode fields, submit SettingsEditor diffs, and
   assert.equal($("c-abg-site-row").hidden, false);
   const readings = () => $("ecmo-readout").children.map((cell) => [...cell.children].map((part) => part.textContent).join(" "));
   assert.ok(readings().some((text) => /SvO₂ 72/.test(text)));
-  controls.syncExtracorporeal({ ...vaState, arterial_line_pressure: 320, arterial_line_high: true });
-  assert.ok(readings().some((text) => /Line high 320/.test(text)));
 
   // VA ECMO diff submission sends only changed lv_vent.
   $("c-ecmo-lv-vent").edit("0.8");

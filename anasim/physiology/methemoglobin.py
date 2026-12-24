@@ -112,10 +112,6 @@ class MethemoglobinModel:
         self._pending_mb_optical_load_mg_kg = 0.0
         self.mb_optical_dip = 0.0  # Transient post-IV methylene blue pulse-ox dip (%)
         self._pending_mb_optical_dip = 0.0
-        self._parked_rbc_ml = 0.0
-        self._parked_plasma_ml = 0.0
-        self._parked_methb_fraction = 0.0
-        self._parked_mb_optical_load = 0.0
 
     @property
     def active(self) -> bool:
@@ -130,7 +126,7 @@ class MethemoglobinModel:
     def cumulative_mb_mg_kg(self) -> float:
         return self.cumulative_mb_mg / self.weight_kg
 
-    def reset(self, *, preserve_parked: bool = False) -> None:
+    def reset(self) -> None:
         self.methb_fraction = 0.0
         self._arterial_methb = 0.0
         self._last_central_methb = 0.0
@@ -146,11 +142,6 @@ class MethemoglobinModel:
         self._pending_mb_optical_load_mg_kg = 0.0
         self.mb_optical_dip = 0.0
         self._pending_mb_optical_dip = 0.0
-        if not preserve_parked:
-            self._parked_rbc_ml = 0.0
-            self._parked_plasma_ml = 0.0
-        self._parked_methb_fraction = 0.0
-        self._parked_mb_optical_load = 0.0
 
     @staticmethod
     def _optical_dip_for_load(load_mg_kg: float) -> float:
@@ -183,63 +174,6 @@ class MethemoglobinModel:
             0.85,
         )
         self._last_central_methb = self.methb_fraction
-
-    def park_circuit_blood(self, parked_rbc_ml: float, parked_plasma_ml: float) -> None:
-        """Isolate clamped CPB circuit MetHb RBCs and intensive optical methylene blue concentration."""
-        if self._parked_rbc_ml > 1e-9 or self._parked_plasma_ml > 1e-9:
-            return
-        if not (math.isfinite(parked_rbc_ml) and math.isfinite(parked_plasma_ml)):
-            return
-        self._parked_rbc_ml = max(0.0, float(parked_rbc_ml))
-        self._parked_plasma_ml = max(0.0, float(parked_plasma_ml))
-        self._parked_methb_fraction = float(self.methb_fraction)
-        self._parked_mb_optical_load = float(self._mb_optical_load_mg_kg)
-
-    def discard_parked_circuit(self, discard_frac: float) -> None:
-        """Discard a fraction of parked clamped-CPB MetHb RBCs and plasma optical dye volume."""
-        if not math.isfinite(discard_frac) or discard_frac <= 0.0:
-            return
-        keep = clamp01(1.0 - discard_frac)
-        self._parked_rbc_ml *= keep
-        self._parked_plasma_ml *= keep
-
-    def unpark_circuit_blood(self, active_rbc_ml: float, active_plasma_ml: float = 0.0) -> None:
-        """Re-blend remaining parked CPB circuit MetHb RBCs and optical dye concentration into active blood."""
-        parked_rbc = max(0.0, self._parked_rbc_ml)
-        active_rbc = saturate_nonneg(float(active_rbc_ml), 1e7)
-        total_rbc = active_rbc + parked_rbc
-        if parked_rbc > 1e-6 and total_rbc > 1e-6:
-            prev_central = self.methb_fraction
-            self.methb_fraction = clamp(
-                (active_rbc * self.methb_fraction + parked_rbc * self._parked_methb_fraction) / total_rbc,
-                0.0,
-                0.85,
-            )
-            self._arterial_methb = clamp(
-                commit_arterial_step(self._arterial_methb, prev_central, self.methb_fraction, self._circulation),
-                0.0,
-                0.85,
-            )
-            self._last_central_methb = self.methb_fraction
-        parked_plasma = max(0.0, self._parked_plasma_ml)
-        active_plasma = saturate_nonneg(float(active_plasma_ml), 1e7)
-        total_plasma = active_plasma + parked_plasma
-        if parked_plasma > 1e-6 and total_plasma > 1e-6:
-            prev_load = self._mb_optical_load_mg_kg
-            new_load = max(
-                0.0,
-                (active_plasma * prev_load + parked_plasma * self._parked_mb_optical_load) / total_plasma,
-            )
-            self._mb_optical_load_mg_kg = new_load
-            self._arterial_mb_optical_load = max(
-                0.0,
-                commit_arterial_step(self._arterial_mb_optical_load, prev_load, new_load, self._circulation),
-            )
-            self.mb_optical_dip = self._optical_dip_for_load(self._arterial_mb_optical_load)
-        self._parked_rbc_ml = 0.0
-        self._parked_plasma_ml = 0.0
-        self._parked_methb_fraction = 0.0
-        self._parked_mb_optical_load = 0.0
 
     def trigger(
         self,

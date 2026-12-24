@@ -299,7 +299,7 @@ def test_epidural_concentration_caps_and_csht(engine_factory, advance_time):
     eng.give_epidural_bolus(drug="ropivacaine", volume_ml=10.0, concentration_pct=0.75)
     eng.give_epidural_bolus(drug="bupivacaine", volume_ml=10.0, concentration_pct=0.5)
     advance_time(eng, 120.0, dt=2.0, monitors=False)
-    assert eng.get_predicted_csht("bupivacaine") > 5.0
+    assert eng.pk["bupivacaine"].simulate_decay(max_seconds=7200) > 5.0
 
 
 def test_epidural_repeat_bolus_concentration_potency_scaling():

@@ -10,7 +10,6 @@ from anasim.core.action_log import (
     ACTION_DRUG_BOLUS,
     ACTION_INFUSION_RATE,
     ACTION_SHOCK,
-    ACTION_TCI_TARGET,
 )
 from anasim.core.drug_registry import DRUGS_BY_KEY
 from anasim.core.enums import PULSELESS_RHYTHMS, RhythmType
@@ -376,7 +375,6 @@ def check_shock(engine: SimulationEngine, *, synchronized: bool = False) -> Acti
 
 LAST_MAX_EPI_BOLUS_MCG_KG = 1.0
 LAST_MAX_EPI_RATE_MCG_KG_MIN = 0.25
-LAST_MAX_EPI_TCI_NG_ML = 5.0
 
 
 def is_high_dose_epi_in_last(
@@ -384,9 +382,8 @@ def is_high_dose_epi_in_last(
     *,
     bolus_mcg: float | None = None,
     rate_mcg_min: float | None = None,
-    target_ng_ml: float | None = None,
 ) -> bool:
-    """Return whether an epinephrine dose exceeds LAST limits (> 1 mcg/kg bolus, > 0.25 mcg/kg/min infusion, or > 5 ng/mL TCI)."""
+    """Return whether an epinephrine dose exceeds LAST limits (> 1 mcg/kg bolus or > 0.25 mcg/kg/min infusion)."""
     w = max(1.0, float(weight_kg))
     if bolus_mcg is not None and not math.isnan(bolus_mcg) and bolus_mcg > LAST_MAX_EPI_BOLUS_MCG_KG * w + 1e-9:
         return True
@@ -395,8 +392,6 @@ def is_high_dose_epi_in_last(
         and not math.isnan(rate_mcg_min)
         and rate_mcg_min > LAST_MAX_EPI_RATE_MCG_KG_MIN * w + 1e-9
     ):
-        return True
-    if target_ng_ml is not None and not math.isnan(target_ng_ml) and target_ng_ml > LAST_MAX_EPI_TCI_NG_ML + 1e-9:
         return True
     return False
 
@@ -414,7 +409,7 @@ def check_sugammadex_dose(engine: SimulationEngine, mg_per_kg: float) -> ActionF
         or engine.actions.total(ACTION_DRUG_BOLUS, "roc") > 1e-6
         or any(
             r.amount > 1e-6
-            for r in engine.actions.since_case(ACTION_INFUSION_RATE, ACTION_TCI_TARGET, labels=("roc",))
+            for r in engine.actions.since_case(ACTION_INFUSION_RATE, labels=("roc",))
         )
     )
     if not roc_exposed:
@@ -535,7 +530,6 @@ def check_drug_administration(
             engine.patient.weight,
             bolus_mcg=amount,
             rate_mcg_min=(rate_per_s * 60.0) if rate_per_s is not None else None,
-            target_ng_ml=target,
         ):
             warnings.append(ActionFeedback(
                 "high_dose_epi_in_last",

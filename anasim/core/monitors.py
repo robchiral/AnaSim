@@ -1469,8 +1469,6 @@ def _apply_instant_alarms(
     state = engine.state
     if engine.extracorporeal.is_cpb and engine.extracorporeal.state.reservoir_low_alarm:
         state.alarms["ReservoirLow"] = {"low": True, "high": False}
-    if engine.extracorporeal.is_active and engine.extracorporeal.state.arterial_line_high_alarm:
-        state.alarms["ArtLinePressure"] = {"low": False, "high": True}
     if engine.extracorporeal.is_active and engine.extracorporeal.state.venous_suction_alarm:
         state.alarms["VenousSuction"] = {"low": True, "high": False}
     if engine.extracorporeal.is_active and engine.extracorporeal.state.rewarming_gradient_alarm:

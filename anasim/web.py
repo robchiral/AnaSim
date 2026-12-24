@@ -84,7 +84,6 @@ from anasim.physiology.coagulation import (
     ROTEMResult,
 )
 from anasim.physiology.disturbances import list_disturbance_profiles
-from anasim.physiology.fluid_balance import PRBC_STORAGE_DAYS_RANGE
 from anasim.physiology.glucose import GlucoseResult
 from anasim.physiology.methemoglobin import METHEMOGLOBIN_AGENTS
 from anasim.physiology.pneumoperitoneum import MAX_IAP_MMHG, MIN_IAP_MMHG
@@ -344,7 +343,6 @@ _DRUG_RATE_LIMITS: dict[str, float] = {
     "txa": 2000.0,
     "insulin": 50.0,
     "naloxone": 5.0,
-    "flumazenil": 2.0,
 }
 _UNIT_RATE_LIMITS: dict[str, float] = {
     "U/min": 1.0,
@@ -385,11 +383,6 @@ def _max_display_rate(spec) -> float:
     if spec.rate_unit in _UNIT_RATE_LIMITS:
         return _UNIT_RATE_LIMITS[spec.rate_unit]
     return 2000.0
-
-
-def _target_label(spec) -> str:
-    site = spec.fixed_tci_mode.value.replace("_", " ") if spec.fixed_tci_mode else "effect site"
-    return f"{site.capitalize()} target"
 
 
 class WebSession:
@@ -563,9 +556,9 @@ class WebSession:
                     "allow_bolus": spec.allow_bolus,
                     "default_bolus": spec.default_bolus_for(patient.weight),
                     "max_bolus": spec.max_bolus,
-                    "tci_unit": spec.tci_unit if (engine.config.tci_enabled and spec.ui_tci) else None,
-                    "tci_range": spec.tci_range if (engine.config.tci_enabled and spec.ui_tci) else None,
-                    "target_label": _target_label(spec) if (engine.config.tci_enabled and spec.ui_tci and spec.has_tci) else None,
+                    "tci_unit": spec.tci_unit if (engine.config.tci_enabled and spec.has_tci) else None,
+                    "tci_range": spec.tci_range if (engine.config.tci_enabled and spec.has_tci) else None,
+                    "target_label": "Effect site target" if (engine.config.tci_enabled and spec.has_tci) else None,
                 }
                 for spec in self._ui_drug_specs
             ],
@@ -1376,11 +1369,6 @@ class WebSession:
             "vaporizer_level": round(engine.vaporizer.state.level, 1),
             "bag_mask": engine.bag_mask_active,
             "compressions": {"active": engine.hemo.compressions, "since": engine.compressions_started_at},
-            "cpr_quality": {
-                "rate": round(engine.hemo.cpr_rate),
-                "depth_cm": round(engine.hemo.cpr_depth_cm, 1),
-                "recoil": round(engine.hemo.cpr_recoil * 100.0),
-            },
             "defibrillator": {
                 "status": engine.defibrillator.status(engine.state.time),
                 "synchronized": engine.defibrillator.waiting_for_r,
@@ -1528,10 +1516,6 @@ class WebSession:
             "reservoir_ml": _num(st.reservoir_volume_ml, 0),
             "reservoir_low": bool(st.reservoir_low_alarm) if active else False,
             "pre_so2": _num(st.pre_oxy_so2, 1) if active else 0.0,
-            "arterial_fr": int(st.arterial_cannula_fr),
-            "venous_fr": int(st.venous_cannula_fr),
-            "arterial_line_pressure": _num(st.arterial_line_pressure_mmhg, 0) if active else 0.0,
-            "arterial_line_high": bool(st.arterial_line_high_alarm) if active else False,
             "cardioplegia_protocol": str(st.cardioplegia_protocol),
             "cardioplegia_route": str(st.cardioplegia_route),
             "cardioplegia_active": bool(st.cardioplegia_active_infusion) if active else False,
@@ -2086,7 +2070,7 @@ class WebSession:
             else None
         )
         text = (
-            f"{spec.generic_name} {_target_label(spec).lower()} {applied['target']:g} {spec.tci_unit}"
+            f"{spec.generic_name} effect site target {applied['target']:g} {spec.tci_unit}"
             if applied["is_tci"] else f"{spec.generic_name} TCI stopped"
         )
         return self._clinical_result(feedback, self._medication_receipt(spec.key, text))
@@ -2183,7 +2167,7 @@ class WebSession:
         self._add_timeline(time, text)
         return {"medication": entry}
 
-    def _cmd_fluid(self, kind: str, volume_ml: float, storage_days: float | None = None):
+    def _cmd_fluid(self, kind: str, volume_ml: float):
         if not isinstance(kind, str) or kind not in FLUIDS:
             raise ValueError(f"Unknown fluid: {kind!r}")
         max_volumes = {"d50w": 500.0, "d10w": 2000.0, "lipid": 1500.0}
@@ -2191,26 +2175,17 @@ class WebSession:
         volume = domain.bounded_number("fluid volume", volume_ml, 0.0, max_volume, unit="mL")
         if volume < 1e-3:
             raise ValueError("Fluid volume must be positive and finite")
-        days = (
-            domain.bounded_number("PRBC storage age", storage_days, *PRBC_STORAGE_DAYS_RANGE, unit="days")
-            if storage_days is not None
-            else None
-        )
         lipid_feedback = check_drug_administration(self.engine, "lipid", amount=volume) if kind == "lipid" else None
         if lipid_feedback is not None and lipid_feedback.blocked:
             return self._clinical_result(lipid_feedback)
         method, label = FLUIDS[kind]
-        if kind == "blood" and days is not None:
-            self.engine.give_blood(volume, storage_days=days)
-            text = f"{volume:g} mL {label} ({days:g} d) started"
+        getattr(self.engine, method)(volume)
+        if kind == "d50w":
+            text = f"{volume:g} mL 50% dextrose (D50W, {volume * 0.5:g} g) started"
+        elif kind == "d10w":
+            text = f"{volume:g} mL 10% dextrose (D10W, {volume * 0.1:g} g) started"
         else:
-            getattr(self.engine, method)(volume)
-            if kind == "d50w":
-                text = f"{volume:g} mL 50% dextrose (D50W, {volume * 0.5:g} g) started"
-            elif kind == "d10w":
-                text = f"{volume:g} mL 10% dextrose (D10W, {volume * 0.1:g} g) started"
-            else:
-                text = f"{volume:g} mL {label} started"
+            text = f"{volume:g} mL {label} started"
         receipt = {"time": self.engine.state.time, "text": text}
         if kind in ("lipid", "d50w", "d10w"):
             return self._clinical_result(lipid_feedback, {"fluid": receipt, **self._medication_receipt(kind, text)})
@@ -2239,28 +2214,6 @@ class WebSession:
 
     def _cmd_compressions(self, active: bool):
         self.engine.set_chest_compressions(_require_bool("active", active))
-
-    def _cmd_cpr_quality(
-        self,
-        rate: float | None = None,
-        depth_cm: float | None = None,
-        recoil_percent: float | None = None,
-        recoil: float | None = None,
-    ):
-        rec_pct = (
-            domain.bounded_number("CPR recoil", recoil_percent, 0.0, 100.0, unit="%") / 100.0
-            if recoil_percent is not None
-            else None
-        )
-        rec_frac = (
-            domain.bounded_number("CPR recoil", recoil, 0.0, 1.0)
-            if recoil is not None
-            else None
-        )
-        if rec_pct is not None and rec_frac is not None and abs(rec_pct - rec_frac) > 1e-6:
-            raise ValueError("Conflicting CPR recoil and recoil_percent values")
-        rec = rec_pct if rec_pct is not None else rec_frac
-        self.engine.set_cpr_quality(rate=rate, depth_cm=depth_cm, recoil=rec)
 
     def _cmd_pacing(
         self,
@@ -2342,7 +2295,7 @@ class WebSession:
     def _cmd_extracorporeal_start(self, mode: str, **kwargs):
         common = {
             "blood_flow", "sweep_gas", "sweep_fio2", "fio2_percent", "sweep_sevo", "membrane_type",
-            "prime_volume_ml", "heater_cooler_on", "water_target_c", "arterial_fr", "venous_fr",
+            "prime_volume_ml", "heater_cooler_on", "water_target_c",
         }
         mode_specs = {
             "vv_ecmo": ("VV ECMO", common | {"cannulation"}),
@@ -2366,8 +2319,6 @@ class WebSession:
             "sweep_gas": "sweep_gas_l_min",
             "lv_vent": "lv_vent_l_min",
             "sweep_sevo": "sweep_sevo_percent",
-            "arterial_fr": "arterial_cannula_fr",
-            "venous_fr": "venous_cannula_fr",
         }
         opts: dict = {}
         fio2_direct: float | None = None
@@ -2457,7 +2408,7 @@ class WebSession:
         allowed = {
             "blood_flow", "sweep_gas", "sweep_fio2", "fio2_percent", "sweep_fco2", "fco2_percent", "sweep_sevo",
             "heater_cooler_on", "water_target_c", "venous_clamp", "cross_clamp", "cardioplegia",
-            "lv_vent", "blood_gas_strategy", "bypass_alarm_mode", "arterial_fr", "venous_fr",
+            "lv_vent", "blood_gas_strategy", "bypass_alarm_mode",
         }
         unknown = set(fields) - allowed
         if unknown:
@@ -2465,17 +2416,6 @@ class WebSession:
         ecmo = self.engine.extracorporeal
         # Validate every field atomically before mutating engine state.
         validated: dict = {}
-        if "arterial_fr" in fields or "venous_fr" in fields:
-            if not ecmo.is_active:
-                raise ValueError("Cannula sizes can only be adjusted during active support")
-            if fields.get("arterial_fr") is not None:
-                validated["arterial_fr"] = ecmo._validate_cannula_fr(
-                    "arterial cannula size", fields["arterial_fr"], 15, 24,
-                )
-            if fields.get("venous_fr") is not None:
-                validated["venous_fr"] = ecmo._validate_cannula_fr(
-                    "venous cannula size", fields["venous_fr"], 20, 36,
-                )
         if "blood_flow" in fields:
             if not ecmo.is_active:
                 raise ValueError("Extracorporeal blood flow can only be adjusted during active support")
@@ -2561,11 +2501,6 @@ class WebSession:
             validated["bypass_alarm_mode"] = bam
 
         was_ecmo_gas = self._ecmo_gas_supported()
-        if "arterial_fr" in validated or "venous_fr" in validated:
-            self.engine.set_ecmo_cannulas(
-                arterial_fr=validated.get("arterial_fr"),
-                venous_fr=validated.get("venous_fr"),
-            )
         if "blood_flow" in validated:
             self.engine.set_ecmo_flow(validated["blood_flow"])
         if "sweep_gas" in validated:

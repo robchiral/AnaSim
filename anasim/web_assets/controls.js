@@ -1193,17 +1193,10 @@ export class Controls {
     }
     $("fluid-feedback").hidden = true;
     if ($("blood-feedback")) $("blood-feedback").hidden = true;
-    const prbcAge = $("c-prbc-age");
-    if (prbcAge) prbcAge.value = "21";
     for (const button of document.querySelectorAll("[data-fluid]")) {
       button.onclick = async () => {
         const kind = button.dataset.fluid;
         const payload = { kind, volume_ml: Number(button.dataset.volume) };
-        if (kind === "blood") {
-          const ageEl = $("c-prbc-age");
-          const days = ageEl ? Number(ageEl.value) : 21;
-          if (Number.isFinite(days) && days !== 21) payload.storage_days = days;
-        }
         const result = await this.performAction(button, "fluid", payload);
         if (this.destroyed || result === undefined) return;
         const isBlood = BLOOD_PRODUCT_KINDS.has(kind);
@@ -1226,19 +1219,6 @@ export class Controls {
     }
     this.resusWasUrgent = false;
     $("c-compressions").onclick = () => this.send("compressions", { active: !this.state.compressions.active });
-    const cprBox = $("c-cpr-settings");
-    const cprFields = ["c-cpr-rate", "c-cpr-depth", "c-cpr-recoil"].map($).filter(Boolean);
-    if (cprBox && cprFields.length === 3) {
-      this.editSettings(
-        cprFields,
-        () => this.send("cpr_quality", {
-          rate: readNumber($("c-cpr-rate")),
-          depth_cm: readNumber($("c-cpr-depth")),
-          recoil_percent: readNumber($("c-cpr-recoil")),
-        }),
-        cprBox,
-      );
-    }
     const defibEnergy = $("c-defib-energy");
     if (defibEnergy) {
       defibEnergy.onchange = () => this.sendSelect(
@@ -1463,7 +1443,6 @@ export class Controls {
     const fields = [
       "c-ecmo-flow", "c-ecmo-sweep", "c-ecmo-fio2", "c-ecmo-water",
       "c-ecmo-lv-vent", "c-ecmo-sevo", "c-ecmo-venous-clamp", "c-ecmo-fco2", "c-ecmo-bg-strategy",
-      "c-ecmo-art-fr", "c-ecmo-ven-fr",
     ].map($).filter(Boolean);
     if (settingsBox && fields.length) {
       this.ecmoEditor = this.editSettings(fields, () => {
@@ -1481,8 +1460,6 @@ export class Controls {
         addNum("c-ecmo-fio2", "fio2_percent", ec.fio2, 0);
         addNum("c-ecmo-water", "water_target_c", ec.water_target_c, 1);
         addNum("c-ecmo-sevo", "sweep_sevo", ec.sevo, 1);
-        if (ec.arterial_fr !== undefined) addNum("c-ecmo-art-fr", "arterial_fr", ec.arterial_fr, 0);
-        if (ec.venous_fr !== undefined) addNum("c-ecmo-ven-fr", "venous_fr", ec.venous_fr, 0);
         if (ec.mode === "va_ecmo" || ec.mode === "cpb") addNum("c-ecmo-lv-vent", "lv_vent", ec.lv_vent, 2);
         if (ec.mode === "cpb") {
           addNum("c-ecmo-venous-clamp", "venous_clamp", ec.venous_clamp, 0);
@@ -1948,10 +1925,6 @@ export class Controls {
     setValue(this.el("c-ecmo-sweep"), round(ec.sweep, 2));
     setValue(this.el("c-ecmo-fio2"), round(ec.fio2, 0));
     setValue(this.el("c-ecmo-water"), round(ec.water_target_c, 1));
-    const artFr = this.el("c-ecmo-art-fr");
-    if (artFr && ec.arterial_fr !== undefined) setValue(artFr, Math.round(ec.arterial_fr));
-    const venFr = this.el("c-ecmo-ven-fr");
-    if (venFr && ec.venous_fr !== undefined) setValue(venFr, Math.round(ec.venous_fr));
     const lvVent = this.el("c-ecmo-lv-vent");
     if (lvVent && ec.lv_vent !== undefined) setValue(lvVent, round(ec.lv_vent, 2));
     const ecSevo = this.el("c-ecmo-sevo");
@@ -1998,9 +1971,6 @@ export class Controls {
       setHidden(this.el("c-cpg-breakthrough"), !(showCpg && ec.cardioplegia_breakthrough));
     }
     const readings = [];
-    if ((ec.arterial_line_pressure ?? 0) > 0) {
-      readings.push([ec.arterial_line_high ? "Line high" : "Line pressure", Math.round(ec.arterial_line_pressure), "mmHg", ec.arterial_line_high]);
-    }
     if (ec.heater_cooler_on && ec.outlet_temp_c !== undefined && ec.outlet_temp_c !== null) {
       readings.push([ec.rewarm_gradient ? "Outlet high" : "Outlet temp", Number(ec.outlet_temp_c).toFixed(1), "°C", ec.rewarm_gradient]);
     }
@@ -2919,14 +2889,6 @@ export class Controls {
     const compStatus = this.el("c-compressions-status");
     setHidden(compStatus, !compressions.active);
     if (compressions.active) setText(compStatus, `Compressing for ${minutesSeconds(time - compressions.since)}`);
-    if (c.cpr_quality) {
-      const cprRate = this.el("c-cpr-rate");
-      const cprDepth = this.el("c-cpr-depth");
-      const cprRecoil = this.el("c-cpr-recoil");
-      if (cprRate) setValue(cprRate, Math.round(c.cpr_quality.rate));
-      if (cprDepth) setValue(cprDepth, round(c.cpr_quality.depth_cm, 1));
-      if (cprRecoil) setValue(cprRecoil, Math.round(c.cpr_quality.recoil));
-    }
     this.syncDefibrillator(c.defibrillator);
     const resusMod = this.el("resus-module");
     if (resusMod) {

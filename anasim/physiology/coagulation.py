@@ -269,18 +269,6 @@ class CoagulationState:
     bleeding_multiplier: float = 1.0  # Surgical hemorrhage amplification (>= 1.0)
 
 
-@dataclass(frozen=True, slots=True)
-class _IsolatedHemostasis:
-    plasma_ml: float
-    blood_ml: float
-    mixed_plasma_ml: float
-    mixed_blood_ml: float
-    fibrinogen_g_l: float
-    factor_activity_pct: float
-    platelets_10e9_l: float
-    platelet_dysfunction: float
-
-
 class CoagulationModel:
     """Coupled heparin-protamine plasma neutralization, ACT, and protamine hemodynamic effects.
 
@@ -322,7 +310,6 @@ class CoagulationModel:
         self._last_lysis: float = 0.0
         # Zero-flow arrest queues plasma-product transfusions until flow resumes.
         self._pending_transfusions: dict[str, tuple[float, float]] = {}
-        self._isolated: _IsolatedHemostasis | None = None
         # Mass-conserving intravascular volume tracking for reversible hemodilution and
         # post-hemorrhage/post-discard resuscitation (Mittermayr 2007; Ruttmann 2002).
         self._pv_mix_ml: float | None = None
@@ -363,7 +350,6 @@ class CoagulationModel:
         self._reaction_quiet_s = 0.0
         self._last_lysis = 0.0
         self._pending_transfusions.clear()
-        self._isolated = None
         self._pv_mix_ml = None
         self._bv_mix_ml = None
         self._last_target_pv_ml = None
@@ -553,15 +539,57 @@ class CoagulationModel:
         bv_mix = self._bv_mix_ml if self._bv_mix_ml is not None else bv_pre
         return pv_mix, bv_mix
 
-    def _commit_volume_targets(
+    @staticmethod
+    def _commit_arterial_value(
+        current: float, prev_central: float, new_central: float, circ: float,
+    ) -> float:
+        if circ >= 1.0 and current == prev_central and math.isfinite(new_central):
+            return new_central
+        if circ > 0.0:
+            return max(0.0, commit_arterial_step(current, prev_central, new_central, circ))
+        return current
+
+    @staticmethod
+    def _advance_arterial_value(
+        current: float, prev_central: float, new_central: float, dt: float, circ: float,
+    ) -> float:
+        if circ >= 1.0 and current == prev_central and math.isfinite(new_central):
+            updated = new_central
+        else:
+            updated = max(0.0, advance_arterial_lag(current, prev_central, new_central, dt, circ, 15.0))
+        return 0.0 if (updated < 1e-6 and new_central == 0.0) else updated
+
+    @staticmethod
+    def _sanitize_lab_env(
+        temp_c: float,
+        ph: float,
+        hematocrit: float,
+        baseline_hct: float,
+        ionized_calcium_mmol_l: float,
+    ) -> tuple[float, float, float, float, float]:
+        if math.isfinite(temp_c + ph + hematocrit + baseline_hct + ionized_calcium_mmol_l):
+            return (
+                clamp(temp_c, 15.0, 44.0),
+                clamp(ph, 6.0, 8.2),
+                clamp(hematocrit, 0.05, 0.75),
+                clamp(baseline_hct, 0.05, 0.75),
+                clamp(ionized_calcium_mmol_l, 0.1, 10.0),
+            )
+        return (
+            clamp_finite(temp_c, 15.0, 44.0, 37.0),
+            clamp_finite(ph, 6.0, 8.2, 7.4),
+            clamp_finite(hematocrit, 0.05, 0.75, 0.42),
+            clamp_finite(baseline_hct, 0.05, 0.75, 0.42),
+            clamp_finite(ionized_calcium_mmol_l, 0.1, 10.0, 1.2),
+        )
+
+    def _prepare_effective_volumes(
         self,
         plasma_volume_ml: float,
         blood_volume_ml: float | None,
-        commit_circ: float,
-        *,
-        capillary_leak_ml: float | None = None,
-    ) -> None:
-        """Commit unstepped volume changes under commit_circ and refresh volume targets."""
+        capillary_leak_ml: float | None,
+    ) -> tuple[float, float, float, float]:
+        """Anchor/consume bleed and leak and return (pv_eff, bv_eff, prev_target_pv, prev_target_bv)."""
         pv_now = (
             max(500.0, float(plasma_volume_ml))
             if math.isfinite(plasma_volume_ml)
@@ -572,38 +600,60 @@ class CoagulationModel:
             if (blood_volume_ml is not None and math.isfinite(blood_volume_ml))
             else max(1000.0, pv_now / 0.58)
         )
-        rem_pending_ret = sum(r for _, r in self._pending_transfusions.values()) if self._pending_transfusions else 0.0
+        rem_pending_ret = (
+            sum(r for _, r in self._pending_transfusions.values())
+            if self._pending_transfusions
+            else 0.0
+        )
         pv_eff = max(500.0, pv_now - rem_pending_ret)
         bv_eff = max(1000.0, bv_now - rem_pending_ret)
         if self._pv_mix_ml is None:
             self._pv_mix_ml = self._last_target_pv_ml = pv_eff
         if self._bv_mix_ml is None:
             self._bv_mix_ml = self._last_target_bv_ml = bv_eff
-        self._consume_pending_bleed()
-        self._consume_capillary_leak(capillary_leak_ml)
-        last_pv = self._pv_mix_ml if self._last_target_pv_ml is None else self._last_target_pv_ml
-        last_bv = self._bv_mix_ml if self._last_target_bv_ml is None else self._last_target_bv_ml
+        if self._bled_plasma_ml > 0.0 or self._bled_blood_ml > 0.0:
+            self._consume_pending_bleed()
+        if capillary_leak_ml is not None and capillary_leak_ml != self._last_capillary_leak_ml:
+            self._consume_capillary_leak(capillary_leak_ml)
+        prev_pv = self._pv_mix_ml if self._last_target_pv_ml is None else self._last_target_pv_ml
+        prev_bv = self._bv_mix_ml if self._last_target_bv_ml is None else self._last_target_bv_ml
+        return pv_eff, bv_eff, prev_pv, prev_bv
+
+    def _scale_mixing_volumes(self, next_pv: float, next_bv: float) -> bool:
+        """Apply mass-conserving plasma and whole-blood dilution scaling to hemostatic factors."""
         changed = False
-        if commit_circ > 0.0:
-            if commit_circ >= 1.0 and self._pv_mix_ml == last_pv:
-                next_pv = pv_eff
-            else:
-                next_pv = max(500.0, commit_arterial_step(self._pv_mix_ml, last_pv, pv_eff, commit_circ))
-            if abs(next_pv - self._pv_mix_ml) > 1e-6:
-                p_scale = self._pv_mix_ml / next_pv
-                self.state.fibrinogen_g_l = clamp(self.state.fibrinogen_g_l * p_scale, 0.2, 8.0)
-                self.state.factor_activity_pct = clamp(self.state.factor_activity_pct * p_scale, 8.0, 130.0)
-                self._pv_mix_ml = next_pv
-                changed = True
-            if commit_circ >= 1.0 and self._bv_mix_ml == last_bv:
-                next_bv = bv_eff
-            else:
-                next_bv = max(1000.0, commit_arterial_step(self._bv_mix_ml, last_bv, bv_eff, commit_circ))
-            if abs(next_bv - self._bv_mix_ml) > 1e-6:
-                b_scale = self._bv_mix_ml / next_bv
-                self.state.platelets_10e9_l = clamp(self.state.platelets_10e9_l * b_scale, 10.0, 600.0)
-                self._bv_mix_ml = next_bv
-                changed = True
+        pv_mix = self._pv_mix_ml
+        if pv_mix is not None and abs(next_pv - pv_mix) > 1e-6:
+            p_scale = pv_mix / next_pv
+            self.state.fibrinogen_g_l = clamp(self.state.fibrinogen_g_l * p_scale, 0.2, 8.0)
+            self.state.factor_activity_pct = clamp(self.state.factor_activity_pct * p_scale, 8.0, 130.0)
+            self._pv_mix_ml = next_pv
+            changed = True
+        bv_mix = self._bv_mix_ml
+        if bv_mix is not None and abs(next_bv - bv_mix) > 1e-6:
+            b_scale = bv_mix / next_bv
+            self.state.platelets_10e9_l = clamp(self.state.platelets_10e9_l * b_scale, 10.0, 600.0)
+            self._bv_mix_ml = next_bv
+            changed = True
+        return changed
+
+    def _commit_volume_targets(
+        self,
+        plasma_volume_ml: float,
+        blood_volume_ml: float | None,
+        commit_circ: float,
+        *,
+        capillary_leak_ml: float | None = None,
+    ) -> None:
+        """Commit unstepped volume changes under commit_circ and refresh volume targets."""
+        pv_eff, bv_eff, last_pv, last_bv = self._prepare_effective_volumes(
+            plasma_volume_ml, blood_volume_ml, capillary_leak_ml,
+        )
+        changed = False
+        if commit_circ > 0.0 and self._pv_mix_ml is not None and self._bv_mix_ml is not None:
+            next_pv = max(500.0, self._commit_arterial_value(self._pv_mix_ml, last_pv, pv_eff, commit_circ))
+            next_bv = max(1000.0, self._commit_arterial_value(self._bv_mix_ml, last_bv, bv_eff, commit_circ))
+            changed = self._scale_mixing_volumes(next_pv, next_bv)
         self._last_target_pv_ml = pv_eff
         self._last_target_bv_ml = bv_eff
         if changed:
@@ -637,44 +687,21 @@ class CoagulationModel:
             )
         if heparin_pk is not None:
             hep_now = max(0.0, heparin_pk.state.c1 / 1000.0)
-            if (
-                prev_circ >= 1.0
-                and self._arterial_hep_u_ml == self._last_central_hep_u_ml
-                and math.isfinite(hep_now)
-            ):
-                self._arterial_hep_u_ml = hep_now
-            elif prev_circ > 0.0:
-                self._arterial_hep_u_ml = max(
-                    0.0,
-                    commit_arterial_step(self._arterial_hep_u_ml, self._last_central_hep_u_ml, hep_now, prev_circ),
-                )
+            self._arterial_hep_u_ml = self._commit_arterial_value(
+                self._arterial_hep_u_ml, self._last_central_hep_u_ml, hep_now, prev_circ,
+            )
             self._last_central_hep_u_ml = hep_now
         if protamine_pk is not None:
             prot_now = max(0.0, protamine_pk.state.c1)
-            if (
-                prev_circ >= 1.0
-                and self._arterial_prot_ug_ml == self._last_central_prot_ug_ml
-                and math.isfinite(prot_now)
-            ):
-                self._arterial_prot_ug_ml = prot_now
-            elif prev_circ > 0.0:
-                self._arterial_prot_ug_ml = max(
-                    0.0,
-                    commit_arterial_step(self._arterial_prot_ug_ml, self._last_central_prot_ug_ml, prot_now, prev_circ),
-                )
+            self._arterial_prot_ug_ml = self._commit_arterial_value(
+                self._arterial_prot_ug_ml, self._last_central_prot_ug_ml, prot_now, prev_circ,
+            )
             self._last_central_prot_ug_ml = prot_now
         if txa_plasma_mg_l is not None and not math.isnan(txa_plasma_mg_l):
             txa_now = clamp_finite(txa_plasma_mg_l, 0.0, 1e6, 0.0)
-            if (
-                prev_circ >= 1.0
-                and self._arterial_txa_mg_l == self._last_central_txa_mg_l
-            ):
-                self._arterial_txa_mg_l = txa_now
-            elif prev_circ > 0.0:
-                self._arterial_txa_mg_l = max(
-                    0.0,
-                    commit_arterial_step(self._arterial_txa_mg_l, self._last_central_txa_mg_l, txa_now, prev_circ),
-                )
+            self._arterial_txa_mg_l = self._commit_arterial_value(
+                self._arterial_txa_mg_l, self._last_central_txa_mg_l, txa_now, prev_circ,
+            )
             self._last_central_txa_mg_l = txa_now
         if not math.isnan(circulation):
             self._circulation = clamp_finite(circulation, 0.0, 1.0, self._circulation)
@@ -920,81 +947,6 @@ class CoagulationModel:
             drop_mixed = max(0.0, dv_bv - min(dv_bv, unmixed_bv))
             self._bv_mix_ml = max(1000.0, self._bv_mix_ml - drop_mixed)
             self._last_target_bv_ml = max(1000.0, last_bv - dv_bv)
-
-    def park_circuit_blood(
-        self, pv_pre_ml: float, pv_post_ml: float, bv_pre_ml: float, bv_post_ml: float,
-    ) -> None:
-        """Keep the circuit's factor and platelet mass out of subsequent patient transfusions."""
-        if self._isolated is not None:
-            return
-        if (
-            not (
-                math.isfinite(pv_pre_ml)
-                and math.isfinite(pv_post_ml)
-                and math.isfinite(bv_pre_ml)
-                and math.isfinite(bv_post_ml)
-            )
-            or pv_pre_ml <= 0.0
-            or bv_pre_ml <= 0.0
-            or pv_post_ml < 0.0
-            or bv_post_ml < 0.0
-            or pv_post_ml > pv_pre_ml
-            or bv_post_ml > bv_pre_ml
-        ):
-            return
-        self._consume_pending_bleed()
-        if self._pv_mix_ml is None:
-            pv0 = max(500.0, float(pv_pre_ml))
-            self._pv_mix_ml = self._last_target_pv_ml = pv0
-        if self._bv_mix_ml is None:
-            bv0 = max(1000.0, float(bv_pre_ml))
-            self._bv_mix_ml = self._last_target_bv_ml = bv0
-        pv, bv = self._reflected_volumes(pv_pre_ml, bv_pre_ml)
-        self.record_circuit_discard(pv_pre_ml, pv_post_ml, bv_pre_ml, bv_post_ml)
-        active_pv, active_bv = self._reflected_volumes(pv_post_ml, bv_post_ml)
-        st = self.state
-        self._isolated = _IsolatedHemostasis(
-            pv_pre_ml - pv_post_ml, bv_pre_ml - bv_post_ml, max(0.0, pv - active_pv), max(0.0, bv - active_bv),
-            st.fibrinogen_g_l, st.factor_activity_pct, st.platelets_10e9_l, st.cpb_platelet_dysfunction,
-        )
-
-    def record_circuit_reinfusion(self, fraction: float = 1.0) -> None:
-        """Recombine the returned blood at its original concentrations, preserving any mixing lag."""
-        if not math.isfinite(fraction):
-            return
-        frac = clamp01(float(fraction))
-        self._consume_pending_bleed()
-        held = self._isolated
-        self._isolated = None
-        if held is None or frac <= 0.0:
-            return
-        pv_mix = max(500.0, self._pv_mix_ml if self._pv_mix_ml is not None else max(500.0, held.plasma_ml))
-        bv_mix = max(1000.0, self._bv_mix_ml if self._bv_mix_ml is not None else max(1000.0, held.blood_ml))
-        target_pv = pv_mix if self._last_target_pv_ml is None else self._last_target_pv_ml
-        target_bv = bv_mix if self._last_target_bv_ml is None else self._last_target_bv_ml
-        plasma = held.mixed_plasma_ml * frac
-        blood = held.mixed_blood_ml * frac
-        st = self.state
-        if pv_mix + plasma > 0.0:
-            plasma_share = plasma / (pv_mix + plasma)
-            st.fibrinogen_g_l += (held.fibrinogen_g_l - st.fibrinogen_g_l) * plasma_share
-            st.factor_activity_pct += (held.factor_activity_pct - st.factor_activity_pct) * plasma_share
-        patient_plt = st.platelets_10e9_l * bv_mix
-        returned_plt = held.platelets_10e9_l * blood
-        total_plt = patient_plt + returned_plt
-        if total_plt > 0.0:
-            st.cpb_platelet_dysfunction += (
-                (held.platelet_dysfunction - st.cpb_platelet_dysfunction) * returned_plt / total_plt
-            )
-        self._pv_mix_ml = pv_mix + plasma
-        self._bv_mix_ml = bv_mix + blood
-        if self._bv_mix_ml > 0.0:
-            st.platelets_10e9_l = total_plt / self._bv_mix_ml
-        self._last_target_pv_ml = target_pv + held.plasma_ml * frac
-        self._last_target_bv_ml = target_bv + held.blood_ml * frac
-        self.sync_hemostasis(
-            temp_c=self._last_temp_c, ph=self._last_ph, ionized_calcium_mmol_l=self._last_ica,
-        )
 
     def _update_hemostasis_outputs(self, st: CoagulationState, t_c: float, p_h: float, ica: float) -> None:
         self._last_temp_c = t_c
@@ -1428,33 +1380,14 @@ class CoagulationModel:
         if not math.isfinite(dt) or dt < 0.0:
             return self.state
         dt = min(dt, 3600.0)
-        if math.isfinite(
-            heparin_rate_u_s + protamine_rate_mg_s + temp_c + ph + hematocrit
-            + baseline_hct + ionized_calcium_mmol_l + circulation + plasma_volume_ml
-        ):
-            heparin_rate_u_s = 0.0 if heparin_rate_u_s < 0.0 else (1e6 if heparin_rate_u_s > 1e6 else heparin_rate_u_s)
-            protamine_rate_mg_s = (
-                0.0 if protamine_rate_mg_s < 0.0 else (1e6 if protamine_rate_mg_s > 1e6 else protamine_rate_mg_s)
-            )
-            temp_c = 15.0 if temp_c < 15.0 else (44.0 if temp_c > 44.0 else temp_c)
-            ph = 6.0 if ph < 6.0 else (8.2 if ph > 8.2 else ph)
-            hematocrit = 0.05 if hematocrit < 0.05 else (0.75 if hematocrit > 0.75 else hematocrit)
-            baseline_hct = 0.05 if baseline_hct < 0.05 else (0.75 if baseline_hct > 0.75 else baseline_hct)
-            ionized_calcium_mmol_l = (
-                0.1 if ionized_calcium_mmol_l < 0.1 else (10.0 if ionized_calcium_mmol_l > 10.0 else ionized_calcium_mmol_l)
-            )
-            circ = clamp01(circulation)
-        else:
-            heparin_rate_u_s = clamp_finite(heparin_rate_u_s, 0.0, 1e6, 0.0)
-            protamine_rate_mg_s = clamp_finite(protamine_rate_mg_s, 0.0, 1e6, 0.0)
-            temp_c = clamp_finite(temp_c, 15.0, 44.0, 37.0)
-            ph = clamp_finite(ph, 6.0, 8.2, 7.4)
-            hematocrit = clamp_finite(hematocrit, 0.05, 0.75, 0.42)
-            baseline_hct = clamp_finite(baseline_hct, 0.05, 0.75, 0.42)
-            ionized_calcium_mmol_l = clamp_finite(ionized_calcium_mmol_l, 0.1, 10.0, 1.2)
-            circ = clamp_finite(circulation, 0.0, 1.0, 0.0)
-            if not math.isfinite(plasma_volume_ml):
-                plasma_volume_ml = self._pv_mix_ml if self._pv_mix_ml is not None else 3000.0
+        temp_c, ph, hematocrit, baseline_hct, ionized_calcium_mmol_l = self._sanitize_lab_env(
+            temp_c, ph, hematocrit, baseline_hct, ionized_calcium_mmol_l,
+        )
+        heparin_rate_u_s = clamp_finite(heparin_rate_u_s, 0.0, 1e6, 0.0)
+        protamine_rate_mg_s = clamp_finite(protamine_rate_mg_s, 0.0, 1e6, 0.0)
+        circ = clamp_finite(circulation, 0.0, 1.0, 0.0)
+        if not math.isfinite(plasma_volume_ml):
+            plasma_volume_ml = self._pv_mix_ml if self._pv_mix_ml is not None else 3000.0
         if blood_volume_ml is not None and not math.isfinite(blood_volume_ml):
             blood_volume_ml = self._bv_mix_ml
         self._last_hct = hematocrit
@@ -1467,46 +1400,21 @@ class CoagulationModel:
             else None
         )
         prev_central_txa = self._last_central_txa_mg_l
-        prev_circ = self._circulation
-        commit_circ = min(prev_circ, circ)
+        commit_circ = min(self._circulation, circ)
         if commit_circ > 0.0:
-            if (
-                commit_circ >= 1.0
-                and self._arterial_hep_u_ml == self._last_central_hep_u_ml
-                and math.isfinite(hep_pre)
-            ):
-                self._arterial_hep_u_ml = hep_pre
-            else:
-                self._arterial_hep_u_ml = max(
-                    0.0,
-                    commit_arterial_step(self._arterial_hep_u_ml, self._last_central_hep_u_ml, hep_pre, commit_circ),
-                )
-            if (
-                commit_circ >= 1.0
-                and self._arterial_prot_ug_ml == self._last_central_prot_ug_ml
-                and math.isfinite(prot_pre)
-            ):
-                self._arterial_prot_ug_ml = prot_pre
-            else:
-                self._arterial_prot_ug_ml = max(
-                    0.0,
-                    commit_arterial_step(self._arterial_prot_ug_ml, self._last_central_prot_ug_ml, prot_pre, commit_circ),
-                )
+            self._arterial_hep_u_ml = self._commit_arterial_value(
+                self._arterial_hep_u_ml, self._last_central_hep_u_ml, hep_pre, commit_circ,
+            )
+            self._arterial_prot_ug_ml = self._commit_arterial_value(
+                self._arterial_prot_ug_ml, self._last_central_prot_ug_ml, prot_pre, commit_circ,
+            )
             # TXA PK is stepped externally before CoagulationModel.step(), so only
             # commit discrete step jumps on dt == 0.0 sync calls; dt > 0.0 applies
             # the single arterial lag update once below.
             if txa_central is not None and dt <= 0.0:
-                if (
-                    commit_circ >= 1.0
-                    and self._arterial_txa_mg_l == prev_central_txa
-                    and math.isfinite(txa_central)
-                ):
-                    self._arterial_txa_mg_l = txa_central
-                else:
-                    self._arterial_txa_mg_l = max(
-                        0.0,
-                        commit_arterial_step(self._arterial_txa_mg_l, prev_central_txa, txa_central, commit_circ),
-                    )
+                self._arterial_txa_mg_l = self._commit_arterial_value(
+                    self._arterial_txa_mg_l, prev_central_txa, txa_central, commit_circ,
+                )
         self._last_central_hep_u_ml = hep_pre
         self._last_central_prot_ug_ml = prot_pre
         if txa_central is not None:
@@ -1577,60 +1485,23 @@ class CoagulationModel:
                     pv_mixed += dr
                     bv_mixed += dr
 
-        pv_now = max(500.0, plasma_volume_ml)
-        bv_now = max(1000.0, (pv_now / 0.58) if blood_volume_ml is None else blood_volume_ml)
         # Reversible mass-conserving hemodilution across both hypervolemia and post-bleed/
-        # post-discard/post-leak resuscitation (Mittermayr 2007; Ruttmann 2002). Subtract
-        # remaining unmixed arrest transfusions so ROSC plasma flush never double-dilutes.
-        rem_pending_ret = sum(r for _, r in self._pending_transfusions.values()) if self._pending_transfusions else 0.0
-        pv_eff = max(500.0, pv_now - rem_pending_ret)
-        bv_eff = max(1000.0, bv_now - rem_pending_ret)
-        if self._pv_mix_ml is None:
-            self._pv_mix_ml = self._last_target_pv_ml = pv_eff
-        if self._bv_mix_ml is None:
-            self._bv_mix_ml = self._last_target_bv_ml = bv_eff
-        self._consume_pending_bleed()
-        self._consume_capillary_leak(capillary_leak_ml)
-        if dt > 0.0:
-            prev_target_pv = self._pv_mix_ml if self._last_target_pv_ml is None else self._last_target_pv_ml
-            prev_target_bv = self._bv_mix_ml if self._last_target_bv_ml is None else self._last_target_bv_ml
-            if circ >= 1.0 and self._pv_mix_ml == prev_target_pv:
-                next_pv = pv_eff
-            else:
-                next_pv = max(
-                    500.0,
-                    advance_arterial_lag(self._pv_mix_ml, prev_target_pv, pv_eff, dt, circ, 15.0),
-                )
-            if abs(next_pv - self._pv_mix_ml) > 1e-6:
-                p_scale = self._pv_mix_ml / next_pv
-                self.state.fibrinogen_g_l = clamp(self.state.fibrinogen_g_l * p_scale, 0.2, 8.0)
-                self.state.factor_activity_pct = clamp(self.state.factor_activity_pct * p_scale, 8.0, 130.0)
-                self._pv_mix_ml = next_pv
-            if circ >= 1.0 and self._bv_mix_ml == prev_target_bv:
-                next_bv = bv_eff
-            else:
-                next_bv = max(
-                    1000.0,
-                    advance_arterial_lag(self._bv_mix_ml, prev_target_bv, bv_eff, dt, circ, 15.0),
-                )
-            if abs(next_bv - self._bv_mix_ml) > 1e-6:
-                b_scale = self._bv_mix_ml / next_bv
-                self.state.platelets_10e9_l = clamp(self.state.platelets_10e9_l * b_scale, 10.0, 600.0)
-                self._bv_mix_ml = next_bv
+        # post-discard/post-leak resuscitation (Mittermayr 2007; Ruttmann 2002).
+        pv_eff, bv_eff, prev_target_pv, prev_target_bv = self._prepare_effective_volumes(
+            plasma_volume_ml, blood_volume_ml, capillary_leak_ml,
+        )
+        if dt > 0.0 and self._pv_mix_ml is not None and self._bv_mix_ml is not None:
+            next_pv = max(500.0, self._advance_arterial_value(self._pv_mix_ml, prev_target_pv, pv_eff, dt, circ))
+            next_bv = max(1000.0, self._advance_arterial_value(self._bv_mix_ml, prev_target_bv, bv_eff, dt, circ))
+            self._scale_mixing_volumes(next_pv, next_bv)
             self._last_target_pv_ml = pv_eff
             self._last_target_bv_ml = bv_eff
 
         if txa_central is not None:
             if dt > 0.0 and (txa_central != 0.0 or self._arterial_txa_mg_l != 0.0 or prev_central_txa != 0.0):
-                if circ >= 1.0 and self._arterial_txa_mg_l == prev_central_txa and math.isfinite(txa_central):
-                    self._arterial_txa_mg_l = txa_central
-                else:
-                    self._arterial_txa_mg_l = max(
-                        0.0,
-                        advance_arterial_lag(self._arterial_txa_mg_l, prev_central_txa, txa_central, dt, circ, 15.0),
-                    )
-                if self._arterial_txa_mg_l < 1e-6 and txa_central == 0.0:
-                    self._arterial_txa_mg_l = 0.0
+                self._arterial_txa_mg_l = self._advance_arterial_value(
+                    self._arterial_txa_mg_l, prev_central_txa, txa_central, dt, circ,
+                )
             self.state.txa_plasma_mg_l = self._arterial_txa_mg_l
         raw_lysis = clamp_finite(thrombolysis_level, 0.0, 1.0, 0.0)
         txa_block = hill_function(self.state.txa_plasma_mg_l, 6.8, 4.0) if self.state.txa_plasma_mg_l > 0.0 else 0.0
@@ -1832,24 +1703,12 @@ class CoagulationModel:
         hep_u_ml = max(0.0, heparin_pk.state.c1 / 1000.0)
         prot_ug_ml = max(0.0, protamine_pk.state.c1)
         if dt > 0.0:
-            if circ >= 1.0 and self._arterial_hep_u_ml == hep_pre and math.isfinite(hep_u_ml):
-                self._arterial_hep_u_ml = hep_u_ml
-            else:
-                self._arterial_hep_u_ml = max(
-                    0.0,
-                    advance_arterial_lag(self._arterial_hep_u_ml, hep_pre, hep_u_ml, dt, circ, 15.0),
-                )
-            if circ >= 1.0 and self._arterial_prot_ug_ml == prot_pre and math.isfinite(prot_ug_ml):
-                self._arterial_prot_ug_ml = prot_ug_ml
-            else:
-                self._arterial_prot_ug_ml = max(
-                    0.0,
-                    advance_arterial_lag(self._arterial_prot_ug_ml, prot_pre, prot_ug_ml, dt, circ, 15.0),
-                )
-            if self._arterial_hep_u_ml < 1e-6 and hep_u_ml == 0.0:
-                self._arterial_hep_u_ml = 0.0
-            if self._arterial_prot_ug_ml < 1e-6 and prot_ug_ml == 0.0:
-                self._arterial_prot_ug_ml = 0.0
+            self._arterial_hep_u_ml = self._advance_arterial_value(
+                self._arterial_hep_u_ml, hep_pre, hep_u_ml, dt, circ,
+            )
+            self._arterial_prot_ug_ml = self._advance_arterial_value(
+                self._arterial_prot_ug_ml, prot_pre, prot_ug_ml, dt, circ,
+            )
         self._last_central_hep_u_ml = hep_u_ml
         self._last_central_prot_ug_ml = prot_ug_ml
         art_hep = self._arterial_hep_u_ml
@@ -1905,79 +1764,42 @@ class CoagulationModel:
         circulation: float = 1.0,
     ) -> CoagulationState:
         """Refresh hemostasis modifiers and post-step volume dilution without re-stepping PK."""
-        if math.isfinite(circulation + temp_c + ph + hematocrit + baseline_hct + ionized_calcium_mmol_l):
-            circ = 0.0 if circulation <= 0.0 else (1.0 if circulation >= 1.0 else circulation)
-            temp_c = 15.0 if temp_c < 15.0 else (44.0 if temp_c > 44.0 else temp_c)
-            ph = 6.0 if ph < 6.0 else (8.2 if ph > 8.2 else ph)
-            hematocrit = 0.05 if hematocrit < 0.05 else (0.75 if hematocrit > 0.75 else hematocrit)
-            baseline_hct = 0.05 if baseline_hct < 0.05 else (0.75 if baseline_hct > 0.75 else baseline_hct)
-            ionized_calcium_mmol_l = (
-                0.1 if ionized_calcium_mmol_l < 0.1 else (10.0 if ionized_calcium_mmol_l > 10.0 else ionized_calcium_mmol_l)
-            )
-        else:
-            circ = clamp_finite(circulation, 0.0, 1.0, 0.0)
-            temp_c = clamp_finite(temp_c, 15.0, 44.0, 37.0)
-            ph = clamp_finite(ph, 6.0, 8.2, 7.4)
-            hematocrit = clamp_finite(hematocrit, 0.05, 0.75, 0.42)
-            baseline_hct = clamp_finite(baseline_hct, 0.05, 0.75, 0.42)
-            ionized_calcium_mmol_l = clamp_finite(ionized_calcium_mmol_l, 0.1, 10.0, 1.2)
+        circ = clamp_finite(circulation, 0.0, 1.0, 0.0)
+        temp_c, ph, hematocrit, baseline_hct, ionized_calcium_mmol_l = self._sanitize_lab_env(
+            temp_c, ph, hematocrit, baseline_hct, ionized_calcium_mmol_l,
+        )
         self._last_hct = hematocrit
         self._last_baseline_hct = baseline_hct
         if circ > 0.0 and math.isfinite(plasma_volume_ml):
-            pv_now = plasma_volume_ml if plasma_volume_ml > 500.0 else 500.0
-            bv_now = (
-                (blood_volume_ml if blood_volume_ml > 1000.0 else 1000.0)
-                if (blood_volume_ml is not None and math.isfinite(blood_volume_ml))
-                else max(1000.0, pv_now / 0.58)
+            pv_eff, bv_eff, prev_t_pv, prev_t_bv = self._prepare_effective_volumes(
+                plasma_volume_ml, blood_volume_ml, capillary_leak_ml,
             )
-            rem_pending_ret = sum(r for _, r in self._pending_transfusions.values()) if self._pending_transfusions else 0.0
-            pv_eff = pv_now - rem_pending_ret
-            if pv_eff < 500.0:
-                pv_eff = 500.0
-            bv_eff = bv_now - rem_pending_ret
-            if bv_eff < 1000.0:
-                bv_eff = 1000.0
-            if self._pv_mix_ml is None:
-                self._pv_mix_ml = self._last_target_pv_ml = pv_eff
-            if self._bv_mix_ml is None:
-                self._bv_mix_ml = self._last_target_bv_ml = bv_eff
-            if self._bled_plasma_ml > 0.0 or self._bled_blood_ml > 0.0:
-                self._consume_pending_bleed()
-            if capillary_leak_ml != self._last_capillary_leak_ml:
-                self._consume_capillary_leak(capillary_leak_ml)
-            prev_t_pv = self._pv_mix_ml if self._last_target_pv_ml is None else self._last_target_pv_ml
-            prev_t_bv = self._bv_mix_ml if self._last_target_bv_ml is None else self._last_target_bv_ml
             pv_mix = self._pv_mix_ml
             bv_mix = self._bv_mix_ml
+            assert pv_mix is not None and bv_mix is not None
             if circ >= 1.0:
-                next_pv = pv_eff if pv_mix == prev_t_pv else clamp(pv_mix + (pv_eff - prev_t_pv), min(pv_mix, pv_eff), max(pv_mix, pv_eff))
-                if next_pv < 500.0:
-                    next_pv = 500.0
-                next_bv = bv_eff if bv_mix == prev_t_bv else clamp(bv_mix + (bv_eff - prev_t_bv), min(bv_mix, bv_eff), max(bv_mix, bv_eff))
-                if next_bv < 1000.0:
-                    next_bv = 1000.0
+                next_pv = max(
+                    500.0,
+                    pv_eff if pv_mix == prev_t_pv else clamp(pv_mix + (pv_eff - prev_t_pv), min(pv_mix, pv_eff), max(pv_mix, pv_eff)),
+                )
+                next_bv = max(
+                    1000.0,
+                    bv_eff if bv_mix == prev_t_bv else clamp(bv_mix + (bv_eff - prev_t_bv), min(bv_mix, bv_eff), max(bv_mix, bv_eff)),
+                )
             else:
                 k_dt = (dt * circ / 15.0) if (math.isfinite(dt) and dt > 0.0) else 0.0
                 ramp_gain = (1.0 - (-math.expm1(-k_dt)) / k_dt) if k_dt > 1e-9 else (0.5 * k_dt)
-                if k_dt > 0.0 and abs(pv_eff - prev_t_pv) > 1e-6:
-                    cand_pv = pv_mix + (pv_eff - prev_t_pv) * ramp_gain
-                    next_pv = max(500.0, clamp(cand_pv, min(pv_mix, pv_eff), max(pv_mix, pv_eff)))
-                else:
-                    next_pv = pv_mix
-                if k_dt > 0.0 and abs(bv_eff - prev_t_bv) > 1e-6:
-                    cand_bv = bv_mix + (bv_eff - prev_t_bv) * ramp_gain
-                    next_bv = max(1000.0, clamp(cand_bv, min(bv_mix, bv_eff), max(bv_mix, bv_eff)))
-                else:
-                    next_bv = bv_mix
-            if abs(next_pv - pv_mix) > 1e-6:
-                p_scale = pv_mix / next_pv
-                self.state.fibrinogen_g_l = clamp(self.state.fibrinogen_g_l * p_scale, 0.2, 8.0)
-                self.state.factor_activity_pct = clamp(self.state.factor_activity_pct * p_scale, 8.0, 130.0)
-                self._pv_mix_ml = next_pv
-            if abs(next_bv - bv_mix) > 1e-6:
-                b_scale = bv_mix / next_bv
-                self.state.platelets_10e9_l = clamp(self.state.platelets_10e9_l * b_scale, 10.0, 600.0)
-                self._bv_mix_ml = next_bv
+                next_pv = (
+                    max(500.0, clamp(pv_mix + (pv_eff - prev_t_pv) * ramp_gain, min(pv_mix, pv_eff), max(pv_mix, pv_eff)))
+                    if (k_dt > 0.0 and abs(pv_eff - prev_t_pv) > 1e-6)
+                    else pv_mix
+                )
+                next_bv = (
+                    max(1000.0, clamp(bv_mix + (bv_eff - prev_t_bv) * ramp_gain, min(bv_mix, bv_eff), max(bv_mix, bv_eff)))
+                    if (k_dt > 0.0 and abs(bv_eff - prev_t_bv) > 1e-6)
+                    else bv_mix
+                )
+            self._scale_mixing_volumes(next_pv, next_bv)
             self._last_target_pv_ml = pv_eff
             self._last_target_bv_ml = bv_eff
         st = self.state

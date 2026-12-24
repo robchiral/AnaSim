@@ -743,9 +743,6 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Kramer et al. (2003). *Crit Care Med*. [Citrate PK in critically ill patients](https://pubmed.ncbi.nlm.nih.gov/14530750/).
 - Ludbrook and Wynn (1958). *Br Med J*. [Citrate intoxication during hypothermia](https://pubmed.ncbi.nlm.nih.gov/13572825/).
 - Rabcuka et al. (2025). *Transfusion*. [Acid-base and metabolite changes in stored red cell concentrates](https://pubmed.ncbi.nlm.nih.gov/41122829/).
-- Bennett-Guerrero et al. (2007). *Proc Natl Acad Sci U S A*. [Evolution of adverse changes in stored red blood cells](https://pubmed.ncbi.nlm.nih.gov/17940021/).
-- Valeri and Collins (1971). *J Appl Physiol*. [Physiologic effects of 2,3-DPG-depleted red cells with high oxygen affinity](https://pubmed.ncbi.nlm.nih.gov/5123658/).
-- Schumacker et al. (1987). *J Appl Physiol*. [Effects of decreased hemoglobin P₅₀ on critical oxygen delivery and extraction](https://pubmed.ncbi.nlm.nih.gov/3597253/).
 - Ewalenko et al. (1986). *Crit Care Med*. [Electrolyte, acid-base, and protein composition of fresh frozen plasma](https://pubmed.ncbi.nlm.nih.gov/3943320/).
 - Dzik and Kirkley (1988). *Transfus Med Rev*. [Citrate toxicity during massive blood transfusion](https://pubmed.ncbi.nlm.nih.gov/2980082/).
 - Giancarelli et al. (2016). *J Surg Res*. [Hypocalcemia in trauma patients receiving massive transfusion](https://pubmed.ncbi.nlm.nih.gov/27083965/).
@@ -1055,7 +1052,6 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Ikonomidis et al. (1994). *J Thorac Cardiovasc Surg*. [Safety and efficacy of retrograde warm blood cardioplegia](https://pubmed.ncbi.nlm.nih.gov/8302071/).
 - Partington et al. (1989). *J Thorac Cardiovasc Surg*. [Regional myocardial distribution of antegrade versus retrograde cardioplegia](https://pubmed.ncbi.nlm.nih.gov/2927164/).
 - Allen et al. (1995). *J Thorac Cardiovasc Surg*. [Right ventricular perfusion and protection limits of retrograde cardioplegia](https://pubmed.ncbi.nlm.nih.gov/7776676/).
-- Sinard et al. (1991). *ASAIO Trans*. [Pressure-flow relationships and M-numbers of extracorporeal cannulas](https://pubmed.ncbi.nlm.nih.gov/1854554/).
 - Broman et al. (2019). *Perfusion*. [Pressure-flow properties of adult ECMO venous drainage cannulae](https://pubmed.ncbi.nlm.nih.gov/30966909/).
 - Matte and del Nido (2012). *J Extra Corpor Technol*. [History and use of del Nido cardioplegia solution at Boston Children's Hospital](https://pubmed.ncbi.nlm.nih.gov/23198389/).
 - Ad et al. (2018). *J Thorac Cardiovasc Surg*. [Randomized trial of del Nido versus whole-blood cardioplegia in adults](https://pubmed.ncbi.nlm.nih.gov/29246552/).

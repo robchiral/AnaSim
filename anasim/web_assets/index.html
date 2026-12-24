@@ -128,9 +128,6 @@
                     <option value="0.4">Severe (eGFR &lt; 30)</option>
                   </select>
                 </label>
-                <label class="row" title="Optional absolute clearance in mL/min, without body surface area indexing. Used directly for rocuronium and sugammadex; when Renal is Normal, it also scales overall renal clearance.">Creatinine clearance
-                  <span class="unit-input"><input name="creatinine_clearance_ml_min" type="number" step="0.1" placeholder="Estimated"><span>mL/min</span></span>
-                </label>
                 <label class="row">Hepatic
                   <select name="hepatic_function">
                     <option value="1.0">Normal</option>
@@ -176,9 +173,6 @@
                   </select>
                 </label>
                 <label class="choice"><input type="checkbox" name="type2_diabetes"> Type 2 diabetes</label>
-                <label class="row" title="Starting blood glucose; defaults to 90 mg/dL, or 150 mg/dL with Type 2 diabetes.">Baseline glucose
-                  <span class="unit-input"><input name="baseline_glucose" type="number" step="1" placeholder="90"><span>mg/dL</span></span>
-                </label>
                 <label class="choice" id="pregnancy-choice"><input type="checkbox" name="pregnant"> Pregnant</label>
                 <label class="row" id="gestation-row" hidden>Gestational age
                   <span class="unit-input"><input name="gestational_age_weeks" type="number" value="28" step="1"><span>weeks</span></span>
@@ -949,14 +943,6 @@
             <button type="button" class="btn fluid-key" data-fluid="platelets" data-volume="250"><span>Platelets</span><small>250 mL</small></button>
             <button type="button" class="btn fluid-key" data-fluid="cryoprecipitate" data-volume="100"><span>Cryoprecipitate</span><small>100 mL</small></button>
           </div>
-          <div class="control-setting">
-            <div class="control-setting-head"><label for="c-prbc-age">PRBC storage age</label></div>
-            <select id="c-prbc-age">
-              <option value="2">Fresh (2 days)</option>
-              <option value="21" selected>Standard (21 days)</option>
-              <option value="42">Old (42 days)</option>
-            </select>
-          </div>
           <p id="blood-pending" class="dim small" role="status" hidden></p>
           <p id="blood-feedback" class="action-feedback" role="status" hidden></p>
         </fieldset>
@@ -976,11 +962,6 @@
               <h2 id="compressions-title">Chest compressions</h2>
               <button type="button" class="btn toggle t-danger" id="c-compressions" aria-pressed="false">Start compressions</button>
               <p id="c-compressions-status" class="action-feedback cpr-timer" hidden></p>
-              <div class="vent-settings" id="c-cpr-settings">
-                <div class="control-setting"><div class="control-setting-head"><label for="c-cpr-rate">Rate</label><span>/min</span></div><input id="c-cpr-rate" type="number" min="60" max="160" step="5" value="110" data-integer-step="true"></div>
-                <div class="control-setting"><div class="control-setting-head"><label for="c-cpr-depth">Depth</label><span>cm</span></div><input id="c-cpr-depth" type="number" min="2" max="7" step="0.5" value="5.5"></div>
-                <div class="control-setting"><div class="control-setting-head"><label for="c-cpr-recoil">Full recoil</label><span>%</span></div><input id="c-cpr-recoil" type="number" min="0" max="100" step="10" value="100" data-integer-step="true"></div>
-              </div>
             </section>
 
             <fieldset class="group defib-section" id="defib-module" data-status="idle">
@@ -1063,8 +1044,6 @@
                 <div class="control-setting"><div class="control-setting-head"><label for="c-ecmo-sweep">Sweep gas</label><span>L/min</span></div><input id="c-ecmo-sweep" type="number" min="0" max="15" step="0.5"></div>
                 <div class="control-setting"><div class="control-setting-head"><label for="c-ecmo-fio2">Sweep FiO₂</label><span>%</span></div><input id="c-ecmo-fio2" type="number" min="21" max="100" step="5" data-integer-step="true"></div>
                 <div class="control-setting"><div class="control-setting-head"><label for="c-ecmo-water">Water target</label><span>°C</span></div><input id="c-ecmo-water" type="number" min="18" max="38.5" step="0.5"></div>
-                <div class="control-setting"><div class="control-setting-head"><label for="c-ecmo-art-fr">Art cannula</label><span>Fr</span></div><input id="c-ecmo-art-fr" type="number" min="15" max="24" step="1" data-integer-step="true"></div>
-                <div class="control-setting"><div class="control-setting-head"><label for="c-ecmo-ven-fr">Ven cannula</label><span>Fr</span></div><input id="c-ecmo-ven-fr" type="number" min="20" max="36" step="1" data-integer-step="true"></div>
                 <div class="control-setting" id="ecmo-lv-vent-row" hidden><div class="control-setting-head"><label for="c-ecmo-lv-vent">LV vent</label><span>L/min</span></div><input id="c-ecmo-lv-vent" type="number" min="0" max="3" step="0.25"></div>
                 <div class="control-setting" id="ecmo-sevo-row" hidden><div class="control-setting-head"><label for="c-ecmo-sevo">Oxy sevo</label><span>%</span></div><input id="c-ecmo-sevo" type="number" min="0" max="8" step="0.2"></div>
                 <div class="control-setting" id="ecmo-venous-row" hidden><div class="control-setting-head"><label for="c-ecmo-venous-clamp">Venous line</label><span>% open</span></div><input id="c-ecmo-venous-clamp" type="number" min="0" max="100" step="10" data-integer-step="true"></div>

@@ -23,11 +23,10 @@ from .units import convert_rate
 if TYPE_CHECKING:
     from .engine import SimulationEngine
 
-# Clinical pumps for these drugs use a population model from age, weight,
-# height, and sex alone, without variability, organ function, blood loss,
-# cardiac output, interactions, or hand boluses. Vasoactive TCI uses the
-# patient's model.
-POPULATION_TCI_DRUGS = ("propofol", "remi", "fentanyl", "dexmedetomidine", "roc")
+# Clinical TCI pumps use a population model from age, weight, height, and sex
+# alone, without variability, organ function, blood loss, cardiac output,
+# interactions, or hand boluses.
+POPULATION_TCI_DRUGS = ("propofol", "remi", "fentanyl", "dexmedetomidine")
 # Hannivoort 2015 dexmedetomidine PK was fitted in awake volunteers (CO = 1.0);
 # the other population TCI models were fitted during anesthesia (ANESTHETIZED_OUTPUT).
 AWAKE_POPULATION_TCI_DRUGS = frozenset({"dexmedetomidine"})
@@ -66,7 +65,7 @@ class DrugControllerMixin:
         raise NotImplementedError
 
     def prediction_model(self, key: str) -> MammillaryPK:
-        """Return the PK model that TCI and decrement times use."""
+        """Return the PK model used by TCI."""
         spec = get_drug_spec(key)
         if (
             not self.config.tci_enabled
@@ -87,7 +86,7 @@ class DrugControllerMixin:
         target: float,
         mode: str = TCIMode.EFFECT_SITE.value,
     ):
-        """Start or retarget TCI; fixed-mode drugs ignore the requested compartment.
+        """Start or retarget TCI.
 
         After a manual rate, a population pump starts a new program that assumes
         no drug on board. After a stop, it resumes its program.
@@ -96,12 +95,9 @@ class DrugControllerMixin:
         max_rate = _tci_max_rate(spec)
         if not self.config.tci_enabled:
             raise ValueError("TCI is disabled for this session")
-        if spec.fixed_tci_mode is not None:
-            target_compartment = spec.fixed_tci_mode.value
-        else:
-            if not isinstance(mode, str):
-                raise ValueError(f"Unsupported TCI mode: {mode!r}")
-            target_compartment = TCIMode(mode).value
+        if not isinstance(mode, str):
+            raise ValueError(f"Unsupported TCI mode: {mode!r}")
+        target_compartment = TCIMode(mode).value
         upper = spec.tci_range[1] if spec.tci_range is not None else 1000.0
         target = bounded_number("target", target, 0.0, upper)
         if target < 1e-9:

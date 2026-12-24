@@ -98,6 +98,16 @@ class GasTransport:
         self.oxygen_from_ecmo_l = 0.0
         self.co2_removed_ecmo_l = 0.0
 
+    def reset_counters(self, *, include_ecmo: bool = False) -> None:
+        """Zero cumulative gas conservation counters after hidden equilibration or preroll."""
+        self.produced_l = 0.0
+        self.exhaled_l = 0.0
+        self.consumed_o2_l = 0.0
+        self.oxygen_from_air_l = 0.0
+        if include_ecmo:
+            self.oxygen_from_ecmo_l = 0.0
+            self.co2_removed_ecmo_l = 0.0
+
     def resize_blood(self, volume: float) -> None:
         volume = finite_number("blood_volume_l", volume)
         if volume <= 0.0:

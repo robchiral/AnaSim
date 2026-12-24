@@ -114,7 +114,7 @@ def test_zero_flow_arterial_isolation_across_all_iv_inputs(engine_factory, advan
     eng.give_fluid(1000.0)
     eng.give_d50w(50.0)
     eng.give_sodium_bicarbonate(50.0)
-    eng.give_blood(700.0, storage_days=35.0)
+    eng.give_blood(700.0)
     eng.give_ffp(1000.0)
     eng.give_platelets(500.0)
     eng.give_cryoprecipitate(200.0)
@@ -153,7 +153,6 @@ def test_zero_flow_arterial_isolation_across_all_iv_inputs(engine_factory, advan
     assert eng.state.magnesium == pytest.approx(mg0, abs=1e-6)
     assert eng.state.albumin_g_l == pytest.approx(alb0, abs=1e-6)
     assert eng.state.phosphate == pytest.approx(phos0, abs=1e-6)
-    assert abs(eng.hemo.fluids.arterial_rbc_23dpg_fraction - 1.0) < 0.01
     assert abs(panel1.fibrinogen_g_l - panel0.fibrinogen_g_l) < 1e-6
     assert abs(panel1.platelets_10e9_l - panel0.platelets_10e9_l) < 1e-6
     assert abs(panel1.inr - panel0.inr) < 1e-6
@@ -560,7 +559,7 @@ def test_asystole_to_rosc_blood_o2_conservation_and_zero_flow_pneumoperitoneum_c
 
 
 def test_blood_gas_warming_monotonicity_methb_bound_and_37c_continuity(engine_factory, advance_time):
-    """Blood-gas MetHb/2,3-DPG warming preserves SaO2 + MetHb <= 100% across all 5
+    """Blood-gas MetHb warming preserves SaO2 + MetHb <= 100% across all 5
     sampling sites, cold->37 C monotonicity on the 4 distinct sites (right_radial
     aliases arterial), and continuity across 37.0 C on arterial blood."""
     va = engine_factory(
@@ -570,7 +569,7 @@ def test_blood_gas_warming_monotonicity_methb_bound_and_37c_continuity(engine_fa
     )
     va.start_va_ecmo(blood_flow_l_min=3.5, sweep_gas_l_min=3.0, sweep_fio2=0.8)
     va.trigger_methemoglobinemia("benzocaine", severity=0.8)
-    va.give_blood(1000.0, storage_days=35.0)
+    va.give_blood(1000.0)
     advance_time(va, 90.0, dt=1.0, monitors=False)
     assert va.state.methb_pct > 5.0
     assert va.state.sao2 + va.state.methb_pct <= 100.1
@@ -970,14 +969,6 @@ def test_atomic_setters_and_cross_subsystem_nonfinite_guards(engine_factory):
     assert math.isfinite(eng.resp._fentanyl_shift_target(1e308, 1.0))
     assert math.isfinite(eng.tof_pd._sugammadex_removal(1e308))
     assert eng.tof_pd.compute_tof_from_ce(0.5, mac_sevo=math.inf) < eng.tof_pd.compute_tof_from_ce(0.5, mac_sevo=0.0)
-    g_park = copy.deepcopy(eng.glucose)
-    old_mass = g_park._endo_insulin_c1 * g_park._insulin_v1_l * g_park._endo_insulin_v_ratio
-    g_park.update_endo_insulin_volume(1.4, 5.0, park=True, iso_frac=0.25)
-    new_mass = (
-        g_park._endo_insulin_c1 * g_park._insulin_v1_l * g_park._endo_insulin_v_ratio
-        + g_park._parked_endo_insulin_mass
-    )
-    assert new_mass == pytest.approx(old_mass, rel=1e-6)
     rotem = eng.coagulation.compute_rotem(ph=-math.inf, drawn_at=math.nan)
     assert math.isfinite(rotem.drawn_at) and rotem.progress_at(math.nan)["elapsed_run_s"] == 0.0
 

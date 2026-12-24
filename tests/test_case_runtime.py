@@ -308,7 +308,7 @@ def test_action_record_descriptions_format_for_debrief_timeline():
         (ActionRecord(10.0, ACTION_OXYGEN_SUPPLY, "o2_cylinder_open", 0.0), ("oxygen supply", "o2_cylinder_open")),
         (ActionRecord(10.0, ACTION_PACING, "vvi:transcutaneous", 80.0), ("pacing", "vvi", "80/min")),
         (ActionRecord(10.0, ACTION_DRUG_BOLUS, "albuterol", 4.0), ("albuterol", "4 puffs")),
-        (ActionRecord(12.0, "extracorporeal", "cannulas"), ("extracorporeal", "cannula")),
+        (ActionRecord(12.0, "extracorporeal", "lv_vent", 1.5), ("lv vent", "1.5")),
     )
     for rec, expected_tokens in cases:
         desc = _describe(rec)

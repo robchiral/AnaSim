@@ -94,6 +94,64 @@ def _eval_persistent_case(
     return res, _WORKER_BIS_LATENCY.get(cid)
 
 
+def _sim_duration_key(item: Any, ind_only: bool) -> float:
+    """Sort key matching the actual simulated horizon (induction vs full surgery)."""
+    if ind_only:
+        case = item[0]
+        try:
+            return max(0.0, float(case.get("opstart", 0.0)) - float(case.get("anestart", 0.0)))
+        except (TypeError, ValueError):
+            return 0.0
+    return _case_duration_key(item)
+
+
+def _run_tasks_persistent(
+    executor: ProcessPoolExecutor | None,
+    task_specs: list[tuple[str, Any, float, dict[str, Any], bool, bool]],
+) -> list[dict[str, Any]]:
+    """Run heterogeneous (cohort, item, dt, override, ind_only, maint_open) tasks longest-first."""
+    if not task_specs:
+        return []
+    if executor is None:
+        out: list[dict[str, Any]] = []
+        for cohort, item, dt, override, ind_only, maint_open in task_specs:
+            is_sevo = cohort == "sevo"
+            cid = int(item[0]["caseid"])
+            res, lat = _eval_persistent_case(
+                (cohort, item, dt, override, ind_only, maint_open, _BIS_LATENCY_CACHE.get(cid) if is_sevo else None)
+            )
+            if is_sevo and lat is not None:
+                _BIS_LATENCY_CACHE[cid] = lat
+            out.append(res)
+        return out
+    order = sorted(
+        range(len(task_specs)),
+        key=lambda idx: _sim_duration_key(task_specs[idx][1], task_specs[idx][4]),
+        reverse=True,
+    )
+    tasks = []
+    for idx in order:
+        cohort, item, dt, override, ind_only, maint_open = task_specs[idx]
+        is_sevo = cohort == "sevo"
+        tasks.append((
+            cohort,
+            item,
+            dt,
+            override,
+            ind_only,
+            maint_open,
+            _BIS_LATENCY_CACHE.get(int(item[0]["caseid"])) if is_sevo else None,
+        ))
+    ordered_res = list(executor.map(_eval_persistent_case, tasks, chunksize=1))
+    out = [{}] * len(task_specs)
+    for orig_idx, (res, lat) in zip(order, ordered_res, strict=True):
+        cohort, item = task_specs[orig_idx][0], task_specs[orig_idx][1]
+        if cohort == "sevo" and lat is not None:
+            _BIS_LATENCY_CACHE[int(item[0]["caseid"])] = lat
+        out[orig_idx] = res
+    return out
+
+
 def _run_pool_persistent(
     executor: ProcessPoolExecutor | None,
     cohort: str,
@@ -103,39 +161,20 @@ def _run_pool_persistent(
     *,
     induction_only: bool = False,
     maint_open_supine: bool = False,
+    maint_ids: set[int] | None = None,
 ) -> list[dict[str, Any]]:
-    is_sevo = cohort == "sevo"
-    if executor is None:
-        out: list[dict[str, Any]] = []
-        for item in pool:
-            cid = int(item[0]["caseid"])
-            res, lat = _eval_persistent_case(
-                (cohort, item, dt, override, induction_only, maint_open_supine, _BIS_LATENCY_CACHE.get(cid) if is_sevo else None)
-            )
-            if is_sevo and lat is not None:
-                _BIS_LATENCY_CACHE[cid] = lat
-            out.append(res)
-        return out
-    order = sorted(range(len(pool)), key=lambda idx: _case_duration_key(pool[idx]), reverse=True)
-    tasks = [
+    task_specs = [
         (
             cohort,
-            pool[idx],
+            item,
             dt,
             override,
-            induction_only,
+            induction_only or (maint_ids is not None and int(item[0]["caseid"]) not in maint_ids),
             maint_open_supine,
-            _BIS_LATENCY_CACHE.get(int(pool[idx][0]["caseid"])) if is_sevo else None,
         )
-        for idx in order
+        for item in pool
     ]
-    ordered_res = list(executor.map(_eval_persistent_case, tasks, chunksize=1))
-    out = [{}] * len(pool)
-    for orig_idx, (res, lat) in zip(order, ordered_res, strict=True):
-        if is_sevo and lat is not None:
-            _BIS_LATENCY_CACHE[int(pool[orig_idx][0]["caseid"])] = lat
-        out[orig_idx] = res
-    return out
+    return _run_tasks_persistent(executor, task_specs)
 
 TIVA_JSON = REPO_ROOT / "validation" / "vitaldb" / "results" / "vitaldb_tiva.json"
 SEVO_JSON = REPO_ROOT / "validation" / "vitaldb" / "results" / "vitaldb_sevo.json"
@@ -349,25 +388,39 @@ def _eval_tiva_config(
     executor: ProcessPoolExecutor | None = None,
     fast_tiva_se: dict[str, Any] | None = None,
     fast_sevo_se: dict[str, Any] | None = None,
+    tiva_maint_ids: set[int] | None = None,
 ) -> dict[str, Any]:
     ov = override or {}
     lit = evaluate_anasim_literature(
         hemo_overrides=ov or None, workers=min(12, workers), include_sevo=False, executor=executor,
     )
     ind_only = mode == "quick"
-    tiva_res = _run_pool_persistent(
-        executor, "tiva", tiva_pool, 1.0, ov,
-        induction_only=ind_only,
-        maint_open_supine=(not ind_only),
-    )
+    # Dispatch TIVA and Sevo-induction cases in a single longest-first pool pass so short induction
+    # cases backfill idle workers during the tail of the longest open-supine maintenance surgeries.
+    combined_tasks: list[tuple[str, Any, float, dict[str, Any], bool, bool]] = [
+        (
+            "tiva",
+            item,
+            1.0,
+            ov,
+            ind_only or (tiva_maint_ids is not None and int(item[0]["caseid"]) not in tiva_maint_ids),
+            not ind_only,
+        )
+        for item in tiva_pool
+    ]
+    if run_sevo_ind:
+        combined_tasks.extend(
+            ("sevo", item, 1.0, ov, True, False)
+            for item in sevo_ind_pool
+        )
+    combined_res = _run_tasks_persistent(executor, combined_tasks)
+    tiva_res = combined_res[:len(tiva_pool)]
     tiva_rows = [r for r in tiva_res if "exclusion" not in r]
     tiva_m = extract_vitaldb_tiva_metrics({"rows": tiva_rows}, fast_se_from=fast_tiva_se)
 
     sevo_ind_m = None
     if run_sevo_ind:
-        sevo_res = _run_pool_persistent(
-            executor, "sevo", sevo_ind_pool, 1.0, ov, induction_only=True,
-        )
+        sevo_res = combined_res[len(tiva_pool):]
         sevo_rows = [r for r in sevo_res if "exclusion" not in r]
         sevo_ind_m = extract_vitaldb_sevo_metrics({"rows": sevo_rows, "exclusions": []}, fast_se_from=fast_sevo_se)
 
@@ -391,6 +444,7 @@ def _eval_sevo_config(
     workers: int,
     executor: ProcessPoolExecutor | None = None,
     fast_sevo_se: dict[str, Any] | None = None,
+    sevo_maint_ids: set[int] | None = None,
 ) -> dict[str, Any]:
     ov = override or {}
     lit = evaluate_anasim_literature(
@@ -400,6 +454,7 @@ def _eval_sevo_config(
     sevo_res = _run_pool_persistent(
         executor, "sevo", sevo_pool, 1.0, ov,
         induction_only=ind_only,
+        maint_ids=None if ind_only else sevo_maint_ids,
     )
     rows = [r for r in sevo_res if "exclusion" not in r]
     excls = [r for r in sevo_res if "exclusion" in r]
@@ -525,17 +580,160 @@ def _sevo_guardrail_ok(base_res: dict[str, Any], cand_res: dict[str, Any]) -> bo
     return True
 
 
+def parse_shard_spec(raw: str) -> tuple[int, int]:
+    """Parse a 1-indexed shard spec of the form 'K/N' (e.g., '1/2')."""
+    parts = raw.strip().split("/")
+    if len(parts) != 2:
+        raise ValueError(f"Invalid --shard value {raw!r}; expected K/N (e.g., 1/2)")
+    idx, total = int(parts[0]), int(parts[1])
+    if total < 1 or idx < 1 or idx > total:
+        raise ValueError(f"Invalid --shard value {raw!r}; require 1 <= K <= N")
+    return idx, total
+
+
+def slice_specs(specs: list[ParamSpec], shard_idx: int, shard_total: int) -> list[ParamSpec]:
+    """Partition parameter specs into ``shard_total`` balanced contiguous shards (1-indexed)."""
+    n = len(specs)
+    base, rem = divmod(n, shard_total)
+    start = (shard_idx - 1) * base + min(shard_idx - 1, rem)
+    end = start + base + (1 if shard_idx <= rem else 0)
+    return specs[start:end]
+
+
+def compute_local_optimality(entries: list[dict[str, Any]]) -> dict[str, Any]:
+    """Summarize the largest guardrail-safe reduction in composite J across parameter entries."""
+    best_abs = 0.0
+    best_rel = 0.0
+    best_move: dict[str, Any] | None = None
+    for entry in entries:
+        for side in ("low", "high"):
+            res = entry.get(side)
+            if not res or not res.get("guardrails_ok"):
+                continue
+            d_j = float(res["delta_J"])
+            rel_j = float(res["rel_delta_J"])
+            if (-d_j) > best_abs:
+                best_abs = -d_j
+                best_rel = -rel_j
+                best_move = {
+                    "key": entry["key"],
+                    "side": side,
+                    "delta_J": round(d_j, 3),
+                    "rel_delta_J": round(rel_j, 4),
+                }
+    return {
+        "max_guardrail_safe_abs_reduction": round(best_abs, 3),
+        "max_guardrail_safe_rel_reduction": round(best_rel, 4),
+        "best_move": best_move,
+    }
+
+
+def merge_shard_payloads(shards: list[dict[str, Any]]) -> dict[str, Any]:
+    """Merge sharded sensitivity payloads into one canonical sensitivity JSON payload."""
+    if not shards:
+        raise ValueError("No shard payloads supplied to merge")
+    modes = {s.get("mode") for s in shards}
+    if len(modes) != 1:
+        raise ValueError(f"Cannot merge shards with mixed modes: {sorted(str(m) for m in modes)}")
+    mode = str(next(iter(modes)))
+    all_specs = build_param_specs()
+
+    merged: dict[str, Any] = {"generated": utc_date(), "mode": mode}
+    for domain, j_key in (("tiva", "J_TIVA"), ("sevo", "J_sevo")):
+        dom_shards = [s[domain] for s in shards if domain in s]
+        if not dom_shards:
+            continue
+        baseline = dom_shards[0]["baseline"]
+        base_j = float(baseline[j_key])
+        for ds in dom_shards[1:]:
+            other_j = float(ds["baseline"][j_key])
+            if abs(other_j - base_j) > 1e-4:
+                raise ValueError(
+                    f"Shard baseline mismatch for {domain}: {base_j:.6f} vs {other_j:.6f}"
+                )
+        by_key: dict[str, dict[str, Any]] = {}
+        for ds in dom_shards:
+            for entry in ds["parameters"]:
+                k = str(entry["key"])
+                if k in by_key:
+                    raise ValueError(f"Duplicate parameter {k!r} across {domain} shards")
+                by_key[k] = entry
+        expected_keys = [
+            s.key for s in all_specs
+            if s.domain == domain and (mode != "quick" or s.key != "_tonic_svr_fraction")
+        ]
+        missing = [k for k in expected_keys if k not in by_key]
+        if missing:
+            raise ValueError(f"Missing {domain} parameters when merging shards: {missing}")
+        extra = [k for k in by_key if k not in expected_keys]
+        if extra:
+            raise ValueError(f"Unexpected {domain} parameters when merging shards: {extra}")
+        ordered = [by_key[k] for k in expected_keys]
+        merged[domain] = {
+            "baseline": baseline,
+            "parameters": ordered,
+            "local_optimality": compute_local_optimality(ordered),
+        }
+    return merged
+
+
+def _eval_tiva_maint_patch(
+    base_tiva: dict[str, Any],
+    override: dict[str, Any],
+    tiva_maint_pool: list[Any],
+    executor: ProcessPoolExecutor,
+) -> dict[str, Any]:
+    """Evaluate a maintenance-only TIVA override (e.g. _tonic_svr_fraction) against baseline."""
+    cand = json.loads(json.dumps(base_tiva))
+    bvm = base_tiva["tiva_vdb"]
+    b_om, b_ose = float(bvm["open_supine_maint_map"][0]), float(bvm["open_supine_maint_map"][1])
+    b_rm, b_rse = float(bvm["open_supine_surg_rise_err"][0]), float(bvm["open_supine_surg_rise_err"][1])
+    old_maint_j = (b_om**2) / (b_ose**2 + TAU_V**2) + (b_rm**2) / (b_rse**2 + TAU_V**2)
+
+    n_open, om, ose, rm, rse = _eval_tiva_maint_only(override, tiva_maint_pool, executor)
+    new_maint_j = (om**2) / (ose**2 + TAU_V**2) + (rm**2) / (rse**2 + TAU_V**2)
+    cvm = cand["tiva_vdb"]
+    cvm["open_supine_n"] = n_open
+    cvm["open_supine_maint_map"] = [om, ose]
+    cvm["open_supine_surg_rise_err"] = [rm, rse]
+    cvm["J_TIVA_vitaldb_terms"]["open_supine_maint_map"] = round((om**2) / (ose**2 + TAU_V**2), 4)
+    cvm["J_TIVA_vitaldb_terms"]["open_supine_surg_rise"] = round((rm**2) / (rse**2 + TAU_V**2), 4)
+    cvm["J_TIVA_vitaldb"] = float(bvm["J_TIVA_vitaldb"] - old_maint_j + new_maint_j)
+    cand["J_TIVA_vdb"] = float(cvm["J_TIVA_vitaldb"])
+    cand["J_TIVA"] = float(cand["J_TIVA_lit"] + cand["J_TIVA_vdb"])
+    return cand
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--mode", choices=("quick", "final"), default="quick")
     ap.add_argument("--domain", choices=("both", "tiva", "sevo"), default="both")
     ap.add_argument("--workers", type=int, default=min(16, os.cpu_count() or 8))
     ap.add_argument("--merge-quick", type=Path, default=None, help="Reuse exact induction & literature results from sensitivity_quick.json in final mode")
+    ap.add_argument("--shard", type=str, default=None, help="Evaluate 1-indexed shard K/N of a single domain (requires --domain tiva or sevo)")
+    ap.add_argument("--merge-shards", type=Path, nargs="+", default=None, help="Merge sharded sensitivity JSON outputs into --out without simulating")
     ap.add_argument("--out", type=Path, default=None)
     args = ap.parse_args()
 
+    if args.merge_shards:
+        shards = [json.loads(p.read_text(encoding="utf-8")) for p in args.merge_shards]
+        merged = merge_shard_payloads(shards)
+        out_path = args.out or (RESULTS_DIR / f"sensitivity_{merged['mode']}.json")
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(sanitize_json(merged), indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        print(f"Merged {len(shards)} sensitivity shards -> {out_path}", flush=True)
+        return
+
+    shard_spec: tuple[int, int] | None = None
+    if args.shard is not None:
+        if args.domain == "both":
+            raise SystemExit("--shard requires --domain tiva or --domain sevo")
+        shard_spec = parse_shard_spec(args.shard)
+
     t_start = time.perf_counter()
     tiva_pool, sevo_ind_pool, sevo_ext_pool, tiva_maint_pool, sevo_maint_pool = _load_retained_pools()
+    tiva_maint_ids = {int(item[0]["caseid"]) for item in tiva_maint_pool}
+    sevo_maint_ids = {int(item[0]["caseid"]) for item in sevo_maint_pool}
     print(
         f"Loaded retained pools: TIVA={len(tiva_pool)} (maint={len(tiva_maint_pool)}), "
         f"Sevo_ind={len(sevo_ind_pool)}, Sevo_ext={len(sevo_ext_pool)} (maint={len(sevo_maint_pool)})",
@@ -549,6 +747,8 @@ def main() -> None:
     specs = build_param_specs()
     out_path = args.out or (RESULTS_DIR / f"sensitivity_{args.mode}.json")
     payload: dict[str, Any] = {"generated": utc_date(), "mode": args.mode}
+    if shard_spec is not None:
+        payload["shard"] = {"domain": args.domain, "index": shard_spec[0], "total": shard_spec[1]}
 
     with ProcessPoolExecutor(max_workers=args.workers) as executor:
         if args.domain in ("both", "tiva"):
@@ -556,6 +756,13 @@ def main() -> None:
                 s for s in specs
                 if s.domain == "tiva" and (args.mode != "quick" or s.key != "_tonic_svr_fraction")
             ]
+            if shard_spec is not None and args.domain == "tiva":
+                tiva_specs = slice_specs(tiva_specs, shard_spec[0], shard_spec[1])
+                print(
+                    f"TIVA shard {shard_spec[0]}/{shard_spec[1]}: {len(tiva_specs)} parameters "
+                    f"({tiva_specs[0].key} .. {tiva_specs[-1].key})",
+                    flush=True,
+                )
             t0 = time.perf_counter()
             if quick_data is not None:
                 base_tiva = json.loads(json.dumps(quick_data["tiva"]["baseline"]))
@@ -572,7 +779,8 @@ def main() -> None:
                 quick_tiva_map = {p["key"]: p for p in quick_data["tiva"]["parameters"]}
             else:
                 base_tiva = _eval_tiva_config(
-                    None, tiva_pool, sevo_ind_pool, mode=args.mode, workers=args.workers, executor=executor,
+                    None, tiva_pool, sevo_ind_pool, mode=args.mode, workers=args.workers,
+                    executor=executor, tiva_maint_ids=tiva_maint_ids,
                 )
                 quick_tiva_map = {}
             base_vec = _tiva_target_vector(base_tiva)
@@ -583,9 +791,6 @@ def main() -> None:
             )
 
             tiva_entries: list[dict[str, Any]] = []
-            best_rel = 0.0
-            best_abs = 0.0
-            best_move: dict[str, Any] | None = None
 
             for idx, spec in enumerate(tiva_specs, start=1):
                 entry: dict[str, Any] = {
@@ -614,15 +819,22 @@ def main() -> None:
                         shifts["vdb:maint_open"] = round((om - base_vec["vdb:maint_open"][0]) / base_vec["vdb:maint_open"][1], 4)
                         shifts["vdb:surg_rise"] = round((rm - base_vec["vdb:surg_rise"][0]) / base_vec["vdb:surg_rise"][1], 4)
                         j_tot = j_lit + j_vdb
+                    elif spec.key == "_tonic_svr_fraction":
+                        # Affects only post-incision surgical maintenance (>15 min after opstart).
+                        cand = _eval_tiva_maint_patch(base_tiva, ov, tiva_maint_pool, executor)
+                        c_vec = _tiva_target_vector(cand)
+                        ok = _tiva_guardrail_ok(base_tiva, cand)
+                        j_tot = float(cand["J_TIVA"])
+                        j_lit = float(cand["J_TIVA_lit"])
+                        j_vdb = float(cand["J_TIVA_vdb"])
+                        shifts = _signed_shifts(base_vec, c_vec)
                     else:
-                        run_sevo_ind = spec.key not in ("_tonic_svr_fraction",)
                         cand = _eval_tiva_config(
                             ov, tiva_pool, sevo_ind_pool, mode=args.mode, workers=args.workers,
-                            run_sevo_ind=run_sevo_ind, executor=executor,
+                            run_sevo_ind=True, executor=executor,
                             fast_tiva_se=base_tiva["tiva_vdb"], fast_sevo_se=base_tiva["sevo_ind_vdb"],
+                            tiva_maint_ids=tiva_maint_ids,
                         )
-                        if not run_sevo_ind:
-                            cand["sevo_ind_vdb"] = base_tiva["sevo_ind_vdb"]
                         c_vec = _tiva_target_vector(cand)
                         ok = _tiva_guardrail_ok(base_tiva, cand)
                         j_tot = float(cand["J_TIVA"])
@@ -641,10 +853,6 @@ def main() -> None:
                         "guardrails_ok": ok,
                         "shifts": shifts,
                     }
-                    if ok and (-d_j) > best_abs:
-                        best_abs = -d_j
-                        best_rel = -rel_j
-                        best_move = {"key": spec.key, "side": side, "delta_J": round(d_j, 3), "rel_delta_J": round(rel_j, 4)}
                     print(
                         f"  [TIVA {idx:2d}/{len(tiva_specs)}] {spec.key:32s} {side:4s}: "
                         f"J={j_tot:6.2f} (dJ={d_j:+6.2f}, lit={j_lit:5.2f}, vdb={j_vdb:5.2f}) "
@@ -656,17 +864,20 @@ def main() -> None:
             payload["tiva"] = {
                 "baseline": base_tiva,
                 "parameters": tiva_entries,
-                "local_optimality": {
-                    "max_guardrail_safe_abs_reduction": round(best_abs, 3),
-                    "max_guardrail_safe_rel_reduction": round(best_rel, 4),
-                    "best_move": best_move,
-                },
+                "local_optimality": compute_local_optimality(tiva_entries),
             }
             out_path.parent.mkdir(parents=True, exist_ok=True)
             out_path.write_text(json.dumps(sanitize_json(payload), indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
         if args.domain in ("both", "sevo"):
             sevo_specs = [s for s in specs if s.domain == "sevo"]
+            if shard_spec is not None and args.domain == "sevo":
+                sevo_specs = slice_specs(sevo_specs, shard_spec[0], shard_spec[1])
+                print(
+                    f"SEVO shard {shard_spec[0]}/{shard_spec[1]}: {len(sevo_specs)} parameters "
+                    f"({sevo_specs[0].key} .. {sevo_specs[-1].key})",
+                    flush=True,
+                )
             sevo_pool = sevo_ext_pool if args.mode == "final" else sevo_ind_pool
             t0 = time.perf_counter()
             if quick_data is not None:
@@ -681,7 +892,8 @@ def main() -> None:
                 quick_sevo_map = {p["key"]: p for p in quick_data["sevo"]["parameters"]}
             else:
                 base_sevo = _eval_sevo_config(
-                    None, sevo_pool, mode=args.mode, workers=args.workers, executor=executor,
+                    None, sevo_pool, mode=args.mode, workers=args.workers,
+                    executor=executor, sevo_maint_ids=sevo_maint_ids,
                 )
                 quick_sevo_map = {}
             base_svec = _sevo_target_vector(base_sevo)
@@ -692,9 +904,6 @@ def main() -> None:
             )
 
             sevo_entries: list[dict[str, Any]] = []
-            s_best_rel = 0.0
-            s_best_abs = 0.0
-            s_best_move: dict[str, Any] | None = None
 
             for idx, spec in enumerate(sevo_specs, start=1):
                 entry = {"key": spec.key, "label": spec.label, "base": spec.base_desc, "low": None, "high": None}
@@ -715,6 +924,7 @@ def main() -> None:
                         cand = _eval_sevo_config(
                             ov, sevo_pool, mode=args.mode, workers=args.workers,
                             executor=executor, fast_sevo_se=base_sevo["sevo_vdb"],
+                            sevo_maint_ids=sevo_maint_ids,
                         )
                         c_vec = _sevo_target_vector(cand)
                         ok = _sevo_guardrail_ok(base_sevo, cand)
@@ -734,10 +944,6 @@ def main() -> None:
                         "guardrails_ok": ok,
                         "shifts": shifts,
                     }
-                    if ok and (-d_j) > s_best_abs:
-                        s_best_abs = -d_j
-                        s_best_rel = -rel_j
-                        s_best_move = {"key": spec.key, "side": side, "delta_J": round(d_j, 3), "rel_delta_J": round(rel_j, 4)}
                     print(
                         f"  [SEVO {idx:2d}/{len(sevo_specs)}] {spec.key:32s} {side:4s}: "
                         f"J={j_tot:6.2f} (dJ={d_j:+6.2f}, lit={j_lit:5.2f}, vdb={j_vdb:5.2f}) "
@@ -749,11 +955,7 @@ def main() -> None:
             payload["sevo"] = {
                 "baseline": base_sevo,
                 "parameters": sevo_entries,
-                "local_optimality": {
-                    "max_guardrail_safe_abs_reduction": round(s_best_abs, 3),
-                    "max_guardrail_safe_rel_reduction": round(s_best_rel, 4),
-                    "best_move": s_best_move,
-                },
+                "local_optimality": compute_local_optimality(sevo_entries),
             }
 
     out_path.parent.mkdir(parents=True, exist_ok=True)

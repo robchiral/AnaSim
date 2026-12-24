@@ -77,9 +77,9 @@ BENCHMARKS = {
     'pk': ('propofol_eleveld', 'norepi_li', 'remifentanil_eleveld', 'morphine'),
     'mixed': ('baseline', 'sepsis'),
     'engine': ('awake', 'steady_state', 'conditions', 'tci', 'app'),
-    'tci': ('propofol', 'norepinephrine'),
+    'tci': ('propofol', 'remifentanil'),
     'monitor': ('sinus', 'afib'),
-    'prediction': ('propofol', 'rocuronium'),
+    'prediction': ('propofol',),
     'stimulus': ('intubation',),
 }
 
@@ -103,13 +103,11 @@ def build_step(name):
     from anasim.core.tci import TCIController
     from anasim.machine.ventilator import AnesthesiaVentilator
     from anasim.patient.patient import Patient
-    from anasim.patient.pd.nmba import TOFModel
     from anasim.patient.pk_models import (
         MorphinePK,
         NorepinephrinePK,
         PropofolPKEleveld,
         RemifentanilPKEleveld,
-        RocuroniumPK,
     )
     from anasim.physiology.disturbances import Disturbances
     from anasim.physiology.hemodynamics import HemodynamicModel
@@ -123,14 +121,6 @@ def build_step(name):
     patient = Patient()
 
     if group == 'prediction':
-        if case == 'rocuronium':
-            roc = RocuroniumPK(patient)
-            roc.state.c1 = 42.0 / roc.v1
-            tof = TOFModel(patient)
-            for _ in range(300):
-                roc.step(1.0, 0.0)
-                tof.step_recovery(1.0, roc)
-            return lambda i: tof.simulate_decay(roc, max_seconds=7200)
         model = PropofolPKEleveld(patient)
         model.step(600.0, 0.12)
         return lambda i: model.simulate_decay(max_seconds=7200)
@@ -151,8 +141,8 @@ def build_step(name):
         return lambda i: step_cardiac_monitors(engine, 0.1, hemo, 98.0)
 
     if group == 'tci':
-        model = PropofolPKEleveld(patient) if case == 'propofol' else NorepinephrinePK(patient)
-        controller = TCIController(model, target_compartment='effect_site' if case == 'propofol' else 'plasma')
+        model = PropofolPKEleveld(patient) if case == 'propofol' else RemifentanilPKEleveld(patient)
+        controller = TCIController(model, target_compartment='effect_site')
 
         def rebuild(i):
             model.update_hemodynamics((0.5, 0.8, 1.0, 1.2)[i % 4], 1.0)

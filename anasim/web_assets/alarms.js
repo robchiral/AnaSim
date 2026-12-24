@@ -26,7 +26,6 @@ const LABELS = {
   N2OCylinder: "N₂O cylinder",
   VentDrive: "Vent drive gas",
   ReservoirLow: "CPB reservoir",
-  ArtLinePressure: "Art line pressure",
   CSPressure: "CS pressure",
   VenousSuction: "Venous suction",
   RewarmGradient: "Rewarm gradient",
@@ -45,12 +44,12 @@ const RHYTHM_KEYS = new Set(RHYTHM_ALARMS.map(([key]) => key));
 // Equipment and sensor (technical) alarms are listed apart from patient alarms.
 const TECHNICAL = new Set([
   "O2Supply", "O2Pipeline", "O2Cylinder", "AirPipeline", "AirCylinder", "N2OPipeline", "N2OCylinder",
-  "VentDrive", "ReservoirLow", "ArtLinePressure", "CSPressure", "VenousSuction", "RewarmGradient",
+  "VentDrive", "ReservoirLow", "CSPressure", "VenousSuction", "RewarmGradient",
 ]);
 
 export const HIGH_PRIORITY_ALARMS = new Set([
   "Asystole", "VFIB", "VTACH", "HRExtreme", "MAPExtreme", "SpO2Desat", "Apnea", "ApneaBackup", "O2Supply", "O2Pipeline", "VentDrive",
-  "FiO2", "ReservoirLow", "ArtLinePressure", "CSPressure", "VenousSuction", "RewarmGradient",
+  "FiO2", "ReservoirLow", "CSPressure", "VenousSuction", "RewarmGradient",
 ]);
 
 function alarmSide(raw) {

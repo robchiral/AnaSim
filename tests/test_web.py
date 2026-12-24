@@ -155,7 +155,6 @@ INVALID_COMMANDS: list[tuple[str, dict[str, Any], str | None]] = [
     ("venous_air_embolism", {"active": False, "rate_ml_min": 999.0}, None),
     ("pneumoperitoneum", {"active": False, "iap_mmhg": 99.0}, None),
     ("gas_pipeline", {"gas": "o2", "connected": False, "pressure_psig": 500.0}, None),
-    ("cpr_quality", {"recoil": 0.5, "recoil_percent": 90.0}, "Conflicting"),
     # Medication, electrolyte, lipid, and fluid bounds
     ("drug_bolus", {"key": "missing", "amount": 50}, None),
     ("drug_bolus", {"key": "Propofol 10 mg/mL", "amount": 50}, None),
@@ -219,7 +218,7 @@ INVALID_COMMANDS: list[tuple[str, dict[str, Any], str | None]] = [
     ("extracorporeal_settings", {"unknown_field": 1}, "Unknown extracorporeal"),
     ("extracorporeal_settings", {"blood_flow": 3.0}, None),
     ("extracorporeal_start", {"mode": "impella"}, "Unknown extracorporeal mode"),
-    ("extracorporeal_start", {"mode": "va_ecmo", "arterial_fr": 18.5}, "integer"),
+    ("extracorporeal_start", {"mode": "va_ecmo", "arterial_fr": 18}, "Unknown VA ECMO"),
     ("extracorporeal_start", {"mode": "vv_ecmo", "sweep_fco2": 0.02}, "Unknown VV ECMO"),
     # Disturbance, alarm limit, and ECG lead validation
     ("disturbance_profile", {"profile": "stim_fona_pulse"}, "Unsupported disturbance profile"),
@@ -237,7 +236,6 @@ INVALID_COMMANDS: list[tuple[str, dict[str, Any], str | None]] = [
     ("cpb_reservoir_fluid", {"volume_ml": -50, "kind": "crystalloid"}, "active CPB"),
     ("defib_energy", {"energy_j": 500}, "shock energy"),
     ("difficult_airway", {"profile": "impossible"}, "difficult airway profile"),
-    ("fluid", {"kind": "blood", "volume_ml": 250, "storage_days": 99}, "PRBC storage age"),
     ("gas_cylinder", {"gas": "helium", "valve_open": True}, "medical gas"),
     ("gas_cylinder", {"gas": "o2", "valve_open": 1}, "boolean"),
     ("gas_cylinder", {"gas": "o2", "replace": "yes"}, "boolean"),
@@ -1002,11 +1000,11 @@ def test_blood_gas_freezes_values_at_draw_survives_reload_and_tracks_calcium_rec
 
 
 def test_transfusion_products_and_coag_panel_round_trip(advance_time):
-    """PRBC storage age, plasma products, blood_in accounting, and coagulation panels round-trip via JSON."""
+    """PRBCs, plasma products, blood_in accounting, and coagulation panels round-trip via JSON."""
     session = WebSession({**PATIENT, "mode": "steady_state"})
     cmd(session, "run", running=True)
-    res_prbc = cmd(session, "fluid", kind="blood", volume_ml=100, storage_days=42)
-    assert "42 d" in res_prbc["fluid"]["text"]
+    res_prbc = cmd(session, "fluid", kind="blood", volume_ml=100)
+    assert "PRBC" in res_prbc["fluid"]["text"]
     assert "FFP" in cmd(session, "fluid", kind="ffp", volume_ml=50)["fluid"]["text"]
     assert "platelets" in cmd(session, "fluid", kind="platelets", volume_ml=50)["fluid"]["text"]
     assert "cryoprecipitate" in cmd(session, "fluid", kind="cryoprecipitate", volume_ml=25)["fluid"]["text"]
@@ -1108,8 +1106,8 @@ def test_resuscitation_commands_reach_the_engine_and_warn_on_awake_cardioversion
     assert session.snapshot()["controls"]["ecg_rhythm"] == "Sinus rhythm"
 
 
-def test_pacing_defib_energy_and_cpr_quality_commands_round_trip(advance_web_session):
-    """Pacing, variable defibrillator energy, disarm, and CPR quality controls round-trip via JSON."""
+def test_pacing_and_defib_energy_commands_round_trip(advance_web_session):
+    """Pacing, variable defibrillator energy, and disarm controls round-trip via JSON."""
     session = WebSession({**PATIENT, "mode": "steady_state"})
     session.engine.config.dt = 0.5
     cmd(session, "run", running=True)
@@ -1128,9 +1126,6 @@ def test_pacing_defib_energy_and_cpr_quality_commands_round_trip(advance_web_ses
     assert session.snapshot()["controls"]["defibrillator"]["status"] == "ready"
     cmd(session, "disarm_defibrillator")
     assert session.snapshot()["controls"]["defibrillator"]["status"] == "idle"
-
-    cmd(session, "cpr_quality", rate=120, depth_cm=6.0, recoil_percent=80)
-    assert session.snapshot()["controls"]["cpr_quality"] == {"rate": 120, "depth_cm": 6.0, "recoil": 80}
 
 
 def test_lipid_bolus_and_infusion_reach_the_engine_and_round_trip_through_controls(advance_time):
@@ -1264,7 +1259,7 @@ def test_extracorporeal_va_ecmo_and_multisite_blood_gas_round_trip(advance_time)
 
 
 def test_extracorporeal_cpb_cardioplegia_and_ph_stat_round_trip(advance_time, advance_web_session):
-    """CPB cannulas, LV vent, cardioplegia, reservoir fluid/reinfusion, sweep FCO2, and pH-stat ABGs round-trip via JSON."""
+    """CPB LV vent, cardioplegia, reservoir fluid/reinfusion, sweep FCO2, and pH-stat ABGs round-trip via JSON."""
     session = WebSession({**PATIENT, "mode": "steady_state", "arterial_line_enabled": True})
     session.engine.config.dt = 0.5
     cmd(session, "run", running=True)
@@ -1276,8 +1271,6 @@ def test_extracorporeal_cpb_cardioplegia_and_ph_stat_round_trip(advance_time, ad
         mode="cpb",
         blood_flow=4.5,
         sweep_gas=3.0,
-        arterial_fr=20,
-        venous_fr=32,
         water_target_c=28.0,
         blood_gas_strategy="ph_stat",
         lv_vent=1.5,
@@ -1290,7 +1283,6 @@ def test_extracorporeal_cpb_cardioplegia_and_ph_stat_round_trip(advance_time, ad
         cardioplegia=True,
         sweep_sevo=1.5,
         sweep_fco2=0.04,
-        arterial_fr=18,
         lv_vent=2.5,
     )
     assert session.engine.extracorporeal.state.lv_vent_l_min == pytest.approx(2.5)
@@ -1305,12 +1297,10 @@ def test_extracorporeal_cpb_cardioplegia_and_ph_stat_round_trip(advance_time, ad
     assert ec_cpb["sevo"] == pytest.approx(1.5)
     assert ec_cpb["fco2"] == pytest.approx(4.0)
     assert ec_cpb["blood_gas_strategy"] == "ph_stat"
-    assert ec_cpb["arterial_fr"] == 18
     assert ec_cpb["lv_vent"] == pytest.approx(2.5)
     assert ec_cpb["cardioplegia_protocol"] == "del_nido"
     assert ec_cpb["cardioplegia_route"] == "retrograde"
     assert ec_cpb["cardioplegia_active"] is True
-    assert ec_cpb["arterial_line_pressure"] > 100
     assert snap_cpb["vitals"]["art"][0] is None and snap_cpb["vitals"]["art"][2] > 40.0
 
     cmd(session, "cardioplegia_stop")
@@ -1401,17 +1391,13 @@ def test_cpb_act_gate_and_protamine_bypass_blocks():
 
 @pytest.mark.invariant
 def test_web_extracorporeal_command_atomicity():
-    """Extracorporeal commands stay atomic on invalid multi-field, FiO2, clamp, and cannula updates."""
+    """Extracorporeal commands stay atomic on invalid multi-field, FiO2, and clamp updates."""
     session = WebSession({**PATIENT, "mode": "steady_state"})
     cmd(session, "drug_bolus", key="heparin", amount=25000)
     cmd(session, "extracorporeal_start", mode="cpb", blood_flow=4.5, sweep_gas=3.0)
     with pytest.raises(ValueError, match="sweep gas"):
         cmd(session, "extracorporeal_settings", blood_flow=2.5, sweep_gas=99.0)
     assert session.engine.extracorporeal.state.target_blood_flow_l_min == pytest.approx(4.5)
-    before_fr = session.engine.extracorporeal.state.arterial_cannula_fr
-    with pytest.raises(ValueError, match="integer"):
-        cmd(session, "extracorporeal_settings", arterial_fr=18.5)
-    assert session.engine.extracorporeal.state.arterial_cannula_fr == before_fr
     with pytest.raises(ValueError, match="Conflicting"):
         cmd(session, "extracorporeal_settings", sweep_fio2=0.8, fio2_percent=50)
     with pytest.raises(ValueError, match="cross-clamp"):
@@ -1472,7 +1458,7 @@ def test_airway_crisis_and_thoracic_embolism_commands_round_trip():
 
     session = WebSession({**PATIENT, "mode": "steady_state"})
     dist_keys = {d["key"] for d in parse(session.info())["disturbances"]}
-    assert dist_keys == {"stim_intubation_pulse", "stim_intubation_clinical", "stim_sustained_surgery"}
+    assert dist_keys == {"stim_intubation_pulse", "stim_sustained_surgery"}
     cmd(session, "run", running=True)
     cmd(session, "difficult_airway", profile="anterior_dl")
     cmd(session, "airway", mode="Mask")
@@ -1883,14 +1869,12 @@ def test_web_warning_feedback_passes_through_and_clears():
     assert alk_warn["medication"]["key"] == "sodium_bicarbonate"
     assert cmd(hypo, "dismiss_feedback") == {"feedback": None}
 
-    # LAST drug-route checks: TCI/rate escalation warns, epidural down-titration does not, TCI->manual vaso warns.
+    # LAST drug-route checks: rate escalation warns, epidural down-titration does not, vaso infusion warns.
     last = WebSession({**PATIENT, "mode": "awake", "tci_enabled": True})
     last.engine.start()
     last.engine.trigger_last_crisis("bupivacaine", 90.0)
     last.engine.step(0.5)
-    assert cmd(last, "drug_target", key="epi", target=2.0).get("feedback") is None
-    assert cmd(last, "drug_target", key="epi", target=12.0)["feedback"]["code"] == "high_dose_epi_in_last"
-    cmd(last, "drug_target", key="epi", target=None)
+    assert cmd(last, "drug_rate", key="epi", rate=5.0).get("feedback") is None
     assert cmd(last, "drug_rate", key="epi", rate=25.0)["feedback"]["code"] == "high_dose_epi_in_last"
 
     last.engine.place_epidural(True)
@@ -1898,7 +1882,6 @@ def test_web_warning_feedback_passes_through_and_clears():
     assert cmd(last, "neuraxial_epidural_rate", ml_hr=5.0).get("feedback") is None
     assert cmd(last, "neuraxial_epidural_rate", ml_hr=12.0)["feedback"]["code"] == "lidocaine_in_last"
 
-    cmd(last, "drug_target", key="vaso", target=10.0)
     assert cmd(last, "drug_rate", key="vaso", rate=0.02)["feedback"]["code"] == "vasopressin_in_last"
 
 

@@ -76,6 +76,14 @@ class CoronaryModel:
         self.energy_failure = 0.0
         self.injury = 0.0
 
+    def reset_injury_state(self) -> None:
+        """Clear transient ischemic and shock-stunning accumulators after hidden settle."""
+        self.ischemia = 0.0
+        self.shock_stunning = 0.0
+        self.injury = 0.0
+        self.energy_reserve = 1.0
+        self.energy_failure = 0.0
+
     def apply_shock(self, energy_j: float = 200.0) -> None:
         """Apply transient contractile stunning from a countershock (Tokano 1998)."""
         if not math.isfinite(energy_j) or energy_j <= 0.0:

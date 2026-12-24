@@ -370,7 +370,7 @@ def test_fentanyl_depresses_breathing_and_accumulates(engine_factory, advance_ti
     engine.enable_tci("fentanyl", 2.0)
     advance_time(engine, 15 * 60, dt=2.0, monitors=False)
     assert engine.prediction_model("fentanyl").state.ce == pytest.approx(2.0, rel=0.03)
-    short_half_time = engine.get_predicted_csht("fentanyl")
+    short_half_time = engine.prediction_model("fentanyl").simulate_decay(max_seconds=7200)
 
     # Keep the short pump history in the engine. The three-hour accumulation
     # comparison only needs PK; long full-engine stability has its own test.

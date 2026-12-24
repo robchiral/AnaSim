@@ -58,7 +58,6 @@ def acid_base_p50(
     temp_p50: float | None = None,
     pco2_scale: float | None = None,
     at_37: bool = False,
-    dpg_fraction: float = 1.0,
     methb_fraction: float = 0.0,
 ) -> float:
     """Dash 2016 Eqs. 9-10 at in-vivo temperature (or 37 °C for ABG warming).
@@ -69,9 +68,8 @@ def acid_base_p50(
     Human whole-blood alkaline Bohr shift saturates near pH 6.4 (P50 ~70 mmHg
     at 37 °C, unchanged down to pH 6.0 and PCO2 30->90 mmHg; Refsum 1997), so
     pH and PCO2 inputs are bounded to prevent polynomial divergence beyond the
-    Dash 2016 fit range. 2,3-DPG depletion (dpg_fraction < 1.0, Bennett-Guerrero
-    2007) left-shifts P50 by up to 28% (Dash 2016 Eq. 9c), and Fe3+ heme
-    oxidation (methb_fraction > 0) further left-shifts P50 via allosteric coupling.
+    Dash 2016 fit range. Fe3+ heme oxidation (methb_fraction > 0) left-shifts
+    P50 via allosteric coupling.
     """
     if at_37:
         if not math.isfinite(ph_37 + pco2_37):
@@ -95,8 +93,6 @@ def acid_base_p50(
     ph_factor = 26.8 + delta_ph * (-25.535 + delta_ph * (10.646 - 1.764 * delta_ph))
     co2_factor = 26.8 + delta_co2 * (0.1273 + 0.0001083 * delta_co2)
     p50 = t_p50 * ph_factor * co2_factor * _INV_P50_STD_SQ
-    if not math.isnan(dpg_fraction) and dpg_fraction < 1.0:
-        p50 *= 1.0 - 0.28 * (1.0 - (0.0 if dpg_fraction <= 0.0 else dpg_fraction))
     if not math.isnan(methb_fraction) and methb_fraction > 0.0:
         p50 *= 1.0 - 0.55 * (0.70 if methb_fraction >= 0.70 else methb_fraction)
     return p50 if p50 > 0.5 else 0.5
@@ -280,7 +276,6 @@ def resolve_blood_contents(
     temp_p50: float | None = None,
     pco2_scale: float | None = None,
     solubility: float | None = None,
-    dpg_fraction: float = 1.0,
     methb_fraction: float = 0.0,
     p50_guess: float | None = None,
 ) -> tuple[float, float, float, float, float, float]:
@@ -298,7 +293,7 @@ def resolve_blood_contents(
     else:
         p50 = acid_base_p50(
             ph, pco2, temp_c,
-            temp_p50=t_p50, pco2_scale=c_scale, dpg_fraction=dpg_fraction, methb_fraction=methb_fraction,
+            temp_p50=t_p50, pco2_scale=c_scale, methb_fraction=methb_fraction,
         )
     po2, sat = po2_and_sat_from_content(o2_l_l, hb_g_dl, p50, po2_guess, solubility=sol)
     hco3 = 24.5
@@ -312,7 +307,7 @@ def resolve_blood_contents(
             if d_ph > 1e-12 or d_pco2 > 1e-10:
                 new_p50 = acid_base_p50(
                     ph, pco2, temp_c,
-                    temp_p50=t_p50, pco2_scale=c_scale, dpg_fraction=dpg_fraction, methb_fraction=methb_fraction,
+                    temp_p50=t_p50, pco2_scale=c_scale, methb_fraction=methb_fraction,
                 )
                 abs_dp50 = abs(new_p50 - p50)
                 if abs_dp50 > 1e-11 * p50:
@@ -332,7 +327,7 @@ def resolve_blood_contents(
         if d_ph > 0.0 or d_pco2 > 0.0:
             new_p50 = acid_base_p50(
                 ph, pco2, temp_c,
-                temp_p50=t_p50, pco2_scale=c_scale, dpg_fraction=dpg_fraction, methb_fraction=methb_fraction,
+                temp_p50=t_p50, pco2_scale=c_scale, methb_fraction=methb_fraction,
             )
             abs_dp50 = abs(new_p50 - p50)
             if abs_dp50 > 1e-11 * p50:

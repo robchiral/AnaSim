@@ -216,17 +216,15 @@ succinylcholine, and esmolol continues without flow.
 
 Target-controlled infusion (TCI) varies infusion rates within pump limits to
 reach a predicted plasma or effect-site target. Propofol, remifentanil,
-fentanyl, and dexmedetomidine support plasma or effect-site targeting, while
-rocuronium and vasoactive infusions target plasma concentration.
+fentanyl, and dexmedetomidine support plasma or effect-site targeting.
 
-As in clinical pumps, TCI for propofol, remifentanil, fentanyl,
-dexmedetomidine, and rocuronium uses only age, weight, height, and sex. The
+As in clinical pumps, TCI for propofol, remifentanil, fentanyl, and
+dexmedetomidine uses only age, weight, height, and sex. The
 pump prediction does not account for sampled patient variability, pregnancy,
 measured creatinine clearance, organ impairment, blood loss, low cardiac output,
-midazolam interactions, or sugammadex, so actual patient concentrations can drift
+or midazolam interactions, so actual patient concentrations can drift
 away from the pump target. After major blood loss, for instance, actual
-propofol and remifentanil concentrations rise above the displayed target. Vasoactive TCI predicts from
-the patient's current PK state.
+propofol and remifentanil concentrations rise above the displayed target.
 
 Population pump models ignore manual boluses, reset their drug history when
 restarted after a manual infusion, and retain their own history across a stop.
@@ -234,14 +232,6 @@ Changing a target keeps the active plasma or effect-site mode, and setting a
 manual rate turns off TCI for that drug. When a session starts in steady-state
 maintenance, `tci_enabled` initializes either a 30-minute TCI pump history or
 manual infusions.
-
-Decrement times for propofol, remifentanil, fentanyl, and dexmedetomidine come
-from the pump model while TCI or pump history is active, and otherwise from the
-patient's live PK model (including sessions with TCI disabled). Rocuronium decrement time
-uses the patient's full PK and neuromuscular state, including hypothermia and
-sugammadex back-flux. Heparin and protamine decrement times simulate coupled
-nonlinear clearance and active plasma neutralization. Norepinephrine decrement
-time is the time to fall halfway back to the endogenous baseline.
 
 ## Anesthetic drug effects
 
@@ -1483,8 +1473,8 @@ of baseline blood volume (up to 35% of blood volume within 10 minutes in Fisher
 endothelial leak, and the leak slows once the trigger is
 removed, though ongoing reactions often need repeated crystalloid boluses.
 
-Transfused packed red cells track donor red-cell volume, hemoglobin, and
-residual 2,3-DPG separately from their protein-free supernatant, which follows
+Transfused packed red cells track donor red-cell volume and hemoglobin
+separately from their protein-free supernatant, which follows
 crystalloid kinetics. Fresh frozen plasma (FFP), platelets, and cryoprecipitate
 retain a larger intravascular fraction alongside diluted donor albumin and
 restore hemostatic factors in [`CoagulationModel`](../anasim/physiology/coagulation.py).
@@ -1529,20 +1519,11 @@ hemorrhagic shock data in Kveim and Nesbakken 1979). Gluconate clears slowly
 osmolarity limits without generating base, plus minor slow metabolism) and binds
 ionized calcium weakly (Davies 2011; Weinberg 2015, 2018; Chaussard 2020).
 
-Stored packed red cells support selectable storage ages from 1 to 42 days
-(default 21 days), interpolating supernatant potassium, lactate, and glucose
-across the Day 2 to 42 SAGM storage trajectory (Rabcuka 2025 Table 3; Day 1 uses
-Day 2 values) alongside a smooth monotonic pH and PCO₂ curve anchored to Day 21
-(pH 6.50, PCO₂ 13.0 kPa in Rabcuka 2025). Storage also
-depletes red-cell 2,3-DPG (Bennett-Guerrero 2007), which left-shifts
-oxyhemoglobin P₅₀ (Dash 2016) and lowers mixed venous PO₂ without reducing
-critical systemic oxygen extraction or resting oxygen uptake (canine hemorrhage
-data in Schumacker 1987; human transfusion data in Valeri and Collins 1971)
-until in-vivo regeneration restores 2,3-DPG over hours (Valeri and Collins
-1971). Older
-packed red cells therefore deliver larger potassium, lactate, and acid loads
-(intraoperative RBC transfusion-associated hyperkalemic cardiac arrest series in
-Smith 2008) alongside higher oxygen affinity than fresh units. Fresh frozen plasma and platelets carry ~20 mmol/L citrate (CPD and additive-solution
+Stored packed red cells use a fixed Day 21 SAGM additive-solution supernatant
+composition (potassium, lactate, glucose, pH 6.50, and PCO₂ 13.0 kPa from
+Rabcuka 2025 Table 3), delivering potassium, lactate, and acid loads during
+massive transfusion (intraoperative RBC transfusion-associated hyperkalemic
+cardiac arrest series in Smith 2008). Fresh frozen plasma and platelets carry ~20 mmol/L citrate (CPD and additive-solution
 calculations in Dzik and Kirkley 1988, extended to cryoprecipitate in AnaSim),
 delivering roughly four times the citrate load per
 250 mL FFP or platelet unit (and ~1.5 times per 100 mL cryoprecipitate pool)
@@ -1972,8 +1953,7 @@ buffering](../anasim/physiology/blood_chemistry.py) builds on Rees 2010 with
 plasma albumin and phosphate charge from Figge 2018, and hemoglobin oxygen
 affinity uses Dash 2016 bounded at extreme acidemia where the human alkaline
 Bohr shift saturates near pH 6.4 (P₅₀ near 70 mmHg; in vitro human blood
-tonometry in Refsum 1997), with 2,3-DPG
-shifts after stored red-cell transfusion (Bennett-Guerrero 2007). Gas exchange and
+tonometry in Refsum 1997). Gas exchange and
 oxygen-affinity shifts conserve CO₂, oxygen, and buffer base, and bleeding,
 fluids, transfusion, and urine add or remove buffer base directly.
 
@@ -2301,8 +2281,8 @@ escalates to a red high-priority alarm and tile highlight. Along with `SpO2Desat
 ventilation), low inspired oxygen (`FiO2`), oxygen supply failure (`O2Supply`, `O2Pipeline`),
 lost ventilator drive gas (`VentDrive`), CPB low reservoir (`ReservoirLow`),
 venous suction (`VenousSuction`), excessive rewarming gradient
-(`RewarmGradient`), and high bypass line pressures (`ArtLinePressure`,
-`CSPressure`), lethal rhythm
+(`RewarmGradient`), and high coronary sinus cardioplegia pressure
+(`CSPressure`), lethal rhythm
 and extreme-low alarms break prior silence, re-break silence if they recur after
 clearing, and sound a faster, higher-pitched cadence. Core temperature alarms outside 35.5 to
 38.0 °C. Peak airway pressure alarms above 40 cmH₂O, when a pressure-limited ventilator
@@ -2578,8 +2558,8 @@ blood-flow and membrane-area limits (Schmidt 2013; porcine data of Karagiannidis
   cases.
 - **VA ECMO** diverts venous blood in parallel into the arterial tree,
   separating native LV output, pulmonary flow, and pump flow (Donker 2019).
-  Closed-circuit drainage is bounded by venous return volume and cannula
-  conductance (bench adult ECMO venous drainage curves in Broman 2019), raising
+  Closed-circuit drainage is bounded by venous return volume and the venous
+  drainage ceiling (bench adult ECMO venous drainage curves in Broman 2019), raising
   the `VenousSuction` alarm during closed-circuit VV or VA ECMO venous chatter
   when demand outstrips drainage, so total
   steady-state systemic flow (`Q_RV + Q_ECMO`, Dickstein 2018) cannot exceed the
@@ -2595,7 +2575,7 @@ blood-flow and membrane-area limits (Schmidt 2013; porcine data of Karagiannidis
   simulation of Stevens 2017), causing differential oxygenation (Harlequin
   syndrome) when native lungs fail, whereas central cannulation mixes both
   streams uniformly. Regional upper, lower, and coronary arterial pools advect
-  gases, hemoglobin, methemoglobin, 2,3-DPG, and Stewart buffers at total aortic
+  gases, hemoglobin, methemoglobin, and Stewart buffers at total aortic
   transit rate and wash out smoothly across transitions to VV ECMO, CPB, or
   native circulation so low pump flow preserves gas-transit lag. Upper-body
   arterial gas tensions drive cerebral oxygenation, chemoreflexes, and hypoxic
@@ -2604,13 +2584,8 @@ blood-flow and membrane-area limits (Schmidt 2013; porcine data of Karagiannidis
   SpO₂, suppresses cardiac arrest, and supports optional bypass alarm silence.
 - **CPB** adds central arterial return and passive venous drainage from stressed
   volume into an open reservoir with a low-level alarm (Magder and De Varennes
-  1998), parking and conserving isolated circuit blood, solutes, drugs, lipid
-  emulsion, insulin, methylene blue, and coagulation factors when clamped or
-  discarded at separation. Arterial (15 to 24 Fr, default 22 Fr) and venous (20
-  to 36 Fr, default 32 Fr) cannula pressure-flow mechanics follow bench water
-  M-number mechanics in Sinard 1991 (tested to 21 Fr arterial and 40 Fr venous,
-  extrapolated to 22 to 24 Fr arterial and scaled by blood viscosity), driving gravity drainage and the `ArtLinePressure`
-  alarm (>300 mmHg). Prime hemodilution lowers viscosity and SVR (Gordon 1975),
+  1998), supporting venous-line clamping and optional reservoir or full circuit
+  reinfusion at separation. Prime hemodilution lowers viscosity and SVR (Gordon 1975),
   cooling raises viscosity (in vitro data of Eckmann 2000), and active heat
   exchange drives a two-compartment thermal model matching deep-hypothermic
   core-periphery gradients (Stone 1995) and forced-air-blunted rewarming
@@ -3112,8 +3087,8 @@ blocking the action when:
 - vasopressin, beta-blockers (esmolol or labetalol), local anesthetics
   (lidocaine, bupivacaine, or ropivacaine, including neuraxial doses and del
   Nido cardioplegia),
-  flumazenil, high-dose epinephrine (bolus above 1.0 mcg/kg, infusion above
-  0.25 mcg/kg/min, or TCI target above 5 ng/mL), or propofol (bolus of 0.70
+  flumazenil, high-dose epinephrine (bolus above 1.0 mcg/kg or infusion above
+  0.25 mcg/kg/min), or propofol (bolus of 0.70
   mg/kg or more, infusion of at least 75 mcg/kg/min, or TCI target of at least
   0.60 times age-adjusted propofol `c50`) during cardiovascular compromise are
   given during active LAST

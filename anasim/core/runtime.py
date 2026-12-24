@@ -96,7 +96,6 @@ from .projection import (
     is_cpb_isolated,
     is_esophageal_intubation,
     is_infraglottic_airway,
-    isolated_cpb_volume_ml,
     loss_of_response,
     mask_circuit_share,
     mask_leak,
@@ -398,7 +397,7 @@ def sync_all_circulation(
         and fluids._circulation == 1.0
         and fluids._arterial_synced
         and fluids._blood_sync.is_empty()
-        and abs(hemo.blood_volume / 1000.0 - (engine.resp.gas_transport.blood_volume + engine.resp._parked_circuit_vol_l)) <= 1e-6
+        and abs(hemo.blood_volume / 1000.0 - engine.resp.gas_transport.blood_volume) <= 1e-6
         and abs(hemo.hb_conc - fc0) <= hb_tol
         and glu._circulation == 1.0
         and lac._circulation == 1.0
@@ -455,15 +454,10 @@ def sync_all_circulation(
     resp = engine.resp
     if (
         not fluids._blood_sync.is_empty()
-        or abs(hemo.blood_volume / 1000.0 - (resp.gas_transport.blood_volume + resp._parked_circuit_vol_l)) > 1e-6
+        or abs(hemo.blood_volume / 1000.0 - resp.gas_transport.blood_volume) > 1e-6
         or abs(hemo.hb_conc - fc0) > hb_tol
     ):
         pulm_flow = hemo.state.pulmonary_flow if engine.extracorporeal.is_active else None
-        iso_vol = (
-            resp._parked_circuit_vol_l * 1000.0
-            if resp._parked_circuit_vol_l > 1e-9
-            else isolated_cpb_volume_ml(engine)
-        )
         hb_now = hemo.hb_conc
         hct_now = hemo.get_hematocrit()
         bv_now = hemo.blood_volume
@@ -473,9 +467,8 @@ def sync_all_circulation(
             bv_now,
             circulation=prior_pk_circ,
             pulmonary_flow=pulm_flow,
-            isolated_volume_ml=iso_vol,
         )
-        record_resp_fluid_sync(engine, hb_now, hct_now, bv_now, prior_pk_circ, pulm_flow, iso_vol)
+        record_resp_fluid_sync(engine, hb_now, hct_now, bv_now, prior_pk_circ, pulm_flow)
     fluids.sync_circulation(circ, ph=resp.state.ph_37)
     glu.sync_circulation(
         circ,
@@ -603,7 +596,6 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
         cpb_open_pre, cpb_res_pre = cpb_open_drainage_state(
             engine, ecmo_art_flow_pre, ecmo_ven_drain_pre,
         )
-        engine._sync_isolated_cpb_blood(ecmo_art_flow_pre)
         if engine._pending_cpb_reperfusion is not None and ecmo.is_cpb and not ecmo.state.aortic_cross_clamp:
             if ecmo_art_flow_pre > CPB_REPERFUSION_FLOW_L_MIN and ecmo.cardioplegia.protection < 0.25:
                 engine._trigger_pending_cpb_reperfusion()
@@ -1912,7 +1904,6 @@ def step_disturbances(
                         hematocrit=infusion.hematocrit,
                         retention_fraction=infusion.retention_fraction,
                         label=infusion.label,
-                        storage_days=infusion.storage_days,
                     )
                     if infusion.hematocrit > 0.0:
                         added_rbc = max(0.0, hemo.active_red_cell_volume_ml - rbc_pre)
@@ -2825,7 +2816,6 @@ def step_pk(
         from anasim.core.action_log import ACTION_INFUSION_RATE
 
         engine.infusion_rates["txa"] = 0.0
-        engine.tci.pop("txa", None)
         engine.actions.record(state.time + dt, ACTION_INFUSION_RATE, label="txa", amount=0.0)
     alb_pk = engine.pk_albuterol
     if alb_pk.has_mass():
@@ -3063,15 +3053,7 @@ def update_pk_covariates(engine: SimulationEngine, co_curr: float, *, dt: float 
     if base_bv <= 0.0 or base_co <= 0.0:
         return
     _sync_pk_circulation(engine, circulation)
-    if engine.extracorporeal.is_cpb and is_cpb_isolated(engine):
-        iso_now = max(0.0, engine.hemo.blood_volume - engine.hemo.patient_blood_volume) > 0.0
-        mix_bv_ml = engine.hemo.patient_blood_volume
-    else:
-        iso_now = False
-        mix_bv_ml = engine.hemo.blood_volume
-    park_transition = iso_now and not engine._cpb_pk_parked
-    unpark_transition = (not iso_now) and engine._cpb_pk_parked
-    v_ratio = clamp(mix_bv_ml / base_bv, 0.1, 2.5)
+    v_ratio = clamp(engine.hemo.blood_volume / base_bv, 0.1, 2.5)
     co_ratio = clamp(co_curr / base_co, 0.1, 2.0)
     renal_perf = engine.hemo.renal_perfusion
     temp_c = engine.state.temp_c
@@ -3083,7 +3065,7 @@ def update_pk_covariates(engine: SimulationEngine, co_curr: float, *, dt: float 
 
     last_scale = engine._pk_hemo_scale_cache
     # Changes below 0.1% leave concentrations unchanged at display precision.
-    if last_scale is not None and not (park_transition or unpark_transition):
+    if last_scale is not None:
         lv, lc, lr, lt = last_scale
         if (
             abs(v_ratio - lv) <= max(1e-3, 1e-3 * max(abs(v_ratio), abs(lv)))
@@ -3099,11 +3081,6 @@ def update_pk_covariates(engine: SimulationEngine, co_curr: float, *, dt: float 
     temp_dist = 1.6 ** ((clamped_t - 37.0) / 10.0) if clamped_t != 37.0 else 1.0
     tof._temp_c = temp_c
     pending = (v_ratio, co_ratio, renal_perf, bv_l, temp_c, temp_met, temp_dist)
-    park_iso_frac = (
-        clamp01(isolated_cpb_volume_ml(engine) / max(1e-3, engine.hemo.blood_volume))
-        if park_transition
-        else 0.0
-    )
     engine._pk_hemo_gen += 1
     engine._pk_hemo_pending = pending
     hemo_gen = engine._pk_hemo_gen
@@ -3112,138 +3089,41 @@ def update_pk_covariates(engine: SimulationEngine, co_curr: float, *, dt: float 
     active_all = engine._active_pk_all
     active_step = engine._active_pk_step
     key_by_idx = engine._pk_key_by_all_idx
-    if not (park_transition or unpark_transition):
-        sug_s = tof.sugammadex.state
-        if sug_s.c1 or sug_s.c2 or sug_s.c3 or sug_s.ce:
-            active_all.add(len(all_entries) - 2)
-        cplx_s = tof.complex.state
-        if cplx_s.c1 or cplx_s.c2 or cplx_s.c3 or cplx_s.ce:
-            active_all.add(len(all_entries) - 1)
-        rates = engine.infusion_rates
-        non_step_inf = engine._pk_non_step_infusion_idxs
-        for idx in tuple(active_all):
-            model, is_simple = all_entries[idx]
-            if is_simple:
-                s = model.state
-                has_state = bool(model.basal_input_rate or s.c1 or s.ce or s.c2 or s.c3)
-            else:
-                has_state = bool(model.basal_input_rate or model._has_active_hemo_state())
-            if not has_state:
-                key = key_by_idx[idx]
-                if key is not None and (
-                    (idx in non_step_inf and rates[key] > 0.0)
-                    or (key in active_step and rates.get(key, 0.0) > 0.0)
-                ):
-                    model._pending_hemo = pending
-                    applied_gen[idx] = hemo_gen
-                else:
-                    active_all.discard(idx)
-                    if key is not None:
-                        active_step.discard(key)
-                continue
-            model.update_hemodynamics(
-                v_ratio, co_ratio, renal_perf,
-                blood_volume_l=bv_l, temp_c=temp_c, temp_met=temp_met, temp_dist=temp_dist,
-            )
-            applied_gen[idx] = hemo_gen
-    else:
-        morph_pk = engine._pk_morphine
-        step_by_key = engine._pk_step_by_key
-        for idx, (model, is_simple) in enumerate(all_entries):
-            if unpark_transition:
-                parked_mass = engine._cpb_pk_parked_mass.pop(idx, 0.0)
-                m6g_act, m6g_norm = engine._cpb_pk_parked_m6g if model is morph_pk else (0.0, 0.0)
-                has_parked_m6g = model is morph_pk and (m6g_act > 0.0 or m6g_norm > 0.0)
-                if parked_mass > 0.0 or has_parked_m6g:
-                    model.update_hemodynamics(
-                        v_ratio, co_ratio, renal_perf,
-                        blood_volume_l=bv_l, temp_c=temp_c, temp_met=temp_met, temp_dist=temp_dist,
-                    )
-                    inv_v1 = 1.0 / max(1e-3, model.v1)
-                    if parked_mass > 0.0:
-                        model.state.c1 += parked_mass * inv_v1
-                    if has_parked_m6g:
-                        morph_pk._m6g_actual += m6g_act * inv_v1
-                        morph_pk._m6g_normal += m6g_norm * inv_v1
-                        engine._cpb_pk_parked_m6g = (0.0, 0.0)
-                    active_all.add(idx)
-                    key = key_by_idx[idx]
-                    if key is not None and key in step_by_key:
-                        active_step.add(key)
-                    applied_gen[idx] = hemo_gen
-                    continue
-            if is_simple:
-                if not model.basal_input_rate:
-                    s = model.state
-                    if not (s.c1 or s.ce or s.c2 or s.c3):
-                        model._pending_hemo = pending
-                        applied_gen[idx] = hemo_gen
-                        continue
-            elif not model.basal_input_rate and not model._has_active_hemo_state():
+    sug_s = tof.sugammadex.state
+    if sug_s.c1 or sug_s.c2 or sug_s.c3 or sug_s.ce:
+        active_all.add(len(all_entries) - 2)
+    cplx_s = tof.complex.state
+    if cplx_s.c1 or cplx_s.c2 or cplx_s.c3 or cplx_s.ce:
+        active_all.add(len(all_entries) - 1)
+    rates = engine.infusion_rates
+    non_step_inf = engine._pk_non_step_infusion_idxs
+    for idx in tuple(active_all):
+        model, is_simple = all_entries[idx]
+        if is_simple:
+            s = model.state
+            has_state = bool(model.basal_input_rate or s.c1 or s.ce or s.c2 or s.c3)
+        else:
+            has_state = bool(model.basal_input_rate or model._has_active_hemo_state())
+        if not has_state:
+            key = key_by_idx[idx]
+            if key is not None and (
+                (idx in non_step_inf and rates[key] > 0.0)
+                or (key in active_step and rates.get(key, 0.0) > 0.0)
+            ):
                 model._pending_hemo = pending
                 applied_gen[idx] = hemo_gen
-                continue
-            if park_transition:
-                is_morph_m6g = model is morph_pk and (morph_pk._m6g_actual > 0.0 or morph_pk._m6g_normal > 0.0)
-                if model.state.c1 > 0.0 or is_morph_m6g:
-                    v1_before = model.v1
-                    c1_before = model.state.c1
-                    m6g_a0 = morph_pk._m6g_actual if is_morph_m6g else 0.0
-                    m6g_n0 = morph_pk._m6g_normal if is_morph_m6g else 0.0
-                    model.update_hemodynamics(
-                        v_ratio, co_ratio, renal_perf,
-                        blood_volume_l=bv_l, temp_c=temp_c, temp_met=temp_met, temp_dist=temp_dist,
-                    )
-                    v1_after = model.v1
-                    if v1_before > v1_after:
-                        dv = v1_before - v1_after
-                        if c1_before > 0.0:
-                            # Hold the circuit's central-compartment drug share outside patient blood
-                            # so clamping off CPB conserves total mass without concentrating patient C1.
-                            engine._cpb_pk_parked_mass[idx] = c1_before * dv
-                            model.state.c1 = c1_before
-                        if is_morph_m6g:
-                            engine._cpb_pk_parked_m6g = (m6g_a0 * dv, m6g_n0 * dv)
-                            morph_pk._m6g_actual = m6g_a0
-                            morph_pk._m6g_normal = m6g_n0
-                    elif park_iso_frac > 0.0:
-                        # Above the v_ratio ceiling, park the isolated circuit's mass share directly.
-                        v_scale = v1_before / v1_after if v1_after > 0.0 else 1.0
-                        if c1_before > 0.0:
-                            engine._cpb_pk_parked_mass[idx] = c1_before * v1_before * park_iso_frac
-                            model.state.c1 = c1_before * (1.0 - park_iso_frac) * v_scale
-                        if is_morph_m6g:
-                            engine._cpb_pk_parked_m6g = (
-                                m6g_a0 * v1_before * park_iso_frac,
-                                m6g_n0 * v1_before * park_iso_frac,
-                            )
-                            morph_pk._m6g_actual = m6g_a0 * (1.0 - park_iso_frac) * v_scale
-                            morph_pk._m6g_normal = m6g_n0 * (1.0 - park_iso_frac) * v_scale
-                    applied_gen[idx] = hemo_gen
-                    continue
-            model.update_hemodynamics(
-                v_ratio, co_ratio, renal_perf,
-                blood_volume_l=bv_l, temp_c=temp_c, temp_met=temp_met, temp_dist=temp_dist,
-            )
-            applied_gen[idx] = hemo_gen
-    engine.pk_albuterol.update_blood_volume(
-        v_ratio, park=park_transition, unpark=unpark_transition, iso_frac=park_iso_frac,
-    )
-    engine.glucose.update_endo_insulin_volume(
-        v_ratio, bv_l, park=park_transition, unpark=unpark_transition, iso_frac=park_iso_frac,
-    )
-    if park_transition:
-        parked_lipid = engine.toxicity.lipid_ml * park_iso_frac
-        engine._cpb_parked_lipid_ml = parked_lipid
-        engine.toxicity.lipid_ml = max(0.0, engine.toxicity.lipid_ml - parked_lipid)
-        engine._cpb_pk_parked = True
-    elif unpark_transition:
-        if engine._cpb_parked_lipid_ml > 0.0:
-            engine.toxicity.lipid_ml += engine._cpb_parked_lipid_ml
-            engine._cpb_parked_lipid_ml = 0.0
-        engine._cpb_pk_parked = False
-        engine._cpb_pk_parked_mass.clear()
-        engine._cpb_pk_parked_m6g = (0.0, 0.0)
+            else:
+                active_all.discard(idx)
+                if key is not None:
+                    active_step.discard(key)
+            continue
+        model.update_hemodynamics(
+            v_ratio, co_ratio, renal_perf,
+            blood_volume_l=bv_l, temp_c=temp_c, temp_met=temp_met, temp_dist=temp_dist,
+        )
+        applied_gen[idx] = hemo_gen
+    engine.pk_albuterol.update_blood_volume(v_ratio)
+    engine.glucose.update_endo_insulin_volume(v_ratio, bv_l)
     engine._pk_hemo_scale_cache = (v_ratio, co_ratio, renal_perf, temp_c)
 
 
@@ -3970,7 +3850,6 @@ def step_physiology(
         hemo.extracorporeal_volume_ml = max(
             0.0, ecmo.total_circuit_mixing_volume_ml - engine._pending_cpb_reservoir_volume_ml(),
         )
-        engine._sync_isolated_cpb_blood(mean_cpb_pump)
         ecmo.sequestration.step(
             dt,
             mean_cpb_pump,
@@ -4165,7 +4044,7 @@ def step_physiology(
     can_make_urine = not (hemo.config.vol_clearance is not None and hemo.config.vol_clearance <= 0.0)
     min_bv_urine = max(
         BLOOD_VOLUME_MIN + max(0.0, hemo.extracorporeal_volume_ml),
-        hemo._isolated_cpb_vol_ml + hemo.active_red_cell_volume_ml / MAX_HEMATOCRIT,
+        hemo.active_red_cell_volume_ml / MAX_HEMATOCRIT,
     )
     glu_urine_gate = 0.0 if not can_make_urine else clamp01((hemo.blood_volume - min_bv_urine) / 50.0)
     glucose_state = engine.glucose.step(
@@ -4510,16 +4389,14 @@ def step_physiology(
         hct_post = hemo.get_hematocrit()
         bv_post = hemo.blood_volume
         pulm_post = hemo_state.pulmonary_flow if ecmo_active else None
-        iso_post = isolated_cpb_volume_ml(engine, ecmo_art_flow if ecmo_cpb else None)
         engine.resp.sync_fluid_balance_now(
             hb_post,
             hct_post,
             bv_post,
             circulation=fluid_circulation,
             pulmonary_flow=pulm_post,
-            isolated_volume_ml=iso_post,
         )
-        record_resp_fluid_sync(engine, hb_post, hct_post, bv_post, fluid_circulation, pulm_post, iso_post)
+        record_resp_fluid_sync(engine, hb_post, hct_post, bv_post, fluid_circulation, pulm_post)
         resp_state = engine.resp.state
         if ecmo_art and ecmo._last_pass is not None:
             resp_m = engine.resp
@@ -4631,8 +4508,6 @@ def step_physiology(
         engine._sync_pacemaker()
         hemo_state = hemo.state
         rhythm_changed = True
-    if ecmo_active:
-        ecmo.update_line_pressures(hemo_state.map, blood_viscosity_ratio(engine))
     post_circ = hemo.circulation_fraction(hemo_state.co)
     if rhythm_changed or abs(post_circ - glucose_circ) > 1e-6:
         sync_all_circulation(engine, post_circ, defer_coag_volumes=True)

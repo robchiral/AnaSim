@@ -1821,7 +1821,6 @@ kbd {
 .fluid-key span { font-size: var(--text-base); color: var(--text); }
 .fluid-key small { font-size: var(--text-sm); color: var(--text-dim); font-weight: 400; white-space: nowrap; }
 .resus-stack { gap: var(--sp-3); }
-#c-cpr-settings { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 
 .cpr-timer { color: var(--danger-soft); }
 

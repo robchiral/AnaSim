@@ -105,21 +105,19 @@ def test_awake_paralysis_does_not_supply_hypnosis_or_block_the_pressor_response(
 
 @pytest.mark.parametrize(
     "case",
-    ["drug_rate", "drug_target", "small_propofol", "flumazenil_reversal", "tci_propofol_exempt"],
+    ["drug_rate", "small_propofol", "flumazenil_reversal", "tci_propofol_exempt"],
 )
-def test_awake_nmba_warning_tracks_infusion_tci_small_dose_and_flumazenil_reversal(
+def test_awake_nmba_warning_tracks_infusion_small_dose_and_flumazenil_reversal(
     case, engine_factory, advance_time,
 ):
-    """Awake NMBA checks warn on infusions, TCI, tiny propofol doses, and post-flumazenil reversal,
+    """Awake NMBA checks warn on infusions, tiny propofol doses, and post-flumazenil reversal,
     while stopping infusions or starting induction-level propofol TCI clears the warning."""
-    if case in ("drug_rate", "drug_target"):
+    if case == "drug_rate":
         session = WebSession({"tci_enabled": True})
-        field = "rate" if case == "drug_rate" else "target"
-        val = 10 if case == "drug_rate" else 3
-        result = command(session, case, key="roc", **{field: val})
+        result = command(session, "drug_rate", key="roc", rate=10)
         assert result["feedback"]["code"] == "awake_neuromuscular_block"
         assert result["medication"]["key"] == "roc"
-        res_stop = command(session, case, key="roc", **{field: 0})
+        res_stop = command(session, "drug_rate", key="roc", rate=0)
         assert res_stop["medication"]["key"] == "roc" and res_stop["feedback"] is None
     elif case == "small_propofol":
         session = WebSession({})

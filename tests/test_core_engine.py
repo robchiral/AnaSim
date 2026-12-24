@@ -414,14 +414,12 @@ def test_stop_events_clears_all_crises(engine_factory, advance_time):
 
 
 def test_engine_command_bounds_and_pipeline_pressure_coercion(engine_factory):
-    """Engine step(dt), CSHT, FGF, bolus, hemorrhage, gas-pipeline, monitor, and unit guards reject invalid inputs."""
+    """Engine step(dt), FGF, bolus, hemorrhage, gas-pipeline, monitor, and unit guards reject invalid inputs."""
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
     with pytest.raises(ValueError):
         eng.step(2.1)
     with pytest.raises(ValueError):
         eng.step(1000.0)
-    with pytest.raises(ValueError):
-        eng.get_predicted_csht("propofol", max_seconds=True)
     with pytest.raises(ValueError):
         eng.set_fgf(100.0, 0.0, 0.0)
     with pytest.raises(ValueError):
@@ -588,7 +586,6 @@ def test_infusion_rates_convert_the_prescribed_units(engine_factory):
         ("protamine", 60.0),
         ("insulin", 3.6),
         ("naloxone", 3.6),
-        ("flumazenil", 3.6),
         ("txa", 3600.0),
     )
     # Each user rate is one model unit per second.

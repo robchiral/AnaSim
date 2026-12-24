@@ -85,10 +85,6 @@ class ExtracorporealState:
     reservoir_volume_ml: float = 0.0
     venous_drainage_l_min: float = 0.0
     reservoir_low_alarm: bool = False
-    arterial_cannula_fr: int = 22
-    venous_cannula_fr: int = 32
-    arterial_line_pressure_mmhg: float = 0.0
-    arterial_line_high_alarm: bool = False
     # Suction chatter, thermal safety (Engelman 2015), and post-CPB vasoplegia (Leyh 2003)
     venous_suction_alarm: bool = False  # Closed-circuit ECMO venous drainage chatter
     arterial_outlet_temp_c: float = 37.0  # Arterial blood temperature exiting heat exchanger (°C)

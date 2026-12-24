@@ -358,7 +358,6 @@ class SimulationState:
     ecmo_co2_removal: float = 0.0  # STPD mL/min
     cpb_reservoir_ml: float = 0.0  # Open venous reservoir level, mL
     cpb_cross_clamp: bool = False
-    cpb_arterial_line_pressure: float = 0.0  # Extracorporeal arterial return line pressure, mmHg
     cpb_cardioplegia_protocol: str = "buckberg"
     cpb_cardioplegia_route: str = "antegrade"
     cpb_cardioplegia_active: bool = False
@@ -381,7 +380,6 @@ class SimulationState:
     fibrinogen_g_l: float = 3.2  # Plasma fibrinogen, g/L
     platelets_10e9_l: float = 250.0  # Platelet count, x10^9/L (K/uL)
     inr: float = 1.0  # International normalized ratio
-    rbc_23dpg_fraction: float = 1.0  # Circulating RBC 2,3-DPG fraction relative to fresh blood
 
     # Thoracic and embolic crisis telemetry.
     pneumothorax_pressure: float = 0.0  # Intrapleural tension above baseline, mmHg

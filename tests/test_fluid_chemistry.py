@@ -1026,59 +1026,6 @@ def test_obesity_scales_lactate_and_citrate_pools_by_lean_mass(engine_factory):
 
 
 @pytest.mark.clinical
-def test_prbc_storage_age_electrolytes_and_23dpg_regeneration(engine_factory, advance_time):
-    """Rabcuka 2025 / Bennett-Guerrero 2007: older stored PRBCs (42 d vs 2 d) deliver higher K+
-    and lactate, lower BE, deplete 2,3-DPG to left-shift P50, and regenerate 2,3-DPG in vivo.
-    """
-    base = engine_factory(
-        config=SimulationConfig(mode="steady_state", maintenance_fluid_ml_hr=0.0, rng_seed=1),
-        start=True, weight=70.0, height=170.0, sex="male", baseline_hb=10.5,
-    )
-    base.give_drug_bolus("rocuronium", 70.0)
-    base.set_drug_rate("roc", 10.0)
-    default_check = copy.deepcopy(base)
-    default_check.give_blood(1200.0)
-    assert default_check.pending_infusions[-1].storage_days == pytest.approx(21.0)
-
-    outcomes = {}
-    engines = {}
-    for label, days in (("fresh", 2.0), ("standard", 21.0), ("old", 42.0)):
-        eng = copy.deepcopy(base)
-        eng.blood_infusion_rate_ml_min = 300.0
-        eng.give_blood(1200.0, storage_days=days)
-        advance_time(eng, 300.0, dt=5.0, monitors=False)
-        p50_37 = eng.resp._acid_base_p50(7.40, 40.0, at_37=True)
-        outcomes[label] = {
-            "k": eng.state.potassium,
-            "lac": eng.state.lactate,
-            "be": eng.state.base_excess,
-            "dpg": eng.state.rbc_23dpg_fraction,
-            "p50": p50_37,
-        }
-        engines[label] = eng
-
-    assert outcomes["old"]["k"] > outcomes["standard"]["k"] > outcomes["fresh"]["k"] + 0.12
-    assert outcomes["old"]["lac"] > outcomes["standard"]["lac"] > outcomes["fresh"]["lac"] + 0.20
-    assert outcomes["old"]["be"] < outcomes["fresh"]["be"] - 0.5
-    assert outcomes["old"]["dpg"] < outcomes["standard"]["dpg"] < outcomes["fresh"]["dpg"] - 0.15
-    assert outcomes["old"]["p50"] < outcomes["fresh"]["p50"] - 1.0
-
-    # Verify in-vivo 2,3-DPG regenerates through engine wiring and over 2 hours in FluidBalance.
-    regen = engines["old"]
-    dpg_post = regen.state.rbc_23dpg_fraction
-    advance_time(regen, 300.0, dt=10.0, monitors=False)
-    assert regen.state.rbc_23dpg_fraction > dpg_post
-    fb = regen.hemo.fluids
-    for _ in range(115):
-        fb.step(
-            60.0, ph=regen.state.ph, paco2=regen.state.pa_co2, resting_paco2=40.0,
-            renal_function=1.0, renal_perfusion=1.0, hepatic_function=1.0,
-            oxygen_supply=1.0, epinephrine=0.0,
-        )
-    assert fb.rbc_23dpg_fraction > dpg_post + 0.03
-
-
-@pytest.mark.clinical
 def test_ffp_and_platelets_deliver_greater_citrate_hypocalcemia_than_prbc(engine_factory, advance_time):
     """Ewalenko 1986 / Dzik and Kirkley 1988: FFP and platelets carry substantially more citrate
     per mL than SAGM PRBCs and drop ionized calcium deeper at matched infusion volume.
@@ -1340,9 +1287,8 @@ def test_stewart_strong_ion_charge_conservation_across_mgso4_and_fluids():
 
 
 @pytest.mark.invariant
-def test_transfusion_o2_conservation_and_storage_age_rbc_base_deficit(engine_factory):
-    """Saline dilution preserves total vascular O2 mass, PRBC infusion adds only stored-blood O2,
-    and donor RBC base deficit scales with storage age."""
+def test_transfusion_o2_conservation_and_rbc_base_deficit(engine_factory):
+    """Saline dilution preserves total vascular O2 mass and PRBC infusion adds stored-blood O2 and fixed SAGM base deficit."""
     eng = engine_factory(
         config=SimulationConfig(mode="steady_state", maintenance_fluid_ml_hr=0.0, rng_seed=2),
         start=True, baseline_hb=10.0,
@@ -1358,7 +1304,7 @@ def test_transfusion_o2_conservation_and_storage_age_rbc_base_deficit(engine_fac
     # 2. PRBC infusion adds donor stored-blood O2 (~60% SO2 at Hct 55% -> ~0.148 L/L PRBC).
     o2_total_1 = t.blood_amount(t.oxygen)
     hb_before = eng.hemo.hb_mass
-    eng.hemo.add_volume(1000.0, hematocrit=0.55, label="blood", storage_days=21.0)
+    eng.hemo.add_volume(1000.0, hematocrit=0.55, label="blood")
     eng.resp.update_fluid_balance(
         eng.hemo.hb_conc, eng.hemo.get_hematocrit(), eng.hemo.blood_volume, circulation=1.0,
     )
@@ -1366,10 +1312,6 @@ def test_transfusion_o2_conservation_and_storage_age_rbc_base_deficit(engine_fac
     added_hb_g = eng.hemo.hb_mass - hb_before
     assert added_o2 == pytest.approx(added_hb_g * 1.34 * 0.60 / 1000.0, rel=0.02)
     assert added_o2 == pytest.approx(0.148, abs=0.015)
-
-    _, base_fresh = eng.hemo.fluids._donor_rbc_state_for(7.15, 45.0, 5.0)
-    _, base_old = eng.hemo.fluids._donor_rbc_state_for(6.55, 110.0, 40.0)
-    assert base_old < base_fresh - 5.0
 
 
 @pytest.mark.clinical
@@ -1411,28 +1353,13 @@ def test_massive_citrate_calcium_binding_and_replacement_stays_bounded():
     fb_cit = FluidBalance(70.0, 5000.0, 2000.0)
     ica_0 = fb_cit.ionized_calcium(7.4)
     for _ in range(10):
-        fb_cit.infuse(300.0, 300.0, 0.55, "blood", storage_days=21.0)
+        fb_cit.infuse(300.0, 300.0, 0.55, "blood")
     ica_low = fb_cit.ionized_calcium(7.4)
     assert 0.3 < ica_low < ica_0 - 0.10
     # 2000 mg CaCl2 dihydrate = 13.6 mmol elemental Ca2+.
     fb_cit.give_calcium_chloride(2000.0 * 0.0068)
     ica_after = fb_cit.ionized_calcium(7.4)
     assert ica_low + 0.15 < ica_after < 3.0
-
-
-@pytest.mark.invariant
-def test_prbc_transfusion_conserves_donor_plasma_chloride_across_storage_age():
-    """PRBC transfusion adds exact donor plasma chloride mass independent of storage age."""
-    fb_fresh = FluidBalance(70.0, 5000.0, 2000.0)
-    fb_old = FluidBalance(70.0, 5000.0, 2000.0)
-    cl_before = fb_fresh.amounts["chloride"]
-    fb_fresh.infuse(300.0, 300.0, 0.55, "blood", storage_days=2.0)
-    fb_old.infuse(300.0, 300.0, 0.55, "blood", storage_days=35.0)
-    cl_added_fresh = fb_fresh.amounts["chloride"] - cl_before
-    cl_added_old = fb_old.amounts["chloride"] - cl_before
-    # 300 mL PRBC at Hct 0.55 has 135 mL plasma (~11-15 mEq Cl-) conserved across storage age.
-    assert 10.0 < cl_added_fresh < 16.0
-    assert cl_added_old == pytest.approx(cl_added_fresh, abs=0.5)
 
 
 @pytest.mark.invariant
@@ -1573,23 +1500,6 @@ def test_lu_2000_brookfield_2016_and_du_2019_magnesium_loading_and_pregnancy_cle
 
 
 @pytest.mark.clinical
-def test_schumacker_1987_and_valeri_1971_aged_prbc_23dpg_oxygen_extraction(engine_factory, advance_time):
-    """Canine Schumacker 1987 and human Valeri and Collins 1971: 35-day PRBC drops 2,3-DPG and PvO2 without impairing
-    critical O2ER or producing endogenous hypoxic lactic acidosis."""
-    fresh_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
-    aged_eng = copy.deepcopy(fresh_eng)
-    for eng, age_d in ((fresh_eng, 1.0), (aged_eng, 35.0)):
-        eng.blood_infusion_rate_ml_min = 300.0
-        eng.hemo.add_volume(-1500.0)
-        eng.give_blood(1500.0, storage_days=age_d)
-        advance_time(eng, 900.0, dt=5.0, monitors=False)
-    assert aged_eng.state.rbc_23dpg_fraction < 0.72
-    assert aged_eng.resp._blood_po2[2] < fresh_eng.resp._blood_po2[2] - 1.0
-    assert aged_eng.resp.oxygen_supply_fraction == pytest.approx(1.0, abs=1e-6)
-    assert aged_eng.lactate.excess_endogenous_mmol_l <= fresh_eng.lactate.excess_endogenous_mmol_l + 0.15
-
-
-@pytest.mark.clinical
 @pytest.mark.parametrize(("fluid", "urine_ml", "tolerance_ml"), [("crystalloid", 1000.0, 150.0), ("saline", 450.0, 100.0)])
 def test_awake_saline_is_excreted_more_slowly_than_ringers(fluid, urine_ml, tolerance_ml):
     """Reid 2003: 2 L over 1 h gave median 6 h urine of 1000 mL after Hartmann's
@@ -1644,36 +1554,15 @@ def test_awake_saline_is_excreted_more_slowly_than_ringers(fluid, urine_ml, tole
 
 
 @pytest.mark.invariant
-def test_cacl2_bleed_and_circuit_park_unpark_conserve_calcium_and_chloride():
-    """Homogeneous bleed and repeated CPB park/unpark cycles after IV CaCl2 conserve iCa and Cl-."""
+def test_cacl2_bleed_conserves_calcium_and_chloride():
+    """Homogeneous bleed after IV CaCl2 conserves ionized calcium and chloride concentrations."""
     fb = FluidBalance(70.0, 5000.0, 2000.0)
     fb.give_calcium_chloride(6.8)
     ica0 = fb.ionized_calcium(7.4)
     cl0 = fb.concentration("chloride")
-    fb_b = copy.deepcopy(fb)
-    fb_b.bleed(2000.0, 0.30)
-    fb_p = copy.deepcopy(fb)
-    fb_p.park_isolated_circuit(2000.0, 600.0)
-    fb_d = copy.deepcopy(fb_p)
-    fb_d.discard_parked_circuit(1000.0, 300.0)
-    fb_d.unpark_isolated_circuit()
-    for state_fb in (fb_b, fb_p, fb_d):
-        assert state_fb.ionized_calcium(7.4) == pytest.approx(ica0, abs=0.03)
-        assert state_fb.concentration("chloride") == pytest.approx(cl0, abs=1e-4)
-
-    # Repeated park/unpark cycles conserve chloride mass without ratcheting, and partial discard removes mass.
-    fb_loop = FluidBalance(70.0, 5000.0, 2000.0)
-    fb_loop.give_calcium_chloride(6.8)
-    cl_mass_0 = fb_loop.amounts["chloride"]
-    for _ in range(4):
-        fb_loop.park_isolated_circuit(1200.0, 360.0)
-        fb_loop.unpark_isolated_circuit()
-    assert fb_loop.amounts["chloride"] == pytest.approx(cl_mass_0, abs=1e-6)
-    fb_loop.park_isolated_circuit(1200.0, 360.0)
-    fb_loop.discard_parked_circuit(600.0, 180.0)
-    fb_loop.unpark_isolated_circuit()
-    assert 0.0 < fb_loop.amounts["chloride"] < cl_mass_0
-    assert fb_loop.exogenous_calcium_mmol < 6.8
+    fb.bleed(2000.0, 0.30)
+    assert fb.ionized_calcium(7.4) == pytest.approx(ica0, abs=0.03)
+    assert fb.concentration("chloride") == pytest.approx(cl0, abs=1e-4)
 
 
 @pytest.mark.invariant
@@ -1711,38 +1600,8 @@ def test_strong_ion_unmixed_scales_consistently_across_volume_paths(path):
 
 
 @pytest.mark.invariant
-def test_parked_circuit_chemistry_snapshot_and_empty_anion_cleanup():
-    """Parked CPB chemistry captures pre-subtraction levels, zero-time unpark conserves unmixed pools,
-    full discard clears the snapshot, and repeated massive bleed clears acetate/gluconate buffers."""
-    fb3 = FluidBalance(70.0, 5000.0, 2000.0)
-    fb3.give_calcium_chloride(6.8)
-    fb3.give_magnesium_sulfate(16.0, bolus_push_s=0.0)
-    fb3.infuse(1000.0, 1000.0, 0.0, "plasmalyte")
-    pre_ica = fb3.ionized_calcium(fb3.ph)
-    pre_mg = fb3.serum_magnesium()
-    pre_gluc = (fb3.glucose_mmol / fb3.active_ecf_l) * 18.016
-    pre_u = (
-        fb3.calcium_unmixed_mmol,
-        fb3.magnesium_unmixed_mmol,
-        fb3.acetate_unmixed_mmol,
-        fb3.gluconate_unmixed_mmol,
-    )
-    fb3.park_isolated_circuit(2000.0, 600.0)
-    chem = fb3.parked_circuit_chemistry(fb3.ph)
-    assert chem is not None
-    assert chem[3] == pytest.approx(pre_ica, abs=1e-4)
-    assert chem[4] == pytest.approx(pre_mg, abs=1e-4)
-    assert chem[5] == pytest.approx(pre_gluc, abs=1e-2)
-    assert fb3.serum_magnesium() == pytest.approx(pre_mg, abs=1e-4)
-    fb3_discard = copy.deepcopy(fb3)
-    fb3_discard.discard_parked_circuit(2000.0, 600.0)
-    assert fb3_discard.parked_circuit_chemistry(fb3_discard.ph) is None
-    fb3.unpark_isolated_circuit()
-    assert fb3.calcium_unmixed_mmol == pytest.approx(pre_u[0], abs=1e-6)
-    assert fb3.magnesium_unmixed_mmol == pytest.approx(pre_u[1], abs=1e-6)
-    assert fb3.acetate_unmixed_mmol == pytest.approx(pre_u[2], abs=1e-6)
-    assert fb3.gluconate_unmixed_mmol == pytest.approx(pre_u[3], abs=1e-6)
-
+def test_massive_bleed_clears_acetate_and_gluconate_buffers():
+    """Repeated massive bleed replaces Plasma-Lyte acetate and gluconate cleanly to zero."""
     fb_empty = FluidBalance(70.0, 5000.0, 2000.0)
     fb_empty.infuse(200.0, 200.0, 0.0, "plasmalyte")
     for _ in range(4):

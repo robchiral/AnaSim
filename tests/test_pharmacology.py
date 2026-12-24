@@ -721,7 +721,10 @@ class TestNeuromuscularEffectSite:
         roc_zero.state.c1 = 5.0
         roc_zero.circulation = 0.0
         tof_zero.ce = 3.0
-        assert tof_zero.simulate_decay(roc_zero, max_seconds=1800) == pytest.approx(30.0)
+        roc_zero.step(60.0, 0.0)
+        tof_zero.step_recovery(60.0, roc_zero)
+        assert roc_zero.state.c1 == pytest.approx(5.0)
+        assert tof_zero.ce == pytest.approx(3.0)
 
 
 @pytest.mark.clinical

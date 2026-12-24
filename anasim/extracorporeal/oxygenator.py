@@ -134,7 +134,6 @@ def _resolve_oxygenator_contents(
     temp_p50: float,
     pco2_scale: float,
     solubility: float,
-    dpg_fraction: float = 1.0,
     methb_fraction: float = 0.0,
 ) -> tuple[float, float, float, float, float, float]:
     """Resolve coupled blood-gas contents, clamping pH to [5.0, 10.0] when extreme inputs leave solver domain."""
@@ -152,7 +151,6 @@ def _resolve_oxygenator_contents(
             temp_p50=temp_p50,
             pco2_scale=pco2_scale,
             solubility=solubility,
-            dpg_fraction=dpg_fraction,
             methb_fraction=methb_fraction,
         )
     except (ValueError, RuntimeError):
@@ -161,7 +159,7 @@ def _resolve_oxygenator_contents(
         p50_init = acid_base_p50(
             ph_init, pco2_init, temp_c,
             temp_p50=temp_p50, pco2_scale=pco2_scale,
-            dpg_fraction=dpg_fraction, methb_fraction=methb_fraction,
+            methb_fraction=methb_fraction,
         )
         po2_val, sat_val = po2_and_sat_from_content(
             o2_l_l, hb_g_dl, p50_init, po2_guess, solubility=solubility,
@@ -190,7 +188,7 @@ def _resolve_oxygenator_contents(
         p50 = acid_base_p50(
             ph_bound, pco2_bound, temp_c,
             temp_p50=temp_p50, pco2_scale=pco2_scale,
-            dpg_fraction=dpg_fraction, methb_fraction=methb_fraction,
+            methb_fraction=methb_fraction,
         )
         po2_val, sat_val = po2_and_sat_from_content(
             o2_l_l, hb_g_dl, p50, po2_val, solubility=solubility,
@@ -236,7 +234,6 @@ class MembraneOxygenator:
         pco2_scale: float,
         o2_sol: float,
         pre_pco2_37: float = 0.0,
-        dpg_fraction: float = 1.0,
         methb_fraction: float = 0.0,
         sat_guess: float = 0.98,
         vo2_guess: float = 0.0,
@@ -256,7 +253,6 @@ class MembraneOxygenator:
                 temp_p50=temp_p50_now,
                 pco2_scale=pco2_scale,
                 solubility=o2_sol,
-                dpg_fraction=dpg_fraction,
                 methb_fraction=methb_fraction,
             )
             return co2_in, o2_in, pco2, ph, po2, sat, 0.0
@@ -361,7 +357,7 @@ class MembraneOxygenator:
             p50 = acid_base_p50(
                 ph_37, pco2_37, temp_c,
                 temp_p50=temp_p50_now, pco2_scale=pco2_scale,
-                dpg_fraction=dpg_fraction, methb_fraction=methb_fraction,
+                methb_fraction=methb_fraction,
             )
             lo_o2, hi_o2 = 0.0, _ATM_DRY_MMHG
             po2_curr = clamp(po2_out, 1e-3, hi_o2)
@@ -444,11 +440,11 @@ class MembraneOxygenator:
     def _clamp_pass_inputs(
         self, blood_flow_l_min: float, sweep_gas_l_min: float, sweep_fio2: float, sweep_fco2: float,
         co2_in_mmol_l: float, o2_in_l_l: float, base_in_meq_l: float, hb_g_dl: float, temp_c: float,
-        dpg_fraction: float, methb_fraction: float, area_m2: float | None, *, o2_default: float = 0.15,
-    ) -> tuple[float, float, float, float, float, float, float, float, float, float, float, float, float]:
+        methb_fraction: float, area_m2: float | None, *, o2_default: float = 0.15,
+    ) -> tuple[float, float, float, float, float, float, float, float, float, float, float, float]:
         if math.isfinite(
             blood_flow_l_min + sweep_gas_l_min + sweep_fio2 + sweep_fco2 + co2_in_mmol_l
-            + o2_in_l_l + base_in_meq_l + methb_fraction + hb_g_dl + temp_c + dpg_fraction
+            + o2_in_l_l + base_in_meq_l + methb_fraction + hb_g_dl + temp_c
         ):
             qb = clamp(float(blood_flow_l_min), 0.0, 100.0)
             qs = clamp(float(sweep_gas_l_min), 0.0, 100.0)
@@ -461,7 +457,6 @@ class MembraneOxygenator:
             frac_scale = 1.0 - methb
             hb_o2 = clamp(float(hb_g_dl), 0.0, 30.0) * frac_scale
             temp = clamp(float(temp_c), 10.0, 45.0)
-            dpg = clamp01(float(dpg_fraction))
         else:
             qb = clamp_finite(blood_flow_l_min, 0.0, 100.0, 0.0)
             qs = clamp_finite(sweep_gas_l_min, 0.0, 100.0, 0.0)
@@ -474,13 +469,12 @@ class MembraneOxygenator:
             frac_scale = 1.0 - methb
             hb_o2 = clamp_finite(hb_g_dl, 0.0, 30.0, 0.0) * frac_scale
             temp = clamp_finite(temp_c, 10.0, 45.0, 37.0)
-            dpg = clamp_finite(dpg_fraction, 0.0, 1.0, 1.0)
         area = (
             self.area_m2
             if area_m2 is None or math.isnan(area_m2)
             else clamp_finite(area_m2, 0.2, 10.0, self.area_m2)
         )
-        return qb, qs, fio2, fco2, co2_in, o2_in, base_in, methb, frac_scale, hb_o2, temp, dpg, area
+        return qb, qs, fio2, fco2, co2_in, o2_in, base_in, methb, frac_scale, hb_o2, temp, area
 
     @staticmethod
     def _membrane_shunt(qb: float, area: float) -> float:
@@ -492,7 +486,7 @@ class MembraneOxygenator:
         self, co2_in: float, o2_in: float, qb_eff: float, qs_stage: float, area_stage: float,
         shunt: float, sweep_fio2: float, sweep_fco2: float, base_in: float, hb_o2: float,
         temp_c: float, chemistry: BloodChemistry, temp_p50: float, pco2_scale: float,
-        o2_sol: float, stage_in_pco2: float, dpg_fraction: float, methb_fraction: float,
+        o2_sol: float, stage_in_pco2: float, methb_fraction: float,
     ) -> tuple[float, float, float, float, float]:
         co2_s, o2_s = co2_in, o2_in
         pco2_g, ph_g, po2_g = self._last_out_pco2, self._last_out_ph, self._last_out_po2
@@ -502,7 +496,7 @@ class MembraneOxygenator:
             co2_s, o2_s, pco2_g, ph_g, po2_g, sat_s, vo2_s = self._solve_stage(
                 qb_eff, qs_stage, area_stage, sweep_fio2, sweep_fco2, co2_s, o2_s, base_in, hb_o2,
                 temp_c, chemistry, w_pco2, w_ph, w_po2, temp_p50, pco2_scale, o2_sol, stage_in_pco2,
-                dpg_fraction, methb_fraction, w_sat, w_vo2,
+                methb_fraction, w_sat, w_vo2,
             )
             stage_warm[stage_idx] = (pco2_g, ph_g, po2_g, sat_s, vo2_s)
             stage_in_pco2 = pco2_g
@@ -511,14 +505,14 @@ class MembraneOxygenator:
     def _finalize_pass_result(
         self, *, co2_out: float, o2_out: float, base_in: float, hb_o2: float, temp_c: float,
         chemistry: BloodChemistry, pco2_g: float, ph_g: float, po2_g: float, temp_p50: float,
-        pco2_scale: float, o2_sol: float, dpg_fraction: float, methb: float, frac_scale: float,
+        pco2_scale: float, o2_sol: float, methb: float, frac_scale: float,
         pre_pco2_37: float, pre_ph_37: float, pre_po2: float, pre_sat: float,
         q_transfer: float, ref_co2_in: float, ref_o2_in: float,
     ) -> OxygenatorPassResult:
         pco2_out_37, ph_out_37, po2_out, sat_out, _, _ = _resolve_oxygenator_contents(
             chemistry, co2_out, o2_out, base_in, hb_o2, temp_c, pco2_g, ph_g, po2_g,
             temp_p50=temp_p50, pco2_scale=pco2_scale, solubility=o2_sol,
-            dpg_fraction=dpg_fraction, methb_fraction=methb,
+            methb_fraction=methb,
         )
         self._last_out_pco2 = pco2_out_37
         self._last_out_ph = ph_out_37
@@ -555,7 +549,6 @@ class MembraneOxygenator:
         pco2_in_guess: float = 46.0,
         ph_in_guess: float = 7.36,
         po2_in_guess: float = 40.0,
-        dpg_fraction: float = 1.0,
         methb_fraction: float = 0.0,
         _temp_p50: float | None = None,
         _pco2_scale: float | None = None,
@@ -564,11 +557,11 @@ class MembraneOxygenator:
         """Compute exiting blood composition and O2/CO2 transfer across the membrane lung."""
         (
             qb, qs, sweep_fio2, sweep_fco2, co2_in_mmol_l, o2_in_l_l,
-            base_in_meq_l, methb, frac_scale, hb_o2, temp_c, dpg_fraction, area,
+            base_in_meq_l, methb, frac_scale, hb_o2, temp_c, area,
         ) = self._clamp_pass_inputs(
             blood_flow_l_min, sweep_gas_l_min, sweep_fio2, sweep_fco2,
             co2_in_mmol_l, o2_in_l_l, base_in_meq_l, hb_g_dl, temp_c,
-            dpg_fraction, methb_fraction, area_m2,
+            methb_fraction, area_m2,
         )
         temp_p50_now = temperature_p50(temp_c) if _temp_p50 is None else _temp_p50
         pco2_scale = temperature_pco2_scale(temp_c) if _pco2_scale is None else _pco2_scale
@@ -590,7 +583,6 @@ class MembraneOxygenator:
             temp_p50=temp_p50_now,
             pco2_scale=pco2_scale,
             solubility=o2_sol,
-            dpg_fraction=dpg_fraction,
             methb_fraction=methb,
         )
         if qb <= 1e-6 or qs <= 1e-6:
@@ -615,13 +607,13 @@ class MembraneOxygenator:
         co2_out, o2_out, pco2_g, ph_g, po2_g = self._run_stages(
             co2_in_mmol_l, o2_in_l_l, qb * (1.0 - shunt), qs / self.STAGES, area / self.STAGES,
             shunt, sweep_fio2, sweep_fco2, base_in_meq_l, hb_o2, temp_c, chemistry,
-            temp_p50_now, pco2_scale, o2_sol, pre_pco2_37, dpg_fraction, methb,
+            temp_p50_now, pco2_scale, o2_sol, pre_pco2_37, methb,
         )
         return self._finalize_pass_result(
             co2_out=co2_out, o2_out=o2_out, base_in=base_in_meq_l, hb_o2=hb_o2,
             temp_c=temp_c, chemistry=chemistry, pco2_g=pco2_g, ph_g=ph_g, po2_g=po2_g,
             temp_p50=temp_p50_now, pco2_scale=pco2_scale, o2_sol=o2_sol,
-            dpg_fraction=dpg_fraction, methb=methb, frac_scale=frac_scale,
+            methb=methb, frac_scale=frac_scale,
             pre_pco2_37=pre_pco2_37, pre_ph_37=pre_ph_37, pre_po2=pre_po2, pre_sat=pre_sat,
             q_transfer=qb, ref_co2_in=co2_in_mmol_l, ref_o2_in=o2_in_l_l,
         )
@@ -645,7 +637,6 @@ class MembraneOxygenator:
         pco2_v_guess: float = 46.0,
         ph_v_guess: float = 7.36,
         po2_v_guess: float = 40.0,
-        dpg_fraction: float = 1.0,
         methb_fraction: float = 0.0,
     ) -> tuple[OxygenatorPassResult, float]:
         """Solve VV ECMO oxygenator pass with self-consistent venous recirculation.
@@ -657,11 +648,11 @@ class MembraneOxygenator:
         recirc = recirculation_fraction(blood_flow_l_min, native_co_l_min, cannulation)
         (
             qb, qs, sweep_fio2_vv, sweep_fco2_vv, venous_co2_mmol_l, venous_o2_l_l,
-            base_in_vv, methb_vv, frac_scale_vv, hb_o2_vv, temp_c, dpg_vv, area_vv,
+            base_in_vv, methb_vv, frac_scale_vv, hb_o2_vv, temp_c, area_vv,
         ) = self._clamp_pass_inputs(
             blood_flow_l_min, sweep_gas_l_min, sweep_fio2, sweep_fco2,
             venous_co2_mmol_l, venous_o2_l_l, base_meq_l, hb_g_dl, temp_c,
-            dpg_fraction, methb_fraction, area_m2, o2_default=0.14,
+            methb_fraction, area_m2, o2_default=0.14,
         )
         if recirc >= 1.0 - 1e-9:
             # Zero native venous return yields zero net patient O2/CO2 transfer; with active
@@ -682,7 +673,6 @@ class MembraneOxygenator:
                     pco2_in_guess=pco2_v_guess,
                     ph_in_guess=ph_v_guess,
                     po2_in_guess=po2_v_guess,
-                    dpg_fraction=dpg_fraction,
                     methb_fraction=methb_fraction,
                 )
                 return result, 1.0
@@ -716,7 +706,7 @@ class MembraneOxygenator:
                 p50_eq = acid_base_p50(
                     blood_eq.ph, pco2_eq_37, temp_c,
                     temp_p50=temp_p50_eq, pco2_scale=pco2_scale_eq,
-                    dpg_fraction=dpg_vv, methb_fraction=methb_vv,
+                    methb_fraction=methb_vv,
                 )
                 o2_eq, _ = oxygen_content(po2_eq, hb_o2_vv, p50_eq, o2_sol_eq)
                 new_sat = clamp01((o2_eq - o2_sol_eq * po2_eq) / max(1e-9, 0.0134 * hb_o2_vv)) if hb_o2_vv > 0.0 else 0.0
@@ -759,7 +749,6 @@ class MembraneOxygenator:
                 pco2_in_guess=pco2_v_guess,
                 ph_in_guess=ph_v_guess,
                 po2_in_guess=po2_v_guess,
-                dpg_fraction=dpg_fraction,
                 methb_fraction=methb_fraction,
             )
             return result, recirc
@@ -785,7 +774,7 @@ class MembraneOxygenator:
             co2_out, o2_out, pco2_g, ph_g, po2_g = self._run_stages(
                 co2_in, o2_in, qb_eff, qs_stage, area_stage, shunt,
                 sweep_fio2_vv, sweep_fco2_vv, base_in_vv, hb_o2_vv, temp_c, chemistry,
-                temp_p50_vv, pco2_scale_vv, o2_sol_vv, stage0_pco2_hint, dpg_vv, methb_vv,
+                temp_p50_vv, pco2_scale_vv, o2_sol_vv, stage0_pco2_hint, methb_vv,
             )
             return co2_in, o2_in, co2_out, o2_out, pco2_g, ph_g, po2_g
 
@@ -891,7 +880,6 @@ class MembraneOxygenator:
             temp_p50=temp_p50_vv,
             pco2_scale=pco2_scale_vv,
             solubility=o2_sol_vv,
-            dpg_fraction=dpg_vv,
             methb_fraction=methb_vv,
         )
         self._vv_warm_start = (co2_out_f, o2_out_f)
@@ -899,7 +887,7 @@ class MembraneOxygenator:
             co2_out=co2_out_f, o2_out=o2_out_f, base_in=base_in_vv, hb_o2=hb_o2_vv,
             temp_c=temp_c, chemistry=chemistry, pco2_g=pco2_g, ph_g=ph_g, po2_g=po2_g,
             temp_p50=temp_p50_vv, pco2_scale=pco2_scale_vv, o2_sol=o2_sol_vv,
-            dpg_fraction=dpg_vv, methb=methb_vv, frac_scale=frac_scale_vv,
+            methb=methb_vv, frac_scale=frac_scale_vv,
             pre_pco2_37=pre_pco2_37, pre_ph_37=pre_ph_37, pre_po2=pre_po2, pre_sat=pre_sat,
             q_transfer=qb * one_minus_recirc, ref_co2_in=venous_co2_mmol_l, ref_o2_in=venous_o2_l_l,
         ), recirc

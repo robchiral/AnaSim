@@ -84,6 +84,18 @@ class CerebralModel:
         self.hypoglycemic_dysfunction = 0.0
         self.last_cbf_ratio = 1.0
 
+    def reset_injury_state(self) -> None:
+        """Clear anoxic, hypercapnic, and hypoglycemic accumulators after hidden settle."""
+        self.anoxic_s = 0.0
+        self.ischemic_stunning_s = 0.0
+        self.cortical_injury = 0.0
+        self.brainstem_injury = 0.0
+        self.dysfunction = 0.0
+        self.tissue_oxygen = 1.0
+        self._electrical_oxygen = 1.0
+        self.hypercapnic_coma_s = 0.0
+        self.hypoglycemic_dysfunction = 0.0
+
     def seed_steady_state(
         self,
         map_mmhg: float,

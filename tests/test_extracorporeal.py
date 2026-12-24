@@ -790,80 +790,6 @@ def test_cpb_pk_pd_and_sweep_sevoflurane(engine_factory, advance_time):
     assert warm.pk["propofol"].effect_input_fraction < fu_before - 0.05
 
 
-@pytest.mark.clinical
-def test_extracorporeal_cannula_sizing_pressure_drop_and_venous_drainage(engine_factory, advance_time):
-    """Arterial line pressure follows Sinard 1991 M-number scaling and undersized cannulas alarm >300 mmHg;
-    smaller venous cannulas reduce passive CPB gravity drainage conductance and immediately cap
-    closed-circuit VA ECMO flow (including on paused start)."""
-    eng = engine_factory(
-        config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=71, arterial_line_enabled=True),
-        start=True,
-        age=60,
-        weight=75,
-        height=175,
-        sex="male",
-    )
-    eng.start_cpb(blood_flow_l_min=4.5, arterial_cannula_fr=22, venous_cannula_fr=32)
-    advance_time(eng, 10.0, dt=0.5)
-    p_22fr = eng.state.cpb_arterial_line_pressure
-    assert 100.0 < p_22fr < 230.0
-    assert "ArtLinePressure" not in eng.state.alarms
-
-    eng.set_ecmo_cannulas(arterial_fr=15)
-    advance_time(eng, 5.0, dt=0.5)
-    p_15fr = eng.state.cpb_arterial_line_pressure
-    assert p_15fr > 300.0
-    assert p_15fr > p_22fr + 150.0
-    assert "ArtLinePressure" in eng.state.alarms
-
-    # Reducing pump flow brings line pressure back into safe range.
-    eng.set_ecmo_flow(2.8)
-    advance_time(eng, 5.0, dt=0.5)
-    assert eng.state.cpb_arterial_line_pressure < 300.0
-    assert "ArtLinePressure" not in eng.state.alarms
-
-    # Venous cannula size limits passive CPB venous drainage.
-    v_large = engine_factory(
-        config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=72),
-        start=True, age=60, weight=75, height=175, sex="male",
-    )
-    v_small = copy.deepcopy(v_large)
-    v_large.start_cpb(blood_flow_l_min=5.5, initial_reservoir_ml=800.0, venous_cannula_fr=36)
-    v_small.start_cpb(blood_flow_l_min=5.5, initial_reservoir_ml=800.0, venous_cannula_fr=20)
-    advance_time(v_large, 8.0, dt=0.5, monitors=False)
-    advance_time(v_small, 8.0, dt=0.5, monitors=False)
-    assert v_small.extracorporeal.state.venous_drainage_l_min < v_large.extracorporeal.state.venous_drainage_l_min * 0.75
-
-    # Closed-circuit VA ECMO 20 Fr venous cannula caps flow immediately on paused start and during stepping,
-    # below a 28 Fr cannula at high target flow, while keeping post-oxygenator ABG valid.
-    e20 = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=False)
-    e28 = copy.deepcopy(e20)
-    e28.start()
-    e20.start_va_ecmo(blood_flow_l_min=6.5, sweep_gas_l_min=3.0, venous_cannula_fr=20, prime_volume_ml=0.0)
-    assert e20.extracorporeal.state.blood_flow_l_min < 4.5
-    post_abg = e20.draw_blood_gas(site="post_oxy")
-    assert post_abg.pao2 > 60.0 and post_abg.ph > 7.30
-
-    e20.start()
-    e20.set_ecmo_flow(5.5)
-    e28.start_va_ecmo(blood_flow_l_min=5.5, sweep_gas_l_min=3.0, venous_cannula_fr=28, prime_volume_ml=0.0)
-    advance_time(e20, 2.0, dt=0.5, monitors=False)
-    advance_time(e28, 2.0, dt=0.5, monitors=False)
-    assert e20.extracorporeal.state.blood_flow_l_min < 4.5
-    assert e28.extracorporeal.state.blood_flow_l_min > 5.0
-
-    # Running VA ECMO with an undersized 15 Fr arterial cannula refreshes line pressure and alarm on flow increase.
-    e28.set_ecmo_cannulas(arterial_fr=15)
-    e28.set_ecmo_flow(4.5)
-    advance_time(e28, 5.0, dt=1.0, monitors=True)
-    p_va_lo = e28.extracorporeal.state.arterial_line_pressure_mmhg
-    e28.set_ecmo_flow(6.5)
-    advance_time(e28, 5.0, dt=1.0, monitors=True)
-    assert e28.extracorporeal.state.arterial_line_pressure_mmhg > p_va_lo + 40.0
-    assert e28.extracorporeal.state.arterial_line_high_alarm is True
-    assert "ArtLinePressure" in e28.state.alarms
-
-
 def test_cpb_cardioplegia_buckberg_vs_del_nido(engine_factory, advance_time):
     """Buckberg 4:1 blood vs del Nido 1:4 differ in redose duration, crystalloid hemodilution,
     K+/Mg2+/lidocaine load, and hot-shot energy recovery."""
@@ -996,14 +922,12 @@ def test_cpb_buckberg_maintenance_ca_free_and_alarm_cleanup(engine_factory, adva
     advance_time(buck, 60.0, dt=5.0, monitors=False)
     assert buck.extracorporeal.state.cardioplegia_arrest
 
-    # Stopping CPB clears stale ReservoirLow / ArtLinePressure / CSPressure alarms.
+    # Stopping CPB clears stale ReservoirLow / CSPressure alarms.
     cpb.extracorporeal.state.reservoir_low_alarm = True
-    cpb.extracorporeal.state.arterial_line_high_alarm = True
     cpb.extracorporeal.state.coronary_sinus_high_alarm = True
     cpb.stop_extracorporeal(reinfuse=False)
     advance_time(cpb, 2.0, dt=1.0)
     assert "ReservoirLow" not in cpb.state.alarms
-    assert "ArtLinePressure" not in cpb.state.alarms
     assert "CSPressure" not in cpb.state.alarms
 
 
@@ -1414,18 +1338,12 @@ def test_cardioplegia_stall_hold_reclamp_and_zero_blood_supply_guards():
 
 
 @pytest.mark.invariant
-def test_cpb_lv_vent_and_arterial_line_pressure_continuity_at_zero_flow(engine_factory):
-    """CPB LV vent setting is honored and arterial line pressure ramps smoothly to zero at zero flow."""
+def test_cpb_lv_vent_setting_is_honored(engine_factory):
+    """CPB LV vent setting is honored on start."""
     cpb_lv = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=3), start=True)
     cpb_lv.give_drug_bolus("heparin", 25000.0)
     cpb_lv.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, lv_vent_l_min=2.5)
     assert cpb_lv.extracorporeal.state.lv_vent_l_min == pytest.approx(2.5)
-    p_low = cpb_lv.extracorporeal.update_line_pressures(70.0, 1.0)
-    cpb_lv.extracorporeal.state.blood_flow_l_min = 0.002
-    p_tiny = cpb_lv.extracorporeal.update_line_pressures(70.0, 1.0)
-    cpb_lv.extracorporeal.state.blood_flow_l_min = 0.0
-    p_zero = cpb_lv.extracorporeal.update_line_pressures(70.0, 1.0)
-    assert p_zero == 0.0 and 0.0 < p_tiny < 15.0 < p_low
 
 
 @pytest.mark.invariant
@@ -2248,156 +2166,37 @@ def test_brief_cardioplegia_delivery_registers_dose_and_protection():
     assert bt.redose_due_s == 0.0
 
 
-@pytest.fixture
-def isolated_cpb(engine_factory, advance_time):
-    config = SimulationConfig(mode="steady_state", dt=0.5, rng_seed=28, maintenance_fluid_ml_hr=0.0)
-    base = engine_factory(config=config, start=True)
-    base.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=1400.0, initial_reservoir_ml=800.0)
-    advance_time(base, 15.0, dt=0.5, monitors=False)
-    base.set_ecmo_flow(0.0)
-    base.set_cpb_venous_clamp(0.0)
-    base.step(0.5)
-    assert base.hemo.cpb_blood_isolated
-    return base
-
-
 @pytest.mark.invariant
 @pytest.mark.parametrize("mode", ["discard", "reservoir", "full"])
-def test_isolated_cpb_stop_returns_only_reinfused_gases(isolated_cpb, engine_factory, advance_time, mode):
-    eng = isolated_cpb
-    if mode == "discard":
-        # Perturbing the isolated patient (NaHCO3 + apnea + VFIB) must not leak into parked circuit ABGs.
-        pre_iso = eng.draw_blood_gas("pre_oxy")
-        post_iso = eng.draw_blood_gas("post_oxy")
-        probe = copy.deepcopy(eng)
-        probe.give_sodium_bicarbonate(100.0)
-        probe.set_vent_power(False)
-        probe.set_rhythm("VFIB")
-        advance_time(probe, 30.0, dt=1.0, monitors=False)
-        for site, baseline in (("pre_oxy", pre_iso), ("post_oxy", post_iso)):
-            after_iso = probe.draw_blood_gas(site)
-            for field_name in (
-                "ph", "pa_co2", "pao2", "sao2", "hco3", "base_excess", "sodium", "potassium",
-                "chloride", "ionized_calcium", "lactate", "hb", "glucose", "report_temp_c",
-            ):
-                assert getattr(after_iso, field_name) == pytest.approx(
-                    getattr(baseline, field_name), abs=1e-2,
-                )
-        # Reversing isolation order (clamp=0 -> flow=0) yields identical isolated ABGs with true plasma albumin.
-        rev = engine_factory(
-            config=SimulationConfig(mode="steady_state", dt=0.5, maintenance_fluid_ml_hr=0.0, rng_seed=31),
-            start=True,
-        )
-        rev.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=1400.0, initial_reservoir_ml=800.0)
-        advance_time(rev, 15.0, dt=0.5, monitors=False)
-        pre_iso_ph = rev.draw_blood_gas().ph
-        rev.set_cpb_venous_clamp(0.0)
-        rev.set_ecmo_flow(0.0)
-        rev.step(0.5)
-        for site, baseline in (("pre_oxy", pre_iso), ("post_oxy", post_iso)):
-            rev_bg = rev.draw_blood_gas(site)
-            assert rev_bg.ph == pytest.approx(baseline.ph, abs=1e-3)
-            assert rev_bg.pa_co2 == pytest.approx(baseline.pa_co2, abs=0.05)
-            assert rev_bg.pao2 == pytest.approx(baseline.pao2, abs=0.1)
-        assert abs(pre_iso.ph - pre_iso_ph) < 0.04
-
-    eng.set_fgf(8.0, 0.0)
-    advance_time(eng, 50.0, dt=0.5, monitors=False)
-    eng.stop()
-    eng._sync_acid_base_from_fluids()
-    before = eng.draw_blood_gas()
-    resp = eng.resp
-
-    def totals():
-        # The paused refresh equilibrates pulmonary blood with alveolar gas.
-        cap = resp.gas_volume_l * resp._gas_capacity_per_l
-        return (
-            resp.gas_transport.oxygen_l + cap * resp.state.p_alveolar_o2,
-            resp.gas_transport.co2_l + cap * resp.state.p_alveolar_co2,
-        )
-
-    returned_l = {
-        "discard": 0.0,
-        "reservoir": eng.extracorporeal.state.reservoir_volume_ml / 1000.0,
-        "full": eng.hemo.extracorporeal_volume_ml / 1000.0,
-    }[mode]
-    o2, co2 = totals()
-    expected_o2 = o2 + returned_l * resp._parked_circuit_o2
-    expected_co2 = co2 + returned_l * resp._parked_circuit_co2 * CO2_L_PER_MMOL
-    eng.stop_extracorporeal(reinfuse=mode == "full", reinfuse_reservoir=mode == "reservoir")
-    assert totals() == pytest.approx((expected_o2, expected_co2), abs=1e-7)
-    if mode == "discard":
-        after = eng.draw_blood_gas()
-        assert after.pao2 == pytest.approx(before.pao2, abs=0.5)
-        assert after.pa_co2 == pytest.approx(before.pa_co2, abs=0.05)
-
-
-@pytest.mark.invariant
-@pytest.mark.parametrize("product,volume,analyte", [
-    ("cryoprecipitate", 100.0, "fibrinogen_g_l"),
-    ("ffp", 250.0, "factor_activity_pct"),
-    ("platelets", 250.0, "platelets_10e9_l"),
-])
-def test_isolated_cpb_product_transfusion(isolated_cpb, advance_time, product, volume, analyte):
-    eng = isolated_cpb
-    control = copy.deepcopy(eng)
-    control.stop_extracorporeal()
-    held_conc = getattr(eng.coagulation.state, analyte)
-    hemo = eng.hemo
-    if product == "platelets":
-        held_ml = hemo.blood_volume - hemo.active_blood_volume_ml
-    else:
-        held_ml = (hemo.fluids.plasma_l - hemo.fluids.active_plasma_l) * 1000.0
-    for patient in (eng, control):
-        getattr(patient, f"give_{product}")(volume)
-        advance_time(patient, 201.0, dt=0.5, monitors=False)
-    active_conc = getattr(eng.coagulation.state, analyte)
-    control_conc = getattr(control.coagulation.state, analyte)
-    assert active_conc == pytest.approx(control_conc, rel=0.003)
-
-    active_ml = hemo.active_blood_volume_ml if product == "platelets" else hemo.fluids.active_plasma_l * 1000.0
-    reservoir_fraction = eng.extracorporeal.state.reservoir_volume_ml / hemo.extracorporeal_volume_ml
-    for options, fraction in (({}, 0.0), ({"reinfuse_reservoir": True}, reservoir_fraction), ({"reinfuse": True}, 1.0)):
-        stopped = copy.deepcopy(eng)
-        stopped.stop_extracorporeal(**options)
-        returned_ml = held_ml * fraction
-        expected = (active_conc * active_ml + held_conc * returned_ml) / (active_ml + returned_ml)
-        assert getattr(stopped.coagulation.state, analyte) == pytest.approx(expected, rel=0.001)
-
-    eng.set_cpb_venous_clamp(1.0)
-    eng.set_ecmo_flow(1.5)
+def test_cpb_stop_modes_conserve_volume_hct_and_hemostasis(engine_factory, advance_time, mode):
+    """Stopping CPB with full discard, reservoir reinfusion, or full reinfusion removes the
+    expected circuit volume while preserving hematocrit, fibrinogen, platelets, and heparin."""
+    config = SimulationConfig(mode="steady_state", dt=0.5, rng_seed=28, maintenance_fluid_ml_hr=0.0)
+    eng = engine_factory(config=config, start=True)
+    eng.give_drug_bolus("heparin", 25000.0)
+    eng.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=1400.0, initial_reservoir_ml=800.0)
+    advance_time(eng, 15.0, dt=0.5, monitors=False)
+    eng.set_ecmo_flow(0.0)
+    eng.set_cpb_venous_clamp(0.0)
     eng.step(0.5)
-    assert not hemo.cpb_blood_isolated
-    assert getattr(eng.coagulation.state, analyte) == pytest.approx(
-        (active_conc * active_ml + held_conc * held_ml) / (active_ml + held_ml), rel=0.001,
-    )
 
+    bv0 = eng.hemo.blood_volume
+    hct0 = eng.hemo.get_hematocrit()
+    fib0 = eng.coagulation.state.fibrinogen_g_l
+    plt0 = eng.coagulation.state.platelets_10e9_l
+    hep0 = eng.pk["heparin"].state.c1
+    expected_discard = {
+        "discard": eng.hemo.extracorporeal_volume_ml,
+        "reservoir": min(eng.hemo.extracorporeal_volume_ml, eng.extracorporeal.state.primed_volume_ml),
+        "full": 0.0,
+    }[mode]
 
-@pytest.mark.invariant
-def test_isolated_cpb_circuit_does_not_absorb_patient_transfusion(isolated_cpb):
-    """With CPB flow stopped and venous line clamped, PRBC transfusion stays strictly in the patient
-    so discarding the circuit before vs after transfusion leaves identical patient RBC mass."""
-
-    discard_before = copy.deepcopy(isolated_cpb)
-    discard_after = isolated_cpb
-
-    discard_before.stop_extracorporeal(reinfuse=False, reinfuse_reservoir=False)
-    rbc_before_tx = discard_before.hemo.red_cell_volume_ml
-    discard_before.hemo.add_volume(600.0, hematocrit=0.55, label="blood")
-
-    discard_after.hemo.add_volume(600.0, hematocrit=0.55, label="blood")
-    discard_after.stop_extracorporeal(reinfuse=False, reinfuse_reservoir=False)
-
-    assert discard_before.hemo.red_cell_volume_ml - rbc_before_tx == pytest.approx(330.0, abs=0.5)
-    assert discard_after.hemo.red_cell_volume_ml == pytest.approx(
-        discard_before.hemo.red_cell_volume_ml, abs=1e-6,
-    )
-    assert discard_after.hemo.get_hematocrit() == pytest.approx(
-        discard_before.hemo.get_hematocrit(), abs=1e-6,
-    )
-    assert discard_after.hemo.fluids.plasma_albumin_g_l == pytest.approx(
-        discard_before.hemo.fluids.plasma_albumin_g_l, abs=1e-6,
-    )
+    eng.stop_extracorporeal(reinfuse=mode == "full", reinfuse_reservoir=mode == "reservoir")
+    assert eng.hemo.blood_volume == pytest.approx(bv0 - expected_discard, abs=2.0)
+    assert eng.hemo.get_hematocrit() == pytest.approx(hct0, abs=1e-4)
+    assert eng.coagulation.state.fibrinogen_g_l == pytest.approx(fib0, rel=1e-3)
+    assert eng.coagulation.state.platelets_10e9_l == pytest.approx(plt0, rel=1e-3)
+    assert eng.pk["heparin"].state.c1 == pytest.approx(hep0, rel=0.02)
 
 
 @pytest.mark.invariant
@@ -2456,7 +2255,7 @@ def test_peripheral_va_ecmo_transitions_preserve_regional_ph_and_vv_rescue(engin
 
 @pytest.mark.invariant
 def test_clamped_cpb_reservoir_reinfusion_preserves_patient_solutes(engine_factory, advance_time):
-    """Clamped-CPB reservoir-only stop conserves parked drug/solute mass without reinfusing tubing contents."""
+    """Clamped-CPB reservoir-only stop conserves circulating drug/solute concentrations without reinfusing tubing prime."""
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=14), start=True)
     eng.give_drug_bolus("heparin", 25000.0)
     eng.give_drug_bolus("morphine", 10.0)
@@ -2469,7 +2268,6 @@ def test_clamped_cpb_reservoir_reinfusion_preserves_patient_solutes(engine_facto
     eng.set_cpb_venous_clamp(0.0)
     eng.set_ecmo_flow(0.0)
     advance_time(eng, 1.0, dt=0.5, monitors=False)
-    assert eng.hemo.cpb_blood_isolated
     hep_before = eng.pk["heparin"].state.c1
     lac_before = eng.lactate.arterial_concentration
     glu_before = eng.glucose.state.arterial_glucose_mg_dl
@@ -2556,8 +2354,8 @@ def test_repeated_cpb_cross_clamp_toggling_does_not_cardiovert_vfib(engine_facto
 
 
 @pytest.mark.invariant
-def test_isolated_cpb_stop_methemoglobinemia_clears_parked_state(engine_factory, advance_time):
-    """Stopping methemoglobinemia while CPB is isolated clears parked circuit MetHb cleanly."""
+def test_clamped_cpb_stop_methemoglobinemia_clears_state(engine_factory, advance_time):
+    """Stopping methemoglobinemia while CPB is clamped off clears MetHb cleanly across restart."""
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=24), start=True)
     eng.give_drug_bolus("heparin", 25000.0)
     eng.trigger_methemoglobinemia("benzocaine", severity=0.45)
@@ -2567,7 +2365,6 @@ def test_isolated_cpb_stop_methemoglobinemia_clears_parked_state(engine_factory,
     eng.set_cpb_venous_clamp(0.0)
     eng.set_ecmo_flow(0.0)
     advance_time(eng, 1.0, dt=0.5, monitors=False)
-    assert eng.hemo.cpb_blood_isolated
     assert eng.methemoglobin.methb_fraction > 0.05
 
     eng.stop_methemoglobinemia()
@@ -2728,8 +2525,7 @@ def test_oxygenator_low_sweep_and_full_recirculation_equilibrium():
 
 @pytest.mark.invariant
 def test_cpb_unmixed_prime_and_low_flow_mixing_continuity(engine_factory, advance_time):
-    """Unmixed CPB prime preserves drained RBCs on stop/switch, low-flow mixing stays smooth across
-    0.25 L/min, and refilling a dry isolated circuit unparks blood before mixing."""
+    """Unmixed CPB prime preserves drained RBCs on stop/switch and low-flow mixing stays smooth across 0.25 L/min."""
     base = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=1.0, maintenance_fluid_ml_hr=0.0, rng_seed=52),
         start=True,
@@ -2756,17 +2552,6 @@ def test_cpb_unmixed_prime_and_low_flow_mixing_continuity(engine_factory, advanc
     advance_time(e25, 1.0, dt=1.0, monitors=False)
     assert abs(e25.hemo.blood_volume - e24.hemo.blood_volume) < 30.0
     assert abs(e25.state.hb_g_dl - e24.state.hb_g_dl) < 0.1
-
-    dry = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=55), start=True)
-    dry.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=1200.0, initial_reservoir_ml=400.0)
-    advance_time(dry, 10.0, dt=0.5, monitors=False)
-    dry.set_cpb_venous_clamp(0.0)
-    dry.extracorporeal.state.reservoir_volume_ml = 0.0
-    dry.extracorporeal.state.blood_flow_l_min = 0.0
-    dry._sync_isolated_cpb_blood()
-    assert dry.hemo.cpb_blood_isolated
-    dry.add_cpb_reservoir_fluid(1000.0, kind="saline")
-    assert not dry.hemo.cpb_blood_isolated
 
 
 @pytest.mark.invariant
@@ -2827,9 +2612,9 @@ def test_dhca_cardioplegia_deferral_and_pending_reperfusion(engine_factory, adva
 
 
 @pytest.mark.invariant
-def test_cpb_albuterol_parking_and_reinfuse_precedence(engine_factory, advance_time):
-    """Albuterol participates in CPB hemodilution and isolated circuit parking, and
-    stop_extracorporeal(reinfuse=True, reinfuse_reservoir=False) returns full circuit volume."""
+def test_cpb_albuterol_hemodilution_and_reinfuse_precedence(engine_factory, advance_time):
+    """Albuterol participates in CPB hemodilution, and stop_extracorporeal(reinfuse=True, reinfuse_reservoir=False)
+    returns full circuit volume."""
     alb = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=72, maintenance_fluid_ml_hr=0.0),
         start=True,
@@ -2843,7 +2628,6 @@ def test_cpb_albuterol_parking_and_reinfuse_precedence(engine_factory, advance_t
     alb.set_ecmo_flow(0.0)
     alb.set_cpb_venous_clamp(0.0)
     alb.step(0.5)
-    assert alb.pk_albuterol._parked_sys_mass > 0.0
 
     pat_bv_pre = alb.hemo.patient_blood_volume
     ec_total_ml = alb.hemo.extracorporeal_volume_ml

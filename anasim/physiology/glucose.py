@@ -223,7 +223,6 @@ class GlucoseModel:
         # Dynamic internal states.
         self._endo_insulin_c1 = self._init_insulin_mu_l
         self._endo_insulin_v_ratio = 1.0
-        self._parked_endo_insulin_mass = 0.0
         self._hepatic_insulin = self._init_insulin_mu_l
         self._remote_insulin = self._init_insulin_mu_l
         self._k_insulin = self._init_insulin_mu_l
@@ -288,7 +287,6 @@ class GlucoseModel:
             )
         self._endo_insulin_c1 = self._init_insulin_mu_l
         self._endo_insulin_v_ratio = 1.0
-        self._parked_endo_insulin_mass = 0.0
         self._hepatic_insulin = self._init_insulin_mu_l
         self._remote_insulin = self._init_insulin_mu_l
         self._k_insulin = self._init_insulin_mu_l
@@ -380,12 +378,8 @@ class GlucoseModel:
         self,
         v_ratio: float,
         baseline_blood_volume_l: float | None = None,
-        *,
-        park: bool = False,
-        unpark: bool = False,
-        iso_frac: float = 0.0,
     ) -> None:
-        """Rescale endogenous insulin central volume across hemodilution, contraction, and CPB parking."""
+        """Rescale endogenous insulin central volume across hemodilution and volume contraction."""
         v_r = clamp_finite(v_ratio, 0.1, 10.0, 1.0)
         bv_l = (
             None
@@ -398,22 +392,7 @@ class GlucoseModel:
         old_v1 = max(1e-3, self._insulin_v1_l * self._endo_insulin_v_ratio)
         new_v1 = max(1e-3, self._insulin_v1_l + vascular * (v_r - 1.0))
         prev_endo = self._endo_insulin_c1
-        if unpark:
-            self._endo_insulin_c1 = (
-                self._endo_insulin_c1 * (old_v1 / new_v1)
-                + self._parked_endo_insulin_mass / new_v1
-            )
-            self._parked_endo_insulin_mass = 0.0
-        elif park:
-            if old_v1 > new_v1:
-                self._parked_endo_insulin_mass += self._endo_insulin_c1 * (old_v1 - new_v1)
-            elif math.isfinite(iso_frac) and iso_frac > 0.0:
-                frac = clamp01(iso_frac)
-                self._parked_endo_insulin_mass += self._endo_insulin_c1 * old_v1 * frac
-                self._endo_insulin_c1 *= (1.0 - frac) * (old_v1 / new_v1)
-            elif new_v1 != old_v1:
-                self._endo_insulin_c1 *= old_v1 / new_v1
-        elif old_v1 != new_v1:
+        if old_v1 != new_v1:
             self._endo_insulin_c1 *= old_v1 / new_v1
         self._endo_insulin_v_ratio = new_v1 / self._insulin_v1_l
         self.state.endogenous_insulin_mu_l = self._endo_insulin_c1
@@ -427,14 +406,6 @@ class GlucoseModel:
         )
         self._last_central_insulin_mu_l = new_total
         self.state.insulin_mu_l = self._arterial_insulin_mu_l
-
-    def discard_parked_endo_insulin(self, discard_frac: float) -> None:
-        """Discard parked isolated-CPB endogenous insulin mass proportionally to discarded circuit volume."""
-        if not math.isfinite(discard_frac) or discard_frac <= 0.0:
-            return
-        self._parked_endo_insulin_mass *= 1.0 - clamp01(discard_frac)
-        if self._parked_endo_insulin_mass <= 1e-12:
-            self._parked_endo_insulin_mass = 0.0
 
     @property
     def live_glucose_mg_dl(self) -> float:

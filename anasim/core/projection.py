@@ -927,13 +927,6 @@ def is_cpb_isolated(engine: SimulationEngine, flow_override: float | None = None
     )
 
 
-def isolated_cpb_volume_ml(engine: SimulationEngine, flow_override: float | None = None) -> float:
-    """Extracorporeal blood volume parked outside the patient during isolated clamped CPB (mL)."""
-    if not is_cpb_isolated(engine, flow_override):
-        return 0.0
-    return max(0.0, engine.hemo.blood_volume - engine.hemo.patient_blood_volume)
-
-
 def cpb_open_drainage_state(
     engine: SimulationEngine,
     art_flow_l_min: float,
@@ -1308,7 +1301,6 @@ def sync_pk_state(
     state.heparin_u_ml = coag_state.heparin_u_ml
     state.protamine_ug_ml = coag_state.protamine_ug_ml
     state.protamine_reaction = coag_state.protamine_reaction_active
-    state.rbc_23dpg_fraction = engine.hemo.fluids.arterial_rbc_23dpg_fraction
     if not live_step:
         state.act_s = coag_state.act_s
         state.fibrinogen_g_l = coag_state.fibrinogen_g_l
@@ -1579,6 +1571,66 @@ def _projected_st_depression(hemo, hemo_state: HemoState, engine: SimulationEngi
     return hemo.coronary.st_depression_mv * st_scale
 
 
+def project_coronary_state(engine: SimulationEngine, hemo_state: HemoState) -> None:
+    """Copy coronary ischemia, supply-demand ratio, and ST depression into public state."""
+    state = engine.state
+    coronary = engine.hemo.coronary
+    state.myocardial_ischemia = float(coronary.ischemia)
+    state.coronary_supply_demand_ratio = float(coronary.supply_demand_ratio)
+    state.st_depression_mv = _projected_st_depression(engine.hemo, hemo_state, engine)
+
+
+def project_arterial_chemistry(engine: SimulationEngine, *, upper_ica: float | None = None) -> None:
+    """Copy arterial electrolytes, chemistry, glucose, MetHb, insulin, and lactate into public state."""
+    state = engine.state
+    fluids = engine.hemo.fluids
+    state.lactate = float(engine.lactate.arterial_concentration)
+    state.acetate = float(fluids.arterial_acetate)
+    state.gluconate = float(fluids.arterial_gluconate)
+    state.sodium = float(fluids.arterial_sodium)
+    state.potassium = float(fluids.arterial_potassium)
+    state.chloride = float(fluids.arterial_chloride)
+    if upper_ica is not None:
+        state.ionized_calcium = float(upper_ica)
+    else:
+        _, state.ionized_calcium = arterial_ph_and_ica(engine, "upper")
+    state.magnesium = float(fluids.arterial_magnesium)
+    state.glucose = float(engine.glucose.arterial_glucose_mg_dl)
+    state.albumin_g_l = float(fluids.arterial_plasma_albumin_g_l)
+    state.phosphate = float(fluids.arterial_phosphate)
+    state.methb_pct = float(100.0 * engine.methemoglobin.arterial_methb_fraction)
+    state.insulin_mu_l = float(engine.glucose.state.insulin_mu_l)
+
+
+def project_neuraxial(engine: SimulationEngine) -> None:
+    """Copy active neuraxial block levels and epidural catheter state into public state."""
+    state = engine.state
+    nx = engine.neuraxial
+    state.neuraxial_mode = str(nx.last_mode)
+    state.neuraxial_sensory_level = float(nx.sensory_level)
+    state.neuraxial_sensory_label = str(nx.sensory_label)
+    state.neuraxial_motor_label = str(nx.motor_label)
+    state.neuraxial_bromage = int(nx.bromage_score)
+    state.epidural_catheter = bool(nx.epidural_catheter)
+    state.epidural_infusion_ml_hr = float(nx.epidural_infusion_ml_hr)
+
+
+def sync_thermal_metabolism(engine: SimulationEngine) -> None:
+    """Refresh thermal depth and combined metabolic multiplier from current drugs and crises."""
+    engine.thermal.update_depth(
+        engine.state.temp_c,
+        thermal_hypnotic_ce(engine),
+        thermal_mac(engine),
+        ce_dex=engine._pk_dexmedetomidine.state.ce_response,
+    )
+    engine.thermal.metabolic_factor *= engine.toxicity.metabolic_factor
+    engine.thermal.metabolic_factor += (
+        engine.malignant_hyperthermia.excess_metabolism
+        + 0.25 * engine.sepsis.severity
+        + engine.opioid_toxicity.metabolic_factor_add
+    )
+
+
 def project_extracorporeal(engine: SimulationEngine) -> None:
     """Copy extracorporeal circuit summary telemetry into public SimulationState."""
     state = engine.state
@@ -1594,7 +1646,6 @@ def project_extracorporeal(engine: SimulationEngine) -> None:
         state.ecmo_co2_removal = st.co2_removal_ml_min
         state.cpb_reservoir_ml = st.reservoir_volume_ml if is_cpb else 0.0
         state.cpb_cross_clamp = st.aortic_cross_clamp
-        state.cpb_arterial_line_pressure = st.arterial_line_pressure_mmhg
         state.cpb_cardioplegia_protocol = st.cardioplegia_protocol
         state.cpb_cardioplegia_route = st.cardioplegia_route
         state.cpb_cardioplegia_active = st.cardioplegia_active_infusion if is_cpb else False
@@ -1620,7 +1671,6 @@ def project_extracorporeal(engine: SimulationEngine) -> None:
             state.ecmo_co2_removal = 0.0
             state.cpb_reservoir_ml = 0.0
             state.cpb_cross_clamp = False
-            state.cpb_arterial_line_pressure = 0.0
             state.cpb_cardioplegia_active = False
             state.cpb_cardioplegia_protection = 0.0
             state.cpb_cardioplegia_redose_due_s = 0.0
@@ -1696,10 +1746,7 @@ def project_hemodynamics(engine: SimulationEngine, hemo_state: HemoState) -> Non
     state.net_fluid_ml = fluid_in_ml + blood_in_ml - urine_out_ml - blood_out_ml
     state.lap = hemo_state.lap
     state.cvp = hemo_state.venous_pressure
-    coronary = hemo.coronary
-    state.myocardial_ischemia = coronary.ischemia
-    state.coronary_supply_demand_ratio = coronary.supply_demand_ratio
-    state.st_depression_mv = _projected_st_depression(hemo, hemo_state, engine)
+    project_coronary_state(engine, hemo_state)
     state.lung_water = hemo.lung_water_ml_kg
 
 
@@ -1717,23 +1764,7 @@ def _project_respiratory_observables(engine: SimulationEngine, snapshot: Physiol
     state.ph = resp_state.ph
     state.hco3 = resp_state.hco3
     state.base_excess = resp_state.base_excess
-    state.lactate = engine.lactate.arterial_concentration
-    fluids = engine.hemo.fluids
-    state.acetate = fluids.arterial_acetate
-    state.gluconate = fluids.arterial_gluconate
-    state.sodium = fluids.arterial_sodium
-    state.potassium = fluids.arterial_potassium
-    state.chloride = fluids.arterial_chloride
-    if snapshot.upper_ica is not None:
-        state.ionized_calcium = snapshot.upper_ica
-    else:
-        _, state.ionized_calcium = arterial_ph_and_ica(engine, "upper")
-    state.magnesium = fluids.arterial_magnesium
-    state.glucose = engine.glucose.arterial_glucose_mg_dl
-    state.albumin_g_l = fluids.arterial_plasma_albumin_g_l
-    state.phosphate = fluids.arterial_phosphate
-    state.methb_pct = 100.0 * engine.methemoglobin.arterial_methb_fraction
-    state.insulin_mu_l = engine.glucose.state.insulin_mu_l
+    project_arterial_chemistry(engine, upper_ica=snapshot.upper_ica)
     state.alveolar_co2 = resp_state.p_alveolar_co2
     state.pao2 = resp_state.p_arterial_o2
     state.sao2 = resp_state.sao2
@@ -1767,14 +1798,7 @@ def _project_respiratory_observables(engine: SimulationEngine, snapshot: Physiol
     state.pneumoperitoneum_iap = engine.pneumoperitoneum.iap_mmhg
     state.pe_obstruction = engine.embolism.pe_obstruction
     state.vae_air_ml = engine.embolism.vae_air_ml
-    nx = engine.neuraxial
-    state.neuraxial_mode = nx.last_mode
-    state.neuraxial_sensory_level = nx.sensory_level
-    state.neuraxial_sensory_label = nx.sensory_label
-    state.neuraxial_motor_label = nx.motor_label
-    state.neuraxial_bromage = nx.bromage_score
-    state.epidural_catheter = nx.epidural_catheter
-    state.epidural_infusion_ml_hr = nx.epidural_infusion_ml_hr
+    project_neuraxial(engine)
     state.pit = snapshot.pit_estimate
     state.paw = snapshot.paw_display
     state.flow = snapshot.flow_display
@@ -1890,7 +1914,6 @@ def record_resp_fluid_sync(
     bv_ml: float,
     circ: float,
     pulm_flow: float | None,
-    iso_cpb_ml: float,
 ) -> None:
     """Record fluid-balance state after a respiratory fluid sync to detect unchanged follow-ups."""
     fluids = engine.hemo.fluids
@@ -1901,7 +1924,6 @@ def record_resp_fluid_sync(
         bv_ml,
         circ,
         pulm_flow,
-        iso_cpb_ml,
         fluids.base_meq,
         fluids.plasma_l,
         fluids.interstitial_l,
@@ -1923,7 +1945,6 @@ def _resp_fluid_sync_unchanged(
     bv_ml: float,
     circ: float,
     pulm_flow: float | None,
-    iso_cpb_ml: float,
 ) -> bool:
     snap = engine._resp_fluid_sync_snap
     if snap is None:
@@ -1939,18 +1960,17 @@ def _resp_fluid_sync_unchanged(
         and snap[2] == bv_ml
         and snap[3] == circ
         and snap[4] == pulm_flow
-        and snap[5] == iso_cpb_ml
-        and snap[6] == fluids.base_meq
-        and snap[7] == fluids.plasma_l
-        and snap[8] == fluids.interstitial_l
-        and snap[9] == fluids.plasma_albumin_g
-        and snap[10] == fluids.interstitial_albumin_g
-        and snap[11] == fluids.cell_buffer_mmol
-        and snap[12] == fluids.amounts["phosphate"]
-        and snap[13] == fluids.bicarbonate_excreted_mmol
-        and snap[14] == fluids.metabolized_organic_carbon_mmol
-        and snap[15] == transport.blood_volume
-        and snap[16] == transport.base_meq
+        and snap[5] == fluids.base_meq
+        and snap[6] == fluids.plasma_l
+        and snap[7] == fluids.interstitial_l
+        and snap[8] == fluids.plasma_albumin_g
+        and snap[9] == fluids.interstitial_albumin_g
+        and snap[10] == fluids.cell_buffer_mmol
+        and snap[11] == fluids.amounts["phosphate"]
+        and snap[12] == fluids.bicarbonate_excreted_mmol
+        and snap[13] == fluids.metabolized_organic_carbon_mmol
+        and snap[14] == transport.blood_volume
+        and snap[15] == transport.base_meq
         and resp._urine_carbon_applied == fluids.bicarbonate_excreted_mmol
         and resp._organic_carbon_applied == fluids.metabolized_organic_carbon_mmol
         and resp._pulm_alb == resp._synced_fluid_alb
@@ -1979,17 +1999,12 @@ def step_respiration(
         if ecmo_active
         else None
     )
-    if ecmo.is_cpb and is_cpb_isolated(engine, extracorporeal_flow_l_min):
-        iso_cpb_ml = max(0.0, hemo.blood_volume - hemo.patient_blood_volume)
-        mix_bv_ml = hemo.patient_blood_volume
-    else:
-        iso_cpb_ml = 0.0
-        mix_bv_ml = hemo.blood_volume
+    mix_bv_ml = hemo.blood_volume
     circ = hemo.circulation_fraction(cardiac_output)
     if sync_fluids:
         hb = hemo.hb_conc
         bv_ml = hemo.blood_volume
-        if _resp_fluid_sync_unchanged(engine, hb, hct, bv_ml, circ, pulm_flow, iso_cpb_ml):
+        if _resp_fluid_sync_unchanged(engine, hb, hct, bv_ml, circ, pulm_flow):
             engine.resp._fluid_synced_for_step = True
         else:
             engine.resp.update_fluid_balance(
@@ -1998,9 +2013,8 @@ def step_respiration(
                 bv_ml,
                 circulation=circ,
                 pulmonary_flow=pulm_flow,
-                isolated_volume_ml=iso_cpb_ml,
             )
-            record_resp_fluid_sync(engine, hb, hct, bv_ml, circ, pulm_flow, iso_cpb_ml)
+            record_resp_fluid_sync(engine, hb, hct, bv_ml, circ, pulm_flow)
     esophageal = is_esophageal_intubation(engine)
     sealed = circuit_connected(engine) and not esophageal
     airway = engine.airway_status
@@ -2815,18 +2829,7 @@ def sync_state_from_models(engine: SimulationEngine) -> None:
     sync_inhaled_agents(engine)
     sync_pk_state(engine)
     state.shivering = float(engine.thermal.shiver_level)
-    engine.thermal.update_depth(
-        state.temp_c,
-        thermal_hypnotic_ce(engine),
-        thermal_mac(engine),
-        ce_dex=engine._pk_dexmedetomidine.state.ce_response,
-    )
-    engine.thermal.metabolic_factor *= engine.toxicity.metabolic_factor
-    engine.thermal.metabolic_factor += (
-        engine.malignant_hyperthermia.excess_metabolism
-        + 0.25 * engine.sepsis.severity
-        + engine.opioid_toxicity.metabolic_factor_add
-    )
+    sync_thermal_metabolism(engine)
     hemo_state = engine.hemo.state
     state.loc = float(loss_of_response(engine))
     resp_state = step_respiration(engine, 0.0, hemo_state.co)
@@ -2836,8 +2839,5 @@ def sync_state_from_models(engine: SimulationEngine) -> None:
         engine, hemo_state, resp_state, pit_estimate=compute_pit_estimate(engine, 0.0),
     ))
     sync_monitor_baselines(engine)
-    hemo = engine.hemo
     step_coronary_from_state(engine, 0.0, hemo_state, resp_state.sao2)
-    state.myocardial_ischemia = float(hemo.coronary.ischemia)
-    state.coronary_supply_demand_ratio = float(hemo.coronary.supply_demand_ratio)
-    state.st_depression_mv = _projected_st_depression(hemo, hemo_state, engine)
+    project_coronary_state(engine, hemo_state)

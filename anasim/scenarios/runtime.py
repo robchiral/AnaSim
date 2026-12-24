@@ -439,7 +439,6 @@ def _describe(record: ActionRecord) -> str | None:
             "sevo": f"Oxygenator sevoflurane {amount:g}%",
             "heater_cooler": f"Heater-cooler {amount:g} °C" if amount > 0 else "Heater-cooler off",
             "venous_clamp": f"CPB venous line {amount * 100.0:.0f}% open",
-            "cannulas": "Extracorporeal cannula sizes updated",
             "cross_clamp_on": "Aortic cross-clamp applied",
             "cross_clamp_off": "Aortic cross-clamp released",
             "cardioplegia_on": "Cardioplegia arrest started",

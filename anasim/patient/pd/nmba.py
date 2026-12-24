@@ -2,14 +2,10 @@ from __future__ import annotations
 
 import math
 
-import numpy as np
-
-from anasim.core.numerics import expm
 from anasim.core.utils import (
     clamp,
     clamp01,
     clamp_finite,
-    fill_response_rows,
     hill_function,
     saturate_nonneg,
 )
@@ -313,126 +309,6 @@ class TOFModel:
         # ~10%/°C with core cooling (Q10 2.6) while neuromuscular C50 is unchanged.
         temp_ke0 = 2.6 ** ((clamp(self._temp_c, 18.0, 37.0) - 37.0) / 10.0) if self._temp_c < 37.0 else 1.0
         return self.ke0 * temp_ke0
-
-    def simulate_decay(
-        self, roc: MammillaryPK, *, max_seconds: int = 7200,
-    ) -> float:
-        """Minutes for adductor pollicis rocuronium to halve with infusions stopped.
-
-        Hemodynamic covariates are held at their current values.
-        """
-        target = self.ce * 0.5
-        if target <= 0.0:
-            return 0.0
-        if roc.circulation <= 0.0 or max_seconds <= 0:
-            return max_seconds / 60.0
-        ke0 = self._effective_ke0()
-        delivery_time = roc.circulation / 60.0
-        roc_n = 3 if roc.v3 > 0 else (2 if roc.v2 > 0 else 1)
-        t_roc = expm(roc.get_ss_matrices()[0][:roc_n, :roc_n] / 60.0)
-        x_roc = np.array([roc.state.c1, roc.state.c2, roc.state.c3][:roc_n], dtype=float)
-        ce = self.ce
-
-        sug, cplx = self.sugammadex, self.complex
-        has_sug = (
-            sug.state.c1 > 0.0
-            or sug.state.c2 > 0.0
-            or cplx.state.c1 > 0.0
-            or cplx.state.c2 > 0.0
-            or self._rebound_drive > 1e-6
-        )
-        if not has_sug:
-            exp_ke0 = math.exp(-ke0 * delivery_time)
-            transition = np.zeros((roc_n + 1, roc_n + 1))
-            transition[:roc_n, :roc_n] = t_roc
-            transition[-1, :roc_n] = (1.0 - exp_ke0) * t_roc[0]
-            transition[-1, -1] = exp_ke0
-            x = np.empty(roc_n + 1)
-            x[:roc_n] = x_roc
-            x[-1] = ce
-            block = min(128, max_seconds)
-            response = np.empty((block, roc_n + 1))
-            fill_response_rows(response, transition, -1)
-            advance = np.linalg.matrix_power(transition, block)
-            for start in range(0, max_seconds, block):
-                count = min(block, max_seconds - start)
-                crossed = np.flatnonzero(response[:count] @ x <= target)
-                if crossed.size:
-                    return (start + int(crossed[0]) + 1) / 60.0
-                x = advance @ x
-            return max_seconds / 60.0
-
-        prev_sug_circ, prev_cplx_circ = sug.circulation, cplx.circulation
-        try:
-            sug.circulation = roc.circulation
-            cplx.circulation = roc.circulation
-            t_sug = expm(sug.get_ss_matrices()[0][:2, :2] / 60.0)
-            t_cplx = expm(cplx.get_ss_matrices()[0][:2, :2] / 60.0)
-        finally:
-            sug.circulation = prev_sug_circ
-            cplx.circulation = prev_cplx_circ
-
-        # Unpack small 2x2 / 3x3 transition matrices to scalar floats to avoid
-        # per-second NumPy array allocations inside the binding loop.
-        r1 = float(x_roc[0])
-        r2 = float(x_roc[1]) if roc_n >= 2 else 0.0
-        r3 = float(x_roc[2]) if roc_n == 3 else 0.0
-        r00 = float(t_roc[0, 0])
-        r01 = float(t_roc[0, 1]) if roc_n >= 2 else 0.0
-        r02 = float(t_roc[0, 2]) if roc_n == 3 else 0.0
-        r10 = float(t_roc[1, 0]) if roc_n >= 2 else 0.0
-        r11 = float(t_roc[1, 1]) if roc_n >= 2 else 0.0
-        r12 = float(t_roc[1, 2]) if roc_n == 3 else 0.0
-        r20 = float(t_roc[2, 0]) if roc_n == 3 else 0.0
-        r21 = float(t_roc[2, 1]) if roc_n == 3 else 0.0
-        r22 = float(t_roc[2, 2]) if roc_n == 3 else 0.0
-
-        s1, s2 = float(sug.state.c1), float(sug.state.c2)
-        s00, s01 = float(t_sug[0, 0]), float(t_sug[0, 1])
-        s10, s11 = float(t_sug[1, 0]), float(t_sug[1, 1])
-
-        c1, c2 = float(cplx.state.c1), float(cplx.state.c2)
-        c00, c01 = float(t_cplx[0, 0]), float(t_cplx[0, 1])
-        c10, c11 = float(t_cplx[1, 0]), float(t_cplx[1, 1])
-
-        v_roc, v_sug = roc.v1, sug.v1
-        ce_peri = self._ce_peri
-        rebound_drive = self._rebound_drive
-        update_peri = roc_n >= 2
-        for second in range(1, max_seconds + 1):
-            if roc_n == 3:
-                nr1 = r00 * r1 + r01 * r2 + r02 * r3
-                nr2 = r10 * r1 + r11 * r2 + r12 * r3
-                nr3 = r20 * r1 + r21 * r2 + r22 * r3
-                r1, r2, r3 = nr1, nr2, nr3
-            elif roc_n == 2:
-                nr1 = r00 * r1 + r01 * r2
-                nr2 = r10 * r1 + r11 * r2
-                r1, r2 = nr1, nr2
-            else:
-                r1 = r00 * r1
-            cp_before = r1
-            if delivery_time > 0.0 and (s1 > 0.0 or c1 > 0.0):
-                r1, s1, c1 = self._step_plasma_binding(
-                    r1, s1, c1, v_roc, v_sug, delivery_time,
-                )
-            cp_after = r1
-            if s1 > 0.0 or s2 > 0.0:
-                s1, s2 = s00 * s1 + s01 * s2, s10 * s1 + s11 * s2
-            if c1 > 0.0 or c2 > 0.0:
-                c1, c2 = c00 * c1 + c01 * c2, c10 * c1 + c11 * c2
-            removal = self._sugammadex_removal(s1)
-            rebound_drive = self._step_rebound_drive(
-                rebound_drive, cp_before, cp_after, removal, delivery_time,
-            )
-            ce_peri, back_flux, _ = self._step_peri_and_backflux(
-                ce, ce_peri, r2, s1, delivery_time,
-                rebound_drive=rebound_drive, update_peri=update_peri,
-            )
-            ce = self._effect_site(ce, r1, ke0, removal, delivery_time, back_flux=back_flux, peri_ce=ce_peri)
-            if ce <= target:
-                return second / 60.0
-        return max_seconds / 60.0
 
     def _sugammadex_removal(self, s_c1: float) -> float:
         """Junctional rocuronium encapsulation rate (min^-1) for plasma sugammadex s_c1.

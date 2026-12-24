@@ -22,6 +22,7 @@ from anasim.core.action_log import (
     ActionLog,
 )
 from anasim.core.constants import MIN_DT_S
+from anasim.core.drug_registry import get_drug_spec
 from anasim.core.monitors import build_trend_point, display_int
 from anasim.core.projection import (
     assisted_positive_pressure,
@@ -348,7 +349,8 @@ def require_infusion_started(*drug_keys: str, fail_message: str, event_name: str
         ):
             return True, ""
         if infusion_running(engine, *drug_keys):
-            control = "infusion rate or TCI target" if engine.config.tci_enabled else "infusion rate"
+            has_tci = engine.config.tci_enabled and any(get_drug_spec(key).has_tci for key in drug_keys)
+            control = "infusion rate or TCI target" if has_tci else "infusion rate"
             return False, f"Adjust the {control}"
         return False, fail_message
     return check
@@ -837,13 +839,7 @@ def preroll_scenario(
         state.urine_out_ml = 0.0
         state.blood_out_ml = float(hemo.total_blood_out_ml)
         state.net_fluid_ml = -state.blood_out_ml
-    transport = engine.resp.gas_transport
-    transport.consumed_o2_l = 0.0
-    transport.produced_l = 0.0
-    transport.exhaled_l = 0.0
-    transport.oxygen_from_air_l = 0.0
-    transport.oxygen_from_ecmo_l = 0.0
-    transport.co2_removed_ecmo_l = 0.0
+    engine.resp.gas_transport.reset_counters(include_ecmo=True)
     engine.output_buffer.clear()
     engine.output_buffer.append(WaveformSample(
         0.0, state.ecg_voltage, state.pleth_voltage, state.capno_co2, state.art_pressure,
