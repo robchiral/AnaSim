@@ -221,6 +221,9 @@ class LungAeration:
         self.extra_shunt = 0.0  # Optional parenchymal shunt (e.g. severe ARDS), 0-0.95
         self.crisis_shunt = 0.0  # Acute crisis shunt (pneumothorax / embolism), 0-0.80
         self.pleural_collapse = 0.0  # Unilateral lung collapse from pneumothorax, 0-0.50
+        self.one_lung_ventilated_fraction = 1.0  # Ventilated anatomical lung share during OLV/mainstem (0.35-1.0)
+        self.one_lung_nonvent_perfusion = 0.0  # Fraction of CO perfusing the non-ventilated lung (0-0.85)
+        self.one_lung_shunt_fraction = 0.0  # Non-ventilated compartment shunt during OLV/mainstem (0-0.80)
         self.chest_wall_stiffness = 1.0
         self.chest_wall_elastance_add = 0.0  # Additive Ecw (cmH2O/L at 60 kg PBW), e.g. pneumoperitoneum
         self.lung_elastance_add = 0.0  # Additive EL (cmH2O/L at 60 kg PBW), e.g. Trendelenburg low FRC
@@ -235,7 +238,7 @@ class LungAeration:
         self.elapsed = 0.0
         self.pressure_area = 0.0
         self._eep_area = 0.0
-        self._open_comp_cache_key: tuple[float, float, float, float, float, float] | None = None
+        self._open_comp_cache_key: tuple[float, float, float, float, float, float, float] | None = None
         self._open_comp_cache_val: float = 0.0
         self._open_comp_raw_val: float = 0.0
         self._sm_raw_c_open: float = -1.0
@@ -250,7 +253,9 @@ class LungAeration:
     def aerated(self) -> float:
         pc = self.pleural_collapse
         pc_c = (pc if pc < 1.0 else 1.0) if pc > 0.0 else 0.0
-        return self.recruited * (1.0 - self.flooded) * (1.0 - pc_c)
+        ol = self.one_lung_ventilated_fraction
+        ol_c = 1.0 if ol >= 1.0 else (0.25 if ol <= 0.25 else ol)
+        return self.recruited * (1.0 - self.flooded) * (1.0 - pc_c) * ol_c
 
     @property
     def relaxed_volume(self) -> float:
@@ -299,6 +304,10 @@ class LungAeration:
         if self.bronch_absorption_shunt > 0.0:
             bronch_shunt = clamp01(self.bronch_absorption_shunt * hpv_shunt_mult)
             base_shunt = min(0.75, base_shunt + (1.0 - base_shunt) * bronch_shunt)
+        if self.one_lung_nonvent_perfusion > 0.0 or self.one_lung_shunt_fraction > 0.0:
+            q_nv = clamp(self.one_lung_nonvent_perfusion, 0.0, 0.85)
+            ol_shunt = clamp(self.one_lung_shunt_fraction, 0.0, 0.80)
+            base_shunt = min(0.90, max(ol_shunt, q_nv * base_shunt) + (1.0 - q_nv) * base_shunt)
         if self.crisis_shunt > 0.0:
             crisis = min(0.80, max(0.0, self.crisis_shunt))
             base_shunt = min(0.90, base_shunt + (1.0 - base_shunt) * crisis)
@@ -605,6 +614,8 @@ class LungAeration:
             if (0.0 < el_add < math.inf)
             else (1e4 if (math.isinf(el_add) and el_add > 0.0) else 0.0)
         )
+        ol_vent = self.one_lung_ventilated_fraction
+        ol_key = 1.0 if ol_vent >= 1.0 else (0.25 if ol_vent <= 0.25 else float(ol_vent))
         key = (
             self.recruited,
             self.flooded,
@@ -612,6 +623,7 @@ class LungAeration:
             self.small_airway_open,
             self.reference_compliance,
             el_key,
+            ol_key,
         )
         if key == self._open_comp_cache_key:
             return self._open_comp_cache_val
@@ -622,7 +634,16 @@ class LungAeration:
         else:
             dense_scale = ((self.recruited / self.REFERENCE_RECRUITED) ** 0.45) * non_dense
             low_p_scale = 1.0 - self.small_airway_compliance_weight * (1.0 - self.small_airway_open)
-            raw_open = self.reference_compliance * self.baseline_chest_wall_stiffness * dense_scale * low_p_scale
+            # Scaling only the pulmonary share (~55%) of baseline elastance leaves chest-wall
+            # compliance in series, yielding ~30-40% Crs loss during OLV (Szegedi 1997; Slinger and Lesiuk 1998).
+            olv_comp_scale = 1.0 / (0.45 + 0.55 / ol_key) if ol_key < 1.0 else 1.0
+            raw_open = (
+                self.reference_compliance
+                * self.baseline_chest_wall_stiffness
+                * dense_scale
+                * low_p_scale
+                * olv_comp_scale
+            )
             if el_key > 0.0:
                 el_add_eff = (el_key * self._lean_elastance_scale) / self.baseline_chest_wall_stiffness
                 val = raw_open / (1.0 + raw_open * el_add_eff)

@@ -8,7 +8,11 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
-    from .airway import create_esophageal_intubation, create_failed_laryngoscopy
+    from .airway import (
+        create_esophageal_intubation,
+        create_failed_laryngoscopy,
+        create_right_mainstem_intubation,
+    )
     from .anaphylaxis import create_anaphylaxis_scenario
     from .base import Scenario, ScenarioStep
     from .cardiac_arrest import create_cardiac_arrest
@@ -27,6 +31,8 @@ if TYPE_CHECKING:
     from .oxygen_supply import create_oxygen_supply_failure
     from .sepsis import create_sepsis_response
     from .thoracic_embolism import (
+        create_cardiac_tamponade,
+        create_olv_hypoxemia,
         create_pulmonary_embolism,
         create_tension_pneumothorax,
         create_venous_air_embolism,
@@ -62,6 +68,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "ScenarioStep": ("base", "ScenarioStep"),
     "create_anaphylaxis_scenario": ("anaphylaxis", "create_anaphylaxis_scenario"),
     "create_cardiac_arrest": ("cardiac_arrest", "create_cardiac_arrest"),
+    "create_cardiac_tamponade": ("thoracic_embolism", "create_cardiac_tamponade"),
     "create_cpb_weaning": ("extracorporeal", "create_cpb_weaning"),
     "create_emergence": ("emergence", "create_emergence"),
     "create_esophageal_intubation": ("airway", "create_esophageal_intubation"),
@@ -72,9 +79,11 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "create_induction_tiva": ("induction", "create_induction_tiva"),
     "create_last_crisis": ("last_crisis", "create_last_crisis"),
     "create_malignant_hyperthermia": ("malignant_hyperthermia", "create_malignant_hyperthermia"),
+    "create_olv_hypoxemia": ("thoracic_embolism", "create_olv_hypoxemia"),
     "create_oxygen_supply_failure": ("oxygen_supply", "create_oxygen_supply_failure"),
     "create_protamine_reversal": ("extracorporeal", "create_protamine_reversal"),
     "create_pulmonary_embolism": ("thoracic_embolism", "create_pulmonary_embolism"),
+    "create_right_mainstem_intubation": ("airway", "create_right_mainstem_intubation"),
     "create_sepsis_response": ("sepsis", "create_sepsis_response"),
     "create_tension_pneumothorax": ("thoracic_embolism", "create_tension_pneumothorax"),
     "create_va_ecmo_harlequin": ("extracorporeal", "create_va_ecmo_harlequin"),
@@ -199,6 +208,25 @@ SCENARIO_REGISTRY = (
         category="crisis",
     ),
     ScenarioSpec(
+        "right_mainstem_intubation",
+        "Right mainstem ETT migration",
+        "Rising airway pressures and unilateral absent breath sounds after laparoscopic Trendelenburg insufflation: increase FiO₂ and withdraw the ETT.",
+        "steady_state",
+        "balanced",
+        _lazy_builder("airway", "create_right_mainstem_intubation"),
+        surgery=True,
+    ),
+    ScenarioSpec(
+        "olv_hypoxemia",
+        "One-lung ventilation (OLV) hypoxemia",
+        "Thoracotomy hypoxemia under high-MAC sevoflurane and low PEEP: optimize dependent PEEP, protect HPV, and apply non-dependent O₂ CPAP.",
+        "steady_state",
+        "balanced",
+        _lazy_builder("thoracic_embolism", "create_olv_hypoxemia"),
+        surgery=True,
+        arterial_line=True,
+    ),
+    ScenarioSpec(
         "tension_pneumothorax",
         "Tension pneumothorax",
         "Rising peak and plateau airway pressures with obstructive shock under N₂O: stop N₂O, decompress, and stabilize.",
@@ -226,6 +254,17 @@ SCENARIO_REGISTRY = (
         "tiva",
         _lazy_builder("thoracic_embolism", "create_pulmonary_embolism"),
         surgery=True,
+    ),
+    ScenarioSpec(
+        "cardiac_tamponade",
+        "Cardiac tamponade",
+        "Elevated equalized CVP, pulsus paradoxus, and RV diastolic collapse: preserve spontaneous breathing, bridge perfusion, and drain the pericardium.",
+        "awake",
+        "tiva",
+        _lazy_builder("thoracic_embolism", "create_cardiac_tamponade"),
+        category="crisis",
+        arterial_line=True,
+        central_line=True,
     ),
     ScenarioSpec(
         "high_spinal",
@@ -290,6 +329,7 @@ __all__ = [
     "ScenarioStep",
     "create_anaphylaxis_scenario",
     "create_cardiac_arrest",
+    "create_cardiac_tamponade",
     "create_cpb_weaning",
     "create_emergence",
     "create_esophageal_intubation",
@@ -300,9 +340,11 @@ __all__ = [
     "create_induction_tiva",
     "create_last_crisis",
     "create_malignant_hyperthermia",
+    "create_olv_hypoxemia",
     "create_oxygen_supply_failure",
     "create_protamine_reversal",
     "create_pulmonary_embolism",
+    "create_right_mainstem_intubation",
     "create_sepsis_response",
     "create_tension_pneumothorax",
     "create_va_ecmo_harlequin",

@@ -654,6 +654,11 @@ def check_drug_administration(
                 "Insulin shifts potassium intracellularly and can worsen hypokalemia (K⁺ < 3.5 mmol/L).",
             ))
     if key == "furosemide":
+        if engine.tamponade.pericardial_pressure_mmhg >= 10.0:
+            warnings.append(ActionFeedback(
+                "diuretic_in_tamponade",
+                "Diuretics deplete venous preload in cardiac tamponade and can precipitate acute circulatory collapse.",
+            ))
         if engine.state.potassium < 3.5:
             warnings.append(ActionFeedback(
                 "furosemide_in_hypokalemia",
@@ -701,6 +706,11 @@ def check_drug_administration(
                 "bicarbonate_in_hypernatremia",
                 "Hypertonic 8.4% sodium bicarbonate (1000 mEq/L Na⁺) can worsen severe hypernatremia (Na⁺ > 155 mmol/L).",
             ))
+    if key in {"nitroglycerin", "nicardipine", "clevidipine"} and engine.tamponade.pericardial_pressure_mmhg >= 10.0:
+        warnings.append(ActionFeedback(
+            "vasodilator_in_tamponade",
+            "Vasodilators abolish compensatory vasoconstriction in cardiac tamponade and can precipitate cardiovascular collapse.",
+        ))
     if key in {"nicardipine", "clevidipine"}:
         if (
             engine.malignant_hyperthermia.active

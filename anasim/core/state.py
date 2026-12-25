@@ -399,6 +399,17 @@ class SimulationState:
     pneumoperitoneum_iap: float = 0.0  # Intra-abdominal CO2 insufflation pressure, mmHg
     pe_obstruction: float = 0.0  # Pulmonary vascular obstruction from PE, 0-1
     vae_air_ml: float = 0.0  # Entrained intravascular air volume, mL
+    ett_depth_cm: float = 23.0  # ETT depth at upper incisors, cm
+    ett_tip_to_carina_cm: float = 3.0  # Signed distance above carina (cm; negative = mainstem)
+    lung_isolation_mode: str = "none"  # none, dlt_left, dlt_right, blocker_left, blocker_right
+    isolated_lung: str = "none"  # none, left, right
+    nondep_cpap_cmh2o: float = 0.0  # O2 CPAP applied to isolated non-dependent lung, cmH2O
+    olv_shunt_fraction: float = 0.0  # Non-ventilated compartment shunt during OLV/mainstem, 0-0.80
+    tamponade_active: bool = False
+    pericardial_volume_ml: float = 0.0  # Pericardial effusion volume, mL
+    pericardial_pressure_mmhg: float = 0.0  # Intrapericardial pressure, mmHg
+    pulsus_paradoxus_mmhg: float = 0.0  # Inspiratory SBP fall during spontaneous tamponade, mmHg
+    tamponade_drained: bool = False
 
     # Neuraxial anesthesia telemetry.
     neuraxial_mode: str = "none"

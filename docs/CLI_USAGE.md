@@ -73,7 +73,7 @@ anasim --mode headless --duration 60 --config patient_config.json \
 | `type2_diabetes` | `false` | Enable type 2 diabetes physiology (150 mg/dL default baseline glucose when `baseline_glucose` is `null`) |
 | `surgical_site` | `"other"` | `"other"`, `"lower_abdominal"`, or `"upper_abdominal"` |
 | `gestational_age_weeks` | 0.0 | `0` for no pregnancy, or 4 to 40 weeks for a female patient aged 55 or under |
-| `position` | `"supine"` | `"supine"`, `"left_lateral"`, `"trendelenburg"`, `"reverse_trendelenburg"`, `"prone"`, or `"sitting"` |
+| `position` | `"supine"` | `"supine"`, `"left_lateral"`, `"right_lateral"`, `"trendelenburg"`, `"reverse_trendelenburg"`, `"prone"`, or `"sitting"` |
 
 Patient ranges are inclusive, and numeric patient and runtime inputs must be
 finite. If you set `baseline_hct`, it must be within 0.12 of
@@ -200,5 +200,7 @@ on their own intravenous channel rather than multiplying delivery rate.
 | `set_ards_shunt(fraction)`, `start_protamine_reaction()`, `stop_protamine_reaction()`, `arm_protamine_reaction(armed=True)` | Sets additional right-to-left pulmonary shunt (0 to 0.90) or controls a Type III protamine pulmonary vasoconstriction reaction |
 | `attempt_intubation(technique="dl")`, `attempt_sga()`, `perform_fona()`, `set_oral_airway(placed)`, `set_two_hand_mask(active)` | Airway escalation (`"dl"`, `"vl"`, `"vl_bougie"`, `"fiberoptic"`), SGA rescue, eFONA, and mask adjuncts; instructor triggers `set_difficult_airway`, `arm_esophageal_intubation`, and `set_esophageal_intubation` |
 | `start_pneumothorax(...)`, `decompress_pneumothorax()`, `start_pulmonary_embolism(...)`, `give_thrombolysis()`, `start_venous_air_embolism(...)`, `aspirate_vae_air()`, `start_pneumoperitoneum(...)` | Thoracic, embolic, and laparoscopic crisis controls, rescue procedures, and matching `stop_*` helpers |
+| `set_ett_depth(depth_cm)`, `reposition_ett()`, `set_lung_isolation(mode, ...)`, `set_nondependent_cpap(cmh2o, ...)`, `reinflate_nondependent_lung()`, `start_right_mainstem_intubation(...)` | ETT depth and repositioning, DLT/bronchial-blocker one-lung ventilation, non-dependent CPAP and reinflation, and right-mainstem migration triggers (`stop_right_mainstem_intubation`) |
+| `start_tamponade(...)`, `stop_tamponade()`, `pericardiocentesis(...)`, `surgical_pericardial_window()` | Acute or chronic cardiac tamponade triggers and pericardial drainage procedures |
 | `give_spinal(...)`, `place_epidural(placed=True)`, `give_epidural_bolus(...)`, `set_epidural_infusion(...)`, `check_neuraxial_level()`, `trigger_high_spinal()`, `stop_neuraxial()` | Spinal and epidural neuraxial anesthesia (bupivacaine, ropivacaine, or lidocaine, including accidental intrathecal or intravascular boluses), bedside level checks, and high-spinal controls |
 | `trigger_last_crisis(drug="bupivacaine", dose_mg=None)`, `stop_last_crisis()`, `trigger_methemoglobinemia(agent="benzocaine", ...)`, `stop_methemoglobinemia()` | Triggers or clears local anesthetic systemic toxicity (`"bupivacaine"`, `"ropivacaine"`, or `"lidocaine"`) and methemoglobinemia (`"benzocaine"`, `"prilocaine"`, or `"lidocaine"`) |

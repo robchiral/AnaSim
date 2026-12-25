@@ -18,6 +18,7 @@ from anasim.core.action_log import (
     ACTION_COOLING,
     ACTION_DRUG_BOLUS,
     ACTION_EMBOLISM_TREAT,
+    ACTION_ETT_DEPTH,
     ACTION_EXAM,
     ACTION_EXTRACORPOREAL,
     ACTION_FGF,
@@ -28,11 +29,13 @@ from anasim.core.action_log import (
     ACTION_INTUBATION_ATTEMPT,
     ACTION_LINE,
     ACTION_LIPID_INFUSION,
+    ACTION_LUNG_ISOLATION,
     ACTION_MAGNESIUM_INFUSION,
     ACTION_NEURAXIAL,
     ACTION_O2_FLUSH,
     ACTION_OXYGEN_SUPPLY,
     ACTION_PACING,
+    ACTION_PERICARDIOCENTESIS,
     ACTION_POSITION,
     ACTION_ROTEM,
     ACTION_SHOCK,
@@ -111,6 +114,8 @@ SAFETY_REVIEW = {
     "adenosine_in_copd": "Use caution with adenosine in COPD or reactive airway disease because A2B/mast-cell activation can trigger bronchospasm.",
     "adenosine_in_vtach": "Avoid adenosine for ventricular tachycardia; treat wide-complex regular tachycardia as VT unless SVT with aberrancy is established.",
     "adenosine_central_line": "Reduce the initial adenosine dose to 3 mg when injecting through a central venous line to avoid prolonged AV block.",
+    "vasodilator_in_tamponade": "Avoid systemic vasodilators in cardiac tamponade; loss of compensatory venoconstriction and SVR precipitates acute obstructive collapse before drainage.",
+    "diuretic_in_tamponade": "Avoid loop diuretics in cardiac tamponade; preload reduction worsens biventricular filling collapse before pericardial decompression.",
 }
 
 
@@ -510,6 +515,27 @@ def _describe(record: ActionRecord) -> str | None:
         )
     if action == ACTION_CHEST_DECOMPRESS:
         return "Chest decompression (needle/tube thoracostomy) performed"
+    if action == ACTION_ETT_DEPTH:
+        return (
+            f"ETT repositioned to {amount:.1f} cm"
+            if label in {"reposition", "repositioned"}
+            else f"ETT depth set to {amount:.1f} cm"
+        )
+    if action == ACTION_LUNG_ISOLATION:
+        if label == "nondep_cpap":
+            return (
+                f"Non-dependent lung CPAP set to {amount:g} cmH₂O"
+                if amount > 0
+                else "Non-dependent lung CPAP turned off"
+            )
+        if label == "nondep_reinflate":
+            return "Non-dependent lung reinflated"
+        if label in {"bilateral", "none:none"}:
+            return "Lung isolation stopped (bilateral ventilation)"
+        return f"Lung isolation: {label.replace(':', ' ')}"
+    if action == ACTION_PERICARDIOCENTESIS:
+        kind = "Surgical pericardial window" if label == "surgical_window" else "Pericardiocentesis"
+        return f"{kind} performed ({amount:.0f} mL drained)" if amount >= 1.0 else f"{kind} performed"
     if action == ACTION_EMBOLISM_TREAT:
         if label == "thrombolysis":
             return "Systemic thrombolysis administered for massive PE"

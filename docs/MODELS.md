@@ -472,7 +472,7 @@ The [neuromuscular model](../anasim/patient/pd/nmba.py) uses Kleijn 2011 for
 rocuronium and sugammadex pharmacokinetics and prejunctional TOF equilibration,
 paired with a faster postjunctional first-twitch (T1) effect site and separate
 T1 and TOF-fade Hill curves calibrated to onset-versus-recovery fade hysteresis
-and spontaneous recovery data (Carroll 1998; Lowry 1998; Jeong 2003; Kim 2012;
+and spontaneous recovery data (Carroll 1998; Lowry 1998; Jeong 2003; Kim 2012a;
 Lee 2016; Şahin 2019; Schmartz 2021).
 
 Sevoflurane potentiates TOF fade more strongly than T1 depression (Kleijn 2011;
@@ -1051,7 +1051,7 @@ conversion to sinus rhythm.
 Nitroglycerin uses a two-compartment vascular-clearance model (ng/mL) with
 extrahepatic blood and vessel-wall denitration largely independent of hepatic
 or renal function, paired with a slower peripheral compartment reflecting
-active dinitrate offset (McNiff 1981; Armstrong 1982, 1983; Noonan 1985). Low
+active dinitrate offset (McNiff 1981; Armstrong 1982a, 1983; Noonan 1985). Low
 infusion rates predominantly dilate systemic venous capacitance to lower
 stressed volume, CVP, and LAP while leaving SVR nearly unchanged, whereas
 higher concentrations also lower arteriolar SVR and MAP (Kaplan 1976; Miller
@@ -2601,6 +2601,72 @@ distal pulmonary-bed air unrecoverable, and left-lateral Durant positioning
 provides calibrated partial relief of proximal RV outflow obstruction (Mirski
 2007).
 
+### Endobronchial intubation and one-lung ventilation
+
+[`one_lung.py`](../anasim/physiology/one_lung.py) models accidental right
+mainstem intubation and intentional one-lung ventilation (OLV) via left- or
+right-sided double-lumen tubes (35 to 41 Fr) or coaxial bronchial blockers.
+Sex- and height-scaled incisor-to-carina distances (Owen and Cheney 1987;
+Sitzwohl 2010) shift cephalad during CO₂ pneumoperitoneum and Trendelenburg
+tilt (Lobato 1998; Kim 2007b; Chang 2010), advancing borderline-deep single-lumen
+tubes across a smooth Murphy-eye transition into complete left-lung exclusion
+and right upper lobe bronchus compromise at deeper insertion (Ezri 2006;
+Benumof 1987). Tube flow resistance uses bench DLT Rohrer coefficients (Spaeth
+2016), while `LungAeration` scales only the pulmonary elastance share (~55%) so
+series chest-wall compliance remains intact (~30 to 40% total compliance fall;
+Szegedi 1997; Slinger and Lesiuk 1998).
+
+Split-lung perfusion starts from anatomical (55% right, 45% left) and lateral
+gravitational splits (Kaneko 1966; Szegedi 2010), so right-lateral positioning
+with a dependent right lung oxygenates better than left-lateral OLV. The
+non-ventilated lung collapses by open-chest recoil and blood-borne gas
+absorption (accelerated by N₂O in ovine data and slowed by N₂ splinting;
+Pfitzner 2001; Ko 2009), driving a biphasic human hypoxic pulmonary
+vasoconstriction (HPV) response to the geometric alveolar-venous O₂ stimulus
+(Marshall and Marshall 1983; Talbot 2005; Lumb and Slinger 2015). High-MAC
+sevoflurane and systemic vasodilators attenuate HPV compared with propofol
+TIVA, raising OLV shunt (Cho 2017; Schorer 2023). Dependent PEEP follows a
+calibrated U-curve: moderate PEEP (5 to 10 cmH₂O) recruits lateral mediastinal
+compression (Klingstedt 1990; Fujiwara 2001; Slinger 2001; Michelet 2005;
+Spadaro 2018), whereas excessive total PEEP diverts blood flow back to the
+non-ventilated lung (canine data in Domino and Pinsky 1990). Non-dependent O₂
+CPAP (gated on active O₂ supply) lowers shunt through apneic oxygenation when
+preceded by a recruitment reinflation breath, while CPAP at or above 8 cmH₂O
+flags impaired surgical exposure (canine data in Alfery 1981; Hogue 1994;
+Karzai and Schwarzkopf 2009; Kim 2012b).
+
+### Cardiac tamponade
+
+[`tamponade.py`](../anasim/physiology/tamponade.py) models acute and chronic
+pericardial fluid compression on a BSA-scaled J-shaped pressure-volume curve
+coupled to cardiac volume changes from preload, inotropy, and hypercarbia
+(canine P-V and volume-coupling data in Holt 1960, Freeman and LeWinter 1984,
+Freeman and Little 1986, Millard 1983, Koller 1983, and Hoit 1990; human
+chronic reserve and fluid response in Shabetai 2004 and Sagristà-Sauleda 2008).
+Asymmetric pleural-to-pericardial transmission (canine 0.37 negative versus 1.0
+positive; Möller 1979) makes positive-pressure ventilation and PEEP precipitate
+acute obstructive collapse. Rising intrapericardial pressure restricts venous
+return and biventricular diastolic filling through three-phase intracavitary
+equalization (`CVP ≈ LAP ≈ P_peri`) while collapsing transmural `lap_tm` so
+hydrostatic pulmonary edema does not develop (Boltwood 1987; Fowler 1988; Reddy
+1990). Compensatory alpha-adrenergic vasoconstriction and tachycardia defend
+MAP until sympathetic tone is lost to propofol or vasodilators, whereas
+spontaneous-breathing ketamine preserves perfusion (canine adrenergic data in
+Cogswell 1986; Madhivathanan 2020).
+
+During spontaneous breathing with pulsatile native ejection, respiratory swings
+modulate the live arterial waveform to produce pulsus paradoxus scaled to
+cardiac output loss (blunted when baseline LVEDP exceeds pericardial pressure
+and abolished or reversed under PPV; Reddy 1978; Curtiss 1988; Massumi 1973),
+while the CVP waveform displays a prominent `x` descent and blunted `y`
+descent. Bedside cardiac ultrasound reports effusion grade, RA systolic
+collapse, RV early diastolic collapse, IVC plethora, and transvalvular Doppler
+variation with PPV reliability caveats (Armstrong 1982b; Gillam 1983; Appleton
+1988; Himelman 1988; Faehnrich 2003). Pericardiocentesis or surgical
+pericardial window drainage drops intrapericardial pressure rapidly along the
+steep limb of the P-V curve, restoring stroke volume with transient rebound
+hypertension as endogenous catecholamines wash out (Madhivathanan 2020).
+
 ## Laparoscopic pneumoperitoneum
 
 [`pneumoperitoneum.py`](../anasim/physiology/pneumoperitoneum.py) models CO₂
@@ -2631,19 +2697,21 @@ output decline reversibly (Demyttenaere 2007).
 
 ## Surgical positioning
 
-Patient positioning supports supine, left lateral decubitus, Trendelenburg
-(head-down tilt), reverse Trendelenburg (head-up tilt), prone, and sitting
-(beach-chair) at session setup. During a browser session, intraoperative
-position changes follow the starting table setup: horizontal setups allow bed
-tilts and left-lateral roll without moving to prone or sitting, sitting setups
-allow lowering flat, tilted, or left-lateral and raising back to sitting, and
-prone setups allow an emergency flip to supine (after which horizontal table
-tilts become available). In late pregnancy, left lateral positioning relieves aortocaval
-compression (Humphries 2019), head-up and sitting positions provide partial
-relief, and supine and Trendelenburg retain it. During VAE, Trendelenburg
-lowers the hydrostatic entrainment gradient whereas sitting raises it sharply
-(Black 1988; Mirski 2007), while only left-lateral Durant positioning adds
-partial RV outflow relief.
+Patient positioning supports supine, left lateral decubitus, right lateral
+decubitus, Trendelenburg (head-down tilt), reverse Trendelenburg (head-up
+tilt), prone, and sitting (beach-chair) at session setup. During a browser
+session, intraoperative position changes follow the starting table setup:
+horizontal setups allow bed tilts and lateral rolls without moving to prone or
+sitting, sitting setups allow lowering flat, tilted, or lateral and raising
+back to sitting, and prone setups allow an emergency flip to supine (after
+which horizontal table tilts become available). Both lateral positions reduce
+upper-airway soft-tissue collapse and drive dependent-lung gravity during OLV,
+whereas aortocaval compression relief in late pregnancy (Humphries 2019) and
+Durant RV outflow relief during VAE (Mirski 2007) remain specific to left
+lateral decubitus. In late pregnancy, head-up and sitting positions provide
+partial aortocaval relief while supine and Trendelenburg retain compression.
+During VAE, Trendelenburg lowers the hydrostatic entrainment gradient whereas
+sitting raises it sharply (Black 1988; Mirski 2007).
 
 ### Trendelenburg position
 
@@ -2668,11 +2736,15 @@ Robba 2016).
 ### Reverse Trendelenburg position
 
 Head-up tilt (calibrated around 20 to 30 degrees) pools venous blood caudally
-to lower cardiac output and arterial pressure modestly (Hirvonen 2000), unloads
-the diaphragm in obesity and laparoscopy to increase FRC, respiratory
-compliance, and oxygenation (Perilli 2000; Boyce 2003; Valenza 2007), and
-lowers ICP while preserving cerebral perfusion pressure (Feldman 1992; Tankisi
-and Cold 2007; Ramos 2024).
+in proportion to available filling pressure (Goodchild and Serrao 1989; Hoka
+1998) and triggers cardiopulmonary baroreflex vasoconstriction that preserves
+MAP when awake or under benzodiazepine-opioid anesthesia but is attenuated by
+volatile and propofol anesthesia, lowering cardiac output and arterial pressure
+modestly without reflex tachycardia (Ebert 1985, 1988; Gannedahl 1996; Hirvonen
+2000; Bundgaard-Nielsen 2009). It also unloads the diaphragm in obesity and
+laparoscopy to increase FRC, respiratory compliance, and oxygenation (Perilli
+2000; Boyce 2003; Valenza 2007), and lowers ICP while preserving cerebral
+perfusion pressure (Feldman 1992; Tankisi and Cold 2007; Ramos 2024).
 
 ### Prone position
 
@@ -2691,17 +2763,22 @@ about 75% of supine cardiac output (reverse CPR in Mazer 2003 and Douma 2020).
 ### Sitting (beach-chair) position
 
 Upright sitting expands FRC (Ibañez and Raurich 1982) and pools venous blood in
-the lower extremities, lowering cardiac output and arterial pressure especially
-under general anesthesia (Dalrymple 1979; Buhre 2000; Larsen 2014). A
-height-scaled hydrostatic arterial column offset (~18 to 24 mmHg at 60 degrees
-upright; Drummond 2019) separates circle-of-Willis arterial pressure from
-heart-level pressure; because internal jugular collapse shifts venous drainage
-toward the vertebral plexus (Valdueza 2000; Gisolf 2004), ICP falls less than
-hydrostatic arterial pressure and cerebral hypoperfusion can develop despite
-reassuring heart-level readings (Pohl and Cullen 2005; McCulloch 2010; Murphy
-2010, 2014). Severe preload underfilling combined with exogenous beta-adrenergic
-stimulation can also trigger a reversible Bezold-Jarisch hypotensive-bradycardic
-reflex (Liguori 1998; Sia 2003; Tantry 2020).
+the lower extremities. When awake, upright tilt evokes compensatory
+vasoconstriction and tachycardia that maintain arterial pressure despite lower
+stroke volume and cardiac output (van Lieshout 2005; Bundgaard-Nielsen 2009).
+Under general anesthesia, blunted cardiopulmonary and baroreflex compensation
+lowers cardiac output and arterial pressure without reflex tachycardia, with
+deeper hypotension in patients on chronic antihypertensive therapy (Dalrymple
+1979; Buhre 2000; Trentman 2011; Larsen 2014). A height-scaled hydrostatic
+arterial column offset (~18 to 24 mmHg at 60 degrees upright; Drummond 2019)
+separates circle-of-Willis arterial pressure from heart-level pressure; because
+internal jugular collapse shifts venous drainage toward the vertebral plexus
+(Valdueza 2000; Gisolf 2004), ICP falls less than hydrostatic arterial pressure
+and cerebral hypoperfusion can develop despite reassuring heart-level readings
+(Pohl and Cullen 2005; McCulloch 2010; Murphy 2010, 2014). Severe preload
+underfilling combined with exogenous beta-adrenergic stimulation can also
+trigger a reversible Bezold-Jarisch hypotensive-bradycardic reflex (Liguori
+1998; Sia 2003; Tantry 2020).
 
 ## Neuraxial anesthesia
 
@@ -2713,7 +2790,7 @@ accumulates across split or repeated boluses (Badheka 2017). Hyperbaric spinal
 spread is height- and weight-agnostic (Norris 1990), rises with age (Veering
 1988), and shifts cephalad under early Trendelenburg tilt or caudad under early
 reverse Trendelenburg or sitting tilt before intrathecal fixation locks block
-height (~11 min time constant; Sinclair 1982; Loke 2002; Kim 2007; Ariyama
+height (~11 min time constant; Sinclair 1982; Loke 2002; Kim 2007a; Ariyama
 2009), whereas isobaric spread decreases with height, increases with weight
 (Schnider 1996), and is unaffected by tilt. Spinal duration scales with dose and age (Liu 1996; Langesæter
 2008), and massive intrathecal overdoses retain a supra-ceiling CSF depot until

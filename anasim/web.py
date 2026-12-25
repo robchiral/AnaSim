@@ -86,8 +86,17 @@ from anasim.physiology.coagulation import (
 from anasim.physiology.disturbances import list_disturbance_profiles
 from anasim.physiology.glucose import GlucoseResult
 from anasim.physiology.methemoglobin import METHEMOGLOBIN_AGENTS
+from anasim.physiology.one_lung import (
+    DLT_SIZES_FR,
+    ETT_DEPTH_MAX_CM,
+    ETT_DEPTH_MIN_CM,
+    ISOLATED_LUNG_CHOICES,
+    LUNG_ISOLATION_MODES,
+    NONDEP_CPAP_MAX_CMH2O,
+)
 from anasim.physiology.pneumoperitoneum import MAX_IAP_MMHG, MIN_IAP_MMHG
 from anasim.physiology.resuscitation import SHOCK_ENERGY_J, ShockResult
+from anasim.physiology.tamponade import MAX_PERICARDIAL_VOLUME_ML
 from anasim.scenarios import SCENARIO_REGISTRY
 from anasim.web_catalog import catalog, catalog_data
 
@@ -238,8 +247,9 @@ SCENARIOS = {spec.id: spec for spec in SCENARIO_REGISTRY}
 # Instructor event controls; cases start their own events and offer case actions instead.
 EVENT_COMMANDS = frozenset({
     "hemorrhage", "anaphylaxis", "sepsis", "malignant_hyperthermia", "protamine_reaction",
-    "difficult_airway", "esophageal_intubation", "pneumothorax", "pneumoperitoneum", "pulmonary_embolism",
-    "venous_air_embolism", "high_spinal", "neuraxial_clear", "last_crisis", "methemoglobinemia",
+    "difficult_airway", "esophageal_intubation", "right_mainstem", "pneumothorax", "pneumoperitoneum",
+    "pulmonary_embolism", "venous_air_embolism", "cardiac_tamponade", "high_spinal", "neuraxial_clear",
+    "last_crisis", "methemoglobinemia",
     "stop_events", "rhythm", "obstruction",
     "bronchospasm", "auto_laryngospasm", "ards_shunt", "disturbance", "disturbance_profile",
     "oxygen_supply", "gas_pipeline", "vent_drive",
@@ -1534,6 +1544,22 @@ class WebSession:
                 ),
                 "vae_active": engine.embolism.vae_active,
             },
+            "one_lung": {
+                "ett_depth_cm": _num(engine.one_lung.ett_depth_cm, 1),
+                "tip_to_carina_cm": _num(engine.one_lung.ett_tip_to_carina_cm, 1),
+                "endobronchial": engine.one_lung.is_endobronchial,
+                "mode": engine.one_lung.lung_isolation_mode,
+                "isolated_lung": engine.one_lung.isolated_lung,
+                "dlt_size_fr": engine.one_lung.dlt_size_fr,
+                "nondep_cpap": _num(engine.one_lung.nondep_cpap_cmh2o, 0),
+            },
+            "tamponade": {
+                "active": engine.tamponade.active,
+                "drained": engine.tamponade.drained,
+                "volume_ml": _num(engine.tamponade.effusion_ml, 0),
+                "pressure_mmhg": _num(engine.tamponade.pericardial_pressure_mmhg, 1),
+                "pulsus_paradoxus": _num(engine.tamponade.pulsus_paradoxus_mmhg, 0),
+            },
             "neuraxial": {
                 "active": engine.neuraxial.active,
                 "mode": engine.neuraxial.last_mode,
@@ -1790,6 +1816,43 @@ class WebSession:
     def _cmd_perform_fona(self):
         return self._clinical_result(self.engine.perform_fona())
 
+    def _cmd_ett_depth(self, depth_cm: float):
+        depth = domain.bounded_number("ETT depth", depth_cm, ETT_DEPTH_MIN_CM, ETT_DEPTH_MAX_CM, unit="cm")
+        self.engine.set_ett_depth(depth)
+
+    def _cmd_reposition_ett(self):
+        depth = self.engine.reposition_ett()
+        return {"procedure": {"time": self.engine.state.time, "text": f"ETT repositioned to {depth:.1f} cm"}}
+
+    def _cmd_lung_isolation(
+        self,
+        mode: str,
+        isolated_lung: str | None = None,
+        dlt_size_fr: int | None = None,
+    ):
+        if not isinstance(mode, str) or mode not in LUNG_ISOLATION_MODES:
+            choices = ", ".join(LUNG_ISOLATION_MODES)
+            raise ValueError(f"lung_isolation_mode must be one of: {choices}")
+        if isolated_lung is not None and (
+            not isinstance(isolated_lung, str) or isolated_lung not in ISOLATED_LUNG_CHOICES
+        ):
+            choices = ", ".join(ISOLATED_LUNG_CHOICES)
+            raise ValueError(f"isolated_lung must be one of: {choices}")
+        if dlt_size_fr is not None and (
+            isinstance(dlt_size_fr, bool) or not isinstance(dlt_size_fr, int) or dlt_size_fr not in DLT_SIZES_FR
+        ):
+            raise ValueError(f"dlt_size_fr must be one of {DLT_SIZES_FR}")
+        self.engine.set_lung_isolation(mode, isolated_lung=isolated_lung, dlt_size_fr=dlt_size_fr)
+
+    def _cmd_nondependent_cpap(self, cmh2o: float, reinflate: bool = False):
+        val = domain.bounded_number("non-dependent CPAP", cmh2o, 0.0, NONDEP_CPAP_MAX_CMH2O, unit="cmH2O")
+        reinf = _require_bool("reinflate", reinflate)
+        self.engine.set_nondependent_cpap(val, reinflate=reinf)
+
+    def _cmd_reinflate_nondependent(self):
+        self.engine.reinflate_nondependent_lung()
+        return {"procedure": {"time": self.engine.state.time, "text": "Non-dependent lung reinflated with O₂"}}
+
     def _cmd_chest_decompress(self):
         was_ptx = (
             self.engine.pneumothorax.active
@@ -1823,6 +1886,26 @@ class WebSession:
     def _cmd_pe_thrombolysis(self):
         self.engine.give_thrombolysis()
         return {"procedure": {"time": self.engine.state.time, "text": "Systemic thrombolysis started"}}
+
+    def _cmd_pericardiocentesis(self, volume_ml: float = 150.0, continuous_drain: bool = True):
+        vol = domain.bounded_number("pericardiocentesis volume", volume_ml, 10.0, MAX_PERICARDIAL_VOLUME_ML, unit="mL")
+        cont = _require_bool("continuous_drain", continuous_drain)
+        removed = self.engine.pericardiocentesis(volume_ml=vol, continuous_drain=cont)
+        text = (
+            f"Pericardiocentesis draining {removed:.0f} mL effusion"
+            if removed >= 1.0
+            else "Pericardiocentesis performed (no significant effusion returned)"
+        )
+        return {"procedure": {"time": self.engine.state.time, "text": text}}
+
+    def _cmd_pericardial_window(self):
+        removed = self.engine.surgical_pericardial_window()
+        text = (
+            f"Surgical pericardial window evacuating {removed:.0f} mL effusion"
+            if removed >= 1.0
+            else "Surgical pericardial window performed (no effusion present)"
+        )
+        return {"procedure": {"time": self.engine.state.time, "text": text}}
 
     def _cmd_neuraxial_spinal(
         self, drug: str = "bupivacaine", dose_mg: float = 12.5, baricity: str = "hyperbaric",
@@ -2749,6 +2832,35 @@ class WebSession:
         else:
             self.engine.set_esophageal_intubation(active)
             self._reset_loop()
+
+    def _cmd_right_mainstem(self, active: bool = True, depth_cm: float | None = None):
+        active = _require_bool("active", active)
+        if depth_cm is not None:
+            depth = domain.bounded_number("ETT depth", depth_cm, ETT_DEPTH_MIN_CM, ETT_DEPTH_MAX_CM, unit="cm")
+        else:
+            depth = None
+        if active:
+            self.engine.start_right_mainstem_intubation(depth_cm=depth)
+        else:
+            self.engine.stop_right_mainstem_intubation()
+
+    def _cmd_cardiac_tamponade(
+        self,
+        active: bool = True,
+        rate_ml_min: float = 12.0,
+        initial_volume_ml: float = 190.0,
+        chronic: bool = False,
+    ):
+        active = _require_bool("active", active)
+        chronic = _require_bool("chronic", chronic)
+        rate = domain.bounded_number("tamponade rate", rate_ml_min, 0.0, 250.0, unit="mL/min")
+        init_vol = domain.bounded_number(
+            "tamponade initial volume", initial_volume_ml, 0.0, MAX_PERICARDIAL_VOLUME_ML, unit="mL",
+        )
+        if active:
+            self.engine.start_tamponade(rate_ml_min=rate, initial_volume_ml=init_vol, chronic=chronic)
+        else:
+            self.engine.stop_tamponade()
 
     def _cmd_pneumothorax(self, active: bool, severity: float = 1.0):
         active = _require_bool("active", active)

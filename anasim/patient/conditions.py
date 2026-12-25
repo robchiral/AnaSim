@@ -27,6 +27,7 @@ HEART_FAILURE_PROFILES = {
 POSITIONS = (
     "supine",
     "left_lateral",
+    "right_lateral",
     "trendelenburg",
     "reverse_trendelenburg",
     "prone",
@@ -35,6 +36,7 @@ POSITIONS = (
 HORIZONTAL_POSITIONS: tuple[str, ...] = (
     "supine",
     "left_lateral",
+    "right_lateral",
     "trendelenburg",
     "reverse_trendelenburg",
 )
@@ -46,23 +48,23 @@ def allowed_intraop_positions(
 ) -> tuple[str, ...]:
     """Return clinically valid intraoperative bed positions for a surgical setup.
 
-    Patients positioned horizontally on a standard OR table (supine, left lateral,
-    Trendelenburg, or reverse Trendelenburg) can be tilted head-down, head-up,
-    leveled supine, or rolled left-lateral, but cannot be moved to prone or
+    Patients positioned horizontally on a standard OR table (supine, left or right
+    lateral, Trendelenburg, or reverse Trendelenburg) can be tilted head-down,
+    head-up, leveled supine, or rolled laterally, but cannot be moved to prone or
     sitting mid-case. Patients positioned sitting (beach chair) can be lowered to
-    reverse Trendelenburg, supine, Trendelenburg, or left lateral and raised back
-    to sitting, but not flipped prone. Patients positioned prone can stay prone or
+    reverse Trendelenburg, supine, Trendelenburg, or lateral and raised back to
+    sitting, but not flipped prone. Patients positioned prone can stay prone or
     be emergently flipped supine (after which horizontal table tilts are also
     available), but cannot be placed sitting.
     """
     init = initial_position.strip().lower()
     curr = init if current_position is None else current_position.strip().lower()
     if init == "sitting":
-        return ("sitting", "reverse_trendelenburg", "supine", "trendelenburg", "left_lateral")
+        return ("sitting", "reverse_trendelenburg", "supine", "trendelenburg", "left_lateral", "right_lateral")
     if init == "prone":
         if curr == "prone":
             return ("prone", "supine")
-        return ("supine", "left_lateral", "trendelenburg", "reverse_trendelenburg", "prone")
+        return ("supine", "left_lateral", "right_lateral", "trendelenburg", "reverse_trendelenburg", "prone")
     return HORIZONTAL_POSITIONS
 COPD_RESISTANCE = 7.5  # cmH2O/(L/s) inspiratory added at severity 1 (Lourens 2000; Jubran 1995)
 COPD_EXPIRATORY_RESISTANCE = 18.0  # cmH2O/(L/s) dynamic expiratory collapse scaling at severity 1

@@ -179,6 +179,46 @@ def test_chest_exam_detects_airway_pleural_rigidity_and_cpb_findings(engine_fact
 
     # Pulmonary edema crackles and ARDS scenario crackles.
     eng.set_airway_mode("ETT")
+    # Right mainstem intubation reports absent left breath sounds with normal percussion/midline trachea,
+    # and lung US shows absent left sliding with lung pulse (no pneumothorax); intentional OLV reports unilateral sounds.
+    eng.start_right_mainstem_intubation()
+    rmsb_chest = eng.perform_exam("chest")
+    assert rmsb_chest.status == "critical"
+    assert "absent left breath sounds" in rmsb_chest.summary.lower()
+    assert "midline trachea" in rmsb_chest.summary.lower()
+    eng.set_bronchospasm(0.35)
+    rmsb_wheeze = eng.perform_exam("chest").summary.lower()
+    assert "absent left breath sounds" in rmsb_wheeze
+    assert "ventilated right lung" in rmsb_wheeze and "bilateral expiratory wheezing" not in rmsb_wheeze
+    eng.set_bronchospasm(0.0)
+    rmsb_card = eng.perform_exam("cardiac")
+    assert "lung pulse" in rmsb_card.summary.lower()
+    eng.reposition_ett()
+    eng.set_lung_isolation("dlt_left", isolated_lung="right")
+    eng.set_nondependent_cpap(5.0, reinflate=True)
+    olv_chest = eng.perform_exam("chest")
+    assert olv_chest.status == "normal"
+    assert "unilateral left breath sounds" in olv_chest.summary.lower()
+    assert "cpap 5 cmh2o" in olv_chest.summary.lower()
+    eng.set_lung_isolation("none")
+
+    # Cardiac tamponade: pulsus paradoxus on circulation exam + effusion/RA-RV collapse/Doppler on bedside echo,
+    # with PPV blunting noted when mechanically ventilated.
+    tamp_spont = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
+    tamp_spont.start_tamponade(rate_ml_min=0.0, initial_volume_ml=230.0)
+    advance_time(tamp_spont, 45.0, dt=0.5, monitors=False)
+    tamp_circ = tamp_spont.perform_exam("circulation")
+    assert "pulsus paradoxus" in tamp_circ.summary.lower()
+    tamp_card = tamp_spont.perform_exam("cardiac")
+    assert tamp_card.status == "critical"
+    assert "pericardial effusion" in tamp_card.summary.lower()
+    assert "rv early diastolic collapse" in tamp_card.summary.lower()
+    assert "mitral inflow drop" in tamp_card.summary.lower()
+    tamp_ppv = copy.deepcopy(steady_base)
+    tamp_ppv.start_tamponade(rate_ml_min=0.0, initial_volume_ml=225.0)
+    advance_time(tamp_ppv, 10.0, dt=0.5, monitors=False)
+    assert "unreliable under ppv" in tamp_ppv.perform_exam("cardiac").summary.lower()
+
     eng.state.lung_water = 9.0
     assert "crackles" in eng.perform_exam("chest").summary.lower()
     eng.state.lung_water = 0.0

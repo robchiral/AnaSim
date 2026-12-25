@@ -847,7 +847,7 @@ def test_reverse_trendelenburg_prone_and_sitting_physiology_and_zeroing(engine_f
     advance_time(rt, 120.0, dt=2.0, monitors=False)
     assert rt.state.cvp < cvp0 - 1.5
     assert rt.state.co < co0 * 0.96
-    assert rt.state.map < m0 - 2.0
+    assert 65.0 <= rt.state.map < m0 - 2.0
     assert rt.cerebral.icp_mmhg < icp0 - 2.0
 
     ob_sup = engine_factory(
@@ -881,6 +881,7 @@ def test_reverse_trendelenburg_prone_and_sitting_physiology_and_zeroing(engine_f
     pr.set_position("prone")
     advance_time(pr, 150.0, dt=2.0, monitors=False)
     assert pr.state.co < p_co0 * 0.94
+    assert pr.state.map >= 65.0
     assert pr.state.cvp > p_cvp0 + 1.5
     assert pr.cerebral.icp_mmhg > p_icp0 + 2.0
     assert pr.resp.frc > p_frc0 * 1.15
@@ -899,16 +900,27 @@ def test_reverse_trendelenburg_prone_and_sitting_physiology_and_zeroing(engine_f
     assert cpr_pr.state.art_sbp > cpr_sup.state.art_sbp + 6.0
     assert cpr_pr.state.art_map > cpr_sup.state.art_map + 4.0
 
-    # 3. Sitting + brain-level transducer zeroing + VAE hydrostatic gradient.
+    # 3. Sitting + awake vs GA tachycardia + brain-level transducer zeroing.
+    awake_sit = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True)
+    advance_time(awake_sit, 60.0, dt=2.0, monitors=False)
+    a_m0, a_hr0, a_co0 = awake_sit.state.map, awake_sit.state.hr, awake_sit.state.co
+    awake_sit.set_position("sitting")
+    advance_time(awake_sit, 180.0, dt=2.0, monitors=False)
+    assert awake_sit.state.map >= a_m0 + 1.0
+    assert awake_sit.state.hr > a_hr0 + 4.0
+    assert awake_sit.state.co < a_co0 * 0.92
+
     sit = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1, arterial_line_enabled=True),
         start=True,
     )
     advance_time(sit, 60.0, dt=1.0)
-    s_co0, s_o2_0 = sit.state.co, sit.cerebral.tissue_oxygen
+    s_co0, s_hr0, s_o2_0 = sit.state.co, sit.state.hr, sit.cerebral.tissue_oxygen
     sit.set_position("sitting")
     advance_time(sit, 120.0, dt=1.0)
     assert sit.state.co < s_co0 * 0.90
+    assert 56.0 <= sit.state.map <= 66.0
+    assert sit.state.hr < s_hr0 + 2.5
     assert sit.cerebral.tissue_oxygen < s_o2_0 * 0.94
     heart_art_map = sit.state.art_map
     sit.set_arterial_transducer_level("brain")

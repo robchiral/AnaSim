@@ -405,6 +405,8 @@ def test_instructor_commands_cannot_change_a_case_and_case_actions_require_the_e
         "pneumoperitoneum": {"active": True},
         "pulmonary_embolism": {"active": True},
         "venous_air_embolism": {"active": True},
+        "right_mainstem": {"active": True},
+        "cardiac_tamponade": {"active": True},
         "high_spinal": {"active": True},
         "neuraxial_clear": {},
         "last_crisis": {"active": True},

@@ -499,6 +499,11 @@ class HemodynamicModel:
         self._protamine_svr_factor = self._protamine_pvr_factor = 1.0
         self._protamine_venous_pool_frac = 0.0
         self._embolic_pvr_factor = 1.0
+        self._olv_pvr_factor = 1.0
+        self._tamponade_p_peri = 0.0
+        self._tamponade_diastolic_keep = 1.0
+        self._tamponade_symp_tone = 0.0
+        self._tamponade_venous_keep = 1.0
         self._pneumo_svr_factor = self._pneumo_pvr_factor = self._pneumo_rvr_factor = 1.0
         self._pneumo_mcfp_add = self._pneumo_icp_add = self._pneumo_vagal_hr_delta = 0.0
         self._pneumo_renal_factor = self._pneumo_humoral_gain = 1.0
@@ -885,7 +890,61 @@ class HemodynamicModel:
 
     def _position_rvr_factor(self) -> float:
         """Venous return resistance multiplier from prone bolster/IVC compression (Toyota and Amaki 1998; Sudheer 2006)."""
-        return 1.0 + 0.40 * self._prone_level if self._prone_level > 0.0 else 1.0
+        return 1.0 + 0.36 * self._prone_level if self._prone_level > 0.0 else 1.0
+
+    def _position_svr_add(self, *, alpha_occ: float = 0.0, viability: float = 1.0) -> float:
+        """Positional cardiopulmonary/orthostatic SVR compensation and prone bolster resistance.
+
+        Head-up tilt and sitting unload central venous volume and evoke cardiopulmonary
+        baroreflex vasoconstriction (Ebert 1985, 1988; Hirvonen 2000 +16% SVRI;
+        Buhre 2000 +23% SVRI; Dalrymple 1979 +52% TPR). Volatile and propofol
+        anesthesia attenuate this reflex ~50-70% (Ebert 1985, 1992; Sellgren 1994;
+        Keyl 2000; Nagasaki 2001), whereas benzodiazepine-opioid regimens preserve it
+        (Ebert 1988). Prone positioning combines bolster vascular compression with
+        reflex vasoconstriction that preserves MAP despite lower CO (Wadsworth 1996
+        +12-23%; Pump 2002 +23%; Yokoyama 1991 +18-20%; Sudheer 2006 +15-24%).
+        """
+        symp_keep = (
+            (1.0 - 0.65 * self._nore_anesthetic_depth)
+            * (1.0 - 0.70 * alpha_occ)
+            * viability
+        )
+        prone_mech = 0.06 * self._prone_level
+        return (
+            prone_mech
+            + (
+                0.13 * self._reverse_trend_level
+                + 0.12 * self._prone_level
+                + 0.22 * self._sitting_level
+            )
+            * symp_keep
+            - 0.24 * self._sitting_hbe_drive * viability
+        )
+
+    def _position_hr_add(
+        self,
+        sympathetic_hr_response: float,
+        eff_tachy_depth: float,
+        viability: float = 1.0,
+    ) -> float:
+        """Awake upright sitting carotid-unloading tachycardia (bpm).
+
+        Awake 60-degree head-up tilt raises HR +9 bpm (SV -23%, CO -14%), whereas
+        20-degree head-up tilt leaves HR unchanged (Bundgaard-Nielsen 2009;
+        van Lieshout 2005). General anesthesia, opioids, and beta-blockade blunt
+        this response (Ebert 1988; Buhre 2000; Soeding 2013; Nagasaki 2001), and
+        a Bezold-Jarisch HBE reverses it.
+        """
+        if self._sitting_level <= 0.0:
+            return 0.0
+        return (
+            11.5
+            * self._sitting_level
+            * (1.0 - clamp01(eff_tachy_depth))
+            * (1.0 - self._sitting_hbe_drive)
+            * sympathetic_hr_response
+            * viability
+        )
 
     def _trend_icp_add(self) -> float:
         """Juxtacardiac hydrostatic/compression intracavitary CVP/LAP shift (mmHg) across positions.
@@ -902,13 +961,16 @@ class HemodynamicModel:
             - 3.4 * self._sitting_level
         )
 
-    def _trend_mcfp_add(self) -> float:
+    def _trend_mcfp_add(self, mcfp: float | None = None) -> float:
         """Gravitational venous autotransfusion or dependent pooling MCFP shift (mmHg).
 
         Trendelenburg produces a brief ~+7-9% CO bump fading toward ~+3-4% by 10 min
-        (Terai 1995; Geerts 2012), reverse Trendelenburg pools venous blood lower (-2.10 mmHg;
-        Hirvonen 2000; Odeberg 1994), and sitting causes marked orthostatic venous pooling
-        (-3.50 mmHg; Buhre 2000; Larsen 2014; McCulloch 2010).
+        (Terai 1995; Geerts 2012). Head-up reverse Trendelenburg and sitting increase
+        dependent venous capacitance, scaling the MCFP drop with available filling
+        pressure (`mcfp / mcfp_0`) so normovolemic propofol sympatholytic venodilation
+        (Robinson 1997; Hoka 1998) produces a proportional venous-return reduction
+        rather than double-collapsing driving pressure (Odeberg 1994; Gannedahl 1996;
+        Hirvonen 2000; Min 2014; Buhre 2000; Larsen 2014).
         """
         lvl = self._trendelenburg_level
         adp = self._trendelenburg_adapted
@@ -918,8 +980,14 @@ class HemodynamicModel:
             unload = max(0.0, adp - lvl)
             hypo_reserve = 1.0 - 0.70 * clamp01((self._volume_deficit_fraction - 0.08) / 0.22)
             trend_add = (0.55 * lvl + 1.25 * surge - 0.55 * unload) * hypo_reserve
-        rt_drop = -2.10 * self._reverse_trend_level if self._reverse_trend_level > 0.0 else 0.0
-        sit_drop = -3.50 * self._sitting_level if self._sitting_level > 0.0 else 0.0
+        if self._reverse_trend_level > 0.0 or self._sitting_level > 0.0:
+            mcfp_ref = self._last_mcfp if mcfp is None else mcfp
+            mcfp_scale = clamp(mcfp_ref / self.mcfp_0, 0.25, 1.35)
+            rt_drop = -1.95 * self._reverse_trend_level * mcfp_scale
+            sit_drop = -3.45 * self._sitting_level * mcfp_scale
+        else:
+            rt_drop = 0.0
+            sit_drop = 0.0
         return trend_add + rt_drop + sit_drop
 
     def _effective_mcfp(self, mcfp: float, *, include_pneumo: bool = True) -> float:
@@ -929,7 +997,7 @@ class HemodynamicModel:
         volume empties (mcfp -> 0), preventing phantom venous return from an empty
         vasculature while leaving normal and mildly hypovolemic filling (mcfp >= 2) unchanged.
         """
-        mcfp_add = (self._pneumo_mcfp_add if include_pneumo else 0.0) + self._trend_mcfp_add()
+        mcfp_add = (self._pneumo_mcfp_add if include_pneumo else 0.0) + self._trend_mcfp_add(mcfp)
         if mcfp_add > 0.0:
             mcfp_add *= clamp01(mcfp / 2.0)
         return max(0.0, mcfp + mcfp_add)
@@ -1613,6 +1681,8 @@ class HemodynamicModel:
             pvr_factor *= self._protamine_pvr_factor
         if self._embolic_pvr_factor != 1.0:
             pvr_factor *= self._embolic_pvr_factor
+        if self._olv_pvr_factor != 1.0:
+            pvr_factor *= self._olv_pvr_factor
         if self._pneumo_pvr_factor != 1.0:
             pvr_factor *= self._pneumo_pvr_factor
         if self._mil_pvr_factor != 1.0:
@@ -1690,7 +1760,7 @@ class HemodynamicModel:
         return self._last_lap + self._pulm_arrest_blend * (eq_p - self._last_lap)
 
     def _effective_lap_tm(self) -> float:
-        eq_tm = max(0.0, self._last_mcfp - max(0.0, self._last_pit))
+        eq_tm = max(0.0, self._last_mcfp - max(0.0, self._last_pit) - self._tamponade_p_peri)
         return self._last_lap_tm + self._pulm_arrest_blend * (eq_tm - self._last_lap_tm)
 
     def _pit_preload_factor(self, pit: float) -> float:
@@ -2118,11 +2188,26 @@ class HemodynamicModel:
                 elif sit_target == 1.0 and 1.0 - self._sitting_level < 1e-5:
                     self._sitting_level = 1.0
         eff_mcfp = self._effective_mcfp(mcfp)
-        delta_p = max(0.0, eff_mcfp - vr_rap) * starling_keep
+        p_peri_tamp = self._tamponade_p_peri
+        if p_peri_tamp > 0.0:
+            # Sympathetic venoconstriction raises MCFP partially behind rising intrapericardial
+            # pressure (slope < 1 ensures strictly falling net venous return; Cogswell 1986).
+            tamp_mcfp_add = (
+                16.0
+                * math.tanh(0.68 * max(0.0, p_peri_tamp - cfg.rap_baseline) / 16.0)
+                * self._tamponade_venous_keep
+            )
+            eff_mcfp += tamp_mcfp_add
+            eff_vr_rap = max(vr_rap, p_peri_tamp)
+            vr_floor_rap = max(0.0, p_peri_tamp - 1.0)
+        else:
+            eff_vr_rap = vr_rap
+            vr_floor_rap = 0.0
+        delta_p = max(0.0, eff_mcfp - eff_vr_rap) * starling_keep
         eff_rvr = self.venous_return_resistance * self._pneumo_rvr_factor * self._position_rvr_factor()
         vr_flow_raw = delta_p / max(0.1, eff_rvr)
         vr_flow_l_min = vr_flow_raw
-        vr_max_l_min = eff_mcfp * starling_keep / max(0.1, eff_rvr)
+        vr_max_l_min = max(0.0, eff_mcfp - vr_floor_rap) * starling_keep / max(0.1, eff_rvr)
         # Active ventricular pumping (tachycardia/inotropy in hemorrhage, sepsis, anaphylaxis)
         # lowers RAP below resting vr_rap along the Guyton curve up to vr_max_l_min.
         active_rv_vr = max(vr_flow_raw, min(vr_max_l_min, self._last_uncapped_intrinsic_co))
@@ -2157,6 +2242,13 @@ class HemodynamicModel:
                 inotropic_support, congestion_lap=congestion_lap, rap_drain=rap_drain,
             )
         )
+        if p_peri_tamp > 0.0:
+            # Phase II/III pericardial compression raises intracavitary RAP toward P_peri
+            # while collapsing transmural RA filling pressure (Reddy 1990; Boltwood 1987).
+            rap_ic_tamp = p_peri_tamp + 0.7 * clamp01(vr_flow_factor)
+            if rap_ic_tamp > rap:
+                rap = rap_ic_tamp
+            rap_tm = max(0.2, rap - p_peri_tamp)
         reference_rap = cfg.rap_baseline * min(1.0, self._venous_reference_mcfp / self.mcfp_0)
         reference_flow_factor = (
             (self._venous_reference_mcfp - reference_rap) / self.venous_return_resistance
@@ -2196,8 +2288,11 @@ class HemodynamicModel:
         f_preload = venous_preload * self._lv_pit_preload
         lv_preload = f_preload + self._pulmonary_congestion_ml / 400.0
         f_frank_starling = self._frank_starling(lv_preload)
+        if p_peri_tamp > 0.0 and self._tamponade_diastolic_keep < 1.0:
+            f_frank_starling *= self._tamponade_diastolic_keep
         self._last_cpr_filling = (
             self._frank_starling(lv_preload, passive_cpr=True)
+            * (self._tamponade_diastolic_keep if p_peri_tamp > 0.0 else 1.0)
             if self.patient.heart_failure == "hfref"
             else f_frank_starling
         )
@@ -2214,6 +2309,13 @@ class HemodynamicModel:
         # (Bellemare 2007: tidal positive-pressure slope 0.94; Teboul 1989: PAOP tracks LVEDP across PEEP).
         pit_lap_add = 0.94 * max(0.0, pit - cfg.pit_0)
         self._last_lap = max(0.0, max(pit, self._last_lap_tm + pit_lap_add) + self._pneumo_icp_add + self._trend_icp_add())
+        if p_peri_tamp > 0.0:
+            # Phase III equalization: intracavitary LAP tracks P_peri (= CVP) while transmural
+            # lap_tm collapses, preventing false hydrostatic pulmonary edema (Reddy 1990).
+            lap_ic_tamp = p_peri_tamp + 1.0 * clamp01(venous_preload)
+            if lap_ic_tamp > self._last_lap:
+                self._last_lap = lap_ic_tamp
+            self._last_lap_tm = max(0.2, self._last_lap - p_peri_tamp)
         self._last_pit = pit
         if dt > 0.0:
             cpr_pit_target = pit if self._compressions else cfg.pit_0
@@ -3558,6 +3660,10 @@ class HemodynamicModel:
              protamine_venous_pool_frac: float = 0.0,
              protamine_pvr_factor: float = 1.0,
              embolic_pvr_factor: float = 1.0,
+             olv_pvr_factor: float = 1.0,
+             tamponade_p_peri_mmhg: float = 0.0,
+             tamponade_diastolic_keep: float = 1.0,
+             tamponade_symp_tone: float = 0.0,
              pneumo_svr_factor: float = 1.0,
              pneumo_pvr_factor: float = 1.0,
              pneumo_rvr_factor: float = 1.0,
@@ -3652,6 +3758,10 @@ class HemodynamicModel:
             and 0.0 <= protamine_venous_pool_frac <= 0.20
             and 1.0 <= protamine_pvr_factor <= 6.0
             and 1.0 <= embolic_pvr_factor <= 15.0
+            and 0.5 <= olv_pvr_factor <= 5.0
+            and 0.0 <= tamponade_p_peri_mmhg <= 50.0
+            and 0.1 <= tamponade_diastolic_keep <= 1.0
+            and 0.0 <= tamponade_symp_tone <= 1.0
             and 1.0 <= pneumo_svr_factor <= 2.5
             and 1.0 <= pneumo_pvr_factor <= 3.0
             and 1.0 <= pneumo_rvr_factor <= 3.0
@@ -3728,6 +3838,10 @@ class HemodynamicModel:
             protamine_venous_pool_frac = clamp_finite(protamine_venous_pool_frac, 0.0, 0.20, 0.0)
             protamine_pvr_factor = clamp_finite(protamine_pvr_factor, 1.0, 6.0, 1.0)
             embolic_pvr_factor = clamp_finite(embolic_pvr_factor, 1.0, 15.0, 1.0)
+            olv_pvr_factor = clamp_finite(olv_pvr_factor, 0.5, 5.0, 1.0)
+            tamponade_p_peri_mmhg = clamp_finite(tamponade_p_peri_mmhg, 0.0, 50.0, 0.0)
+            tamponade_diastolic_keep = clamp_finite(tamponade_diastolic_keep, 0.1, 1.0, 1.0)
+            tamponade_symp_tone = clamp_finite(tamponade_symp_tone, 0.0, 1.0, 0.0)
             pneumo_svr_factor = clamp_finite(pneumo_svr_factor, 1.0, 2.5, 1.0)
             pneumo_pvr_factor = clamp_finite(pneumo_pvr_factor, 1.0, 3.0, 1.0)
             pneumo_rvr_factor = clamp_finite(pneumo_rvr_factor, 1.0, 3.0, 1.0)
@@ -3818,6 +3932,10 @@ class HemodynamicModel:
         )
         self._n2o_pvr_factor = 1.0 + 0.20 * clamp(mac_n2o, 0.0, 1.2) * ph_suscept
         self._embolic_pvr_factor = float(embolic_pvr_factor)
+        self._olv_pvr_factor = float(olv_pvr_factor)
+        self._tamponade_p_peri = float(tamponade_p_peri_mmhg)
+        self._tamponade_diastolic_keep = float(tamponade_diastolic_keep)
+        self._tamponade_symp_tone = float(tamponade_symp_tone)
         self._pneumo_svr_factor = float(pneumo_svr_factor)
         self._pneumo_pvr_factor = float(pneumo_pvr_factor)
         self._pneumo_rvr_factor = float(pneumo_rvr_factor)
@@ -4784,6 +4902,22 @@ class HemodynamicModel:
                 0.25,
                 (1.0 - sevo_hpv_inhib) * (1.0 - mil_hpv_inhib) * (1.0 - self._vasodilator_hpv_inhib),
             )
+            if self._tamponade_p_peri > 0.0:
+                tamp_veno_dil = clamp01(
+                    0.50 * hill_function(ce_prop, 2.5, 1.5)
+                    + 0.45 * clamp01(self.ce_sevo / 1.2)
+                    + 0.55 * ntg_venous_eff
+                    + 0.35 * clamp01(ce_mil / 150.0)
+                    + 0.25 * clamp01(furo_venous_eff)
+                )
+                self._tamponade_venous_keep = clamp01(
+                    self._reflex_alpha_tone
+                    * viability
+                    * (1.0 - self._neuraxial_symp_vasc_block)
+                    * (1.0 - 0.70 * tamp_veno_dil)
+                )
+            else:
+                self._tamponade_venous_keep = 1.0
             f_frank_starling = self._update_pulmonary_coupling(
                 dt=sub_dt,
                 pao2=pao2,
@@ -5387,12 +5521,31 @@ class HemodynamicModel:
                     if hbe_target == 0.0 and self._sitting_hbe_drive < 1e-5:
                         self._sitting_hbe_drive = 0.0
             hbe_hr_drop = 26.0 * self._sitting_hbe_drive * (1.0 - vagal) * viability
-            # Upright orthostatic sympathetic SVR compensation (intact awake, blunted under GA
-            # and reversed during a Bezold-Jarisch HBE; Buhre 2000; Dalrymple 1979; Hirvonen 2000).
-            ortho_symp_keep = (1.0 - 0.80 * self._nore_anesthetic_depth) * (1.0 - 0.70 * alpha_occ) * viability
-            ortho_svr_add = (
-                0.06 * self._reverse_trend_level + 0.12 * self._sitting_level
-            ) * ortho_symp_keep - 0.24 * self._sitting_hbe_drive * viability
+            ortho_svr_add = self._position_svr_add(alpha_occ=alpha_occ, viability=viability)
+            if self._tamponade_symp_tone > 0.0:
+                # Compensatory alpha-adrenergic SVR surge and tachycardia in cardiac tamponade
+                # (Cogswell 1986; Fowler 1988); blunted by sympatholytic induction or vasodilators,
+                # preserved by ketamine, and washing out slowly after drainage (rebound HTN).
+                tamp_anest_keep = 1.0 - 0.75 * clamp01(
+                    max(anesthetic_depth, 0.70 * midaz_symp, 0.65 * remim_symp)
+                )
+                tamp_svr_add = (
+                    0.95
+                    * self._tamponade_symp_tone
+                    * vasc_reflex_intact
+                    * viability
+                    * tamp_anest_keep
+                )
+                tamp_hr_add = (
+                    42.0
+                    * self._tamponade_symp_tone
+                    * sympathetic_hr_response
+                    * viability
+                    * (1.0 - 0.65 * eff_tachy_depth)
+                )
+                ortho_svr_add += tamp_svr_add
+            else:
+                tamp_hr_add = 0.0
             # Sepsis and anaphylaxis tachycardia combine central sympathetic drive
             # (gated on brainstem viability) with a smaller direct inflammatory/H2 SA-node share.
             inflam_hr_gate = 0.25 + 0.75 * viability
@@ -5402,6 +5555,8 @@ class HemodynamicModel:
                     cfg.ketamine_emax_hr * ketamine_hr * self._hf_beta_hr
                     + (cfg.sepsis_hr_increase * sepsis_sev + anaph_hr_raw) * inflam_hr_gate
                 ) * sympathetic_hr_response
+                + tamp_hr_add
+                + self._position_hr_add(sympathetic_hr_response, eff_tachy_depth, viability)
                 + shiver_hr
                 + self._hyperthermia_hr_add(temp_c, sepsis_sev)
                 - beta_hr_term
@@ -5941,13 +6096,13 @@ class HemodynamicModel:
         self._prone_level = 1.0 if self.position == "prone" else 0.0
         self._sitting_level = 1.0 if self.position == "sitting" else 0.0
         self._sitting_hbe_drive = 0.0
-        init_ortho_symp_keep = 1.0 - 0.80 * self._nore_anesthetic_depth
-        init_ortho_svr_add = (
-            0.06 * self._reverse_trend_level + 0.12 * self._sitting_level
-        ) * init_ortho_symp_keep
+        pos_hr_init = self._position_hr_add(init_symp_hr, eff_tachy_depth)
+        init_epi_hr += pos_hr_init
+        init_delta_hr += pos_hr_init
+        init_ortho_svr_add = self._position_svr_add()
         init_svr_factor = sat_nore_svr * shiver_svr_factor + init_ortho_svr_add
         self._pulm_reference_factor, _ = flow_factor(self._venous_reference_mcfp)
-        trend_init_add = self._trend_mcfp_add()
+        trend_init_add = self._trend_mcfp_add(self._last_mcfp)
         if trend_init_add > 0.0:
             trend_init_add *= clamp01(self._last_mcfp / 2.0)
         vr_flow_init, starling_keep_init = flow_factor(

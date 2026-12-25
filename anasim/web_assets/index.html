@@ -182,7 +182,7 @@
                   <span class="unit-input"><input name="gestational_age_weeks" type="number" value="28" step="1"><span>weeks</span></span>
                 </label>
                 <label class="row" id="position-row">Position
-                  <select name="position"><option value="supine">Supine</option><option value="left_lateral">Left lateral</option><option value="trendelenburg">Trendelenburg</option><option value="reverse_trendelenburg">Reverse Trendelenburg</option><option value="prone">Prone</option><option value="sitting">Sitting (beach chair)</option></select>
+                  <select name="position"><option value="supine">Supine</option><option value="left_lateral">Left lateral</option><option value="right_lateral">Right lateral</option><option value="trendelenburg">Trendelenburg</option><option value="reverse_trendelenburg">Reverse Trendelenburg</option><option value="prone">Prone</option><option value="sitting">Sitting (beach chair)</option></select>
                 </label>
               </div>
             </details>
@@ -606,10 +606,6 @@
               <div class="control-setting-head"><label for="c-mask-seal">Mask seal</label><span>%</span></div>
               <input id="c-mask-seal" type="number" min="0" max="100" step="5">
             </div>
-            <div class="control-setting" id="c-position-row">
-              <div class="control-setting-head"><label for="c-position" id="c-position-label">Patient position</label></div>
-              <select id="c-position"><option value="supine">Supine</option><option value="left_lateral">Left lateral</option><option value="trendelenburg">Trendelenburg</option><option value="reverse_trendelenburg">Reverse Trendelenburg</option><option value="prone">Prone</option><option value="sitting">Sitting (beach chair)</option></select>
-            </div>
           </div>
           <details class="control-drawer airway-tools-drawer" id="airway-tools-module">
             <summary><span>Airway tools</span><output id="airway-tools-summary" hidden></output></summary>
@@ -626,6 +622,46 @@
               <div class="toggle-grid">
                 <button type="button" class="btn toggle" id="c-opa" aria-pressed="false">Oral airway (OPA)</button>
                 <button type="button" class="btn toggle" id="c-two-hand" aria-pressed="false">Two-hand jaw thrust</button>
+              </div>
+              <div class="inline-action-field" id="c-ett-depth-row" hidden>
+                <div class="control-setting">
+                  <div class="control-setting-head"><label for="c-ett-depth">ETT depth</label><span>cm</span></div>
+                  <input id="c-ett-depth" type="number" min="15" max="32" step="0.5">
+                </div>
+                <button type="button" class="btn outlined" id="c-reposition-ett">Reposition ETT</button>
+              </div>
+              <div class="vent-settings" id="c-olv-row" hidden>
+                <div class="control-setting">
+                  <div class="control-setting-head"><label for="c-lung-isolation">Lung isolation</label></div>
+                  <select id="c-lung-isolation">
+                    <option value="none">Two-lung ETT</option>
+                    <option value="dlt_left">Left DLT</option>
+                    <option value="dlt_right">Right DLT</option>
+                    <option value="blocker_left">Left blocker</option>
+                    <option value="blocker_right">Right blocker</option>
+                  </select>
+                </div>
+                <div class="control-setting">
+                  <div class="control-setting-head"><label for="c-isolated-lung">Isolated lung</label></div>
+                  <select id="c-isolated-lung">
+                    <option value="none">None (2-lung)</option>
+                    <option value="right">Right lung (L OLV)</option>
+                    <option value="left">Left lung (R OLV)</option>
+                  </select>
+                </div>
+              </div>
+              <div class="inline-action-field" id="c-nondep-cpap-row" hidden>
+                <div class="control-setting">
+                  <div class="control-setting-head"><label for="c-nondep-cpap">Non-dep CPAP</label><span>cmH₂O</span></div>
+                  <select id="c-nondep-cpap">
+                    <option value="0">Off (0)</option>
+                    <option value="3">3</option>
+                    <option value="5">5</option>
+                    <option value="8">8</option>
+                    <option value="10">10</option>
+                  </select>
+                </div>
+                <button type="button" class="btn outlined" id="c-nondep-reinflate">Reinflate non-dep</button>
               </div>
               <button type="button" class="btn outlined full t-danger" id="c-fona">Perform cricothyrotomy (eFONA)</button>
               <p id="c-airway-view" class="dim small" hidden></p>
@@ -801,6 +837,11 @@
             </div>
           </div>
         </details>
+
+        <fieldset class="group" id="c-position-row">
+          <legend id="c-position-label">Patient position</legend>
+          <select id="c-position" aria-labelledby="c-position-label"><option value="supine">Supine</option><option value="left_lateral">Left lateral</option><option value="right_lateral">Right lateral</option><option value="trendelenburg">Trendelenburg</option><option value="reverse_trendelenburg">Reverse Trendelenburg</option><option value="prone">Prone</option><option value="sitting">Sitting (beach chair)</option></select>
+        </fieldset>
       </div>
 
       <div class="tab-panel" id="panel-medications" data-panel="Medications" role="tabpanel" aria-labelledby="tab-medications" hidden>
@@ -1107,6 +1148,8 @@
               <button type="button" class="btn outlined full" id="c-chest-decompress">Chest decompression (PTX)</button>
               <button type="button" class="btn outlined full" id="c-vae-aspirate">CVC air aspiration (VAE)</button>
               <button type="button" class="btn outlined full" id="c-pe-thrombolysis">Thrombolysis (PE)</button>
+              <button type="button" class="btn outlined full" id="c-pericardiocentesis">Pericardiocentesis (tamponade)</button>
+              <button type="button" class="btn outlined full" id="c-pericardial-window">Surgical pericardial window</button>
             </div>
             <p id="crisis-proc-feedback" class="action-feedback" role="status" hidden></p>
           </div>
@@ -1249,6 +1292,7 @@
               <button type="button" class="btn toggle t-danger" id="c-protamine-reaction" aria-pressed="false">Protamine reaction</button>
               <button type="button" class="btn toggle t-danger" id="c-pe" aria-pressed="false">Massive PE</button>
               <button type="button" class="btn toggle t-danger" id="c-vae" aria-pressed="false">Venous air embolism</button>
+              <button type="button" class="btn toggle t-danger" id="c-tamponade" aria-pressed="false">Cardiac tamponade</button>
               <button type="button" class="btn toggle t-danger" id="c-high-spinal" aria-pressed="false">High spinal</button>
             </div>
             <div class="inline-action-field">
@@ -1309,6 +1353,7 @@
               <button type="button" class="btn toggle t-danger" id="c-esophageal-now" aria-pressed="false">Move tube to esophagus</button>
             </div>
             <button type="button" class="btn toggle t-danger full" id="c-pneumothorax" aria-pressed="false">Tension pneumothorax</button>
+            <button type="button" class="btn toggle t-danger full" id="c-right-mainstem" aria-pressed="false">Right mainstem intubation</button>
           </div>
         </details>
 

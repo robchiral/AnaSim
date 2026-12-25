@@ -125,6 +125,15 @@ from anasim.physiology.neuraxial import (
     NeuraxialLevelCheck,
     NeuraxialModel,
 )
+from anasim.physiology.one_lung import (
+    DLT_SIZES_FR,
+    ETT_DEPTH_MAX_CM,
+    ETT_DEPTH_MIN_CM,
+    ISOLATED_LUNG_CHOICES,
+    LUNG_ISOLATION_MODES,
+    NONDEP_CPAP_MAX_CMH2O,
+    OneLungModel,
+)
 from anasim.physiology.pacing import CardiacPacemaker
 from anasim.physiology.pneumoperitoneum import (
     DEFAULT_IAP_MMHG,
@@ -142,6 +151,10 @@ from anasim.physiology.resuscitation import (
     Defibrillator,
     ShockResult,
     shock_outcome,
+)
+from anasim.physiology.tamponade import (
+    MAX_PERICARDIAL_VOLUME_ML,
+    CardiacTamponadeModel,
 )
 from anasim.physiology.thermal import ThermalModel, dex_vasoconstriction_shift_c
 from anasim.physiology.toxicity import LocalAnestheticToxicity, OpioidToxicityModel
@@ -166,6 +179,7 @@ from .action_log import (
     ACTION_COOLING,
     ACTION_DRUG_BOLUS,
     ACTION_EMBOLISM_TREAT,
+    ACTION_ETT_DEPTH,
     ACTION_EVENT_START,
     ACTION_EVENT_STOP,
     ACTION_EXAM,
@@ -177,11 +191,13 @@ from .action_log import (
     ACTION_INTUBATION_ATTEMPT,
     ACTION_LINE,
     ACTION_LIPID_INFUSION,
+    ACTION_LUNG_ISOLATION,
     ACTION_MAGNESIUM_INFUSION,
     ACTION_NEURAXIAL,
     ACTION_O2_FLUSH,
     ACTION_OXYGEN_SUPPLY,
     ACTION_PACING,
+    ACTION_PERICARDIOCENTESIS,
     ACTION_POSITION,
     ACTION_ROTEM,
     ACTION_SHOCK,
@@ -531,6 +547,16 @@ class SimulationEngine(DrugControllerMixin):
         self._nmb_idle_clean = False
         self._resp_fluid_sync_snap = None
         if self._initialized:
+            self.one_lung.reset()
+            self.tamponade.reset()
+            self.aeration.one_lung_ventilated_fraction = 1.0
+            self.aeration.one_lung_nonvent_perfusion = 0.0
+            self.aeration.one_lung_shunt_fraction = 0.0
+            self.hemo._olv_pvr_factor = 1.0
+            self.hemo._tamponade_p_peri = 0.0
+            self.hemo._tamponade_diastolic_keep = 1.0
+            self.hemo._tamponade_symp_tone = 0.0
+            self.hemo._tamponade_venous_keep = 1.0
             for model in self._pk_all_models:
                 model.reset()
             for key, model in self.pump_pk.items():
@@ -680,6 +706,13 @@ class SimulationEngine(DrugControllerMixin):
         self.airway_crisis = AirwayCrisisModel()
         self.pneumothorax = PneumothoraxModel(self.patient.functional_residual_capacity())
         self.pneumoperitoneum = PneumoperitoneumModel()
+        self.one_lung = OneLungModel(
+            sex=self.patient.sex,
+            height_cm=self.patient.height,
+            bmi=self.patient.bmi,
+            copd_severity=self.patient.copd_severity,
+        )
+        self.tamponade = CardiacTamponadeModel(bsa=self.patient.bsa)
         ref_ffm = janmahasatian_ffm(70.0, 170.0, True)
         patient_ffm = janmahasatian_ffm(
             self.patient.weight, self.patient.height, self.patient.sex == "male",
@@ -1057,10 +1090,11 @@ class SimulationEngine(DrugControllerMixin):
         return pneumo + trend
 
     def _combined_closing_pressure_add(self) -> float:
-        """Combined additive dependent airway closing pressure (cmH2O) from pneumoperitoneum and positioning."""
+        """Combined additive dependent airway closing pressure (cmH2O) from pneumoperitoneum, positioning, and OLV."""
         return (
             self.pneumoperitoneum.closing_pressure_add_cmh2o
             + self.hemo.trend_closing_pressure_add_cmh2o
+            + self.one_lung.dependent_closing_pressure_add
         )
 
     def _trend_lung_elastance_add(self, *, peep: float | None = None) -> float:
@@ -1089,7 +1123,10 @@ class SimulationEngine(DrugControllerMixin):
         if getattr(self, "_initialized", True):
             if self.embolism.vae_active or self.embolism.vae_air_ml > 0.0:
                 self._sync_thoracic_crisis_state()
-            self._sync_paused_respiratory_projection()
+            if self.state.airway_mode == AirwayType.ETT and not self.airway_crisis.esophageal_intubation:
+                self._sync_one_lung_state()
+            else:
+                self._sync_paused_respiratory_projection()
         self.actions.record(self.state.time, ACTION_POSITION, label=position)
 
     def set_oxygen_supply_connected(self, connected: bool):
@@ -1582,6 +1619,10 @@ class SimulationEngine(DrugControllerMixin):
             return self.embolism.pe_active
         if name == "venous_air_embolism":
             return self.embolism.vae_active
+        if name == "right_mainstem":
+            return self.one_lung.is_endobronchial
+        if name == "cardiac_tamponade":
+            return self.tamponade.active
         if name == "high_spinal":
             return self.neuraxial.last_mode == "high_spinal" and self.neuraxial.active
         if name == "last_crisis":
@@ -1829,11 +1870,14 @@ class SimulationEngine(DrugControllerMixin):
                 peep_rebased = True
         if abs(active_lung.peep - prev_peep) > 1e-6:
             peep_rebased = True
+        if self.one_lung.is_active and not getattr(self, "_in_one_lung_sync", False):
+            self._sync_one_lung_state(sync_projection=False)
         if (
             self.pneumoperitoneum.iap_mmhg > 1e-6
             or self.hemo.trendelenburg_level > 1e-6
             or self.aeration.chest_wall_elastance_add > 1e-9
             or self.aeration.lung_elastance_add > 1e-9
+            or self.aeration.closing_pressure_add > 1e-9
             or self.aeration.airway_opening_pressure_add > 1e-9
         ):
             new_elast = self._combined_chest_wall_elastance_add()
@@ -1984,6 +2028,25 @@ class SimulationEngine(DrugControllerMixin):
         self.stop_pulmonary_embolism()
         self.hemo._embolic_pvr_factor = 1.0
         self.state.vae_air_ml = 0.0
+        if self.event_active("right_mainstem"):
+            self._log_event("right_mainstem", False)
+        self.one_lung.reset()
+        self.one_lung.set_ett_in_trachea(
+            self.state.airway_mode == AirwayType.ETT and not self.airway_crisis.esophageal_intubation,
+            reset_depth=True,
+        )
+        self.aeration.one_lung_ventilated_fraction = 1.0
+        self.aeration.one_lung_nonvent_perfusion = 0.0
+        self.aeration.one_lung_shunt_fraction = 0.0
+        self.hemo._olv_pvr_factor = 1.0
+        self._project_one_lung_fields()
+        self.stop_tamponade()
+        self.tamponade.reset()
+        self.hemo._tamponade_p_peri = 0.0
+        self.hemo._tamponade_diastolic_keep = 1.0
+        self.hemo._tamponade_symp_tone = 0.0
+        self.hemo._tamponade_venous_keep = 1.0
+        self._project_tamponade_fields()
         self.set_difficult_airway("none")
         self.airway_crisis.esophageal_armed = False
         self.set_esophageal_intubation(False)
@@ -2126,6 +2189,111 @@ class SimulationEngine(DrugControllerMixin):
             mech._exp_trough_vol += shift
         mech.effort.shift_volume_reference(shift)
 
+    def _project_one_lung_fields(self) -> None:
+        ol = self.one_lung
+        self.state.ett_depth_cm = float(ol.ett_depth_cm)
+        self.state.ett_tip_to_carina_cm = float(ol.ett_tip_to_carina_cm)
+        self.state.lung_isolation_mode = ol.lung_isolation_mode
+        self.state.isolated_lung = ol.isolated_lung
+        self.state.nondep_cpap_cmh2o = float(ol.nondep_cpap_cmh2o)
+        self.state.olv_shunt_fraction = float(ol.olv_shunt_fraction)
+
+    def _project_tamponade_fields(self) -> None:
+        tamp = self.tamponade
+        self.state.tamponade_active = bool(tamp.active)
+        self.state.pericardial_volume_ml = float(tamp.effusion_ml)
+        self.state.pericardial_pressure_mmhg = float(tamp.pericardial_pressure_mmhg)
+        self.state.pulsus_paradoxus_mmhg = float(tamp.pulsus_paradoxus_mmhg)
+        self.state.tamponade_drained = bool(tamp.drained)
+
+    def _sync_one_lung_state(self, *, sync_projection: bool = True) -> None:
+        """Project immediate ETT-depth / OLV changes into aeration, airway mechanics, and PVR."""
+        self._in_one_lung_sync = True
+        try:
+            ol = self.one_lung
+            prev_vent_frac = self.aeration.one_lung_ventilated_fraction
+            connected = projection_core.circuit_connected(self) and not projection_core.is_esophageal_intubation(self)
+            peep_now = self.resp_mech.peep if connected else 0.0
+            auto_peep_now = self.vent.monitors.auto_peep if connected else 0.0
+            mac_sevo_art = self.pk_sevo.state.p_art * 100.0 / self.pk_sevo.mac_age
+            ol.sync_instant(
+                iap_mmhg=self.pneumoperitoneum.iap_mmhg,
+                trendelenburg_level=self.hemo.trendelenburg_level,
+                reverse_trend_level=self.hemo.reverse_trend_level,
+                position=self.hemo.position,
+                hpv_keep_factor=self.hemo.hpv_keep_factor,
+                mac_sevo=mac_sevo_art,
+                ph=self.resp.state.ph,
+                temp_c=self.state.temp_c,
+                co_ratio=self.hemo.state.co / max(0.1, self.hemo.base_co_l_min),
+                peep_cmh2o=peep_now,
+                auto_peep_cmh2o=auto_peep_now,
+                o2_supply_available=self.circuit.gas_supply.o2.available,
+            )
+            self.aeration.one_lung_ventilated_fraction = ol.ventilated_lung_fraction
+            self.aeration.one_lung_nonvent_perfusion = ol.nonvent_perfusion_fraction
+            self.aeration.one_lung_shunt_fraction = ol.olv_shunt_fraction
+            self.aeration.closing_pressure_add = self._combined_closing_pressure_add()
+            self.hemo._olv_pvr_factor = float(ol.pvr_factor)
+            self._project_one_lung_fields()
+            if abs(self.aeration.one_lung_ventilated_fraction - prev_vent_frac) > 1e-9:
+                self._sync_resp_mech_after_aeration_jump()
+            if sync_projection and getattr(self, "_initialized", True):
+                self._sync_paused_respiratory_projection(update_airway=True)
+        finally:
+            self._in_one_lung_sync = False
+
+    def _sync_tamponade_state(self) -> None:
+        """Project immediate pericardial volume / drainage changes into hemodynamics and monitors."""
+        tamp = self.tamponade
+        pit_inst, pit_smooth = projection_core.compute_pit_estimates(self, 0.0)
+        connected = projection_core.circuit_connected(self) and not projection_core.is_esophageal_intubation(self)
+        vent_on = projection_core.ventilator_active(self)
+        ppv_now = connected and (
+            projection_core.assisted_positive_pressure(self)
+            or (vent_on and self.vent.settings.peep > 1.0)
+            or (not vent_on and self._apl_pressure > 1.0)
+        )
+        spont_now = not self.resp.state.apnea and (
+            self.resp_mech.effort.amplitude > 0.5
+            or self.current_mean_effort > 0.25
+            or (self.state.time <= 1e-6 and self.resp.state.rr > 2.0 and not ppv_now)
+        )
+        mcfp_r = self.hemo._calc_stressed_volume() / max(1.0, self.hemo.cv * self.hemo.mcfp_0)
+        tamp.step(
+            0.0,
+            pit_inst=pit_inst,
+            pit_smooth=pit_smooth,
+            pit_0=self.hemo.config.pit_0,
+            ppv_active=ppv_now,
+            spont_effort_active=spont_now,
+            mcfp_ratio=mcfp_r,
+            inotropic_support=self.hemo._non_phenyl_sv_factor,
+            paco2_mmhg=self.resp.state.pa_co2_37,
+            circulation=self.hemo.circulation_fraction(),
+        )
+        self._refresh_hemo_instant_effects()
+        hemo_st = self.hemo.state
+        if tamp.is_present:
+            ref_sbp, _ = projection_core.reference_arterial_pressures(self, hemo_st)
+            pulsatile_ejection = (
+                hemo_st.sv > 1.0
+                and hemo_st.intrinsic_co > 0.2
+                and hemo_st.rhythm_type not in PULSELESS_RHYTHMS
+                and not hemo_st.compressions
+            )
+            tamp.update_hemodynamic_feedback(
+                cvp_mmhg=hemo_st.venous_pressure,
+                rap_tm_mmhg=self.hemo._last_rap_tm,
+                co_loss_frac=clamp01(1.0 - hemo_st.intrinsic_co / max(0.1, self.hemo.base_co_l_min)),
+                sbp_mmhg=ref_sbp,
+                baseline_lap_mmhg=self.hemo.failure.filling_pressure,
+                pulsatile_ejection=pulsatile_ejection,
+            )
+        self._project_tamponade_fields()
+        if getattr(self, "_initialized", True):
+            self._sync_cardiac_state()
+
     def _sync_thoracic_crisis_state(self) -> None:
         """Project immediate PTX, PE, and VAE changes into aeration, respiration, and pulmonary hemodynamics."""
         prev_collapse = self.aeration.pleural_collapse
@@ -2137,7 +2305,13 @@ class SimulationEngine(DrugControllerMixin):
         self.state.pe_obstruction = float(self.embolism.pe_obstruction)
         self.state.vae_air_ml = float(self.embolism.vae_air_ml)
         self.hemo._embolic_pvr_factor = float(self.embolism.pvr_factor)
+        self.hemo._olv_pvr_factor = float(self.one_lung.pvr_factor)
+        self._project_one_lung_fields()
+        self._project_tamponade_fields()
         self.aeration.pleural_collapse = self.pneumothorax.lung_collapse_fraction
+        self.aeration.one_lung_ventilated_fraction = self.one_lung.ventilated_lung_fraction
+        self.aeration.one_lung_nonvent_perfusion = self.one_lung.nonvent_perfusion_fraction
+        self.aeration.one_lung_shunt_fraction = self.one_lung.olv_shunt_fraction
         self.aeration.crisis_shunt = 1.0 - (
             (1.0 - self.pneumothorax.shunt_fraction) * (1.0 - self.embolism.extra_shunt)
         )
@@ -2252,6 +2426,166 @@ class SimulationEngine(DrugControllerMixin):
         removed = self.embolism.aspirate_vae()
         self._sync_thoracic_crisis_state()
         self.actions.record(self.state.time, ACTION_EMBOLISM_TREAT, label="vae_aspirate", amount=removed)
+        return removed
+
+    def set_ett_depth(self, depth_cm: float) -> None:
+        """Set endotracheal tube depth at the upper incisors (15-32 cm)."""
+        depth = bounded_number("ETT depth", depth_cm, ETT_DEPTH_MIN_CM, ETT_DEPTH_MAX_CM, unit="cm")
+        if self.state.airway_mode != AirwayType.ETT or self.airway_crisis.esophageal_intubation:
+            raise ValueError("ETT depth adjustment requires an intratracheal endotracheal tube")
+        was_mainstem = self.one_lung.is_endobronchial
+        self.one_lung.set_ett_depth(depth)
+        self._sync_one_lung_state()
+        now_mainstem = self.one_lung.is_endobronchial
+        if not was_mainstem and now_mainstem:
+            self.actions.record(self.state.time, ACTION_EVENT_START, label="right_mainstem", amount=depth)
+        elif was_mainstem and not now_mainstem:
+            self.actions.record(self.state.time, ACTION_EVENT_STOP, label="right_mainstem", amount=depth)
+        self.actions.record(self.state.time, ACTION_ETT_DEPTH, label="set_depth", amount=depth)
+
+    def reposition_ett(self) -> float:
+        """Withdraw/reposition the ETT to optimal tracheal depth (~3 cm above carina)."""
+        if self.state.airway_mode != AirwayType.ETT or self.airway_crisis.esophageal_intubation:
+            raise ValueError("ETT repositioning requires an intratracheal endotracheal tube")
+        was_mainstem = self.one_lung.is_endobronchial
+        depth = self.one_lung.reposition_ett()
+        self._sync_one_lung_state()
+        if was_mainstem and not self.one_lung.is_endobronchial:
+            self.actions.record(self.state.time, ACTION_EVENT_STOP, label="right_mainstem", amount=depth)
+        self.actions.record(self.state.time, ACTION_ETT_DEPTH, label="repositioned", amount=depth)
+        return depth
+
+    def start_right_mainstem_intubation(self, depth_cm: float | None = None) -> None:
+        """Advance an intratracheal ETT into the right mainstem bronchus."""
+        if self.state.airway_mode != AirwayType.ETT or self.airway_crisis.esophageal_intubation:
+            raise ValueError("Right mainstem intubation requires an intratracheal endotracheal tube")
+        target = (
+            clamp(round(self.one_lung.carina_effective_cm + 2.2, 1), ETT_DEPTH_MIN_CM, ETT_DEPTH_MAX_CM)
+            if depth_cm is None
+            else bounded_number("ETT depth", depth_cm, ETT_DEPTH_MIN_CM, ETT_DEPTH_MAX_CM, unit="cm")
+        )
+        if self.one_lung.lung_isolation_mode != "none":
+            self.one_lung.set_lung_isolation("none")
+        was_mainstem = self.one_lung.is_endobronchial
+        self.one_lung.set_ett_depth(target)
+        self._sync_one_lung_state()
+        if not was_mainstem and self.one_lung.is_endobronchial:
+            self.actions.record(self.state.time, ACTION_EVENT_START, label="right_mainstem", amount=target)
+
+    def stop_right_mainstem_intubation(self) -> None:
+        """Withdraw an endobronchial ETT back to optimal tracheal depth."""
+        if self.state.airway_mode != AirwayType.ETT or self.airway_crisis.esophageal_intubation:
+            return
+        if self.one_lung.is_endobronchial:
+            self.reposition_ett()
+
+    def set_lung_isolation(
+        self,
+        mode: str,
+        *,
+        isolated_lung: str | None = None,
+        dlt_size_fr: int | None = None,
+    ) -> None:
+        """Configure intentional DLT or bronchial-blocker one-lung ventilation."""
+        if not isinstance(mode, str) or mode not in LUNG_ISOLATION_MODES:
+            choices = ", ".join(LUNG_ISOLATION_MODES)
+            raise ValueError(f"lung_isolation_mode must be one of: {choices}")
+        if dlt_size_fr is not None and (
+            isinstance(dlt_size_fr, bool) or not isinstance(dlt_size_fr, int) or dlt_size_fr not in DLT_SIZES_FR
+        ):
+            raise ValueError(f"dlt_size_fr must be one of {DLT_SIZES_FR}")
+        if isolated_lung is not None:
+            if not isinstance(isolated_lung, str) or isolated_lung not in ISOLATED_LUNG_CHOICES:
+                choices = ", ".join(ISOLATED_LUNG_CHOICES)
+                raise ValueError(f"isolated_lung must be one of: {choices}")
+            if mode == "none" and isolated_lung != "none":
+                raise ValueError("isolated_lung must be 'none' when lung_isolation_mode is 'none'")
+        if mode != "none" and (
+            self.state.airway_mode != AirwayType.ETT or self.airway_crisis.esophageal_intubation
+        ):
+            raise ValueError("Lung isolation requires an intratracheal endotracheal tube")
+        was_mainstem = self.one_lung.is_endobronchial
+        self.one_lung.set_lung_isolation(mode, isolated_lung=isolated_lung, dlt_size_fr=dlt_size_fr)
+        self._sync_one_lung_state()
+        if was_mainstem and not self.one_lung.is_endobronchial:
+            self.actions.record(self.state.time, ACTION_EVENT_STOP, label="right_mainstem")
+        self.actions.record(
+            self.state.time,
+            ACTION_LUNG_ISOLATION,
+            label=f"{self.one_lung.lung_isolation_mode}:{self.one_lung.isolated_lung}",
+        )
+
+    def set_nondependent_cpap(self, cmh2o: float, *, reinflate: bool = False) -> None:
+        """Set O2 CPAP (0-15 cmH2O) on the isolated non-dependent lung during OLV."""
+        reinflate = _require_bool("reinflate", reinflate)
+        val = bounded_number("non-dependent CPAP", cmh2o, 0.0, NONDEP_CPAP_MAX_CMH2O, unit="cmH2O")
+        if val > 1e-6 and not self.one_lung.is_intentional_olv:
+            raise ValueError("Non-dependent CPAP requires active intentional one-lung ventilation")
+        self.one_lung.set_nondependent_cpap(
+            val,
+            reinflate=reinflate,
+            o2_available=self.circuit.gas_supply.o2.available,
+        )
+        self._sync_one_lung_state()
+        self.actions.record(self.state.time, ACTION_LUNG_ISOLATION, label="nondep_cpap", amount=val)
+
+    def reinflate_nondependent_lung(self) -> None:
+        """Briefly recruit/reinflate the isolated non-dependent lung with O2."""
+        if not self.one_lung.is_intentional_olv:
+            raise ValueError("Non-dependent lung reinflation requires active intentional one-lung ventilation")
+        self.one_lung.reinflate_nondependent_lung(o2_available=self.circuit.gas_supply.o2.available)
+        self._sync_one_lung_state()
+        self.actions.record(self.state.time, ACTION_LUNG_ISOLATION, label="nondep_reinflate")
+
+    def start_tamponade(
+        self,
+        rate_ml_min: float = 12.0,
+        *,
+        initial_volume_ml: float = 190.0,
+        chronic: bool = False,
+    ) -> None:
+        """Start acute or subacute cardiac tamponade (pericardial fluid compression)."""
+        chronic = _require_bool("chronic", chronic)
+        rate = bounded_number("tamponade rate", rate_ml_min, 0.0, 250.0, unit="mL/min")
+        init_vol = bounded_number("tamponade initial volume", initial_volume_ml, 0.0, MAX_PERICARDIAL_VOLUME_ML, unit="mL")
+        if rate <= 1e-6 and init_vol <= 1e-6:
+            raise ValueError("Tamponade requires a positive accumulation rate or initial volume")
+        self._log_event("cardiac_tamponade", True, amount=init_vol)
+        self.tamponade.start(rate_ml_min=rate, initial_volume_ml=init_vol, chronic=chronic)
+        self._sync_tamponade_state()
+
+    def stop_tamponade(self) -> None:
+        """Stop ongoing pericardial fluid accumulation without draining existing effusion."""
+        self._log_event("cardiac_tamponade", False)
+        self.tamponade.stop()
+        self._project_tamponade_fields()
+
+    def pericardiocentesis(
+        self,
+        volume_ml: float = 150.0,
+        *,
+        continuous_drain: bool = True,
+    ) -> float:
+        """Perform pericardiocentesis (needle aspiration or pigtail drain); returns mL drained."""
+        continuous_drain = _require_bool("continuous_drain", continuous_drain)
+        vol = bounded_number("pericardiocentesis volume", volume_ml, 10.0, MAX_PERICARDIAL_VOLUME_ML, unit="mL")
+        if continuous_drain:
+            self._log_event("cardiac_tamponade", False)
+        removed = self.tamponade.pericardiocentesis(volume_ml=vol, continuous_drain=continuous_drain)
+        self._sync_tamponade_state()
+        self.actions.record(
+            self.state.time, ACTION_PERICARDIOCENTESIS, label="pericardiocentesis", amount=removed,
+        )
+        return removed
+
+    def surgical_pericardial_window(self) -> float:
+        """Perform surgical pericardial drainage / window; returns mL evacuated."""
+        self._log_event("cardiac_tamponade", False)
+        removed = self.tamponade.create_surgical_window()
+        self._sync_tamponade_state()
+        self.actions.record(
+            self.state.time, ACTION_PERICARDIOCENTESIS, label="surgical_window", amount=removed,
+        )
         return removed
 
     def _sync_neuraxial_state(self) -> None:
@@ -3012,6 +3346,18 @@ class SimulationEngine(DrugControllerMixin):
                 vent_breath_count=self.vent.breath_count,
             )
             self.state.esophageal_intubation = True
+            prev_vent_frac = self.aeration.one_lung_ventilated_fraction
+            if self.one_lung.is_endobronchial:
+                self._log_event("right_mainstem", False)
+            self.one_lung.set_ett_in_trachea(False)
+            self.aeration.one_lung_ventilated_fraction = 1.0
+            self.aeration.one_lung_nonvent_perfusion = 0.0
+            self.aeration.one_lung_shunt_fraction = 0.0
+            self.aeration.closing_pressure_add = self._combined_closing_pressure_add()
+            self.hemo._olv_pvr_factor = 1.0
+            self._project_one_lung_fields()
+            if abs(1.0 - prev_vent_frac) > 1e-9:
+                self._sync_resp_mech_after_aeration_jump()
             if self.state.airway_mode != AirwayType.ETT:
                 self.set_airway_mode("ETT")
             self._reset_esophageal_monitors(entering=True)
@@ -3021,6 +3367,9 @@ class SimulationEngine(DrugControllerMixin):
                 self._log_event("esophageal_intubation", False)
             self.airway_crisis.clear_esophageal()
             self.state.esophageal_intubation = False
+            if self.state.airway_mode == AirwayType.ETT:
+                self.one_lung.set_ett_in_trachea(True, reset_depth=was)
+                self._project_one_lung_fields()
             if was:
                 self._reset_esophageal_monitors(entering=False)
         self._sync_paused_respiratory_projection()
@@ -3084,6 +3433,21 @@ class SimulationEngine(DrugControllerMixin):
         if self.state.airway_mode != AirwayType.ETT:
             self._ett_bucking = 0.0
             self._ett_was_anesthetized = False
+            prev_vent_frac = self.aeration.one_lung_ventilated_fraction
+            if self.one_lung.is_endobronchial:
+                self._log_event("right_mainstem", False)
+            self.one_lung.set_ett_in_trachea(False)
+            self.aeration.one_lung_ventilated_fraction = 1.0
+            self.aeration.one_lung_nonvent_perfusion = 0.0
+            self.aeration.one_lung_shunt_fraction = 0.0
+            self.aeration.closing_pressure_add = self._combined_closing_pressure_add()
+            self.hemo._olv_pvr_factor = 1.0
+            self._project_one_lung_fields()
+            if abs(1.0 - prev_vent_frac) > 1e-9:
+                self._sync_resp_mech_after_aeration_jump()
+        elif not self.airway_crisis.esophageal_intubation:
+            self.one_lung.set_ett_in_trachea(True, reset_depth=(previous_mode != AirwayType.ETT))
+            self._project_one_lung_fields()
         if projection_core.is_infraglottic_airway(self):
             self.laryngospasm_severity = 0.0
             self.state.laryngospasm = 0.0

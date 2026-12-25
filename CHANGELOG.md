@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added endobronchial intubation, one-lung ventilation, right-lateral
+  positioning, and two thoracic airway cases.
+- Added cardiac tamponade physiology, pulsus paradoxus, pericardial drainage,
+  and a tamponade case.
 - Added intravenous remimazolam with plasma and effect-site TCI and intravenous
   clevidipine.
 - Added reverse Trendelenburg, prone, and sitting positioning with arterial

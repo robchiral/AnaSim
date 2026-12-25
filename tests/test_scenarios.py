@@ -245,6 +245,31 @@ SCENARIO_WALKTHROUGHS: dict[str, dict[str, list[tuple[str, dict[str, Any]]]]] = 
         ],
         "CONFIRM_CAPNO": [],
     },
+    "right_mainstem_intubation": {
+        "INCREASE_O2_EXAM": [
+            ("patient_exam", {"domain": "chest"}),
+            ("fgf", {"o2": 8, "air": 0, "n2o": 0}),
+        ],
+        "REPOSITION_ETT": [
+            ("reposition_ett", {}),
+        ],
+        "CONFIRM_BILATERAL": [],
+    },
+    "olv_hypoxemia": {
+        "OLV_FIO2_100": [
+            ("fgf", {"o2": 8, "air": 0, "n2o": 0}),
+        ],
+        "OPTIMIZE_PEEP_AND_HPV": [
+            ("vent", {"peep": 8}),
+            ("vaporizer", {"percent": 0}),
+            ("drug_rate", {"key": "propofol", "rate": 100}),
+        ],
+        "APPLY_NONDEP_CPAP": [
+            ("reinflate_nondependent", {}),
+            ("nondependent_cpap", {"cmh2o": 5}),
+        ],
+        "CONFIRM_OLV_OXYGENATION": [],
+    },
     "tension_pneumothorax": {
         "STOP_N2O_100_O2": [
             ("fgf", {"o2": 10, "air": 0, "n2o": 0}),
@@ -282,6 +307,19 @@ SCENARIO_WALKTHROUGHS: dict[str, dict[str, list[tuple[str, dict[str, Any]]]]] = 
             ("pe_thrombolysis", {}),
         ],
         "STABILIZE_PE": [],
+    },
+    "cardiac_tamponade": {
+        "ECHO_DIAGNOSE": [
+            ("patient_exam", {"domain": "cardiac"}),
+        ],
+        "BRIDGE_SPONTANEOUS": [
+            ("fluid", {"kind": "crystalloid", "volume_ml": 250}),
+            ("drug_bolus", {"key": "ketamine", "amount": 50}),
+        ],
+        "DRAIN_PERICARDIUM": [
+            ("pericardiocentesis", {}),
+        ],
+        "STABILIZE_POST_DRAIN": [],
     },
     "high_spinal": {
         "FLUID_O2": [
@@ -327,8 +365,11 @@ NON_TCI_SCENARIOS = frozenset({
     "induction_balanced",
     "emergence_balanced",
     "malignant_hyperthermia",
+    "right_mainstem_intubation",
+    "olv_hypoxemia",
     "tension_pneumothorax",
     "venous_air_embolism",
+    "cardiac_tamponade",
     "high_spinal",
     "last_crisis",
 })

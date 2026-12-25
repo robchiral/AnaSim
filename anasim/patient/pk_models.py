@@ -2649,10 +2649,10 @@ class NitroglycerinPK(MammillaryPK):
     """Two-compartment arterial IV nitroglycerin PK (ng/mL, input mcg).
 
     Extrahepatic vascular denitration produces high arterial clearance (6.2 L/min
-    at 21 mcg/min in Armstrong 1983; 12.0 L/min in Armstrong 1982; short parent
+    at 21 mcg/min in Armstrong 1983; 12.0 L/min in Armstrong 1982a; short parent
     half-life 1.4-2.8 min in McNiff 1981 and Noonan 1985), while the peripheral
     compartment (model t1/2_beta ~12 min) captures the slower active dinitrate
-    hemodynamic offset (Armstrong 1982, 1983). Calibrated ke0 (0.80 min^-1)
+    hemodynamic offset (Armstrong 1982a, 1983). Calibrated ke0 (0.80 min^-1)
     gives ~1.5 min bolus peak and 2-5 min infusion onset. Hypothermia slows
     clearance through MammillaryPK temperature scaling.
     """

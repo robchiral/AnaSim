@@ -601,6 +601,18 @@ def step_cardiac_monitors(
     hemo_sv = hemo_state.sv
     hemo_pp_factor = hemo_state.pulse_pressure_factor
     hemo_paced_capture = hemo_state.paced_capture
+    tamp = engine.tamponade
+    if tamp.is_present:
+        tamp_stroke = tamp.arterial_stroke_scale
+        tamp_sbp_delta = tamp.arterial_sbp_delta_mmhg
+        tamp_x_scale = tamp.cvp_x_descent_scale
+        tamp_y_scale = tamp.cvp_y_descent_scale
+        if (tamp_stroke != 1.0 or tamp_sbp_delta != 0.0) and not physical_compressions and hemo_sv > 0.0:
+            hemo_map = max(arterial_static, hemo_map + 0.65 * tamp_sbp_delta)
+            hemo_sv = max(1.0, hemo_sv * tamp_stroke)
+    else:
+        tamp_x_scale = 1.0
+        tamp_y_scale = 1.0
 
     if (
         substeps >= 1
@@ -700,6 +712,7 @@ def step_cardiac_monitors(
                 cvp_pressure(
                     venous_mean, cc_org, cc_elapsed, cc_rr, cardiac_cycle._previous_rr_s,
                     atrial=atrial_cvp, atrial_scale=atrial_cvp_scale, mechanical_scale=cvp_mech_scale,
+                    x_descent_scale=tamp_x_scale, y_descent_scale=tamp_y_scale,
                 )
                 if central_line
                 else venous_mean
@@ -900,6 +913,8 @@ def step_cardiac_monitors(
                 atrial_scale=atrial_cvp_scale,
                 mechanical_scale=cvp_mech_scale,
                 compression_pulse=comp_pulse,
+                x_descent_scale=tamp_x_scale,
+                y_descent_scale=tamp_y_scale,
             )
         else:
             cvp_val = venous_mean

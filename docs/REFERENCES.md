@@ -358,7 +358,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Lowry et al. (1998). *Anesth Analg*. [Rocuronium onset and recovery under sevoflurane, isoflurane, and propofol](https://pubmed.ncbi.nlm.nih.gov/9768798/).
 - Suzuki et al. (2000). *Br J Anaesth*. [Duration of sevoflurane exposure and neuromuscular blockade potentiation](https://pubmed.ncbi.nlm.nih.gov/11094589/).
 - Jeong et al. (2003). *Korean J Anesthesiol*. [First-twitch and post-tetanic recovery from rocuronium under sevoflurane versus propofol](https://doi.org/10.4097/kjae.2003.45.4.442).
-- Kim et al. (2012). *Korean J Anesthesiol*. [Rocuronium twitch-return times under total intravenous anesthesia](https://pubmed.ncbi.nlm.nih.gov/22474550/).
+- Kim et al. (2012a). *Korean J Anesthesiol*. [Rocuronium twitch-return times under total intravenous anesthesia](https://pubmed.ncbi.nlm.nih.gov/22474550/).
 - Lee et al. (2016). *BMC Anesthesiol*. [Dose-specific rocuronium recovery to train-of-four ratio 0.90 under sevoflurane versus propofol](https://pubmed.ncbi.nlm.nih.gov/27549387/).
 - Şahin et al. (2019). *Acta Medica*. [Rocuronium twitch return under sevoflurane in nondiabetic and diabetic surgical patients](https://doi.org/10.32552/2019.ActaMedica.343).
 - Schmartz et al. (2021). *BMC Anesthesiol*. [Rocuronium onset and recovery in patients aged 80 years and older](https://pubmed.ncbi.nlm.nih.gov/34517841/).
@@ -442,6 +442,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - van Limmen et al. (2020). *BMC Anesthesiol*. [Propofol versus sevoflurane hemodynamics, vasopressor need, and hepatic blood flow](https://pubmed.ncbi.nlm.nih.gov/32962657/).
 - Lepage et al. (1991). *Anesth Analg*. [Left ventricular performance during propofol versus methohexital anesthesia](https://pubmed.ncbi.nlm.nih.gov/1858989/).
 - Robinson et al. (1997). *Anesthesiology*. [Sympathoinhibition and direct vasodilation during propofol infusion in humans](https://pubmed.ncbi.nlm.nih.gov/9009941/).
+- Goodchild and Serrao (1989). *Br J Anaesth*. [Cardiovascular effects of propofol and venous capacitance in dogs](https://doi.org/10.1093/bja/63.1.87).
+- Hoka et al. (1998). *Anesthesiology*. [Propofol-induced increase in vascular capacitance via sympathetic inhibition](https://pubmed.ncbi.nlm.nih.gov/9856725/).
 - Van Aken et al. (1988). *Anesthesiology*. [Influence of fentanyl and tracheal intubation on propofol/N₂O induction hemodynamics](https://pubmed.ncbi.nlm.nih.gov/3257362/).
 - Stanley and Webster (1978). *Anesth Analg*. [Anesthetic requirements and cardiovascular effects of fentanyl-oxygen anesthesia](https://pubmed.ncbi.nlm.nih.gov/568401/).
 - Komatsu et al. (2007). *Anaesthesia*. [Remifentanil versus other short-acting opioids in general anesthesia](https://pubmed.ncbi.nlm.nih.gov/17991265/).
@@ -451,6 +453,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 
 ### Reflexes and age
 
+- Ebert et al. (1985). *Anesthesiology*. [Halothane anesthesia attenuation of cardiopulmonary baroreflex resistance responses in humans](https://pubmed.ncbi.nlm.nih.gov/4061921/).
+- Ebert et al. (1988). *Anesth Analg*. [Preserved cardiopulmonary baroreflex vasoconstriction during fentanyl-diazepam anesthesia with or without nitrous oxide](https://pubmed.ncbi.nlm.nih.gov/3377209/).
 - Ebert et al. (1992). *Anesthesiology*. [Sympathetic responses and baroreflexes during propofol induction](https://pubmed.ncbi.nlm.nih.gov/1575340/).
 - Ebert and Muzi (1994). *Anesth Analg*. [Propofol and baroreflex sensitivity](https://pubmed.ncbi.nlm.nih.gov/8311293/).
 - Ebert (2005). *Anesthesiology*. [Sympathetic and hemodynamic effects of moderate and deep sedation with propofol in humans](https://pubmed.ncbi.nlm.nih.gov/15983452/).
@@ -636,7 +640,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 
 - McNiff et al. (1981). *J Pharm Sci*. [Nitroglycerin pharmacokinetics after intravenous infusion in normal subjects](https://pubmed.ncbi.nlm.nih.gov/6101155/).
 - Noonan et al. (1985). *J Pharmacokinet Biopharm*. [Dose dependent pharmacokinetics of nitroglycerin after multiple intravenous infusions in healthy volunteers](https://pubmed.ncbi.nlm.nih.gov/3932639/).
-- Armstrong et al. (1982). *Circulation*. [Arterial-venous nitroglycerin gradient during intravenous infusion in man](https://pubmed.ncbi.nlm.nih.gov/6814785/).
+- Armstrong et al. (1982a). *Circulation*. [Arterial-venous nitroglycerin gradient during intravenous infusion in man](https://pubmed.ncbi.nlm.nih.gov/6814785/).
 - Armstrong et al. (1983). *Br J Clin Pharmacol*. [Steady state pharmacokinetic haemodynamic studies of intravenous nitroglycerin in congestive cardiac failure](https://pubmed.ncbi.nlm.nih.gov/6414501/).
 - Imhof et al. (1980). *Eur J Clin Pharmacol*. [Difference in nitroglycerin dose-response in the venous and arterial beds](https://pubmed.ncbi.nlm.nih.gov/6780368/).
 - Miller et al. (1976). *Circ Res*. [Left ventricular unloading and differential vascular effects of nitroprusside, phentolamine, and nitroglycerin in heart failure](https://pubmed.ncbi.nlm.nih.gov/819179/).
@@ -1333,6 +1337,56 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Meneveau et al. (1998). *J Am Coll Cardiol*. [Two-hour streptokinase versus alteplase in acute massive pulmonary embolism](https://pubmed.ncbi.nlm.nih.gov/9562007/).
 - Mirski et al. (2007). *Anesthesiology*. [Diagnosis and treatment of vascular air embolism](https://pubmed.ncbi.nlm.nih.gov/17197859/).
 - Munson and Merrick (1966). *Anesthesiology*. [Nitrous oxide effect on lethal venous air embolism in rabbits](https://pubmed.ncbi.nlm.nih.gov/5924551/).
+- Owen and Cheney (1987). *Anesthesiology*. [Endobronchial intubation: a preventable complication](https://pubmed.ncbi.nlm.nih.gov/3605754/).
+- Sitzwohl et al. (2010). *BMJ*. [Endobronchial intubation detected by insertion depth, bilateral auscultation, or chest movement](https://pubmed.ncbi.nlm.nih.gov/21062875/).
+- Lobato et al. (1998). *Anesth Analg*. [Pneumoperitoneum as a risk factor for endobronchial intubation during laparoscopic surgery](https://pubmed.ncbi.nlm.nih.gov/9459238/).
+- Kim et al. (2007b). *Acta Anaesthesiol Scand*. [Tracheal shortening during laparoscopic gynecologic surgery](https://pubmed.ncbi.nlm.nih.gov/17181537/).
+- Chang et al. (2010). *Eur J Anaesthesiol*. [Endotracheal tube displacement during robot-assisted radical prostatectomy](https://pubmed.ncbi.nlm.nih.gov/19918180/).
+- Ezri et al. (2006). *J Clin Anesth*. [Chest auscultation versus Rapiscope for accidental bronchial intubation during laparoscopy](https://pubmed.ncbi.nlm.nih.gov/16563329/).
+- Benumof et al. (1987). *Anesthesiology*. [Margin of safety in positioning modern double-lumen endotracheal tubes](https://pubmed.ncbi.nlm.nih.gov/3674473/).
+- Spaeth et al. (2016). *J Cardiothorac Vasc Anesth*. [Characteristics of double-lumen tubes and bronchial airway pressure](https://pubmed.ncbi.nlm.nih.gov/27521966/).
+- Szegedi et al. (1997). *Anesth Analg*. [Airway pressure changes during one-lung ventilation](https://pubmed.ncbi.nlm.nih.gov/9141927/).
+- Slinger and Lesiuk (1998). *J Cardiothorac Vasc Anesth*. [Flow resistances of disposable double-lumen, single-lumen, and Univent tubes](https://pubmed.ncbi.nlm.nih.gov/9583542/).
+- Kaneko et al. (1966). *J Appl Physiol*. [Regional distribution of ventilation and perfusion as a function of body position](https://pubmed.ncbi.nlm.nih.gov/5912746/).
+- Szegedi et al. (2010). *Acta Anaesthesiol Scand*. [Gravity as a determinant of oxygenation during one-lung ventilation](https://pubmed.ncbi.nlm.nih.gov/20397977/).
+- Klingstedt et al. (1990). *Acta Anaesthesiol Scand*. [Ventilation-perfusion relationships and atelectasis in supine and lateral positions](https://pubmed.ncbi.nlm.nih.gov/2239113/).
+- Ko et al. (2009). *Anesth Analg*. [Air in the inspired gas mixture delays non-ventilated lung collapse during one-lung ventilation](https://pubmed.ncbi.nlm.nih.gov/19299766/).
+- Pfitzner et al. (2001). *Anaesthesia*. [Speed of non-ventilated lung collapse with nitrous oxide in sheep](https://pubmed.ncbi.nlm.nih.gov/11576094/).
+- Marshall and Marshall (1983). *J Appl Physiol Respir Environ Exerc Physiol*. [Site and sensitivity for stimulation of hypoxic pulmonary vasoconstriction](https://pubmed.ncbi.nlm.nih.gov/6629907/).
+- Talbot et al. (2005). *J Appl Physiol*. [Two temporal components of the human pulmonary vascular response to isocapnic hypoxia](https://pubmed.ncbi.nlm.nih.gov/15542574/).
+- Cho et al. (2017). *BMC Anesthesiol*. [Desflurane-remifentanil versus propofol-remifentanil oxygenation during one-lung ventilation](https://pubmed.ncbi.nlm.nih.gov/28100177/).
+- Schorer et al. (2023). *Br J Anaesth*. [Component network meta-analysis of pharmacological effects on shunt during one-lung ventilation](https://pubmed.ncbi.nlm.nih.gov/36939497/).
+- Domino and Pinsky (1990). *Am J Physiol*. [Effect of positive end-expiratory pressure on hypoxic pulmonary vasoconstriction in dogs](https://pubmed.ncbi.nlm.nih.gov/2204276/).
+- Fujiwara et al. (2001). *J Clin Anesth*. [PEEP and CPAP effects on oxygenation and shunt during propofol one-lung ventilation](https://pubmed.ncbi.nlm.nih.gov/11704442/).
+- Slinger et al. (2001). *Anesthesiology*. [Static compliance curve, PEEP, and oxygenation during one-lung ventilation](https://pubmed.ncbi.nlm.nih.gov/11684977/).
+- Michelet et al. (2005). *Br J Anaesth*. [Effects of PEEP on oxygenation and respiratory mechanics during one-lung ventilation](https://pubmed.ncbi.nlm.nih.gov/15980044/).
+- Spadaro et al. (2018). *Anesthesiology*. [Ventilation-perfusion mismatch and mechanics across PEEP during protective one-lung ventilation](https://pubmed.ncbi.nlm.nih.gov/29215365/).
+- Alfery et al. (1981). *Anesthesiology*. [Nonventilated-lung CPAP and blood flow restriction during canine one-lung ventilation](https://pubmed.ncbi.nlm.nih.gov/7027828/).
+- Hogue (1994). *Anesth Analg*. [Low-level nonventilated-lung CPAP during one-lung ventilation](https://pubmed.ncbi.nlm.nih.gov/7639380/).
+- Karzai and Schwarzkopf (2009). *Anesthesiology*. [Hypoxemia during one-lung ventilation: prediction, prevention, and treatment](https://pubmed.ncbi.nlm.nih.gov/19417615/).
+- Kim et al. (2012b). *Korean J Anesthesiol*. [Incremental non-dependent CPAP effects on oxygenation and shunt during one-lung ventilation](https://pubmed.ncbi.nlm.nih.gov/22474553/).
+- Holt et al. (1960). *Circ Res*. [Pericardial and ventricular pressure in dogs](https://pubmed.ncbi.nlm.nih.gov/13715537/).
+- Freeman and LeWinter (1984). *Circ Res*. [Pericardial adaptations during chronic cardiac dilation in dogs](https://pubmed.ncbi.nlm.nih.gov/6230171/).
+- Freeman and Little (1986). *Am J Physiol*. [In situ and in vitro pericardial pressure-volume relation in dogs](https://pubmed.ncbi.nlm.nih.gov/3740294/).
+- Shabetai (2004). *Heart*. [Pericardial effusion hemodynamic spectrum](https://pubmed.ncbi.nlm.nih.gov/14966038/).
+- Möller et al. (1979). *Br J Anaesth*. [Hemodynamics of canine cardiac tamponade during spontaneous and positive-pressure ventilation](https://pubmed.ncbi.nlm.nih.gov/109108/).
+- Reddy et al. (1978). *Circulation*. [Hemodynamic observations in human cardiac tamponade](https://pubmed.ncbi.nlm.nih.gov/668074/).
+- Reddy et al. (1990). *Am J Cardiol*. [Spectrum of hemodynamic changes in cardiac tamponade](https://pubmed.ncbi.nlm.nih.gov/2251997/).
+- Boltwood (1987). *Circulation*. [Ventricular performance related to transmural filling pressure in clinical cardiac tamponade](https://pubmed.ncbi.nlm.nih.gov/3568311/).
+- Fowler et al. (1988). *J Am Coll Cardiol*. [Right versus left heart compression in experimental cardiac tamponade](https://pubmed.ncbi.nlm.nih.gov/3379203/).
+- Cogswell et al. (1986). *Am J Physiol*. [Adrenergic and angiotensin roles in peripheral resistance during canine cardiac tamponade](https://pubmed.ncbi.nlm.nih.gov/3022609/).
+- Curtiss et al. (1988). *Am Heart J*. [Pulsus paradoxus definition and relation to cardiac tamponade severity](https://pubmed.ncbi.nlm.nih.gov/3341174/).
+- Massumi et al. (1973). *N Engl J Med*. [Reversed pulsus paradoxus under positive-pressure ventilation](https://pubmed.ncbi.nlm.nih.gov/4584188/).
+- Faehnrich et al. (2003). *J Cardiothorac Vasc Anesth*. [Positive-pressure ventilation effects on transmitral Doppler variation in cardiac tamponade](https://pubmed.ncbi.nlm.nih.gov/12635060/).
+- Armstrong et al. (1982b). *Circulation*. [Echocardiographic right ventricular diastolic collapse in cardiac tamponade](https://pubmed.ncbi.nlm.nih.gov/7074806/).
+- Gillam et al. (1983). *Circulation*. [Echocardiographic right atrial systolic collapse in cardiac tamponade](https://pubmed.ncbi.nlm.nih.gov/6861307/).
+- Appleton et al. (1988). *J Am Coll Cardiol*. [Respiratory variation in transvalvular Doppler velocities in cardiac tamponade](https://pubmed.ncbi.nlm.nih.gov/3281990/).
+- Himelman et al. (1988). *J Am Coll Cardiol*. [Inferior vena cava plethora with blunted respiratory response in cardiac tamponade](https://pubmed.ncbi.nlm.nih.gov/3192844/).
+- Sagristà-Sauleda et al. (2008). *Circulation*. [Hemodynamic effects of volume expansion in patients with cardiac tamponade](https://pubmed.ncbi.nlm.nih.gov/18332261/).
+- Hoit et al. (1990). *J Am Coll Cardiol*. [Saline and dobutamine hemodynamics in experimental canine cardiac tamponade](https://pubmed.ncbi.nlm.nih.gov/2254561/).
+- Millard et al. (1983). *J Am Coll Cardiol*. [Dextran, hydralazine, isoproterenol, and amrinone in experimental canine tamponade](https://pubmed.ncbi.nlm.nih.gov/6189872/).
+- Koller et al. (1983). *Anesth Analg*. [Effects of hypo-, normo-, and hypercarbia in dogs with acute cardiac tamponade](https://pubmed.ncbi.nlm.nih.gov/6402955/).
+- Madhivathanan et al. (2020). *BJA Educ*. [Perioperative implications of pericardial effusions and cardiac tamponade](https://pubmed.ncbi.nlm.nih.gov/33456955/).
 
 ## Laparoscopic pneumoperitoneum
 
@@ -1350,6 +1404,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Tan et al. (1992). *Can J Anaesth*. [CO₂ absorption and gas exchange during pelvic laparoscopy](https://pubmed.ncbi.nlm.nih.gov/1394755/).
 - Mullett et al. (1993). *Anesth Analg*. [Pulmonary CO₂ elimination during intraperitoneal and extraperitoneal insufflation](https://pubmed.ncbi.nlm.nih.gov/8452278/).
 - Odeberg et al. (1994). *Acta Anaesthesiol Scand*. [Hemodynamic effects of pneumoperitoneum and posture during propofol anesthesia](https://pubmed.ncbi.nlm.nih.gov/8023669/).
+- Gannedahl et al. (1996). *Acta Anaesthesiol Scand*. [Posture and pneumoperitoneum effects on left ventricular filling during propofol anesthesia](https://doi.org/10.1111/j.1399-6576.1996.tb04414.x).
 - Hirvonen et al. (2000). *Surg Endosc*. [Hemodynamic effects of anesthesia, head-up tilt, and carbon dioxide pneumoperitoneum](https://pubmed.ncbi.nlm.nih.gov/10741448/).
 - Kashtan et al. (1981). *J Surg Res*. [Hemodynamic effects of increased abdominal pressure in dogs](https://pubmed.ncbi.nlm.nih.gov/7230773/).
 - Takata et al. (1990). *J Appl Physiol*. [Effects of abdominal pressure on venous return and abdominal vascular zone conditions in dogs](https://pubmed.ncbi.nlm.nih.gov/2076989/).
@@ -1399,9 +1454,12 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Mazer et al. (2003). *Resuscitation*. [Pilot study of reverse cardiopulmonary resuscitation in the prone position](https://pubmed.ncbi.nlm.nih.gov/12804805/).
 - Douma et al. (2020). *Resuscitation*. [Prone cardiopulmonary resuscitation scoping review](https://pubmed.ncbi.nlm.nih.gov/32707142/).
 - Ibañez and Raurich (1982). *Intensive Care Med*. [Normal functional residual capacity in sitting versus supine adults](https://pubmed.ncbi.nlm.nih.gov/7119270/).
+- van Lieshout et al. (2005). *Acta Anaesthesiol Scand*. [Stroke volume and thoracic fluid content during head-up and head-down tilt in humans](https://doi.org/10.1111/j.1399-6576.2005.00841.x).
+- Bundgaard-Nielsen et al. (2009). *Acta Anaesthesiol Scand*. [Stroke volume, cardiac output, and cardiac filling across graded head-up and head-down tilt](https://pubmed.ncbi.nlm.nih.gov/19650800/).
 - Dalrymple et al. (1979). *Br J Anaesth*. [Cardiorespiratory effects of the sitting position in neurosurgery](https://pubmed.ncbi.nlm.nih.gov/518805/).
 - Buhre et al. (2000). *Br J Anaesth*. [Intrathoracic blood volume redistribution in the sitting position](https://pubmed.ncbi.nlm.nih.gov/10793596/).
 - Larsen et al. (2014). *Front Physiol*. [Cardiovascular responses to beach-chair versus supine induction of anesthesia](https://pubmed.ncbi.nlm.nih.gov/24904427/).
+- Trentman et al. (2011). *Can J Anaesth*. [Preoperative antihypertensive therapy and hypotension during beach-chair shoulder surgery](https://doi.org/10.1007/s12630-011-9575-6).
 - Drummond (2019). *Anesth Analg*. [Hydrostatic arterial pressure gradient and cerebral perfusion pressure in upright postures](https://pubmed.ncbi.nlm.nih.gov/30883421/).
 - Valdueza et al. (2000). *Lancet*. [Postural collapse of internal jugular venous outflow](https://pubmed.ncbi.nlm.nih.gov/10675123/).
 - Gisolf et al. (2004). *J Physiol*. [Cerebral venous outflow partitioning across posture and central venous pressure](https://pubmed.ncbi.nlm.nih.gov/15284348/).
@@ -1419,7 +1477,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Veering et al. (1988). *Br J Anaesth*. [Age and spinal spread of hyperbaric bupivacaine](https://pubmed.ncbi.nlm.nih.gov/3345280/).
 - Sinclair et al. (1982). *Br J Anaesth*. [Trendelenburg position effects on hyperbaric bupivacaine spinal anesthesia](https://pubmed.ncbi.nlm.nih.gov/7073918/).
 - Loke et al. (2002). *Anaesthesia*. [Head-up tilt effects on hyperbaric bupivacaine subarachnoid spread](https://pubmed.ncbi.nlm.nih.gov/11871954/).
-- Kim et al. (2007). *Br J Anaesth*. [Early Trendelenburg rescue tilt for hyperbaric bupivacaine spinal spread](https://pubmed.ncbi.nlm.nih.gov/17283005/).
+- Kim et al. (2007a). *Br J Anaesth*. [Early Trendelenburg rescue tilt for hyperbaric bupivacaine spinal spread](https://pubmed.ncbi.nlm.nih.gov/17283005/).
 - Ariyama et al. (2009). *J Clin Anesth*. [Time-dependent gravitational spread and fixation of spinal bupivacaine](https://pubmed.ncbi.nlm.nih.gov/19833273/).
 - Norris (1990). *Anesthesiology*. [Height, weight, and vertebral length in hyperbaric bupivacaine spinal anesthesia](https://pubmed.ncbi.nlm.nih.gov/2310028/).
 - Schnider et al. (1996). *Anesthesiology*. [Population pharmacodynamics and height and weight covariates for plain bupivacaine spinal block](https://pubmed.ncbi.nlm.nih.gov/8853080/).

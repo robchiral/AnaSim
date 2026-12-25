@@ -566,7 +566,7 @@ def test_carroll_1998_rocuronium_onset_vs_recovery_fade_hysteresis():
 
 @pytest.mark.clinical
 def test_kim_2012_and_schmartz_2021_rocuronium_tiva_twitch_return_and_age():
-    """Kim 2012 Table 2 (TIVA T1-T4 return: 22.4/26.4/29.4/32.1 min) and Schmartz 2021 Table 2
+    """Kim 2012a Table 2 (TIVA T1-T4 return: 22.4/26.4/29.4/32.1 min) and Schmartz 2021 Table 2
     (TIVA T4 return slows from young median 36 min to >=80 yr median 52 min)."""
     kim, *_ = _replay_rocuronium_recovery(Patient(age=41.7, weight=60.0, height=161.0, sex="female"), 0.6)
     assert kim["t1"] is not None and 18.0 <= kim["t1"] <= 27.0

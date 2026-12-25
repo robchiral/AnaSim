@@ -24,6 +24,7 @@ function bagBreathBlocked(c) {
 const POSITION_LABELS = Object.freeze({
   supine: "Supine",
   left_lateral: "Left lateral",
+  right_lateral: "Right lateral",
   trendelenburg: "Trendelenburg",
   reverse_trendelenburg: "Reverse Trendelenburg",
   prone: "Prone",
@@ -553,6 +554,16 @@ export class Controls {
           button.disabled = o2SupplyScale(this.state) <= 0;
         } else if (this.state && button.id === "c-fona") {
           button.disabled = this.state.airway === "FONA";
+        } else if (this.state && button.id === "c-reposition-ett") {
+          button.disabled = !(this.state.airway === "ETT" && !this.state.airway_crisis?.esophageal_active);
+        } else if (this.state && button.id === "c-nondep-reinflate") {
+          const ol = this.state.one_lung;
+          button.disabled = !(
+            this.state.airway === "ETT"
+            && !this.state.airway_crisis?.esophageal_active
+            && ol?.mode && ol.mode !== "none"
+            && ol?.isolated_lung && ol.isolated_lung !== "none"
+          );
         } else if (this.state && button.id === "c-vae-aspirate") {
           button.disabled = !this.state.lines.central;
         }
@@ -1597,7 +1608,11 @@ export class Controls {
     module.open = false;
     module.ontoggle = () => this.onViewChanged?.();
     this.lastAirwayAttempts = 0;
-    for (const id of ["c-airway-technique", "c-opa", "c-two-hand", "c-fona"]) {
+    for (const id of [
+      "c-airway-technique", "c-opa", "c-two-hand", "c-fona",
+      "c-ett-depth", "c-reposition-ett", "c-lung-isolation", "c-isolated-lung",
+      "c-nondep-cpap", "c-nondep-reinflate",
+    ]) {
       const el = $(id);
       if (el) el.disabled = false;
     }
@@ -1627,9 +1642,50 @@ export class Controls {
       setText(fona, "Perform cricothyrotomy (eFONA)");
       fona.onclick = () => this.performAction(fona, "perform_fona");
     }
+    const ettDepth = $("c-ett-depth");
+    if (ettDepth) {
+      this.ettDepthEditor = this.editSettings([ettDepth], () => {
+        const val = Number(ettDepth.value);
+        if (!Number.isFinite(val)) return;
+        return this.send("ett_depth", { depth_cm: val });
+      }, $("c-ett-depth-row") || ettDepth.closest(".airway-tools-panel"));
+    }
+    const reposEtt = $("c-reposition-ett");
+    if (reposEtt) reposEtt.onclick = () => this.performAction(reposEtt, "reposition_ett");
+    const lungIso = $("c-lung-isolation");
+    if (lungIso) {
+      lungIso.onchange = () => {
+        const mode = lungIso.value;
+        const isoLung = mode === "none" ? "none" : (mode === "dlt_left" || mode === "blocker_right" ? "right" : "left");
+        return this.sendSelect(
+          lungIso, "lung_isolation", { mode, isolated_lung: isoLung },
+          () => this.state?.one_lung?.mode,
+        );
+      };
+    }
+    const isoLungSel = $("c-isolated-lung");
+    if (isoLungSel) {
+      isoLungSel.onchange = () => this.sendSelect(
+        isoLungSel,
+        "lung_isolation",
+        { mode: this.state?.one_lung?.mode || "dlt_left", isolated_lung: isoLungSel.value },
+        () => this.state?.one_lung?.isolated_lung,
+      );
+    }
+    const nondepCpap = $("c-nondep-cpap");
+    if (nondepCpap) {
+      nondepCpap.onchange = () => this.sendSelect(
+        nondepCpap,
+        "nondependent_cpap",
+        { cmh2o: Number(nondepCpap.value), reinflate: false },
+        () => (this.state?.one_lung?.nondep_cpap !== undefined ? String(round(this.state.one_lung.nondep_cpap, 0)) : "0"),
+      );
+    }
+    const nondepReinf = $("c-nondep-reinflate");
+    if (nondepReinf) nondepReinf.onclick = () => this.performAction(nondepReinf, "reinflate_nondependent");
   }
 
-  syncAirwayTools(ac, airwayMode) {
+  syncAirwayTools(ac, airwayMode, oneLung) {
     const module = this.el("airway-tools-module");
     if (!module || !ac) return;
     if (ac.attempts > (this.lastAirwayAttempts ?? 0) && airwayMode !== "ETT" && airwayMode !== "FONA") {
@@ -1647,6 +1703,48 @@ export class Controls {
     if (twoHand) {
       setPressed(twoHand, Boolean(ac.two_hand_mask));
       setDisabled(twoHand, Boolean(this.ended || airwayMode !== "Mask"));
+    }
+    const intratrachealEtt = airwayMode === "ETT" && !ac.esophageal_active;
+    const ol = oneLung || {};
+    const ettDepthRow = this.el("c-ett-depth-row");
+    setHidden(ettDepthRow, !intratrachealEtt);
+    const ettDepth = this.el("c-ett-depth");
+    if (ettDepth && intratrachealEtt && ol.ett_depth_cm !== undefined) {
+      setValue(ettDepth, ol.ett_depth_cm);
+      if (!this.ettDepthEditor?.pending) {
+        setDisabled(ettDepth, Boolean(this.ended));
+      }
+    } else if (!intratrachealEtt) {
+      this.ettDepthEditor?.cancel();
+    }
+    const reposEtt = this.el("c-reposition-ett");
+    if (reposEtt && reposEtt.dataset?.actionBusy !== "true") {
+      setDisabled(reposEtt, Boolean(this.ended || !intratrachealEtt));
+    }
+    const olvRow = this.el("c-olv-row");
+    setHidden(olvRow, !intratrachealEtt);
+    const lungIso = this.el("c-lung-isolation");
+    if (lungIso && ol.mode !== undefined) {
+      setValue(lungIso, ol.mode);
+      setDisabled(lungIso, Boolean(this.ended || !intratrachealEtt));
+    }
+    const isoLungSel = this.el("c-isolated-lung");
+    const hasIsoDevice = intratrachealEtt && ol.mode && ol.mode !== "none";
+    if (isoLungSel && ol.isolated_lung !== undefined) {
+      setValue(isoLungSel, ol.isolated_lung);
+      setDisabled(isoLungSel, Boolean(this.ended || !hasIsoDevice));
+    }
+    const intentionalOlv = hasIsoDevice && ol.isolated_lung && ol.isolated_lung !== "none";
+    const cpapRow = this.el("c-nondep-cpap-row");
+    setHidden(cpapRow, !intentionalOlv);
+    const nondepCpap = this.el("c-nondep-cpap");
+    if (nondepCpap && ol.nondep_cpap !== undefined) {
+      this.syncObservedSelect("c-nondep-cpap", String(round(ol.nondep_cpap, 0)), "observedNondepCpap");
+      setDisabled(nondepCpap, Boolean(this.ended || !intentionalOlv));
+    }
+    const nondepReinf = this.el("c-nondep-reinflate");
+    if (nondepReinf && nondepReinf.dataset?.actionBusy !== "true") {
+      setDisabled(nondepReinf, Boolean(this.ended || !intentionalOlv));
     }
     const fonaBtn = this.el("c-fona");
     if (fonaBtn) {
@@ -1671,6 +1769,12 @@ export class Controls {
       if (ac.technique && ac.technique !== "dl") tags.push(ac.technique.toUpperCase().replace("_", "+"));
       if (ac.oral_airway) tags.push("OPA");
       if (ac.two_hand_mask) tags.push("2-hand");
+      if (intentionalOlv) {
+        tags.push(`OLV (${ol.isolated_lung === "right" ? "L" : "R"})`);
+        if (ol.nondep_cpap > 0) tags.push(`CPAP ${round(ol.nondep_cpap, 0)}`);
+      } else if (intratrachealEtt && ol.endobronchial) {
+        tags.push(`ETT ${ol.ett_depth_cm} cm`);
+      }
       setHidden(summary, tags.length === 0);
       setText(summary, tags.join(" · "));
     }
@@ -1895,7 +1999,10 @@ export class Controls {
     module.ontoggle = () => this.onViewChanged?.();
     clearTimeout(this.feedbackTimers?.get("crisis-proc-feedback"));
     this.feedbackTimers?.delete("crisis-proc-feedback");
-    for (const id of ["c-chest-decompress", "c-vae-aspirate", "c-pe-thrombolysis"]) {
+    for (const id of [
+      "c-chest-decompress", "c-vae-aspirate", "c-pe-thrombolysis",
+      "c-pericardiocentesis", "c-pericardial-window",
+    ]) {
       const el = $(id);
       if (el) el.disabled = false;
     }
@@ -1924,6 +2031,10 @@ export class Controls {
     if (vaeBtn) vaeBtn.onclick = async () => showResult(await this.performAction(vaeBtn, "vae_aspirate"));
     const peBtn = $("c-pe-thrombolysis");
     if (peBtn) peBtn.onclick = async () => showResult(await this.performAction(peBtn, "pe_thrombolysis"));
+    const pericBtn = $("c-pericardiocentesis");
+    if (pericBtn) pericBtn.onclick = async () => showResult(await this.performAction(pericBtn, "pericardiocentesis"));
+    const winBtn = $("c-pericardial-window");
+    if (winBtn) winBtn.onclick = async () => showResult(await this.performAction(winBtn, "pericardial_window"));
   }
 
   syncCrisisProcedures(c) {
@@ -1932,6 +2043,7 @@ export class Controls {
     const tags = [];
     if (c.pneumothorax?.decompressed) tags.push("Chest vented");
     if (c.embolism?.thrombolysis) tags.push("Lysis running");
+    if (c.tamponade?.drained) tags.push("Pericardium drained");
     setHidden(summary, tags.length === 0);
     setText(summary, tags.join(" · "));
   }
@@ -2678,6 +2790,10 @@ export class Controls {
     if (ptx) {
       ptx.onclick = () => this.send("pneumothorax", { active: !this.state?.pneumothorax?.active });
     }
+    const rmsb = $("c-right-mainstem");
+    if (rmsb) {
+      rmsb.onclick = () => this.send("right_mainstem", { active: !this.state?.one_lung?.endobronchial });
+    }
     const pneumo = $("c-pneumoperitoneum");
     const pneumoIap = $("c-pneumo-iap");
     if (pneumoIap) pneumoIap.value = "14";
@@ -2706,6 +2822,10 @@ export class Controls {
     const vae = $("c-vae");
     if (vae) {
       vae.onclick = () => this.send("venous_air_embolism", { active: !this.state?.embolism?.vae_active });
+    }
+    const tamp = $("c-tamponade");
+    if (tamp) {
+      tamp.onclick = () => this.send("cardiac_tamponade", { active: !this.state?.tamponade?.active });
     }
     const highSpinal = $("c-high-spinal");
     if (highSpinal) {
@@ -2969,7 +3089,7 @@ export class Controls {
     }
     if (c.pacemaker) this.syncPacemaker(c.pacemaker);
     if (c.extracorporeal) this.syncExtracorporeal(c.extracorporeal);
-    if (c.airway_crisis) this.syncAirwayTools(c.airway_crisis, c.airway);
+    if (c.airway_crisis) this.syncAirwayTools(c.airway_crisis, c.airway, c.one_lung);
     if (c.neuraxial) this.syncNeuraxial(c.neuraxial);
     this.syncCrisisProcedures(c);
     const posRow = this.el("c-position-row");
@@ -3177,6 +3297,12 @@ export class Controls {
       setPressed(ptxBtn, Boolean(c.pneumothorax.active),
         c.pneumothorax.active ? "Stop pleural leak" : "Tension pneumothorax");
     }
+    const rmsbBtn = this.el("c-right-mainstem");
+    if (rmsbBtn && c.one_lung) {
+      const rmsbActive = Boolean(c.one_lung.endobronchial);
+      setPressed(rmsbBtn, rmsbActive, rmsbActive ? "Withdraw right mainstem ETT" : "Right mainstem intubation");
+      setDisabled(rmsbBtn, Boolean(this.ended || c.airway !== "ETT" || c.airway_crisis?.esophageal_active));
+    }
     const pneumoBtn = this.el("c-pneumoperitoneum");
     if (pneumoBtn && c.pneumoperitoneum) {
       const pActive = Boolean(c.pneumoperitoneum.active);
@@ -3195,6 +3321,11 @@ export class Controls {
     if (vaeBtn && c.embolism) {
       setPressed(vaeBtn, Boolean(c.embolism.vae_active),
         c.embolism.vae_active ? "Stop air entry" : "Venous air embolism");
+    }
+    const tampBtn = this.el("c-tamponade");
+    if (tampBtn && c.tamponade) {
+      setPressed(tampBtn, Boolean(c.tamponade.active),
+        c.tamponade.active ? "Stop pericardial leak" : "Cardiac tamponade");
     }
     const highSpinalBtn = this.el("c-high-spinal");
     if (highSpinalBtn && c.neuraxial) {
@@ -3235,6 +3366,7 @@ export class Controls {
     if (c.protamine_reaction) circulation.push("Protamine reaction");
     if (c.embolism?.pe_active) circulation.push("Massive PE");
     if (c.embolism?.vae_active) circulation.push("Venous air embolism");
+    if (c.tamponade?.active) circulation.push("Cardiac tamponade");
     if (c.neuraxial?.active && c.neuraxial?.mode === "high_spinal") circulation.push("High spinal");
     if (c.last_crisis?.active) circulation.push("LAST");
     if (c.ecg_rhythm !== "Sinus rhythm") circulation.push(c.ecg_rhythm);
@@ -3252,6 +3384,7 @@ export class Controls {
       airway.push(c.airway_crisis.difficult_profile === "severe_cico" ? "CICO airway" : "Difficult DL");
     }
     if (c.airway_crisis?.esophageal_active) airway.push("Esophageal ETT");
+    if (c.one_lung?.endobronchial) airway.push("Right mainstem ETT");
     if (c.pneumothorax?.active) airway.push("Tension PTX");
     this.syncEventSection("airway", airway);
     // The disabled profile select already names active stimulation; list IAP when pneumoperitoneum is active.

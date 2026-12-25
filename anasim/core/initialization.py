@@ -100,6 +100,7 @@ def initialize_engine_state(engine: SimulationEngine) -> None:
 
 def _initialize_awake(engine: SimulationEngine) -> None:
     engine.state.airway_mode = AirwayType.NONE
+    engine.one_lung.set_ett_in_trachea(False, reset_depth=True)
     engine._sync_airway_dead_space()
     engine.resp.state.apnea = False
     engine.set_vent_power(False)
@@ -226,6 +227,7 @@ def _initialize_steady_state(engine: SimulationEngine) -> None:
     targets = _solve_startup_targets(engine, profile, nominal_patient=nominal_patient)
 
     engine.state.airway_mode = AirwayType.ETT
+    engine.one_lung.set_ett_in_trachea(True, reset_depth=True)
     engine._sync_airway_dead_space()
     runtime_core.update_airway_complications(engine, 0.0)
     engine.resp.state.apnea = True

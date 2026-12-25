@@ -1235,3 +1235,168 @@ def test_airway_crisis_repeated_activate_esophageal_resets_mechanics():
 
     with pytest.raises(ValueError):
         crisis.activate_esophageal(vent_breath_count=True)
+
+
+@pytest.mark.clinical
+def test_right_mainstem_migration_under_pneumoperitoneum_trendelenburg_and_repositioning(
+    engine_factory, advance_time,
+):
+    """CO2 pneumoperitoneum + Trendelenburg shortens carina-to-tip margin (Lobato 1998; Kim 2007b),
+    advancing a borderline ETT into the right mainstem bronchus with rising Ppeak, unilateral shunt,
+    and full reversal upon ETT withdrawal."""
+    eng = engine_factory(
+        age=40, weight=66.0, height=160.0, sex="female",
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=1),
+        start=True,
+    )
+    eng.set_fgf(0.8, 1.8, 0.0)
+    advance_time(eng, 45.0, dt=0.5, monitors=False)
+    eng.one_lung.migration_sensitivity = 1.35
+    eng.set_ett_depth(round(eng.one_lung.carina_neutral_cm - 0.1, 1))
+    assert not eng.one_lung.is_endobronchial
+    pre_ppeak = eng.state.paw_peak
+    pre_sao2 = eng.state.sao2
+
+    eng.set_position("trendelenburg")
+    eng.start_pneumoperitoneum(15.0)
+    advance_time(eng, 240.0, dt=0.5, monitors=False)
+    assert eng.one_lung.is_endobronchial
+    assert eng.state.ett_tip_to_carina_cm < -1.0
+    assert eng.one_lung.isolation_strength >= 0.70
+    assert eng.state.paw_peak >= pre_ppeak + 9.0
+    assert eng.state.sao2 <= pre_sao2 - 5.0
+
+    # Withdrawing ETT restores bilateral ventilation and oxygenation despite ongoing pneumoperitoneum.
+    new_depth = eng.reposition_ett()
+    assert new_depth < eng.one_lung.carina_effective_cm - 2.0
+    assert not eng.one_lung.is_endobronchial
+    advance_time(eng, 60.0, dt=0.5, monitors=False)
+    assert eng.state.paw_peak < pre_ppeak + 11.0
+    assert eng.state.sao2 >= 97.0
+
+
+@pytest.mark.clinical
+def test_olv_cpap_peep_ucurve_and_volatile_vs_tiva_hpv(engine_factory, advance_time):
+    """OLV reflects lateral gravity (left vs right thoracotomy), volatile vs propofol TIVA HPV
+    inhibition (Schorer 2023; Cho 2017), dependent PEEP U-curve (Michelet 2005; Domino and Pinsky 1990),
+    and non-dependent O2 CPAP with reinflation advantage (Alfery 1981; Kim 2012b)."""
+    sevo = engine_factory(
+        age=60, weight=75.0, height=175.0, sex="male", position="left_lateral",
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=1),
+        start=True,
+    )
+    sevo.set_fgf(6.0, 0.0, 0.0)
+    sevo.set_vaporizer(3.0)
+    sevo.set_vent_settings(rr=14.0, vt=0.45, peep=2.0, ie="1:2", mode="VCV")
+    sevo.set_lung_isolation("dlt_left", isolated_lung="right", dlt_size_fr=39)
+    advance_time(sevo, 480.0, dt=1.0, monitors=False)
+    base_pao2 = sevo.state.pao2
+    base_shunt = sevo.aeration.shunt_fraction
+
+    # Non-dependent O2 CPAP 5 cmH2O after reinflation markedly cuts shunt and boosts PaO2,
+    # outperforming blind CPAP on an un-reinflated collapsed lung.
+    cpap_reinf = copy.deepcopy(sevo)
+    cpap_reinf.set_nondependent_cpap(5.0, reinflate=True)
+    advance_time(cpap_reinf, 150.0, dt=1.0, monitors=False)
+    cpap_blind = copy.deepcopy(sevo)
+    cpap_blind.set_nondependent_cpap(5.0, reinflate=False)
+    advance_time(cpap_blind, 150.0, dt=1.0, monitors=False)
+    assert cpap_reinf.aeration.shunt_fraction < base_shunt - 0.07
+    assert cpap_reinf.state.pao2 > base_pao2 + 50.0
+    assert cpap_reinf.state.pao2 > cpap_blind.state.pao2 + 30.0
+
+    # Dependent PEEP U-curve: optimal PEEP 8 improves oxygenation over PEEP 2, while excessive
+    # PEEP 15 diverts flow back to the collapsed non-dependent lung and worsens shunt/PaO2.
+    peep8 = copy.deepcopy(sevo)
+    peep8.set_vent_settings(rr=14.0, vt=0.45, peep=8.0, ie="1:2", mode="VCV")
+    advance_time(peep8, 150.0, dt=1.0, monitors=False)
+    peep15 = copy.deepcopy(sevo)
+    peep15.set_vent_settings(rr=14.0, vt=0.45, peep=15.0, ie="1:2", mode="VCV")
+    advance_time(peep15, 150.0, dt=1.0, monitors=False)
+    assert peep8.state.pao2 > base_pao2 + 15.0
+    assert peep15.aeration.shunt_fraction > peep8.aeration.shunt_fraction + 0.08
+    assert peep15.state.pao2 < peep8.state.pao2 - 20.0
+
+    # Switching from high-MAC sevoflurane to propofol TIVA reduces OLV shunt and raises PaO2;
+    # right-lateral (left thoracotomy, right lung dependent) oxygenates better than left-lateral.
+    tiva_l = engine_factory(
+        age=60, weight=75.0, height=175.0, sex="male", position="left_lateral",
+        config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=1),
+        start=True,
+    )
+    tiva_l.set_fgf(6.0, 0.0, 0.0)
+    tiva_l.set_vent_settings(rr=14.0, vt=0.45, peep=6.0, ie="1:2", mode="VCV")
+    tiva_l.set_lung_isolation("dlt_left", isolated_lung="right", dlt_size_fr=39)
+    advance_time(tiva_l, 480.0, dt=1.0, monitors=False)
+
+    sevo_p6 = copy.deepcopy(sevo)
+    sevo_p6.set_vent_settings(rr=14.0, vt=0.45, peep=6.0, ie="1:2", mode="VCV")
+    advance_time(sevo_p6, 180.0, dt=1.0, monitors=False)
+    assert tiva_l.aeration.shunt_fraction < sevo_p6.aeration.shunt_fraction - 0.04
+    assert tiva_l.state.pao2 > sevo_p6.state.pao2 + 15.0
+
+    tiva_r = engine_factory(
+        age=60, weight=75.0, height=175.0, sex="male", position="right_lateral",
+        config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=1),
+        start=True,
+    )
+    tiva_r.set_fgf(6.0, 0.0, 0.0)
+    tiva_r.set_vent_settings(rr=14.0, vt=0.45, peep=6.0, ie="1:2", mode="VCV")
+    tiva_r.set_lung_isolation("dlt_left", isolated_lung="left", dlt_size_fr=39)
+    advance_time(tiva_r, 480.0, dt=1.0, monitors=False)
+    assert tiva_r.state.pao2 > tiva_l.state.pao2 + 60.0
+
+
+@pytest.mark.invariant
+def test_one_lung_dt_invariance_extubation_and_teardown(engine_factory, advance_time):
+    """OLV kinetics stay dt-invariant (0.05 vs 1.0 s), extubation clears isolation, and stop_events resets cleanly."""
+    fine = engine_factory(
+        position="left_lateral",
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=0.05, rng_seed=1),
+        start=True,
+    )
+    coarse = copy.deepcopy(fine)
+    for eng, step_dt in ((fine, 0.05), (coarse, 1.0)):
+        eng.set_lung_isolation("dlt_left", isolated_lung="right")
+        advance_time(eng, 120.0, dt=step_dt, monitors=False)
+    assert coarse.state.pao2 == pytest.approx(fine.state.pao2, abs=1.5)
+    assert coarse.aeration.shunt_fraction == pytest.approx(fine.aeration.shunt_fraction, abs=0.01)
+
+    # Disconnecting O2 supply removes non-dependent CPAP oxygenation and does not inject O2 on reinflate.
+    o2_loss = copy.deepcopy(fine)
+    o2_loss.set_nondependent_cpap(5.0, reinflate=True)
+    advance_time(o2_loss, 90.0, dt=1.0, monitors=False)
+    shunt_with_o2 = o2_loss.one_lung.olv_shunt_fraction
+    o2_loss.set_oxygen_supply_connected(False)
+    assert o2_loss.one_lung.olv_shunt_fraction >= shunt_with_o2
+    advance_time(o2_loss, 90.0, dt=1.0, monitors=False)
+    assert o2_loss.one_lung.olv_shunt_fraction > shunt_with_o2 + 0.05
+    assert not o2_loss.one_lung.surgical_exposure_impaired
+    o2_loss.set_nondependent_cpap(5.0, reinflate=True)
+    assert o2_loss.one_lung.nondep_pao2_mmhg <= 105.0
+
+    # Preexisting ARDS shunt never paradoxically drops on mainstem entry.
+    ards = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=1),
+        start=True,
+    )
+    ards.set_ards_shunt(0.45)
+    ards.set_fgf(6.0, 0.0, 0.0)
+    advance_time(ards, 30.0, dt=1.0, monitors=False)
+    shunt_pre = ards.aeration.shunt_fraction
+    ards.start_right_mainstem_intubation()
+    assert ards.aeration.shunt_fraction >= shunt_pre - 1e-6
+
+    # Extubation clears lung isolation, closing pressure, and restores full two-lung ventilated fraction.
+    coarse.set_airway_mode("Mask")
+    assert not coarse.one_lung.is_active
+    assert coarse.state.lung_isolation_mode == "none"
+    assert coarse.aeration.one_lung_ventilated_fraction == 1.0
+    assert coarse.aeration.closing_pressure_add == 0.0
+
+    # stop_events tears down right mainstem / OLV cleanly.
+    fine.stop_events()
+    assert not fine.one_lung.is_active
+    assert fine.state.olv_shunt_fraction == 0.0
+    assert fine.aeration.one_lung_ventilated_fraction == 1.0
+    assert fine.hemo._olv_pvr_factor == 1.0

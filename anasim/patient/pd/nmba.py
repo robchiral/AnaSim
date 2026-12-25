@@ -29,7 +29,7 @@ SUGAMMADEX_K1_PER_UM_MIN = SUGAMMADEX_K2_PER_MIN / SUGAMMADEX_KD_UM
 # Prejunctional TOF fade uses Kleijn 2011 equilibration (ke0 0.134/min), while
 # postjunctional T1 twitch height equilibrates faster (ke0 0.22/min), reproducing
 # onset-vs-recovery fade hysteresis and spontaneous recovery across Carroll 1998
-# Tables 2-4, Lowry 1998 Table 3, Kim 2012 Table 2, Jeong 2003 Table 2, Şahin
+# Tables 2-4, Lowry 1998 Table 3, Kim 2012a Table 2, Jeong 2003 Table 2, Şahin
 # 2019 Table 2, Schmartz 2021, and Lee 2016 Table 4.
 ROCURONIUM_TOF_EC50 = 0.93  # mg/L
 ROCURONIUM_TOF_HILL = 6.6

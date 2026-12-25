@@ -767,3 +767,190 @@ def test_pe_immediate_thrombolysis_crossing_dt_invariance_bleed_tail_and_huge_dt
     assert math.isfinite(pe_huge.pe_obstruction) and math.isfinite(pe_huge._thrombolysis_bleed_level)
     assert pe_huge.pe_obstruction == pytest.approx(pe_3600.pe_obstruction, abs=1e-12)
     assert pe_huge._thrombolysis_bleed_level == pytest.approx(pe_3600._thrombolysis_bleed_level, abs=1e-12)
+
+
+@pytest.mark.clinical
+def test_cardiac_tamponade_pv_equalization_pulsus_and_cvp_waveform(engine_factory, advance_time):
+    """Acute cardiac tamponade exhibits a J-shaped P-V curve, Phase III CVP=LAP=IPP equalization
+    without false pulmonary edema (Reddy 1990), spontaneous arterial pulsus paradoxus abolished
+    under PPV (Curtiss 1988; Massumi 1973), and blunted CVP y descent (Shabetai 1970)."""
+    from anasim.monitors.cvp import cvp_pressure
+    from anasim.physiology.tamponade import CardiacTamponadeModel
+
+    # Nonlinear acute vs chronic P-V reserve and steep last-drop decompression (Freeman and Little 1986; Shabetai 2004).
+    acute, chronic = CardiacTamponadeModel(bsa=1.8), CardiacTamponadeModel(bsa=1.8)
+    acute.start(rate_ml_min=0.0, initial_volume_ml=240.0, chronic=False)
+    chronic.start(rate_ml_min=0.0, initial_volume_ml=240.0, chronic=True)
+    p_240 = acute.transpericardial_pressure_mmhg
+    assert p_240 >= 18.0 and chronic.transpericardial_pressure_mmhg < 1.0
+    acute.effusion_ml = 180.0
+    assert acute.transpericardial_pressure_mmhg < 0.45 * p_240
+
+    # Awake Phase III tamponade: CVP ≈ LAP ≈ IPP, low transmural LAP (no lung water), narrow PP,
+    # compensatory SVR surge, and visible beat-to-beat inspiratory SBP drop on arterial trace.
+    eng = engine_factory(
+        age=55, weight=72.0, height=172.0, sex="male",
+        config=SimulationConfig(mode="awake", dt=0.1, arterial_line_enabled=True, central_line_enabled=True, rng_seed=1),
+        start=True,
+    )
+    eng.start_tamponade(rate_ml_min=0.0, initial_volume_ml=230.0)
+    advance_time(eng, 60.0, dt=0.5, monitors=False)
+    assert eng.state.pericardial_pressure_mmhg >= 13.0
+    assert abs(eng.state.cvp - eng.state.lap) <= 1.5
+    assert abs(eng.state.cvp - eng.state.pericardial_pressure_mmhg) <= 1.5
+    assert eng.hemo._last_lap_tm <= 2.0
+    assert eng.state.lung_water < 0.1
+    assert eng.state.co < 3.4 and (eng.state.sbp - eng.state.dbp) < 28.0
+    assert eng.state.pulsus_paradoxus_mmhg >= 15.0
+
+    # Live 100 Hz arterial waveform displays beat-to-beat pulsus paradoxus > 12 mmHg.
+    trace = []
+    for _ in range(100):
+        advance_time(eng, 0.1, dt=0.1, monitors=True)
+        for sample in list(eng.output_buffer)[-10:]:
+            trace.append(sample.art_pressure)
+    peaks = [max(trace[i:i + 55]) for i in range(0, len(trace) - 55, 55)]
+    assert (max(peaks) - min(peaks)) >= 12.0
+
+    # Blunted CVP y descent with prominent x descent preserves cycle mean (Shabetai 1970).
+    rr = 0.60
+    normal_wave = [cvp_pressure(16.0, True, t, rr, rr, atrial=True) for t in [i * 0.005 for i in range(120)]]
+    tamp_wave = [
+        cvp_pressure(
+            16.0, True, t, rr, rr, atrial=True,
+            x_descent_scale=eng.tamponade.cvp_x_descent_scale,
+            y_descent_scale=eng.tamponade.cvp_y_descent_scale,
+        )
+        for t in [i * 0.005 for i in range(120)]
+    ]
+    assert sum(tamp_wave) / len(tamp_wave) == pytest.approx(16.0, abs=0.4)
+    assert min(tamp_wave) < min(normal_wave)  # Deeper systolic x descent
+
+
+@pytest.mark.clinical
+def test_cardiac_tamponade_ppv_vasodilator_collapse_ketamine_volume_and_drainage(
+    engine_factory, advance_time,
+):
+    """Tamponade collapses under propofol+PPV+PEEP (Möller 1979) or vasodilators (Cogswell 1986),
+    stays stable under spontaneous-breathing ketamine, responds to cautious volume in hypovolemic
+    low-pressure tamponade (Sagristà-Sauleda 2008), and decompresses with transient rebound HTN."""
+    from anasim.core.clinical_actions import check_drug_administration
+
+    base = engine_factory(
+        age=55, weight=72.0, height=172.0, sex="male",
+        config=SimulationConfig(mode="awake", dt=0.5, arterial_line_enabled=True, central_line_enabled=True, rng_seed=1),
+        start=True,
+    )
+    base.start_tamponade(rate_ml_min=0.0, initial_volume_ml=230.0)
+    advance_time(base, 60.0, dt=0.5, monitors=False)
+
+    # Safety advisories flag vasodilators and diuretics during severe tamponade.
+    ntg_fb = check_drug_administration(base, "nitroglycerin", rate_per_s=1.0)
+    assert ntg_fb is not None and any(item.code == "vasodilator_in_tamponade" for item in ntg_fb.all_items())
+    furo_fb = check_drug_administration(base, "furosemide", amount=20.0)
+    assert furo_fb is not None and any(item.code == "diuretic_in_tamponade" for item in furo_fb.all_items())
+
+    # Spontaneous-breathing ketamine maintains MAP and CO.
+    ket = copy.deepcopy(base)
+    ket.give_drug_bolus("ketamine", 70.0)
+    advance_time(ket, 90.0, dt=0.5, monitors=False)
+    assert ket.state.map >= 65.0 and ket.state.co >= 2.4
+
+    # Propofol + paralytic + PPV with PEEP precipitates acute obstructive collapse and blunts PPx.
+    ppv = copy.deepcopy(base)
+    ppv.give_drug_bolus("propofol", 150.0)
+    ppv.give_drug_bolus("roc", 50.0)
+    ppv.set_airway_mode("ETT")
+    ppv.set_vent_settings(rr=12.0, vt=0.5, peep=8.0, ie="1:2", mode="VCV")
+    ppv.set_vent_power(True)
+    advance_time(ppv, 90.0, dt=0.5, monitors=False)
+    assert ppv.state.map < 40.0 and ppv.state.co < 1.2
+    assert ppv.state.pericardial_pressure_mmhg > base.state.pericardial_pressure_mmhg + 1.0
+    assert ppv.state.pulsus_paradoxus_mmhg == 0.0
+
+    # Vasodilator abolishes compensatory SVR surge and drops MAP sharply.
+    ntg = copy.deepcopy(base)
+    ntg.set_drug_rate("nitroglycerin", 100.0)
+    advance_time(ntg, 90.0, dt=0.5, monitors=False)
+    assert ntg.state.map < base.state.map - 20.0
+
+    # Low-pressure hypovolemic tamponade responds clearly to a 500 mL crystalloid bolus.
+    hypo = engine_factory(
+        age=55, weight=72.0, height=172.0, sex="male",
+        config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True,
+    )
+    hypo.start_hemorrhage(750.0)
+    advance_time(hypo, 60.0, dt=0.5, monitors=False)
+    hypo.stop_hemorrhage()
+    hypo.start_tamponade(rate_ml_min=0.0, initial_volume_ml=205.0)
+    advance_time(hypo, 60.0, dt=0.5, monitors=False)
+    co_pre, map_pre = hypo.state.co, hypo.state.map
+    hypo.give_fluid(500.0)
+    advance_time(hypo, 90.0, dt=0.5, monitors=False)
+    assert hypo.state.co > co_pre * 1.12 and hypo.state.map > map_pre + 8.0
+
+    # Pericardiocentesis immediately decompresses IPP/CVP, restores CO, clears PPx, and produces
+    # transient rebound hypertension that settles as sympathetic tone washes out.
+    drain = copy.deepcopy(base)
+    drain.pericardiocentesis(150.0, continuous_drain=True)
+    advance_time(drain, 20.0, dt=0.5, monitors=False)
+    assert drain.state.pericardial_pressure_mmhg < 2.0
+    assert drain.state.cvp < 9.0
+    assert drain.state.co > base.state.co * 1.6
+    assert drain.state.pulsus_paradoxus_mmhg == 0.0
+    rebound_map = drain.state.map
+    assert rebound_map > 105.0
+    advance_time(drain, 240.0, dt=0.5, monitors=False)
+    assert 75.0 <= drain.state.map < rebound_map - 15.0
+
+
+@pytest.mark.invariant
+def test_cardiac_tamponade_dt_invariance_monitor_parity_and_teardown(engine_factory, advance_time):
+    """Tamponade stays dt-invariant (0.05 vs 1.0 s), monitor-parity exact, and tears down cleanly."""
+    import math
+
+    from anasim.core.runtime import step_simulation
+
+    fine = engine_factory(config=SimulationConfig(mode="awake", dt=0.05, rng_seed=1), start=True)
+    coarse = copy.deepcopy(fine)
+    for eng, step_dt in ((fine, 0.05), (coarse, 1.0)):
+        eng.start_tamponade(rate_ml_min=10.0, initial_volume_ml=210.0)
+        advance_time(eng, 60.0, dt=step_dt, monitors=False)
+    assert coarse.state.pericardial_volume_ml == pytest.approx(fine.state.pericardial_volume_ml, abs=0.5)
+    assert coarse.state.pericardial_pressure_mmhg == pytest.approx(fine.state.pericardial_pressure_mmhg, abs=0.3)
+    assert coarse.state.map == pytest.approx(fine.state.map, abs=1.0)
+
+    # Full monitor stepping matches update_monitors=False on physiology fields and avoids
+    # biasing cycle-averaged art_map away from state.map.
+    mon_on = copy.deepcopy(fine)
+    mon_off = copy.deepcopy(fine)
+    art_maps: list[float] = []
+    true_maps: list[float] = []
+    for _ in range(200):
+        step_simulation(mon_on, 0.1, update_monitors=True)
+        step_simulation(mon_off, 0.1, update_monitors=False)
+        if math.isfinite(mon_on.state.art_map):
+            art_maps.append(mon_on.state.art_map)
+            true_maps.append(mon_on.state.map)
+    assert mon_on.state.map == pytest.approx(mon_off.state.map, abs=0.1)
+    assert mon_on.state.pericardial_pressure_mmhg == pytest.approx(mon_off.state.pericardial_pressure_mmhg, abs=0.1)
+    assert mon_on.state.pulsus_paradoxus_mmhg == pytest.approx(mon_off.state.pulsus_paradoxus_mmhg, abs=0.1)
+    assert abs(sum(art_maps) / len(art_maps) - sum(true_maps) / len(true_maps)) < 1.5
+
+    # Pulseless arrest zeroes pulsus paradoxus and suppresses dynamic echo collapse/Doppler cues.
+    arrest = copy.deepcopy(fine)
+    arrest.set_rhythm("VFIB")
+    advance_time(arrest, 5.0, dt=0.5, monitors=False)
+    assert arrest.state.pulsus_paradoxus_mmhg == 0.0
+    vf_echo = arrest.perform_exam("cardiac").summary.lower()
+    assert "pericardial effusion" in vf_echo
+    assert "rv early diastolic collapse" not in vf_echo
+    assert "mitral inflow" not in vf_echo
+
+    # stop_events resets tamponade completely without leaked pressure or sympathetic tone.
+    coarse.stop_events()
+    assert not coarse.tamponade.is_present
+    assert coarse.state.pericardial_volume_ml == 0.0
+    assert coarse.state.pericardial_pressure_mmhg == 0.0
+    assert coarse.hemo._tamponade_p_peri == 0.0
+    assert coarse.hemo._tamponade_symp_tone == 0.0

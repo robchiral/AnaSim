@@ -2,7 +2,12 @@
 
 import math
 
-from anasim.core.action_log import ACTION_AIRWAY_TOOL, ACTION_DRUG_BOLUS
+from anasim.core.action_log import (
+    ACTION_AIRWAY_TOOL,
+    ACTION_DRUG_BOLUS,
+    ACTION_ETT_DEPTH,
+    ACTION_EXAM,
+)
 from anasim.core.projection import (
     assisted_positive_pressure,
     circuit_connected,
@@ -17,12 +22,16 @@ from .base import (
     PUMA_MIN_CO2_MMHG,
     CaseEvent,
     CaseOutcome,
+    CrisisPhase,
     Scenario,
     ScenarioStep,
     anesthetics_stopped,
+    create_observe_step,
+    equilibrate_maintenance_fio2,
     is_circulating,
     monitor_value,
     neuromuscular_response,
+    patient_stable,
     preroll_scenario,
     require_map_at_least,
     require_oxygen_flow,
@@ -455,6 +464,161 @@ def create_esophageal_intubation() -> Scenario:
                     and e.state.map >= 60.0
                 ),
                 review="Reoxygenate with 100% O₂ by mask or SGA after tube removal before re-intubating.",
+            ),
+        ),
+    )
+
+
+def create_right_mainstem_intubation() -> Scenario:
+    baseline_ppeak = 18.0
+    phase = CrisisPhase()
+
+    def prepare(engine) -> None:
+        nonlocal baseline_ppeak
+        phase.reset()
+        equilibrate_maintenance_fio2(engine, target_fio2=0.45, min_air_l_min=1.2, air_vo2_factor=4.5)
+        # Seed a borderline-deep ETT (~0.1 cm above neutral carina) with normal bilateral
+        # pre-insufflation ventilation so CO2 pneumoperitoneum + Trendelenburg migrates it
+        # into the right mainstem bronchus (Lobato 1998; Kim 2007b).
+        engine.one_lung.migration_sensitivity = 1.35
+        borderline_depth = round(engine.one_lung.carina_neutral_cm - 0.1, 1)
+        engine.set_ett_depth(borderline_depth)
+        baseline_ppeak = float(engine.state.paw_peak)
+
+    def start_insufflation(engine) -> None:
+        phase.mark_started()
+        engine.set_position("trendelenburg")
+        engine.start_pneumoperitoneum(15.0)
+
+    def migration_apparent(engine) -> bool:
+        return phase.started and engine.one_lung.is_endobronchial and (
+            engine.one_lung.isolation_strength >= 0.45
+            or engine.state.paw_peak >= baseline_ppeak + 7.0
+        )
+
+    def _ett_withdrawn(engine) -> bool:
+        return (
+            phase.started
+            and engine.state.airway_mode == AirwayType.ETT
+            and not engine.airway_crisis.esophageal_intubation
+            and not engine.one_lung.is_endobronchial
+            and bool(engine.actions.since_case(ACTION_ETT_DEPTH))
+        )
+
+    def check_o2_and_assess(engine) -> tuple[bool, str]:
+        return require_oxygen_flow(6.0)(engine)
+
+    def check_repositioned(engine) -> tuple[bool, str]:
+        met = _ett_withdrawn(engine)
+        return met, "" if met else "Open Machine → Airway tools and select Reposition ETT (or withdraw ETT depth)"
+
+    def check_recovered(engine) -> tuple[bool, str]:
+        if not _ett_withdrawn(engine):
+            return False, "Withdraw the right mainstem ETT back into the trachea first"
+        missing = []
+        if not assisted_positive_pressure(engine):
+            missing.append("Maintain mechanical ventilation")
+        for check in (require_oxygenation(95.0), require_map_at_least(65.0)):
+            ok, msg = check(engine)
+            if not ok:
+                missing.append(msg)
+        if not missing and not patient_stable(engine):
+            missing.append("Reassess oxygenation and perfusion")
+        return not missing, "; ".join(missing)
+
+    return Scenario(
+        id="right_mainstem_intubation",
+        name="Right mainstem ETT migration",
+        briefing=(
+            "Laparoscopic pelvic surgery under balanced sevoflurane/air/O₂ (FiO₂ ~45%, VCV with PEEP 5 cmH₂O). "
+            "The surgical team is about to establish 15 mmHg CO₂ pneumoperitoneum and Trendelenburg positioning. "
+            "Monitor airway pressures and oxygenation."
+        ),
+        setup_engine=prepare,
+        events=(
+            CaseEvent(
+                id="lap_insufflation",
+                at=8.0,
+                cue="",
+                apply=start_insufflation,
+            ),
+            CaseEvent(
+                id="mainstem_cue",
+                at=8.0,
+                when=migration_apparent,
+                cue=(
+                    "Shortly after CO₂ insufflation and Trendelenburg tilt, peak and plateau airway pressures "
+                    "jump abruptly and SpO₂ begins drifting downward."
+                ),
+                apply=phase.mark_visible,
+            ),
+        ),
+        steps=[
+            create_observe_step(
+                "right_mainstem",
+                check=lambda e: (phase.visible or _ett_withdrawn(e), ""),
+            ),
+            ScenarioStep(
+                id="INCREASE_O2_EXAM",
+                title="Increase FiO₂ and auscultate the chest",
+                instruction=(
+                    "High airway pressures with falling SpO₂ after Trendelenburg insufflation can reflect "
+                    "<b>right mainstem ETT migration</b>, tension pneumothorax, or bronchospasm. "
+                    "Check <b>Exam & labs → Chest</b> (absent left breath sounds with normal percussion and midline trachea), "
+                    "and switch to <b>100% O₂</b> (O₂ ≥ 6 L/min, air and N₂O 0 L/min)."
+                ),
+                check_requirements=check_o2_and_assess,
+                target_tab="Machine",
+            ),
+            ScenarioStep(
+                id="REPOSITION_ETT",
+                title="Withdraw and reposition the ETT",
+                instruction=(
+                    "Open <b>Machine → Airway tools</b> and select <b>Reposition ETT</b> (or reduce <b>ETT depth</b> "
+                    "by 2-3 cm) to pull the tip back above the carina.<br><br>"
+                    "<i>CO₂ pneumoperitoneum and Trendelenburg shift the diaphragm and carina cephalad by 1-2 cm, "
+                    "advancing a borderline-deep tube into the right mainstem bronchus.</i>"
+                ),
+                check_requirements=check_repositioned,
+                target_tab="Machine",
+            ),
+            ScenarioStep(
+                id="CONFIRM_BILATERAL",
+                title="Confirm bilateral ventilation and oxygenation",
+                instruction=(
+                    "Confirm falling peak airway pressure, symmetric bilateral breath sounds on <b>Chest</b> exam, "
+                    "<b>SpO₂ ≥ 95%</b>, and <b>MAP ≥ 65 mmHg</b>."
+                ),
+                check_requirements=check_recovered,
+            ),
+        ],
+        outcomes=(
+            CaseOutcome(
+                id="auscultated",
+                label="Confirmed unilateral absent breath sounds on bedside chest exam",
+                check=lambda e: any(r.label.startswith("chest:") for r in e.actions.since_case(ACTION_EXAM)),
+                review="Auscultate the chest to distinguish right mainstem migration from bronchospasm or tension pneumothorax.",
+                milestone=True,
+            ),
+            CaseOutcome(
+                id="o2_100",
+                label="Increased inspired oxygen to 100% O₂",
+                check=lambda e: phase.started and require_oxygen_flow(6.0)(e)[0],
+                review="Deliver 100% O₂ immediately while diagnosing and correcting acute intraoperative hypoxemia.",
+                milestone=True,
+            ),
+            CaseOutcome(
+                id="repositioned_ett",
+                label="Withdrew ETT out of the right mainstem bronchus",
+                check=_ett_withdrawn,
+                review="Pull the ETT back ~2-3 cm to restore tip-to-carina clearance and bilateral ventilation.",
+                milestone=True,
+            ),
+            CaseOutcome(
+                id="stabilized",
+                label="Restored bilateral oxygenation and perfusion (SpO₂ ≥ 95%, MAP ≥ 65)",
+                check=lambda e: _ett_withdrawn(e) and patient_stable(e) and e.state.sao2 >= 95.0,
+                review="Verify sustained recovery of SpO₂, airway pressures, and bilateral breath sounds.",
             ),
         ),
     )

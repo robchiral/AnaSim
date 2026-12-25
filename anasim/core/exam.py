@@ -6,7 +6,7 @@ import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
-from anasim.core.enums import RhythmType
+from anasim.core.enums import PULSELESS_RHYTHMS, RhythmType
 from anasim.core.projection import (
     assisted_positive_pressure,
     central_muscle_strength,
@@ -365,7 +365,9 @@ def _exam_chest(engine: SimulationEngine) -> ExamFinding:
                 if spont_effort
                 else "stridor; high resistance to bag-mask ventilation (partial laryngospasm)"
             )
-    elif state.bronchospasm >= 0.20 and any_vent:
+    elif state.bronchospasm >= 0.20 and any_vent and not (
+        engine.one_lung.is_endobronchial or engine.one_lung.is_intentional_olv
+    ):
         if state.bronchospasm >= 0.55:
             status = "critical"
             parts.append("severe bilateral expiratory wheezing; tight air entry")
@@ -401,6 +403,46 @@ def _exam_chest(engine: SimulationEngine) -> ExamFinding:
     elif assisted and state.airway_mode == AirwayType.MASK and effective_mask_seal(engine) < 0.50:
         status = "caution"
         parts.append("audible mask leak; poor rise")
+    elif engine.one_lung.is_endobronchial:
+        ol = engine.one_lung
+        contra_v = ol.contralateral_ventilation_fraction
+        if contra_v < 0.25:
+            status = "critical"
+            parts.append(
+                f"absent left breath sounds; asymmetric chest rise (right > left); "
+                f"normal bilateral percussion, midline trachea; ETT deep at {ol.ett_depth_cm:.1f} cm"
+            )
+            if ol.rul_occlusion >= 0.30:
+                parts.append("diminished right upper lobe entry (deep right mainstem)")
+        elif contra_v < 0.65:
+            status = "caution"
+            parts.append(
+                f"diminished left breath sounds; asymmetric chest rise (right > left); "
+                f"normal percussion, midline trachea; ETT at {ol.ett_depth_cm:.1f} cm"
+            )
+        else:
+            parts.append(
+                f"slightly diminished left breath sounds; normal percussion, midline trachea; "
+                f"ETT at {ol.ett_depth_cm:.1f} cm"
+            )
+        if state.bronchospasm >= 0.20:
+            status = _elevate(status, "critical" if state.bronchospasm >= 0.55 else "caution")
+            parts.append("expiratory wheezing over ventilated right lung")
+    elif engine.one_lung.is_intentional_olv:
+        ol = engine.one_lung
+        dev_label = "DLT" if ol.lung_isolation_mode.startswith("dlt") else "bronchial blocker"
+        parts.append(
+            f"unilateral {ol.ventilated_lung} breath sounds (intentional OLV via {dev_label}); "
+            f"absent {ol.active_nonvent_lung} breath sounds"
+        )
+        if state.bronchospasm >= 0.20:
+            status = _elevate(status, "critical" if state.bronchospasm >= 0.55 else "caution")
+            parts.append(f"expiratory wheezing over ventilated {ol.ventilated_lung} lung")
+        if ol.nondep_cpap_cmh2o > 0.0:
+            cpap_note = f"non-dependent CPAP {ol.nondep_cpap_cmh2o:g} cmH2O"
+            if ol.surgical_exposure_impaired:
+                cpap_note += " (surgical field inflated)"
+            parts.append(cpap_note)
     elif diffuse_crackles:
         status = "caution"
         crackles_noted = True
@@ -533,6 +575,17 @@ def _exam_circulation(engine: SimulationEngine) -> ExamFinding:
         )
     if engine.patient.aortic_stenosis and not state.cardiac_arrest and engine.spontaneous_circulation and not nonpulsatile_support:
         parts.append("delayed, diminished carotid upstroke (pulsus parvus et tardus)")
+    tamp = engine.tamponade
+    if tamp.pericardial_pressure_mmhg >= 8.0 and not state.cardiac_arrest and engine.spontaneous_circulation and not nonpulsatile_support:
+        if tamp.pulsus_paradoxus_mmhg >= 12.0:
+            status = _elevate(status, "critical" if tamp.pulsus_paradoxus_mmhg >= 18.0 else "caution")
+            parts.append(f"pulsus paradoxus ({tamp.pulsus_paradoxus_mmhg:.0f} mmHg inspiratory SBP drop)")
+        elif tamp._ppv_active and not tamp._spont_effort_active and tamp.pericardial_pressure_mmhg >= 10.0:
+            status = _elevate(status, "caution")
+            parts.append("narrow pulse pressure (pulsus paradoxus blunted/reversed under PPV)")
+        elif pp < 28.0:
+            status = _elevate(status, "caution")
+            parts.append(f"narrow pulse pressure ({pp:.0f} mmHg)")
 
     bv_ratio = _patient_bv_ratio(engine)
     cold_hypoperfused = (
@@ -660,6 +713,47 @@ def _exam_cardiac(engine: SimulationEngine) -> ExamFinding:
     if ptx_us:
         status = _elevate(status, "critical" if ptx.pleural_pressure_mmhg >= 6.0 else "caution")
         parts.append("absent right lung sliding (lung US)")
+    elif engine.one_lung.is_endobronchial and engine.one_lung.contralateral_ventilation_fraction < 0.35:
+        status = _elevate(status, "caution")
+        parts.append("absent left lung sliding with lung pulse (non-ventilated left lung, no pneumothorax)")
+
+    tamp = engine.tamponade
+    has_tamponade_echo = tamp.effusion_ml >= 40.0
+    native_pulsatile_echo = (
+        hemo.state.sv > 1.0
+        and hemo.state.intrinsic_co > 0.2
+        and rhythm not in PULSELESS_RHYTHMS
+        and not hemo.state.compressions
+        and not (ec.is_cpb and ec.state.aortic_cross_clamp)
+    )
+    if has_tamponade_echo:
+        tamp_severe = (
+            (native_pulsatile_echo and tamp.rv_diastolic_collapse)
+            or tamp.pericardial_pressure_mmhg >= 12.0
+        )
+        status = _elevate(status, "critical" if tamp_severe else "caution")
+        if native_pulsatile_echo and (tamp.effusion_ml >= 120.0 or tamp.pericardial_pressure_mmhg >= 8.0):
+            parts.append("muffled heart sounds")
+        echo_bits = [f"{tamp.effusion_grade} pericardial effusion (~{tamp.effusion_size_cm:.1f} cm)"]
+        if native_pulsatile_echo:
+            if tamp.ra_systolic_collapse:
+                echo_bits.append("RA systolic collapse")
+            if tamp.rv_diastolic_collapse:
+                echo_bits.append("RV early diastolic collapse")
+        if tamp.ivc_plethora and not (ec.is_cpb and ec.state.blood_flow_l_min >= 1.5):
+            ivc_note = "dilated non-collapsing IVC (>2.1 cm)"
+            if tamp._ppv_active and not tamp._spont_effort_active:
+                ivc_note += " (non-specific under PPV)"
+            echo_bits.append(ivc_note)
+        if native_pulsatile_echo and tamp.pericardial_pressure_mmhg >= 10.0:
+            if tamp._ppv_active and not tamp._spont_effort_active:
+                echo_bits.append("respiratory Doppler inflow variation blunted/unreliable under PPV")
+            else:
+                echo_bits.append(
+                    f"exaggerated inspiratory mitral inflow drop ({tamp.mitral_doppler_variation_pct:.0f}%) "
+                    f"& tricuspid rise ({tamp.tricuspid_doppler_variation_pct:.0f}%)"
+                )
+        parts.append(f"{', '.join(echo_bits)} ({echo_tag})")
 
     prot_rxn_phys = (
         engine.coagulation.reaction_severity >= 0.25
@@ -783,7 +877,7 @@ def _exam_cardiac(engine: SimulationEngine) -> ExamFinding:
                 parts.append("hyperdynamic LV with vasoplegia")
         elif depressed_lv:
             _note_depressed_lv("depressed LV contractility")
-        elif not has_embolic_or_rv:
+        elif not has_embolic_or_rv and not (has_tamponade_echo and tamp.pericardial_pressure_mmhg >= 7.5):
             hfpef = engine.patient.heart_failure == "hfpef"
             if hemo_state.paced_capture:
                 rhythm_note = "regular paced rhythm"

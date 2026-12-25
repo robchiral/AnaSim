@@ -1199,12 +1199,15 @@ def test_new_drugs_positions_zeroing_and_phenotypes_invariants(engine_factory, a
         assert eng.resp.frc == pytest.approx(ctrl_pos.resp.frc, rel=0.02)
         assert eng.cerebral.icp_mmhg == pytest.approx(ctrl_pos.cerebral.icp_mmhg, abs=1.0)
 
-    # 2. Steady-state startup parity for all 4 cardiovascular phenotypes.
+    # 2. Steady-state startup parity for all 4 cardiovascular phenotypes and non-supine positions.
     for kw in (
         {"aortic_stenosis": True},
         {"pulmonary_hypertension": True},
         {"chronic_acei_arb": True},
         {"chronic_beta_blocker": True},
+        {"position": "reverse_trendelenburg"},
+        {"position": "prone"},
+        {"position": "sitting"},
     ):
         ss = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=92), start=True, **kw)
         m0, hr0, co0 = ss.state.map, ss.state.hr, ss.state.co

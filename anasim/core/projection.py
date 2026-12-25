@@ -1131,6 +1131,7 @@ def has_active_cardiac_crisis(engine: SimulationEngine) -> bool:
         or engine.sepsis.severity > 0.10
         or engine.anaphylaxis.severity > 0.10
         or engine.pneumothorax.pleural_pressure_mmhg > 5.0
+        or engine.tamponade.pericardial_pressure_mmhg > 8.0
         or engine.embolism.pe_obstruction > 0.10
         or engine.embolism.vae_air_ml > 5.0
         or engine.coagulation.reaction_severity > 0.10
@@ -1907,6 +1908,19 @@ def _project_respiratory_observables(engine: SimulationEngine, snapshot: Physiol
     state.pneumoperitoneum_iap = engine.pneumoperitoneum.iap_mmhg
     state.pe_obstruction = engine.embolism.pe_obstruction
     state.vae_air_ml = engine.embolism.vae_air_ml
+    ol = engine.one_lung
+    state.ett_depth_cm = float(ol.ett_depth_cm)
+    state.ett_tip_to_carina_cm = float(ol.ett_tip_to_carina_cm)
+    state.lung_isolation_mode = ol.lung_isolation_mode
+    state.isolated_lung = ol.isolated_lung
+    state.nondep_cpap_cmh2o = float(ol.nondep_cpap_cmh2o)
+    state.olv_shunt_fraction = float(ol.olv_shunt_fraction)
+    tamp = engine.tamponade
+    state.tamponade_active = bool(tamp.active)
+    state.pericardial_volume_ml = float(tamp.effusion_ml)
+    state.pericardial_pressure_mmhg = float(tamp.pericardial_pressure_mmhg)
+    state.pulsus_paradoxus_mmhg = float(tamp.pulsus_paradoxus_mmhg)
+    state.tamponade_drained = bool(tamp.drained)
     project_neuraxial(engine)
     state.pit = snapshot.pit_estimate
     state.paw = snapshot.paw_display

@@ -159,6 +159,20 @@ INVALID_COMMANDS: list[tuple[str, dict[str, Any], str | None]] = [
     ("pulmonary_embolism", {"active": False, "obstruction": 2.0}, None),
     ("venous_air_embolism", {"active": False, "rate_ml_min": 999.0}, None),
     ("pneumoperitoneum", {"active": False, "iap_mmhg": 99.0}, None),
+    ("ett_depth", {"depth_cm": 5.0}, None),
+    ("ett_depth", {"depth_cm": float("nan")}, None),
+    ("lung_isolation", {"mode": "invalid_dlt"}, None),
+    ("lung_isolation", {"mode": "none", "isolated_lung": "right"}, None),
+    ("lung_isolation", {"mode": "dlt_left", "dlt_size_fr": 36}, None),
+    ("nondependent_cpap", {"cmh2o": 25.0}, None),
+    ("nondependent_cpap", {"cmh2o": 5.0, "reinflate": "true"}, "boolean"),
+    ("right_mainstem", {"active": "true"}, "boolean"),
+    ("right_mainstem", {"active": False, "depth_cm": 50.0}, None),
+    ("cardiac_tamponade", {"active": "true"}, "boolean"),
+    ("cardiac_tamponade", {"active": False, "rate_ml_min": 999.0}, None),
+    ("cardiac_tamponade", {"active": True, "rate_ml_min": 0.0, "initial_volume_ml": 0.0}, None),
+    ("pericardiocentesis", {"volume_ml": 5.0}, None),
+    ("pericardiocentesis", {"volume_ml": 100.0, "continuous_drain": 1}, "boolean"),
     ("gas_pipeline", {"gas": "o2", "connected": False, "pressure_psig": 500.0}, None),
     # Medication, electrolyte, lipid, and fluid bounds
     ("drug_bolus", {"key": "missing", "amount": 50}, None),
@@ -1570,6 +1584,31 @@ def test_airway_crisis_and_thoracic_embolism_commands_round_trip():
     assert "CVC" in vae_res["procedure"]["text"]
     cmd(session, "venous_air_embolism", active=False)
 
+    # Right lateral positioning, ETT depth/repositioning, OLV isolation/CPAP, and cardiac tamponade.
+    cmd(session, "position", position="right_lateral")
+    assert parse(session.advance(0.0))["controls"]["position"] == "right_lateral"
+    cmd(session, "right_mainstem", active=True)
+    assert parse(session.advance(0.0))["controls"]["one_lung"]["endobronchial"] is True
+    repos_res = cmd(session, "reposition_ett")
+    assert "repositioned" in repos_res["procedure"]["text"].lower()
+    assert parse(session.advance(0.0))["controls"]["one_lung"]["endobronchial"] is False
+    cmd(session, "lung_isolation", mode="dlt_left", isolated_lung="right", dlt_size_fr=39)
+    cmd(session, "nondependent_cpap", cmh2o=5.0, reinflate=True)
+    ol_ctrl = parse(session.advance(0.0))["controls"]["one_lung"]
+    assert ol_ctrl["mode"] == "dlt_left" and ol_ctrl["isolated_lung"] == "right" and ol_ctrl["nondep_cpap"] == 5
+    reinf_res = cmd(session, "reinflate_nondependent")
+    assert "reinflated" in reinf_res["procedure"]["text"].lower()
+    cmd(session, "lung_isolation", mode="none")
+
+    cmd(session, "cardiac_tamponade", active=True, initial_volume_ml=220.0, rate_ml_min=10.0)
+    tamp_ctrl = parse(session.advance(0.0))["controls"]["tamponade"]
+    assert tamp_ctrl["active"] is True and tamp_ctrl["volume_ml"] >= 200
+    peric_res = cmd(session, "pericardiocentesis", volume_ml=150.0, continuous_drain=True)
+    assert "pericardiocentesis" in peric_res["procedure"]["text"].lower()
+    assert parse(session.advance(0.0))["controls"]["tamponade"]["drained"] is True
+    win_res = cmd(session, "pericardial_window")
+    assert "window" in win_res["procedure"]["text"].lower()
+
 
 def test_neuraxial_commands_round_trip(advance_time):
     """Spinal, epidural bolus/infusion, level checks, numeric/case-normalized args, and high spinal round-trip."""
@@ -2238,7 +2277,7 @@ def test_web_remimazolam_clevidipine_positions_zeroing_and_phenotypes(advance_we
     snap = advance_web_session(s, 5)
     assert snap["controls"]["position"] == "sitting"
     assert snap["controls"]["allowed_positions"] == [
-        "sitting", "reverse_trendelenburg", "supine", "trendelenburg", "left_lateral",
+        "sitting", "reverse_trendelenburg", "supine", "trendelenburg", "left_lateral", "right_lateral",
     ]
     assert snap["controls"]["lines"]["arterial_zero"] == "brain"
     assert snap["vitals"]["art"][2] < snap["vitals"]["nibp"][2] - 12.0 if snap["vitals"]["nibp"] else True
@@ -2251,12 +2290,12 @@ def test_web_remimazolam_clevidipine_positions_zeroing_and_phenotypes(advance_we
         cmd(s, "position", position="prone")
     assert s.snapshot()["controls"]["position"] == "sitting"
 
-    # Supine session allows table tilts and left lateral, but rejects prone and sitting.
+    # Supine session allows table tilts and lateral positions, but rejects prone and sitting.
     s_sup = WebSession({**PATIENT, "mode": "awake", "position": "supine"})
     assert s_sup.snapshot()["controls"]["allowed_positions"] == [
-        "supine", "left_lateral", "trendelenburg", "reverse_trendelenburg",
+        "supine", "left_lateral", "right_lateral", "trendelenburg", "reverse_trendelenburg",
     ]
-    for pos in ("trendelenburg", "reverse_trendelenburg", "left_lateral", "supine"):
+    for pos in ("trendelenburg", "reverse_trendelenburg", "left_lateral", "right_lateral", "supine"):
         cmd(s_sup, "position", position=pos)
         assert s_sup.snapshot()["controls"]["position"] == pos
     for forbidden in ("prone", "sitting"):
@@ -2272,7 +2311,7 @@ def test_web_remimazolam_clevidipine_positions_zeroing_and_phenotypes(advance_we
             cmd(s_prone, "position", position=forbidden)
     cmd(s_prone, "position", position="supine")
     assert s_prone.snapshot()["controls"]["allowed_positions"] == [
-        "supine", "left_lateral", "trendelenburg", "reverse_trendelenburg", "prone",
+        "supine", "left_lateral", "right_lateral", "trendelenburg", "reverse_trendelenburg", "prone",
     ]
     cmd(s_prone, "position", position="trendelenburg")
     assert s_prone.snapshot()["controls"]["position"] == "trendelenburg"

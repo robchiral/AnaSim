@@ -903,7 +903,7 @@ def test_epidural_surgical_topup_is_monotone_in_block_density():
 def test_hyperbaric_spinal_early_trendelenburg_spread_and_fixation(engine_factory, advance_time):
     """Early head-down Trendelenburg advances hyperbaric spinal cephalad spread ~1.5-2.3
     dermatomes and retains the gained level after returning supine (Sinclair 1982), tapers as
-    CSF fixation progresses over 5-30 min (Kim 2007; Ariyama 2009; Veering 1988), leaves
+    CSF fixation progresses over 5-30 min (Kim 2007a; Ariyama 2009; Veering 1988), leaves
     isobaric spinal unchanged, and is dt-invariant."""
     def _run_spinal(baricity: str, tilt_at_s: float | None, *, return_supine_at_s: float | None = None, dt: float = 1.0):
         eng = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)

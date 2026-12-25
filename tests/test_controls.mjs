@@ -670,7 +670,9 @@ test("airway tools and crisis procedures bind, reset on re-bind, and sync state"
     send: async (name) => (
       name === "chest_decompress"
         ? { procedure: { time: 45, text: "Chest decompression performed" } }
-        : {}
+        : name === "pericardiocentesis"
+          ? { procedure: { time: 60, text: "Pericardiocentesis draining 150 mL effusion" } }
+          : {}
     ),
   });
   controls.state = makeState();
@@ -722,8 +724,58 @@ test("airway tools and crisis procedures bind, reset on re-bind, and sync state"
   await $("c-chest-decompress").onclick();
   assert.equal($("crisis-proc-feedback").hidden, false);
   assert.match($("crisis-proc-feedback").textContent, /0:45.*Chest decompression/);
-  controls.syncCrisisProcedures({ pneumothorax: { decompressed: true }, embolism: { thrombolysis: true } });
-  assert.match($("crisis-proc-summary").textContent, /Chest vented.*Lysis running/);
+  await $("c-pericardiocentesis").onclick();
+  assert.match($("crisis-proc-feedback").textContent, /1:00.*Pericardiocentesis/);
+  await $("c-pericardial-window").onclick();
+  assert.equal(sent.some(([name]) => name === "pericardial_window"), true);
+  controls.syncCrisisProcedures({
+    pneumothorax: { decompressed: true },
+    embolism: { thrombolysis: true },
+    tamponade: { drained: true },
+  });
+  assert.match($("crisis-proc-summary").textContent, /Chest vented.*Lysis running.*Pericardium drained/);
+
+  // ETT depth, lung isolation, and non-dependent CPAP controls show and dispatch during ETT/OLV.
+  controls.sync(makeState({
+    airway: "ETT",
+    one_lung: {
+      ett_depth_cm: 24.5, tip_to_carina_cm: -1.2, endobronchial: true,
+      mode: "none", isolated_lung: "none", dlt_size_fr: 39, nondep_cpap: 0,
+    },
+  }), 0);
+  assert.equal($("c-ett-depth-row").hidden, false);
+  assert.equal($("c-olv-row").hidden, false);
+  assert.equal($("c-nondep-cpap-row").hidden, true);
+  await $("c-reposition-ett").onclick();
+  assert.equal(sent.some(([name]) => name === "reposition_ett"), true);
+  $("c-lung-isolation").value = "dlt_left";
+  await $("c-lung-isolation").onchange();
+  assert.equal(
+    sent.some(([name, args]) => name === "lung_isolation" && args.mode === "dlt_left" && args.isolated_lung === "right"),
+    true,
+  );
+  controls.sync(makeState({
+    airway: "ETT",
+    one_lung: {
+      ett_depth_cm: 28.0, tip_to_carina_cm: 2.0, endobronchial: false,
+      mode: "dlt_left", isolated_lung: "right", dlt_size_fr: 39, nondep_cpap: 5,
+    },
+  }), 0);
+  assert.equal($("c-nondep-cpap-row").hidden, false);
+  assert.match($("airway-tools-summary").textContent, /OLV \(L\).*CPAP 5/);
+  controls.sync(makeState({
+    airway: "ETT",
+    one_lung: {
+      ett_depth_cm: 28.0, tip_to_carina_cm: 2.0, endobronchial: false,
+      mode: "dlt_left", isolated_lung: "right", dlt_size_fr: 39, nondep_cpap: 4,
+    },
+  }), 0);
+  assert.equal($("c-nondep-cpap").value, "4");
+  $("c-nondep-cpap").value = "8";
+  await $("c-nondep-cpap").onchange();
+  assert.equal(sent.some(([name, args]) => name === "nondependent_cpap" && args.cmh2o === 8), true);
+  await $("c-nondep-reinflate").onclick();
+  assert.equal(sent.some(([name]) => name === "reinflate_nondependent"), true);
 
   // Airway adjunct buttons disable appropriately by airway mode.
   controls.sync(makeState({ airway: "Mask" }), 0);
@@ -1793,6 +1845,12 @@ test("remimazolam, clevidipine, intraoperative position filtering, and arterial 
   assert.ok(controls.drugs.remimazolam.target, "remimazolam exposes a TCI target input");
   assert.equal(controls.drugs.clevidipine.card.dataset.iso, "antihypertensive");
   assert.equal(controls.drugs.clevidipine.bolus, null, "clevidipine is infusion-only");
+
+  // Position control sits in its own Machine fieldset outside Airway.
+  const posRow = $("c-position-row");
+  assert.equal(posRow.tag, "fieldset");
+  assert.equal(posRow.parentElement?.id, "panel-machine");
+  assert.notEqual(posRow.closest("fieldset"), $("c-airway").closest("fieldset"));
 
   // Default supine session filters in-session options to horizontal table tilts only.
   controls.sync(makeState({

@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING
 
+from anasim.core.action_log import ACTION_EVENT_START, ACTION_EVENT_STOP
 from anasim.core.constants import (
     ARREST_CO_L_MIN,
     ARREST_CONFIRM_S,
@@ -1120,6 +1121,44 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
         )
         pp_symp *= 1.0 - engine.neuraxial.surgical_analgesia(pneumo_site)
         pp.step(dt, circulation=circ, brainstem_viability=brainstem_viability, sympathetic_keep=pp_symp)
+    ol = engine.one_lung
+    ett_intratracheal = state.airway_mode == AirwayType.ETT and not is_esophageal_intubation(engine)
+    if ol._ett_in_trachea != ett_intratracheal:
+        ol.set_ett_in_trachea(ett_intratracheal, reset_depth=False)
+    if ett_intratracheal or ol.is_active or ol._hpv_h1 > 0.0 or ol._hpv_h2 > 0.0:
+        was_mainstem = ol.is_endobronchial
+        ol_conn = circuit_connected(engine) and not is_esophageal_intubation(engine)
+        ol_peep = engine.resp_mech.peep if ol_conn else 0.0
+        ol_auto_peep = engine.vent.monitors.auto_peep if ol_conn else 0.0
+        ol_mac_sevo = engine.pk_sevo.state.p_art * 100.0 / engine.pk_sevo.mac_age
+        ol.step(
+            dt,
+            iap_mmhg=pp.iap_mmhg,
+            trendelenburg_level=hemo.trendelenburg_level,
+            reverse_trend_level=hemo.reverse_trend_level,
+            position=hemo.position,
+            p_alv_o2_mmhg=engine.resp.state.p_alveolar_o2,
+            pvo2_mmhg=float(engine.resp._blood_po2[2]),
+            alv_fn2=engine.resp.alveolar_fn2,
+            alv_fn2o=engine.pk_n2o.state.p_alv,
+            hpv_keep_factor=hemo.hpv_keep_factor,
+            mac_sevo=ol_mac_sevo,
+            ph=engine.resp.state.ph,
+            temp_c=state.temp_c,
+            co_ratio=hemo_pre.co / max(0.1, hemo.base_co_l_min),
+            peep_cmh2o=ol_peep,
+            auto_peep_cmh2o=ol_auto_peep,
+            pulmonary_circulation=pulm_circ,
+            o2_supply_available=engine.circuit.gas_supply.o2.available,
+        )
+        now_mainstem = ol.is_endobronchial
+        if not was_mainstem and now_mainstem:
+            engine.actions.record(state.time, ACTION_EVENT_START, label="right_mainstem", amount=ol.ett_depth_cm)
+        elif was_mainstem and not now_mainstem:
+            engine.actions.record(state.time, ACTION_EVENT_STOP, label="right_mainstem", amount=ol.ett_depth_cm)
+    engine.aeration.one_lung_ventilated_fraction = ol.ventilated_lung_fraction
+    engine.aeration.one_lung_nonvent_perfusion = ol.nonvent_perfusion_fraction
+    engine.aeration.one_lung_shunt_fraction = ol.olv_shunt_fraction
     engine.aeration.chest_wall_stiffness = (
         (
             mh.chest_wall_stiffness
@@ -3413,7 +3452,7 @@ def update_airway_complications(engine: SimulationEngine, dt: float) -> None:
                     adjunct_mult = 1.0
                 pos_mult = (
                     airway_tuning.lateral_collapse_multiplier
-                    if engine.hemo.position == "left_lateral"
+                    if engine.hemo.position in ("left_lateral", "right_lateral")
                     else (0.60 if engine.hemo.position in ("prone", "sitting") else 1.0)
                 )
                 collapse = (
@@ -3582,6 +3621,8 @@ def update_airway_complications(engine: SimulationEngine, dt: float) -> None:
         airway_tuning.fona_resistance_add if state.airway_mode == AirwayType.FONA else 0.0
     )
     k2_i, k2_e = engine.patient.device_rohrer_k2(state.airway_mode.value)
+    r_olv, k2_i, k2_e = engine.one_lung.rohrer_overrides(k2_i, k2_e)
+    base_r += r_olv
     engine.resp_mech.tube_k2_insp = k2_i
     engine.resp_mech.tube_k2_exp = k2_e
     engine.resp_mech.glottic_exp_resistance = glottic_exp_r
@@ -3897,6 +3938,10 @@ def step_hemodynamics_from_engine(
         protamine_venous_pool_frac=engine.coagulation.state.protamine_venous_pool_frac,
         protamine_pvr_factor=engine.coagulation.state.protamine_pvr_factor,
         embolic_pvr_factor=engine.embolism.pvr_factor,
+        olv_pvr_factor=engine.one_lung.pvr_factor,
+        tamponade_p_peri_mmhg=engine.tamponade.pericardial_pressure_mmhg,
+        tamponade_diastolic_keep=engine.tamponade.diastolic_filling_keep,
+        tamponade_symp_tone=engine.tamponade.sympathetic_tone,
         pneumo_svr_factor=engine.pneumoperitoneum.svr_factor,
         pneumo_pvr_factor=engine.pneumoperitoneum.pvr_factor,
         pneumo_rvr_factor=pneumo_rvr_factor,
@@ -4443,6 +4488,29 @@ def step_physiology(
         coronary_hook = hook
     else:
         coronary_hook = None
+    tamp = engine.tamponade
+    if tamp.is_present or tamp._pending_aspiration_ml > 1e-6:
+        tamp_ppv = connected and not esophageal and (
+            assisted_positive_pressure(engine)
+            or (vent_active and applied_peep > 1.0)
+            or (not vent_active and engine._apl_pressure > 1.0)
+        )
+        tamp_spont = not resp_state.apnea and (
+            engine.resp_mech.effort.amplitude > 0.5 or engine.current_mean_effort > 0.25
+        )
+        tamp_mcfp_ratio = hemo._calc_stressed_volume() / max(1.0, hemo.cv * hemo.mcfp_0)
+        tamp.step(
+            dt,
+            pit_inst=pit_estimate,
+            pit_smooth=hemo_pit,
+            pit_0=hemo.config.pit_0,
+            ppv_active=tamp_ppv,
+            spont_effort_active=tamp_spont,
+            mcfp_ratio=tamp_mcfp_ratio,
+            inotropic_support=hemo._non_phenyl_sv_factor,
+            paco2_mmhg=hemo_paco2,
+            circulation=hemo.circulation_fraction(co_now),
+        )
     hemo_state = step_hemodynamics_from_engine(
         engine,
         dt,
@@ -4472,6 +4540,22 @@ def step_physiology(
         pit_series=hemo_pits,
         on_substep=coronary_hook,
     )
+    if tamp.is_present:
+        ref_sbp, _ = reference_arterial_pressures(engine, hemo_state)
+        pulsatile_ejection = (
+            hemo_state.sv > 1.0
+            and hemo_state.intrinsic_co > 0.2
+            and hemo_state.rhythm_type not in PULSELESS_RHYTHMS
+            and not hemo_state.compressions
+        )
+        tamp.update_hemodynamic_feedback(
+            cvp_mmhg=hemo_state.venous_pressure,
+            rap_tm_mmhg=hemo._last_rap_tm,
+            co_loss_frac=clamp01(1.0 - hemo_state.intrinsic_co / max(0.1, hemo.base_co_l_min)),
+            sbp_mmhg=ref_sbp,
+            baseline_lap_mmhg=hemo.failure.filling_pressure,
+            pulsatile_ejection=pulsatile_ejection,
+        )
     fluid_circulation = hemo.circulation_fraction(hemo_state.co)
     if ecmo_art:
         renal_ph_37 = ecmo.state.lower_body_ph_37

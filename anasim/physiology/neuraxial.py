@@ -63,7 +63,7 @@ _SITE_REQUIRED_LEVEL = {
 }
 _SPINAL_DEPOT_CEILING = 54.0
 # Hyperbaric spinal gravitational cephalad migration under early Trendelenburg
-# tilt and CSF fixation taper (Sinclair 1982; Kim 2007; Ariyama 2009; Veering 1988).
+# tilt and CSF fixation taper (Sinclair 1982; Kim 2007a; Ariyama 2009; Veering 1988).
 _SPINAL_TREND_MAX_SHIFT = 2.8
 _SPINAL_FIXATION_TAU_S = 660.0
 _SPINAL_TREND_MIGRATION_TAU_S = 180.0

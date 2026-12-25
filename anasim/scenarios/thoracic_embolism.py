@@ -4,10 +4,17 @@ import math
 
 from anasim.core.action_log import (
     ACTION_CHEST_DECOMPRESS,
+    ACTION_DRUG_BOLUS,
     ACTION_EMBOLISM_TREAT,
     ACTION_EVENT_START,
+    ACTION_EXAM,
     ACTION_FGF,
+    ACTION_FLUID,
+    ACTION_INFUSION_RATE,
+    ACTION_LUNG_ISOLATION,
+    ACTION_PERICARDIOCENTESIS,
     ACTION_POSITION,
+    ACTION_TCI_TARGET,
 )
 from anasim.core.projection import assisted_positive_pressure
 from anasim.core.state import AirwayType
@@ -30,6 +37,7 @@ from .base import (
     is_circulating,
     monitor_value,
     patient_stable,
+    preroll_scenario,
     require_ecmo_monitored_map,
     require_ecmo_upper_oxygenation,
     require_map_at_least,
@@ -709,6 +717,323 @@ def create_pulmonary_embolism() -> Scenario:
                     and effective_sao2(e) >= 92.0
                 ),
                 review="Monitor EtCO₂ recovery and MAP stabilization as RV obstruction resolves or VA ECMO restores perfusion.",
+            ),
+        ),
+    )
+
+
+def create_olv_hypoxemia() -> Scenario:
+    def prepare(engine) -> None:
+        engine.set_position("left_lateral")
+        equilibrate_maintenance_fio2(engine, target_fio2=0.60, min_air_l_min=1.2, air_vo2_factor=4.0)
+        engine.set_vaporizer(3.0)
+        vt_olv = max(0.35, min(0.50, round(0.006 * engine.patient.predicted_body_weight(), 2)))
+        engine.set_vent_settings(rr=14.0, vt=vt_olv, peep=2.0, ie="1:2", mode="VCV")
+        engine.set_lung_isolation("dlt_left", isolated_lung="right", dlt_size_fr=engine.one_lung.default_dlt_size_fr)
+        preroll_scenario(engine, 240.0, dt=2.0, settle_s=15.0)
+
+    def _peep_optimized(engine) -> bool:
+        peep = float(engine.vent.settings.peep)
+        return 5.0 <= peep <= 10.0
+
+    def _volatile_reduced_or_tiva(engine) -> bool:
+        vap_setting = engine.vaporizer.state.setting if engine.vaporizer.state.is_on else 0.0
+        vap_low = vap_setting <= 1.2
+        prop_started = (
+            engine.infusion_rates.get("propofol", 0.0) > 0.0
+            or "propofol" in engine.tci
+            or bool(
+                engine.actions.since_case(
+                    ACTION_DRUG_BOLUS, ACTION_INFUSION_RATE, ACTION_TCI_TARGET, labels=("propofol",),
+                )
+            )
+        )
+        return vap_low or (prop_started and vap_setting <= 1.6)
+
+    def _cpap_applied(engine) -> bool:
+        return engine.one_lung.is_intentional_olv and engine.one_lung.nondep_cpap_cmh2o >= 3.0
+
+    def check_o2_100(engine) -> tuple[bool, str]:
+        return require_oxygen_flow(6.0)(engine)
+
+    def check_peep_and_hpv(engine) -> tuple[bool, str]:
+        missing = []
+        if not _peep_optimized(engine):
+            missing.append("Set dependent PEEP to 5-10 cmH₂O (avoid PEEP ≥ 12 cmH₂O)")
+        if not _volatile_reduced_or_tiva(engine):
+            missing.append("Reduce sevoflurane (≤ 1.2%) or transition to propofol TIVA to restore HPV")
+        return not missing, "; ".join(missing)
+
+    def check_cpap(engine) -> tuple[bool, str]:
+        if not engine.one_lung.is_intentional_olv:
+            return True, ""
+        met = _cpap_applied(engine)
+        return met, "" if met else "Open Machine → Airway tools, reinflate non-dep lung, and apply 3-8 cmH₂O Non-dep CPAP"
+
+    def check_olv_recovered(engine) -> tuple[bool, str]:
+        missing = []
+        airway_ok, airway_msg = _ventilated_airway(engine)
+        if not airway_ok:
+            missing.append(airway_msg)
+        for check in (require_oxygenation(94.0), require_map_at_least(65.0)):
+            ok, msg = check(engine)
+            if not ok:
+                missing.append(msg)
+        if engine.state.pao2 < 95.0:
+            missing.append(f"PaO₂: {engine.state.pao2:.0f}/95+ mmHg")
+        return not missing, "; ".join(missing)
+
+    return Scenario(
+        id="olv_hypoxemia",
+        name="One-lung ventilation (OLV) hypoxemia",
+        briefing=(
+            "Right thoracotomy in left lateral decubitus under high-MAC sevoflurane (~1.3 MAC) and remifentanil "
+            "via a left-sided double-lumen tube (left lung dependent, FiO₂ 60%, PEEP 2 cmH₂O). "
+            "Four minutes into one-lung ventilation, oxygenation is falling."
+        ),
+        setup_engine=prepare,
+        events=(
+            CaseEvent(
+                id="olv_cue",
+                at=2.0,
+                cue=(
+                    "During right-lung isolation on low dependent PEEP and high-MAC sevoflurane, "
+                    "SpO₂ has dropped into the upper 80s and arterial PaO₂ is falling."
+                ),
+                apply=lambda _e: None,
+            ),
+        ),
+        steps=[
+            ScenarioStep(
+                id="OLV_FIO2_100",
+                title="Increase FiO₂ to 100%",
+                instruction=(
+                    "Confirm unilateral dependent breath sounds (<b>Exam & labs → Chest</b>) and switch "
+                    "to <b>100% O₂</b> (O₂ ≥ 6 L/min, air and N₂O 0 L/min).<br><br>"
+                    "<i>Because right-to-left shunt through the non-ventilated lung exceeds 30%, 100% O₂ gives "
+                    "only partial relief unless shunt is reduced.</i>"
+                ),
+                check_requirements=check_o2_100,
+                target_tab="Machine",
+            ),
+            ScenarioStep(
+                id="OPTIMIZE_PEEP_AND_HPV",
+                title="Optimize dependent PEEP and protect HPV",
+                instruction=(
+                    "Increase dependent <b>PEEP to 6-8 cmH₂O</b> (avoiding excessive PEEP ≥ 12-15 cmH₂O, which "
+                    "diverts blood back to the collapsed right lung), and <b>reduce sevoflurane (≤ 1.0%)</b> while "
+                    "transitioning to <b>propofol TIVA</b> to relieve volatile HPV inhibition."
+                ),
+                check_requirements=check_peep_and_hpv,
+                target_tab="Machine",
+            ),
+            ScenarioStep(
+                id="APPLY_NONDEP_CPAP",
+                title="Reinflate and apply non-dependent O₂ CPAP",
+                instruction=(
+                    "Open <b>Machine → Airway tools</b>, select <b>Reinflate non-dep</b>, and set "
+                    "<b>Non-dep CPAP to 5 cmH₂O</b> (3-8 cmH₂O avoids obstructing surgical exposure).<br><br>"
+                    "<i>Apneic oxygenation across patent non-dependent alveoli markedly lowers shunt without depressing CO.</i>"
+                ),
+                check_requirements=check_cpap,
+                target_tab="Machine",
+            ),
+            ScenarioStep(
+                id="CONFIRM_OLV_OXYGENATION",
+                title="Confirm OLV oxygenation and stability",
+                instruction=(
+                    "Verify sustained <b>SpO₂ ≥ 94%</b> (PaO₂ ≥ 95 mmHg, check ABG if desired) and "
+                    "<b>MAP ≥ 65 mmHg</b> while preserving one-lung isolation."
+                ),
+                check_requirements=check_olv_recovered,
+            ),
+        ],
+        outcomes=(
+            CaseOutcome(
+                id="fio2_100",
+                label="Delivered 100% O₂",
+                check=lambda e: require_oxygen_flow(6.0)(e)[0],
+                review="Increase FiO₂ to 100% immediately when OLV hypoxemia develops.",
+                milestone=True,
+            ),
+            CaseOutcome(
+                id="peep_optimized",
+                label="Titrated dependent PEEP to 5-10 cmH₂O",
+                check=_peep_optimized,
+                review="Moderate dependent PEEP (5-10 cmH₂O) recruits dependent atelectasis, whereas high PEEP (≥ 15 cmH₂O) diverts flow back to the collapsed lung.",
+                milestone=True,
+            ),
+            CaseOutcome(
+                id="hpv_protected",
+                label="Reduced volatile HPV inhibition (lowered sevoflurane / switched to TIVA)",
+                check=_volatile_reduced_or_tiva,
+                review="High-MAC volatiles attenuate hypoxic pulmonary vasoconstriction; switching toward propofol TIVA lowers OLV shunt and raises PaO₂.",
+                milestone=True,
+            ),
+            CaseOutcome(
+                id="nondep_cpap",
+                label="Applied non-dependent lung O₂ CPAP (or reinflated non-dependent lung)",
+                check=lambda e: (
+                    _cpap_applied(e)
+                    or bool(e.actions.since_case(ACTION_LUNG_ISOLATION, labels=("nondep_cpap", "nondep_reinflate")))
+                ),
+                review="Apply 3-6 cmH₂O O₂ CPAP to the non-dependent lung after a brief reinflation breath to maximize apneic oxygenation.",
+                milestone=True,
+            ),
+            CaseOutcome(
+                id="stabilized",
+                label="Restored oxygenation and perfusion (SpO₂ ≥ 94%, MAP ≥ 65)",
+                check=lambda e: check_olv_recovered(e)[0] and patient_stable(e),
+                review="Verify stable PaO₂, SpO₂, and hemodynamics after stepwise OLV hypoxemia rescue.",
+            ),
+        ),
+    )
+
+
+def create_cardiac_tamponade() -> Scenario:
+    def prepare(engine) -> None:
+        engine.start_tamponade(rate_ml_min=4.0, initial_volume_ml=225.0)
+        preroll_scenario(engine, 45.0, dt=0.5, settle_s=10.0)
+
+    def _tamponade_drained(engine) -> bool:
+        return engine.tamponade.drained and bool(engine.actions.since_case(ACTION_PERICARDIOCENTESIS))
+
+    def _echo_checked(engine) -> bool:
+        return any(r.label.startswith("cardiac:") for r in engine.actions.since_case(ACTION_EXAM))
+
+    def _hemo_supported(engine) -> bool:
+        fluid_given = sum(r.amount for r in engine.actions.since_case(ACTION_FLUID)) >= 200.0
+        drug_support = bool(
+            engine.actions.since_case(
+                ACTION_DRUG_BOLUS, ACTION_INFUSION_RATE,
+                labels=("nore", "epi", "phenyl", "dobu", "ephedrine", "ketamine"),
+            )
+        )
+        return fluid_given or drug_support or _tamponade_drained(engine)
+
+    def check_echo_or_drained(engine) -> tuple[bool, str]:
+        met = _echo_checked(engine) or _tamponade_drained(engine)
+        return met, "" if met else "Perform bedside Heart & echo exam under Exam & labs"
+
+    def check_support(engine) -> tuple[bool, str]:
+        met = _hemo_supported(engine)
+        return met, "" if met else "Give cautious IV crystalloid (250-500 mL), vasopressor/inotrope, or ketamine (0.5-1 mg/kg) while preserving spontaneous breathing"
+
+    def check_drained(engine) -> tuple[bool, str]:
+        met = _tamponade_drained(engine)
+        return met, "" if met else "Perform Pericardiocentesis or Surgical pericardial window under Circulation → Crisis procedures"
+
+    def check_tamponade_recovered(engine) -> tuple[bool, str]:
+        if not _tamponade_drained(engine):
+            return False, "Drain the pericardial effusion first"
+        missing = []
+        if engine.tamponade.pericardial_pressure_mmhg >= 4.0:
+            missing.append("Allow pericardial pressure to decompress")
+        if engine.state.cvp >= 12.0:
+            missing.append(f"CVP: {engine.state.cvp:.0f}/<12 mmHg")
+        for check in (require_map_at_least(65.0), require_oxygenation(94.0)):
+            ok, msg = check(engine)
+            if not ok:
+                missing.append(msg)
+        if not missing and not patient_stable(engine):
+            missing.append("Reassess hemodynamics and oxygenation")
+        return not missing, "; ".join(missing)
+
+    return Scenario(
+        id="cardiac_tamponade",
+        name="Cardiac tamponade",
+        briefing=(
+            "Awake patient with acute postoperative cardiac tamponade brought emergently to the OR "
+            "with arterial and central venous lines in place. The surgical team is prepped and draped "
+            "for immediate pericardial drainage."
+        ),
+        setup_engine=prepare,
+        events=(
+            CaseEvent(
+                id="tamponade_cue",
+                at=2.0,
+                cue=(
+                    "The patient is tachycardic and hypotensive with a narrow pulse pressure, elevated CVP, "
+                    "and marked inspiratory dips on the arterial waveform (pulsus paradoxus)."
+                ),
+                apply=lambda _e: None,
+            ),
+        ),
+        steps=[
+            ScenarioStep(
+                id="ECHO_DIAGNOSE",
+                title="Confirm tamponade on bedside echo",
+                instruction=(
+                    "Elevated CVP, narrow pulse pressure, and respiratory swings on the arterial trace indicate "
+                    "<b>cardiac tamponade</b>. Open <b>Exam & labs</b> and perform <b>Heart & echo</b> (and "
+                    "<b>Pulse & skin</b>) to confirm pericardial effusion with RA/RV diastolic collapse and pulsus paradoxus."
+                ),
+                check_requirements=check_echo_or_drained,
+                target_tab="Labs",
+            ),
+            ScenarioStep(
+                id="BRIDGE_SPONTANEOUS",
+                title="Bridge perfusion and preserve spontaneous breathing",
+                instruction=(
+                    "Give a cautious <b>250-500 mL crystalloid</b> bolus and/or <b>norepinephrine / epinephrine</b> "
+                    "(or <b>ketamine 0.5-1 mg/kg</b> for spontaneous-breathing sedation).<br><br>"
+                    "<i>Avoid propofol boluses, vasodilators, and positive-pressure ventilation (especially PEEP) "
+                    "before pericardial decompression, as loss of sympathetic tone and positive intrathoracic pressure "
+                    "precipitate acute obstructive collapse.</i>"
+                ),
+                check_requirements=check_support,
+                target_tab="Circulation",
+            ),
+            ScenarioStep(
+                id="DRAIN_PERICARDIUM",
+                title="Decompress the pericardium immediately",
+                instruction=(
+                    "Open <b>Circulation → Crisis procedures</b> and perform <b>Pericardiocentesis (tamponade)</b> "
+                    "or <b>Surgical pericardial window</b>.<br><br>"
+                    "<i>Because acute tamponade sits on the vertical limb of the pericardial pressure-volume curve, "
+                    "removing the first 50-100 mL drops intrapericardial pressure and restores stroke volume immediately.</i>"
+                ),
+                check_requirements=check_drained,
+                target_tab="Circulation",
+            ),
+            ScenarioStep(
+                id="STABILIZE_POST_DRAIN",
+                title="Confirm hemodynamic recovery after drainage",
+                instruction=(
+                    "Confirm falling <b>CVP (&lt; 12 mmHg)</b>, resolution of pulsus paradoxus, "
+                    "<b>MAP ≥ 65 mmHg</b>, and <b>SpO₂ ≥ 94%</b>. Watch for transient rebound hypertension "
+                    "as endogenous catecholamines wash out and wean any pressors."
+                ),
+                check_requirements=check_tamponade_recovered,
+            ),
+        ],
+        outcomes=(
+            CaseOutcome(
+                id="echo_confirmed",
+                label="Confirmed pericardial tamponade with bedside echocardiography",
+                check=_echo_checked,
+                review="Perform focused cardiac ultrasound to confirm pericardial effusion, RA/RV diastolic collapse, and IVC plethora.",
+                milestone=True,
+            ),
+            CaseOutcome(
+                id="hemodynamic_bridge",
+                label="Supported circulation cautiously (fluid, pressor/inotrope, or ketamine)",
+                check=_hemo_supported,
+                review="Maintain preload, sympathetic tone, and spontaneous breathing while preparing immediate drainage; avoid vasodilators and early PPV/PEEP.",
+                milestone=True,
+            ),
+            CaseOutcome(
+                id="pericardial_drainage",
+                label="Performed pericardiocentesis or surgical pericardial drainage",
+                check=_tamponade_drained,
+                review="Perform definitive pericardial decompression (pericardiocentesis or surgical window) immediately.",
+                milestone=True,
+            ),
+            CaseOutcome(
+                id="stabilized",
+                label="Restored hemodynamics after drainage (CVP < 12, MAP ≥ 65, SpO₂ ≥ 94%)",
+                check=lambda e: check_tamponade_recovered(e)[0] and patient_stable(e),
+                review="Verify normalization of CVP, stroke volume, pulse pressure, and MAP after pericardial decompression.",
             ),
         ),
     )
