@@ -990,9 +990,9 @@ infusion rates predominantly dilate systemic venous capacitance to lower
 stressed volume, CVP, and LAP while leaving SVR nearly unchanged, whereas
 higher concentrations also lower arteriolar SVR and MAP (Kaplan 1976; Miller
 1976; Imhof 1980; Flaherty 1982; Levy 2007). In coronary artery disease,
-nitroglycerin dilates epicardial stenoses and unloads LV filling pressure,
-improving subendocardial oxygen balance and reducing ST depression (Kaplan
-1976; Brown 1981).
+nitroglycerin dilates epicardial stenoses, preserves collateral perfusion, and
+unloads LV filling pressure, improving subendocardial oxygen balance and
+reducing ST depression (Kaplan 1976; Chiariello 1976; Mann 1978; Brown 1981).
 
 Nitroglycerin inhibits hypoxic pulmonary vasoconstriction to increase
 intrapulmonary shunt and lower PaO₂ (post-CABG data in Anjou-Lindskog 1982,
@@ -1019,9 +1019,12 @@ ventriculo-arterial coupling despite mild high-concentration negative inotropy
 
 Nicardipine inhibits hypoxic pulmonary vasoconstriction and worsens hypoxemia
 (Vincent 1997; Suard 2025) while leaving intracranial pressure unchanged
-(Nishiyama 2000). AnaSim also models calibrated microvascular coronary
-dilation, stronger PVR reduction when baseline pulmonary vascular resistance is
-elevated, and neutral AV-nodal conduction.
+(Nishiyama 2000). Microvascular coronary dilation raises flow in normal vessels
+but saturates against the stenosis-limited coronary flow reserve ceiling in
+fixed CAD, so diastolic hypotension or reflex tachycardia still worsens
+subendocardial ischemia (Rousseau 1984; Lambert 1985, 1987; Thomassen 1987;
+Aarnoudse 2004). AnaSim also models stronger PVR reduction when baseline
+pulmonary vascular resistance is elevated and neutral AV-nodal conduction.
 
 ### Adenosine
 
@@ -1033,17 +1036,21 @@ to 15 seconds, whereas central venous boluses (engaged when a central line is
 placed) enter the three cardiac stages directly for about 5-second onset and
 roughly twofold higher cardiac potency (McIntosh-Yellin 1993). A1-receptor
 activation prolongs the PR interval and produces a single transient ventricular
-AV-block pause without triggering cardiac arrest; sinus conversion is
-dose-dependent in supraventricular tachycardia, atrial fibrillation pauses with
-unmasked fibrillatory f-waves and no conversion, and ventricular tachycardia is
-unaffected (DiMarco 1983, 1985, 1990; Belardinelli 1989; Rankin 1989).
-Ventricular and dual-chamber pacing (`VVI`, `VOO`, `DDD`, `DOO`) bypasses AV
-block, whereas atrial-only pacing (`AAI`) loses capture during the pause.
+AV-block pause without triggering cardiac arrest, preserving non-conducted
+atrial P waves during sinus rhythm and SVT (Favale 1985; Glatter 1999); sinus
+conversion is dose-dependent in supraventricular tachycardia, atrial
+fibrillation pauses with unmasked fibrillatory f-waves and no conversion, and
+ventricular tachycardia is unaffected (DiMarco 1983, 1985, 1990; Belardinelli
+1989; Rankin 1989). Ventricular and dual-chamber pacing (`VVI`, `VOO`, `DDD`,
+`DOO`) bypasses AV block, whereas atrial-only pacing (`AAI`) loses ventricular
+capture during the pause.
 
 Cardiac arrival also triggers brief A2A-mediated systemic, coronary, and
 pulmonary vasodilation (calibrated to bolus delivery from systemic, coronary,
 and pulmonary infusion and bolus studies in Sollevi 1984, Biaggioni 1987,
-Wilson 1990, and Fullerton 1996). In COPD, AnaSim models reversible
+Wilson 1990, and Fullerton 1996), capped by maximal coronary flow reserve with
+coronary steal across severe fixed epicardial stenoses (Ogilby 1992; Takeishi
+1994; Aarnoudse 2004). In COPD, AnaSim models reversible
 bronchospasm responsive to inhaled albuterol while sparing normal airways
 (extrapolated from inhaled-adenosine bronchoconstriction in asthma in Cushley
 1983; IV normal-airway neutrality and brief awake ventilatory stimulation in
@@ -1540,15 +1547,22 @@ urinary sodium tracks strong-ion balance and volume load (Reid 2003; Chowdhury
 ### Loop diuretics (furosemide)
 
 Furosemide uses a two-compartment intravenous model (mcg/mL) with 70% active
-proximal tubular secretion and 30% non-renal clearance (Beermann 1977;
-Andreasen 1983; Hammarlund 1984; Van Wart 2014). Loop diuresis tracks the
-lagged luminal urinary excretion rate rather than plasma concentration alone,
-with blunted output in CKD, heart failure, and acute hypovolemic tolerance
-(Brater 1981, 1986, 1998; Hammarlund 1985; Hammarlund-Udenaes and Benet 1989;
-Chawla 2013). Loop-diuretic urine excretes sodium, potassium, calcium,
-magnesium, and excess chloride while conserving Stewart strong-ion charge,
-causing hypokalemia (with slow intracellular re-equilibration) and
-hypochloremic contraction alkalosis. Ahead of peak diuresis, a faster
+proximal tubular secretion driven directly by creatinine clearance (slowing
+with renal aging) and 30% age-preserved non-renal clearance (Beermann 1977;
+Andreasen 1983; Kerremans 1983; Hammarlund 1984; Mühlberg 1986; Van Wart
+2014). Loop diuresis tracks the lagged luminal urinary excretion rate rather
+than plasma concentration alone, with blunted output in CKD, heart failure, and
+acute hypovolemic tolerance (Brater 1981, 1986, 1998; Hammarlund 1985;
+Hammarlund-Udenaes and Benet 1989; Chawla 2013). Nearly iso-osmotic
+loop-diuretic urine excretes sodium, potassium, calcium, magnesium, and excess
+chloride while conserving Stewart strong-ion charge, causing hypokalemia (with
+slow intracellular re-equilibration) and hypochloremic contraction alkalosis.
+Rising plasma colloid oncotic pressure drives Starling interstitial-to-plasma
+refill that shifts most euvolemic diuretic volume loss onto interstitial fluid
+after the first hour (Baylis and De Beer 1981; Schuster 1984; Perhonen 2001;
+Zdolsek 2012; Ogawa 2013; Noddeland 2025) and mobilizes congested interstitial
+edema preferentially in decompensated heart failure (Marenzi 2001; Miller and
+Mullan 2014; Miller 2021; Aronson 2022). Ahead of peak diuresis, a faster
 prostaglandin-mediated venodilation site lowers stressed volume and left atrial
 pressure (Dikshit 1973; Pickkers 1997; Jhund 2000). In hypervolemic pulmonary
 edema, unloading LAP alongside active diuresis accelerates extravascular
@@ -1988,7 +2002,12 @@ neuromuscular block.
 Dantrolene PK follows the Ryanodex label (DailyMed 2024). Dantrolene suppresses
 the crisis and lowers twitch height without TOF fade while sparing ventilation
 (Flewellen 1983). Ongoing arterial sevoflurane or succinylcholine opposes
-dantrolene until eliminated, and re-exposure can restart the episode.
+dantrolene until eliminated, and re-exposure can restart the episode. Giving
+nicardipine during active MH or dantrolene therapy raises a non-blocking
+advisory for calcium-channel blocker and dantrolene hyperkalemia and
+myocardial-depression risk (swine data in Saltzman 1984 and Harrison 1988;
+clinical reports in Rubin and Zablocki 1987 and Yoganathan 1988; human
+myotubes in Migita 2012).
 
 ## Anesthesia machine and ventilation
 
@@ -2130,7 +2149,8 @@ intubation triggers apnea; otherwise thoracic impedance detects effort.
 ECG, arterial pressure, and plethysmography share cardiac beat timing, with HR
 averaged over recent beats and blanked after 8 seconds without a beat. ECG
 renders defibrillation discharge artifact, prolongs PR and displays an AV-block
-pause during adenosine block, preserves VT amplitude during hyperkalemia, and
+pause with non-conducted atrial P waves during adenosine block, preserves VT
+amplitude during hyperkalemia, and
 shows wide-complex, escape, or junctional labels when severe conduction block
 slows tachycardia below 100 bpm. ST analysis blanks during VF, asystole, VT,
 ventricular pacing, zero HR, and adenosine AV-block pauses, and tapers linearly
@@ -2192,7 +2212,7 @@ Chest compressions couple into [respiratory mechanics](../anasim/physiology/resp
 and [ventilation](../anasim/machine/ventilator.py) as rhythmic thoracic pulses.
 Below end-expiratory equilibrium, respiratory stiffness rises (Cordioli 2016)
 and intrathoracic airway closure increases below opening pressure (Grieco
-2019). Compressions raise peak pressure and clip VCV flow at the peak pressure
+2019a). Compressions raise peak pressure and clip VCV flow at the peak pressure
 limit (Orlob 2021), reverse inspiratory flow during manual bagging (Duchatelet
 2018), lower PCV and PCV-VG tidal volume (Neumamm 2021), and auto-trigger
 sensitive ventilator modes (Speer 2017; Tan 2017; Neumamm 2021). Spirometry
@@ -2202,9 +2222,9 @@ keeps the venous-return cost of PEEP, hyperventilation, and distension
 (Aufderheide 2004; Tan 2017; Lesimple 2022).
 
 In [capnography](../anasim/monitors/capno.py), bidirectional compression flow
-creates CO₂ oscillations blunted by low-PEEP airway closure (Grieco 2019) and
+creates CO₂ oscillations blunted by low-PEEP airway closure (Grieco 2019a) and
 delayed by large tidal volumes (Lesimple 2022). Numeric EtCO₂ follows maximal
-expired CO₂ between breaths (Grieco 2019), while an alveolar-plateau duration
+expired CO₂ between breaths (Grieco 2019a), while an alveolar-plateau duration
 gate rejects brief compression half-cycles (Leturiondo 2018); during apneic
 compression-only CPR, sub-dead-space strokes yield low CO₂ ripples (Deakin
 2007) while spirometry reads zero and apnea blanks numeric EtCO₂.
@@ -2358,7 +2378,11 @@ drugs (propofol, fentanyl, midazolam, dexmedetomidine, and by lipophilicity
 amiodarone, ketamine, etomidate, and local anesthetics) undergo saturable
 irreversible circuit sequestration (Shekar 2012; Dallefeld 2020; Khurana 2023;
 Morales Castro 2025), whereas hydrophilic morphine (Shekar 2012) and
-hydromorphone (Heith 2019; Gao 2026) are spared.
+hydromorphone (Heith 2019; Gao 2026) are spared. Circuit sequestration for
+nitroglycerin and nicardipine stays unmodeled because published nitroglycerin
+losses reflect legacy bubble and uncoated polypropylene oxygenators (Dasta
+1983, 1986; Booth 1991) and no quantitative modern PMP-circuit loss curves
+exist for either agent.
 
 Microporous CPB oxygenators transfer sevoflurane rapidly, whereas plasma-tight
 PMP ECMO membranes transmit roughly tenfold less volatile while retaining
@@ -2529,10 +2553,12 @@ minutes, with blunted gains during hypovolemia (Sibbald 1979; Reich 1989;
 Odeberg 1994; Terai 1995; Reuter 2003; Geerts 2012). Hydrostatic juxtacardiac
 loading raises intracavitary CVP and LAP by about 4 mmHg while preserving
 transmural filling (Kalmar 2010; Lestar 2011). Cephalad diaphragmatic shift
-adds PEEP-unloaded chest-wall elastance, modest airway resistance, and
-dependent closing pressure that combine with pneumoperitoneum (slightly
-sub-additively) and obesity to lower compliance and FRC (Sprung 2002; Andersson
-2005; Cinnella 2013; Loring 2014; Ukere 2016; Tharp 2020). Head-down venous
+adds primarily PEEP-reversible lung elastance in isolated tilt (Fahy 1996) and
+combines with pneumoperitoneum and obesity to raise chest-wall elastance,
+modest airway resistance, dependent closing pressure, and BMI-dependent airway
+opening pressure while lowering compliance and FRC (Sprung 2002; Andersson
+2005; Cinnella 2013; Loring 2014; Ukere 2016; Brandão 2019; Grieco 2019b,
+2023; Shono 2020; Tharp 2020; Covotta 2024). Head-down venous
 congestion raises ICP (~4.5 mmHg isolated, higher with pneumoperitoneum or
 multi-hour tilt) while matched hydrostatic arterial and venous shifts preserve
 baseline CPP and CBF (Mavrocordatos 2000; Kalmar 2010, 2012; Schramm 2014;
@@ -2545,9 +2571,11 @@ epidural boluses and continuous infusions, and accidental high or total spinal
 block with hyperbaric or isobaric bupivacaine, ropivacaine, or lidocaine. Block
 height tracks on a continuous dermatome scale (S5 through C2 and brainstem) and
 accumulates across split or repeated boluses (Badheka 2017). Hyperbaric spinal
-spread is height- and weight-agnostic (Norris 1990) and rises with age (Veering
-1988), whereas isobaric spread decreases with height and increases with weight
-(Schnider 1996). Spinal duration scales with dose and age (Liu 1996; Langesæter
+spread is height- and weight-agnostic (Norris 1990), rises with age (Veering
+1988), and shifts cephalad under early Trendelenburg tilt before intrathecal
+fixation locks block height (~11 min time constant; Sinclair 1982; Kim 2007;
+Ariyama 2009), whereas isobaric spread decreases with height, increases with
+weight (Schnider 1996), and is unaffected by tilt. Spinal duration scales with dose and age (Liu 1996; Langesæter
 2008), and massive intrathecal overdoses retain a supra-ceiling CSF depot until
 cleared. Pregnancy enhances epidural spread from the first trimester (Fagraeus
 1983) and spinal spread from the second trimester to term (Hirabayashi 1995;
@@ -2639,4 +2667,4 @@ independent mode).
 | Resuscitation | None | Shock in a responsive perfusing patient; unsynchronized shock in an organized perfusing or paced-captured rhythm; repeat unsynchronized VF/VT shock within 60 s without CPR; arrest-dose epinephrine (>= 1,000 mcg) after ROSC |
 | Extracorporeal and anticoagulation | Starting CPB with ACT < 400 s; stopping CPB while cross-clamped or cardioplegia-arrested; protamine during active ECMO/CPB, or starting ECMO/CPB during a protamine infusion | Stopping CPB after unclamping while >5% cardioplegic arrest remains; 20% lipid during active ECMO/CPB (or starting ECMO/CPB with lipid infusing); oxygenator sevoflurane on a PMP membrane |
 | Neuraxial | Placing or removing a spinal or epidural needle or catheter during active heparinization, thrombolysis, INR >= 1.5 (ASRA 5th edition; Kopp 2026), platelets < 70 × 10⁹/L, or fibrinogen < 1.5 g/L | None |
-| Metabolic and crisis contraindications | None | Insulin during hypoglycemia (<70 mg/dL) or hypokalemia (<3.5 mmol/L); sodium bicarbonate during alkalemia (37 °C pH > 7.50) or hypernatremia (>155 mmol/L); magnesium sulfate in severe renal impairment; furosemide during hypokalemia (<3.5 mmol/L), hypovolemia/hypotension, or rapid bolus >= 160 mg; contraindicated drugs during active LAST (vasopressin, beta-blockers, nicardipine, local anesthetics including neuraxial and del Nido cardioplegia, flumazenil, high-dose epinephrine, or large propofol doses during CV compromise) |
+| Metabolic and crisis contraindications | None | Insulin during hypoglycemia (<70 mg/dL) or hypokalemia (<3.5 mmol/L); sodium bicarbonate during alkalemia (37 °C pH > 7.50) or hypernatremia (>155 mmol/L); magnesium sulfate in severe renal impairment; furosemide during hypokalemia (<3.5 mmol/L), hypovolemia/hypotension, or rapid bolus >= 160 mg; nicardipine during active MH or dantrolene therapy; contraindicated drugs during active LAST (vasopressin, beta-blockers, nicardipine, local anesthetics including neuraxial and del Nido cardioplegia, flumazenil, high-dose epinephrine, or large propofol doses during CV compromise) |

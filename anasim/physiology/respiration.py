@@ -1305,11 +1305,17 @@ class RespiratoryModel:
         vq_mismatch: float = 0.0,
         pao2_alv: float | None = None,
         closure_shunt: float = 0.0,
+        airway_opening_pressure_add: float = 0.0,
     ) -> None:
         unconscious = clamp01(unconscious)
         self._anesthetized = max(self._anesthetized, unconscious)
         closed = max(unconscious, self.postoperative_closure * self._anesthetized)
-        closure = closed * clamp01(1.0 - airway_pressure / self.airway_opening_pressure)
+        eff_aop = self.airway_opening_pressure + (
+            float(airway_opening_pressure_add)
+            if (0.0 < airway_opening_pressure_add < math.inf)
+            else 0.0
+        )
+        closure = closed * clamp01(1.0 - airway_pressure / eff_aop)
         vq_clamped = clamp01(vq_mismatch)
         hyperoxia = (
             clamp01((pao2_alv - 140.0) / 480.0)
@@ -1359,6 +1365,7 @@ class RespiratoryModel:
         fin2: float | None = None,
         *,
         shunt_fraction: float | None = None,
+        airway_opening_pressure_add: float = 0.0,
     ) -> None:
         """Seed lung and blood oxygen after an explicitly equilibrated exposure."""
         if math.isnan(fio2):
@@ -1368,7 +1375,10 @@ class RespiratoryModel:
         airway_pressure = clamp_finite(airway_pressure, -20.0, 100.0, 0.0)
         if shunt_fraction is not None and not math.isnan(shunt_fraction):
             self.shunt_fraction = clamp_finite(shunt_fraction, 0.0, 0.95, self.shunt_fraction)
-        self._set_low_vq(unconscious, airway_pressure)
+        self._set_low_vq(
+            unconscious, airway_pressure,
+            airway_opening_pressure_add=airway_opening_pressure_add,
+        )
         self.state.p_alveolar_o2 = max(
             0.0,
             fio2 * self._atm_dry - self.state.p_alveolar_co2 * (fio2 + (1.0 - fio2) / self.rq),
@@ -2975,7 +2985,8 @@ class RespiratoryModel:
              opioid_hvr_fraction: float | None = None,
              nociceptive_drive: float = 0.0,
              ce_dex: float = 0.0,
-             closure_shunt: float = 0.0) -> RespState:
+             closure_shunt: float = 0.0,
+             airway_opening_pressure_add: float = 0.0) -> RespState:
         """Advance ventilatory control and blood-lung gas exchange by dt seconds."""
         if not math.isfinite(dt) or dt < 0.0:
             return self.state
@@ -3313,6 +3324,7 @@ class RespiratoryModel:
         self._set_low_vq(
             unconscious, airway_pressure, vq_mismatch,
             pao2_alv=state.p_alveolar_o2, closure_shunt=closure_shunt,
+            airway_opening_pressure_add=airway_opening_pressure_add,
         )
         # Above the critical delivery, extraction rises to hold consumption at
         # demand. Below it, consumption and aerobic CO2 production fall together.

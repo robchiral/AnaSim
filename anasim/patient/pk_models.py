@@ -2456,14 +2456,14 @@ class NicardipinePK(MammillaryPK):
     """Three-compartment IV nicardipine PK (ng/mL, input mcg).
 
     Anchored to Cook 1990 (t1/2_alpha 2.7 min, t1/2_beta 45 min, t1/2_gamma
-    14.4 h, CL ~0.49-0.58 L/min, Css ~30-35 ng/mL per mg/h) and Cheung 1999
-    anesthetized bolus kinetics (peak MAP drop at 56-101 s, 50% recovery in
-    3-7 min). Predominantly hepatic CYP3A4 elimination slows markedly in cirrhosis
-    (Razak 1990); uremia also modestly reduces hepatic clearance (Ahmed 1991),
-    approximated here with a 10% renal-function clearance share. Enlarged
-    lipophilic deep volume V3 (scaling with total weight; model t1/2_gamma ~26 h
-    at 70 kg) yields prolonged offset after multi-hour infusions (Bernard 1992;
-    Wallin 1989).
+    14.4 h, CL ~0.49-0.58 L/min, Varea 8.4 L/kg, Css ~30-35 ng/mL per mg/h)
+    and Cheung 1999 anesthetized bolus kinetics (peak MAP drop at 56-101 s,
+    50% recovery in 3-7 min). Predominantly hepatic CYP3A4 elimination slows
+    markedly in cirrhosis (Razak 1990); uremia also modestly reduces hepatic
+    clearance (Ahmed 1991), approximated here with a 10% renal-function
+    clearance share. Lipophilic deep volume V3 (scaling with total weight;
+    model t1/2_gamma ~13.7 h at 70 kg / ~14.4 h at 84.5 kg) reproduces
+    multi-hour infusion offset (Wallin 1989; Bernard 1992; Cook 1990).
     """
 
     def __init__(self, patient: Patient):
@@ -2479,7 +2479,7 @@ class NicardipinePK(MammillaryPK):
             cl1=0.52 * lean_flow * clearance_scale,
             v2=45.0 * lean_size,
             cl2=1.60 * lean_flow,
-            v3=480.0 * (w / 70.0),
+            v3=250.0 * (w / 70.0),
             cl3=0.38 * (w / 70.0) ** 0.75,
             ke0=1.0,
             cl1_co_exponent=0.50,
@@ -2490,31 +2490,36 @@ class NicardipinePK(MammillaryPK):
 class FurosemidePK(MammillaryPK):
     """Two-compartment IV furosemide PK (mcg/mL, input mg) with urinary excretion tracking.
 
-    Anchored to Hammarlund 1984, Andreasen 1983, Beermann 1977, and Van Wart 2014
-    (Vdss ~9.2 L, CL ~0.162 L/min at 70 kg lean with 70% active proximal tubular
-    secretion and 30% nonrenal clearance; model t1/2_beta ~45 min at normal renal
-    function, prolonging to ~2.0 h at minimum renal_function 0.05, without a
-    separate age covariate). Primary ``ce`` tracks luminal transit equilibration
-    (ke0 0.22 min^-1, peaking near 9 min) so ``urinary_excretion_rate_mcg_min``
-    drives loop diuresis directly, while ``ce_cv`` (ke0 0.35 min^-1, peaking near
-    6 min) drives early extrarenal prostaglandin venodilation (Dikshit 1973;
-    Pickkers 1997).
+    Anchored to Hammarlund 1984, Andreasen 1983, Beermann 1977, Kerremans 1983,
+    Mühlberg 1986, and Van Wart 2014 (Vdss ~9.2 L, CL ~0.162 L/min at age 40 /
+    70 kg lean with 70% active proximal tubular secretion scaling linearly with
+    patient.creatinine_clearance() and 30% age-invariant nonrenal clearance;
+    model t1/2_beta ~57-60 min in young/middle-aged adults, ~70-89 min in
+    elderly or moderate CKD, and ~2.2 h at minimum renal_function 0.05). Primary
+    ``ce`` tracks luminal transit equilibration (ke0 0.22 min^-1, peaking near
+    9 min) so ``urinary_excretion_rate_mcg_min`` drives loop diuresis directly,
+    while ``ce_cv`` (ke0 0.35 min^-1, peaking near 6 min) drives early extrarenal
+    prostaglandin venodilation (Dikshit 1973; Pickkers 1997).
     """
 
     def __init__(self, patient: Patient):
         lean_w = _lean_weight_kg(patient)
         lean_size = lean_w / 70.0
         lean_flow = lean_size ** 0.75
-        clearance_scale, renal_fraction = renal_capacity_scaling(
-            patient, 0.70, hepatic_fraction=0.30,
-        )
-        cl1_total = 0.162 * lean_flow * clearance_scale
+        # Active proximal tubular secretion scales linearly with creatinine clearance
+        # (normalized to 40-yr healthy adult reference 183 - 1.34*40 = 129.4 mL/min),
+        # while nonrenal clearance stays flat with age (Andreasen 1983; Van Wart 2014).
+        crcl_scale = patient.creatinine_clearance() / 129.4
+        cl_renal = 0.1134 * crcl_scale
+        cl_nonrenal = 0.0486 * lean_flow * patient.hepatic_function
+        cl1_total = max(1e-6, cl_renal + cl_nonrenal)
+        renal_fraction = cl_renal / cl1_total
         self._renal_perfusion = 1.0
         super().__init__(
             v1=_pregnancy_v1(patient, 5.6 * lean_size),
             cl1=cl1_total,
             v2=3.6 * lean_size,
-            cl2=0.20 * lean_flow,
+            cl2=0.075 * lean_flow,
             ke0=0.22,
             additional_effect_sites=(("ce_cv", 0.35),),
             cl1_co_exponent=0.35,

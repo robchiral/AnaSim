@@ -223,7 +223,9 @@ class LungAeration:
         self.pleural_collapse = 0.0  # Unilateral lung collapse from pneumothorax, 0-0.50
         self.chest_wall_stiffness = 1.0
         self.chest_wall_elastance_add = 0.0  # Additive Ecw (cmH2O/L at 60 kg PBW), e.g. pneumoperitoneum
+        self.lung_elastance_add = 0.0  # Additive EL (cmH2O/L at 60 kg PBW), e.g. Trendelenburg low FRC
         self.closing_pressure_add = 0.0  # Additive dependent airway closing pressure (cmH2O), e.g. pneumoperitoneum
+        self.airway_opening_pressure_add = 0.0  # Additive AOP (cmH2O) during head-down airway closure
         self.hpv_keep_factor = 1.0  # Intact hypoxic pulmonary vasoconstriction fraction (0.25-1.0)
         self.vasodilator_hpv_inhib = 0.0  # Direct IV vasodilator HPV inhibition in atelectatic units (0-1)
         self.pressure_transmission = 1.0
@@ -231,8 +233,9 @@ class LungAeration:
         self.elapsed = 0.0
         self.pressure_area = 0.0
         self._eep_area = 0.0
-        self._open_comp_cache_key: tuple[float, float, float, float, float] | None = None
+        self._open_comp_cache_key: tuple[float, float, float, float, float, float] | None = None
         self._open_comp_cache_val: float = 0.0
+        self._open_comp_raw_val: float = 0.0
         self._sm_raw_c_open: float = -1.0
         self._sm_cw_s: float = 0.0
         self._sm_ecw_add: float = 0.0
@@ -519,7 +522,11 @@ class LungAeration:
         closed_airway = max(unconscious, self._postoperative_closure * self._anesthetized)
         ppv_stent = clamp_finite(self.ppv_stent_share, 0.0, 1.0, 0.0)
         eep_closure = eep_pressure + 1.8 * ppv_stent * clamp01((5.0 - eep_pressure) / 5.0)
-        closure_frac = closed_airway * clamp01(1.0 - eep_closure / self._airway_opening_pressure)
+        aop_add = self.airway_opening_pressure_add
+        eff_aop = self._airway_opening_pressure + (
+            float(aop_add) if (0.0 < aop_add < math.inf) else 0.0
+        )
+        closure_frac = closed_airway * clamp01(1.0 - eep_closure / eff_aop)
         active_closure_vq = closure_frac * self._low_vq_closure
         c_cur = clamp_finite(self.closure_absorption_shunt, 0.0, 1.0, 0.0)
         if c_cur != self.closure_absorption_shunt:
@@ -582,19 +589,51 @@ class LungAeration:
     @property
     def _open_compliance(self) -> float:
         """Baseline respiratory-system compliance before external chest-wall stiffening, L/cmH2O."""
-        key = (self.recruited, self.flooded, self.pleural_collapse, self.small_airway_open, self.reference_compliance)
+        el_add = self.lung_elastance_add
+        el_key = (
+            el_add
+            if (0.0 < el_add < math.inf)
+            else (1e4 if (math.isinf(el_add) and el_add > 0.0) else 0.0)
+        )
+        key = (
+            self.recruited,
+            self.flooded,
+            self.pleural_collapse,
+            self.small_airway_open,
+            self.reference_compliance,
+            el_key,
+        )
         if key == self._open_comp_cache_key:
             return self._open_comp_cache_val
         non_dense = (1.0 - self.flooded) * (1.0 - clamp01(self.pleural_collapse))
         if non_dense <= 0.0:
+            raw_open = 0.0
             val = 0.0
         else:
             dense_scale = ((self.recruited / self.REFERENCE_RECRUITED) ** 0.45) * non_dense
             low_p_scale = 1.0 - self.small_airway_compliance_weight * (1.0 - self.small_airway_open)
-            val = self.reference_compliance * self.baseline_chest_wall_stiffness * dense_scale * low_p_scale
+            raw_open = self.reference_compliance * self.baseline_chest_wall_stiffness * dense_scale * low_p_scale
+            if el_key > 0.0:
+                el_add_eff = (el_key * self._lean_elastance_scale) / self.baseline_chest_wall_stiffness
+                val = raw_open / (1.0 + raw_open * el_add_eff)
+            else:
+                val = raw_open
         self._open_comp_cache_key = key
+        self._open_comp_raw_val = raw_open
         self._open_comp_cache_val = val
         return val
+
+    @property
+    def effective_distending_recoil_scale(self) -> float:
+        """Scale mapping tidal recoil to lung-equivalent distending pressure without false ZEEP stenting."""
+        el_add = self.lung_elastance_add
+        if not (0.0 < el_add < math.inf) and not (math.isinf(el_add) and el_add > 0.0):
+            return self.distending_recoil_scale
+        c_open = self._open_compliance
+        raw_open = self._open_comp_raw_val
+        if raw_open <= 0.0 or c_open <= 0.0:
+            return self.distending_recoil_scale
+        return self.distending_recoil_scale * (c_open / raw_open)
 
     @property
     def effective_chest_wall_stiffness(self) -> float:

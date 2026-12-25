@@ -29,7 +29,7 @@ class Capnograph:
     MIN_FLOW_L_S = 0.002  # L/s (0.12 L/min); analyzer no-flow floor
     PASSIVE_CREEP_L_S = 0.015  # L/s (0.9 L/min); post-expiratory apneic drift
     # Calibrated Y-piece washout volume and conducting-airway oscillatory mixing
-    # parameters for CPR flow reversals (Deakin 2007; Grieco 2019; Lesimple 2022).
+    # parameters for CPR flow reversals (Deakin 2007; Grieco 2019a; Lesimple 2022).
     PORT_WASH_VOL = 0.007  # L; turbulent CPR port washout volume
     PORT_WASH_LAMINAR_VOL = 0.0025  # L; laminar sub-dead-space Y-piece tee washout volume
     STREAM_MIX_VOL = 0.45  # L

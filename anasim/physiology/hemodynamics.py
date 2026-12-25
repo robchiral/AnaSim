@@ -473,6 +473,7 @@ class HemodynamicModel:
         self._vasodilator_hpv_inhib = 0.0
         self._ntg_epicardial_dilation = 0.0
         self._microvascular_coronary_dilation = 0.0
+        self._adenosine_coronary_hyperemia = 0.0
         self._ntg_icp_add = 0.0
         self._last_ce_vaso = 0.0
         self._neuraxial_svr_factor = 1.0
@@ -727,8 +728,13 @@ class HemodynamicModel:
 
     @property
     def microvascular_coronary_dilation(self) -> float:
-        """Direct arteriolar coronary dilation from nicardipine or adenosine (0-1)."""
+        """Direct arteriolar coronary dilation from nicardipine (0-1)."""
         return self._microvascular_coronary_dilation
+
+    @property
+    def adenosine_coronary_hyperemia(self) -> float:
+        """Adenosine A2A arteriolar hyperemia drive (0-1)."""
+        return self._adenosine_coronary_hyperemia
 
     @property
     def vasodilator_icp_add(self) -> float:
@@ -787,21 +793,36 @@ class HemodynamicModel:
     ) -> float:
         """Additive chest-wall elastance (cmH2O/L at 60 kg PBW) from Trendelenburg visceral load.
 
-        Calibrated to Sprung 2002, Kalmar 2010, Lestar 2011, Cinnella 2013,
-        Ukere 2016, and Tharp 2020: lowers Crs ~20-25% isolated and stacks
-        slightly sub-additively with pneumoperitoneum to ~-45-50% total Crs.
+        Isolated Trendelenburg adds minimal Ecw (Fahy 1996), whereas head-down tilt
+        coupled with pneumoperitoneum transmits cephalad abdominal pressure onto the
+        diaphragm in a BMI- and PEEP-dependent manner (Brandão 2019; Shono 2020; Tharp 2020).
         """
         lvl = self._trendelenburg_level
         if lvl <= 0.0:
             return 0.0
         peep_val = clamp_finite(float(peep_cmh2o), 0.0, 35.0, 0.0)
-        bmi_scale = 1.0 + 0.015 * max(0.0, clamp_finite(float(bmi), 12.0, 80.0, 24.0) - 25.0)
-        peep_keep = 1.0 - 0.35 * clamp01((peep_val - 5.0) / 10.0)
-        raw = 5.5 * lvl * bmi_scale * peep_keep
-        if pneumo_elastance > 0.0:
-            # Diaphragmatic load from Trendelenburg and IAP partially share chest-wall stiffening.
-            raw *= 1.0 - 0.15 * clamp01(pneumo_elastance / 15.0)
-        return raw
+        bmi_excess = max(0.0, min(25.0, clamp_finite(float(bmi), 12.0, 80.0, 24.0) - 25.0))
+        peep_keep = 1.0 - 0.38 * clamp01((peep_val - 5.0) / 10.0)
+        pneumo_couple = clamp01(max(0.0, float(pneumo_elastance)) / 8.0)
+        return ((1.2 + 0.08 * bmi_excess) + pneumo_couple * (3.6 + 0.16 * bmi_excess)) * lvl * peep_keep
+
+    def trend_lung_elastance_add_for_peep(
+        self, peep_cmh2o: float, *, bmi: float = 24.0, pneumo_elastance: float = 0.0,
+    ) -> float:
+        """Additive PEEP-reversible lung elastance (cmH2O/L at 60 kg PBW) from Trendelenburg low FRC.
+
+        Calibrated to isolated Trendelenburg (Fahy 1996) and Trendelenburg plus
+        pneumoperitoneum across BMI strata (Brandão 2019; Shono 2020; Tharp 2020; Covotta 2024).
+        """
+        lvl = self._trendelenburg_level
+        if lvl <= 0.0:
+            return 0.0
+        peep_val = clamp_finite(float(peep_cmh2o), 0.0, 35.0, 0.0)
+        bmi_excess = max(0.0, min(25.0, clamp_finite(float(bmi), 12.0, 80.0, 24.0) - 25.0))
+        peep_unload_max = 0.72 - 0.25 * clamp01(bmi_excess / 17.0)
+        peep_keep = 1.0 - peep_unload_max * clamp01((peep_val - 4.0) / 11.0)
+        pneumo_amp = 1.0 + 0.30 * clamp01(max(0.0, float(pneumo_elastance)) / 8.0)
+        return (2.8 + 0.18 * bmi_excess) * pneumo_amp * lvl * peep_keep
 
     def trend_resistance_add_for_peep(self, peep_cmh2o: float, *, bmi: float = 24.0) -> float:
         """Additive small-airway resistance (cmH2O/(L/s)) from Trendelenburg FRC reduction."""
@@ -815,8 +836,27 @@ class HemodynamicModel:
 
     @property
     def trend_closing_pressure_add_cmh2o(self) -> float:
-        """Additive dependent airway closing pressure (cmH2O) in Trendelenburg (Tharp 2020; Ukere 2016)."""
-        return 2.5 * self._trendelenburg_level if self._trendelenburg_level > 0.0 else 0.0
+        """Additive BMI-dependent airway closing pressure (cmH2O) in Trendelenburg (Tharp 2020; Ukere 2016)."""
+        if self._trendelenburg_level <= 0.0:
+            return 0.0
+        bmi_excess = max(0.0, min(25.0, self.patient.bmi - 25.0))
+        return (1.5 + 0.14 * bmi_excess) * self._trendelenburg_level
+
+    def trend_airway_opening_pressure_add_cmh2o(
+        self, iap_mmhg: float = 0.0, *, bmi: float | None = None,
+    ) -> float:
+        """Additive airway opening pressure (cmH2O) in Trendelenburg and Trendelenburg+PnP.
+
+        Calibrated to non-obese (Covotta 2024; Tharp 2020) and obese head-down
+        pneumoperitoneum complete airway closure (Grieco 2019b, 2023).
+        """
+        lvl = self._trendelenburg_level
+        if lvl <= 0.0:
+            return 0.0
+        bmi_val = self.patient.bmi if bmi is None else clamp_finite(float(bmi), 12.0, 80.0, 24.0)
+        bmi_excess = max(0.0, min(25.0, bmi_val - 25.0))
+        iap_f = clamp01(clamp_finite(float(iap_mmhg), 0.0, 35.0, 0.0) / 15.0)
+        return ((1.5 + 0.10 * bmi_excess) + (2.2 + 0.10 * bmi_excess) * iap_f) * lvl
 
     @property
     def trend_pit_add_mmhg(self) -> float:
@@ -3138,6 +3178,37 @@ class HemodynamicModel:
         sinus_hr = clamp(sinus_raw, HR_MIN, HR_MAX)
         return float(self._effective_beating_hr(self._rhythm_rate(sinus_hr)))
 
+    def atrial_rhythm_hr(self) -> float:
+        """Underlying atrial depolarization rate (bpm) independent of AV-nodal conduction block.
+
+        Used to render non-conducted P waves during adenosine complete AV block
+        (Belardinelli 1989; DiMarco 1983, 1985; Rankin 1989; Glatter 1999).
+        """
+        rhythm = self._rhythm_type
+        if (
+            self._electrically_silent
+            or self._cardioplegia_arrest
+            or rhythm not in (RhythmType.SINUS, RhythmType.SINUS_BRADY, RhythmType.SVT)
+        ):
+            return 0.0
+        sinus_raw = self._calc_hr() + self.crisis_hr + self.dist_hr
+        if sinus_raw > self._sinus_knee:
+            sinus_span = max(1.0, self._sinus_ceil - self._sinus_knee)
+            sinus_raw = self._sinus_knee + sinus_span * math.tanh((sinus_raw - self._sinus_knee) / sinus_span)
+        sinus_hr = clamp(sinus_raw, HR_MIN, HR_MAX)
+        rate = self._rhythm_rate(sinus_hr)
+        if rhythm in (RhythmType.SINUS, RhythmType.SINUS_BRADY) and self._adenosine_av_block > 0.0:
+            rate *= 1.0 - 0.25 * clamp01(self._adenosine_av_block)
+        rate *= (
+            (1.0 - self.config.hypoxia_hr_depression * self.myocardial_hypoxia)
+            * self.coronary.electrical_factor
+            * self._hypothermia_hr_factor
+            * (1.0 - self.sodium_block)
+            * (1.0 - 0.75 * self.hyperkalemia_block)
+            * (1.0 - 0.75 * self.magnesium_block)
+        )
+        return float(clamp(rate, 20.0, 260.0)) if rate > 0.0 else 0.0
+
     def _rhythm_rate(self, sinus_hr: float) -> float:
         """Ventricular rate from the underlying sinus rate; untreated AF with RVR is 110-180+ bpm."""
         rhythm = self._rhythm_type
@@ -3810,12 +3881,12 @@ class HemodynamicModel:
             adeno_vasc_hill = hill_function(ce_adenosine, cfg.adenosine_vasc_c50, 1.5)
             adeno_svr_factor = max(0.65, 1.0 + cfg.adenosine_emax_svr * adeno_vasc_hill)
             self._adenosine_pvr_factor = max(0.60, 1.0 + cfg.adenosine_emax_pvr * adeno_vasc_hill)
-            if 0.95 * adeno_vasc_hill > self._microvascular_coronary_dilation:
-                self._microvascular_coronary_dilation = 0.95 * adeno_vasc_hill
+            self._adenosine_coronary_hyperemia = adeno_vasc_hill
         else:
             self._adenosine_av_block = 0.0
             adeno_svr_factor = 1.0
             self._adenosine_pvr_factor = 1.0
+            self._adenosine_coronary_hyperemia = 0.0
         if shiver > 0.0:
             shiver_hr, shiver_sv_factor, shiver_svr_factor = self._shivering_drive(
                 shiver, sympathetic_hr_response, beta_response,
@@ -4107,6 +4178,7 @@ class HemodynamicModel:
                 pulmonary_flow_prev=pulm_flow_prev,
                 osmotic_diuresis_ml_min=osmotic_diuresis_ml_min,
                 furosemide_er_mcg_min=furosemide_er_mcg_min,
+                furo_venous_eff=furo_venous_eff,
                 toxic_lung_water_ml_min=toxic_lung_water_ml_min,
             )
 

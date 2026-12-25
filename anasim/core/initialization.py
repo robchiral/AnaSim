@@ -123,7 +123,9 @@ def _initialize_awake(engine: SimulationEngine) -> None:
     awake_pit = engine.hemo.config.pit_0 + engine.hemo.trend_pit_add_mmhg
     if engine.hemo.trendelenburg_level > 0.0:
         engine.aeration.chest_wall_elastance_add = engine._combined_chest_wall_elastance_add()
+        engine.aeration.lung_elastance_add = engine._trend_lung_elastance_add()
         engine.aeration.closing_pressure_add = engine._combined_closing_pressure_add()
+        engine.aeration.airway_opening_pressure_add = engine._trend_airway_opening_pressure_add()
         engine._sync_resp_mech_after_aeration_jump()
         engine.resp.frc = engine.aeration.frc
     engine.hemo.initialize_steady_state(
@@ -162,6 +164,7 @@ def _initialize_awake(engine: SimulationEngine) -> None:
                 airway_patency=patency,
                 ventilation_efficiency=vent_eff,
                 vq_mismatch=vq_mis,
+                airway_opening_pressure_add=engine.aeration.airway_opening_pressure_add,
             )
         engine.resp.gas_transport.reset_counters()
         engine.resp.oxygen_deficit_l = 0.0
@@ -422,8 +425,10 @@ def _seed_steady_state_subsystems(
     engine.pk_nore.equilibrate_endogenous()
     peep_init = engine.vent.settings.peep
     if engine.hemo.trendelenburg_level > 0.0:
-        engine.aeration.chest_wall_elastance_add = engine._combined_chest_wall_elastance_add()
+        engine.aeration.chest_wall_elastance_add = engine._combined_chest_wall_elastance_add(peep=peep_init)
+        engine.aeration.lung_elastance_add = engine._trend_lung_elastance_add(peep=peep_init)
         engine.aeration.closing_pressure_add = engine._combined_closing_pressure_add()
+        engine.aeration.airway_opening_pressure_add = engine._trend_airway_opening_pressure_add()
         engine._sync_resp_mech_after_aeration_jump()
     pit_init = (
         engine.hemo.config.pit_0
@@ -473,6 +478,7 @@ def _seed_steady_state_subsystems(
         engine.vent.settings.peep,
         fin2=engine.circuit.composition.fin2,
         shunt_fraction=engine.aeration.shunt_fraction,
+        airway_opening_pressure_add=engine.aeration.airway_opening_pressure_add,
     )
     # Tissue CO2 belongs to the same maintenance history as the seeded drugs.
     engine.resp.equilibrate_blood_gases(

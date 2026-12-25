@@ -67,6 +67,7 @@ SAFETY_REVIEW = {
     "epinephrine_after_rosc": "After circulation returns, reassess rhythm and perfusion and switch to post-arrest care.",
     "succinylcholine_in_mh": "Avoid succinylcholine in malignant hyperthermia.",
     "volatile_in_mh": "Stop volatile anesthetics immediately in malignant hyperthermia and switch to non-triggering TIVA.",
+    "ccb_in_mh": "Avoid calcium channel blockers (including nicardipine) during an active malignant hyperthermia crisis or dantrolene therapy; treat hypermetabolism with dantrolene and use esmolol, amiodarone, or magnesium for persistent tachyarrhythmias.",
     "succinylcholine_in_hyperkalemia": "Avoid succinylcholine when serum potassium is elevated.",
     "protamine_on_bypass": "Avoid administering protamine while cardiopulmonary bypass or ECMO is actively running.",
     "lipid_on_extracorporeal": "When administering 20% lipid emulsion during ECMO or CPB, limit cumulative doses (>10 mL/kg increases circuit-fouling risk), prefer a separate IV line, and monitor circuit pressures, ACT, and triglycerides.",

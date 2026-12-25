@@ -62,6 +62,11 @@ _SITE_REQUIRED_LEVEL = {
     "upper_abdominal": 19.0,  # T4 (upper abdominal)
 }
 _SPINAL_DEPOT_CEILING = 54.0
+# Hyperbaric spinal gravitational cephalad migration under early Trendelenburg
+# tilt and CSF fixation taper (Sinclair 1982; Kim 2007; Ariyama 2009; Veering 1988).
+_SPINAL_TREND_MAX_SHIFT = 2.8
+_SPINAL_FIXATION_TAU_S = 660.0
+_SPINAL_TREND_MIGRATION_TAU_S = 180.0
 
 
 def dermatome_label(level: float) -> str:
@@ -129,6 +134,7 @@ class NeuraxialModel:
         # synchronized for external inspection.
         self._spinal_depots: dict[str, float] = {d: 0.0 for d in NEURAXIAL_DRUGS}
         self._spinal_levels: dict[str, float] = {d: 0.0 for d in NEURAXIAL_DRUGS}
+        self._spinal_hyperbaric_avail: dict[str, float] = {d: 0.0 for d in NEURAXIAL_DRUGS}
         self._spinal_taus_on: dict[str, float] = {
             "bupivacaine": 200.0, "ropivacaine": 210.0, "lidocaine": 140.0,
         }
@@ -550,6 +556,15 @@ class NeuraxialModel:
                 self._spinal_depots[drug_norm] += raw_added * scale
             else:
                 self._spinal_depots[drug_norm] += max(0.0, raw_new - old_total)
+        if high_spinal or sum(self._spinal_depots.values()) >= 26.0:
+            for d in NEURAXIAL_DRUGS:
+                self._spinal_hyperbaric_avail[d] = 0.0
+        elif bar_norm == "hyperbaric":
+            shift_cap = _SPINAL_TREND_MAX_SHIFT * clamp01(bupi_eq / 5.0)
+            other_avail = sum(v for k, v in self._spinal_hyperbaric_avail.items() if k != drug_norm)
+            self._spinal_hyperbaric_avail[drug_norm] = max(
+                self._spinal_hyperbaric_avail[drug_norm], max(0.0, shift_cap - other_avail),
+            )
         if prev_drug_depot > 0.05:
             self._spinal_taus_on[drug_norm] = min(self._spinal_taus_on[drug_norm], tau_on)
         else:
@@ -614,6 +629,7 @@ class NeuraxialModel:
             self.give_spinal(
                 drug=drug_norm,
                 dose_mg=eff_dose,
+                baricity="isobaric",
                 high_spinal=False,
             )
             return
@@ -812,6 +828,7 @@ class NeuraxialModel:
         for d in NEURAXIAL_DRUGS:
             self._spinal_depots[d] = 0.0
             self._spinal_levels[d] = 0.0
+            self._spinal_hyperbaric_avail[d] = 0.0
             self._epidural_depots[d] = 0.0
             self._epidural_levels[d] = 0.0
             self._epidural_depot_densities[d] = 0.0
@@ -833,7 +850,7 @@ class NeuraxialModel:
         self._epidural_drug = ""
         self.last_check = None
 
-    def step(self, dt: float, *, circulation: float = 1.0) -> None:
+    def step(self, dt: float, *, circulation: float = 1.0, trendelenburg_level: float = 0.0) -> None:
         """Advance spinal/epidural onset, regression, infusion maintenance, and epi absorption."""
         if (
             self._spinal_depot == 0.0
@@ -849,6 +866,22 @@ class NeuraxialModel:
         if not math.isfinite(dt) or dt <= 0.0:
             return
         circ = clamp01(circulation)
+        # Early head-down Trendelenburg shifts unfixed hyperbaric spinal local anesthetic
+        # cephalad; gravitational sensitivity tapers as CSF fixation completes.
+        trend = clamp01(trendelenburg_level) if math.isfinite(trendelenburg_level) else 0.0
+        k_fix = 1.0 / _SPINAL_FIXATION_TAU_S
+        k_mig = trend / _SPINAL_TREND_MIGRATION_TAU_S
+        k_tot = k_fix + k_mig
+        for d in NEURAXIAL_DRUGS:
+            avail = self._spinal_hyperbaric_avail[d]
+            if avail > 0.0:
+                da = avail * (-math.expm1(-k_tot * dt))
+                if k_mig > 0.0 and self._spinal_depots[d] > 0.05:
+                    headroom = max(0.0, _SPINAL_DEPOT_CEILING - sum(self._spinal_depots.values()))
+                    if headroom > 0.0:
+                        self._spinal_depots[d] += min(headroom, da * (k_mig / k_tot))
+                rem = avail - da
+                self._spinal_hyperbaric_avail[d] = rem if rem > 1e-6 else 0.0
         # Spinal compartment: each drug evolves with its own onset and regression time constants.
         # When a top-up drug displaces an established drug's ceiling depot, relax the displaced
         # excess in proportion to incoming onset rather than collapsing total sensory height.
@@ -874,6 +907,7 @@ class NeuraxialModel:
                     level = depot
             if level < 0.05 and depot < 0.05:
                 level = depot = 0.0
+                self._spinal_hyperbaric_avail[d] = 0.0
             self._spinal_depots[d] = depot
             self._spinal_levels[d] = level
         sp_tot_depot = sum(self._spinal_depots.values())

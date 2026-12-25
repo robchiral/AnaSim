@@ -2356,6 +2356,8 @@ def test_trendelenburg_hemodynamics_respiratory_stacking_pregnancy_vae_and_symme
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
     advance_time(eng, 60.0, dt=1.0, monitors=False)
     co0, cvp0, paw0 = eng.state.co, eng.state.cvp, eng.state.paw_peak
+    assert eng.aeration.lung_elastance_add == 0.0
+    assert eng.aeration.airway_opening_pressure_add == 0.0
 
     eng.set_position("trendelenburg")
     advance_time(eng, 60.0, dt=1.0, monitors=False)
@@ -2363,28 +2365,43 @@ def test_trendelenburg_hemodynamics_respiratory_stacking_pregnancy_vae_and_symme
     assert 0.04 < (co_1m / co0 - 1.0) < 0.14
     assert 3.0 < (cvp_1m - cvp0) < 6.0
     assert paw_1m > paw0 + 1.5
+    # Isolated Trendelenburg raises EL more than Ecw (Fahy 1996) and increases AOP.
+    assert eng.aeration.lung_elastance_add > eng.aeration.chest_wall_elastance_add > 0.5
+    assert eng.aeration.airway_opening_pressure_add > 1.0
 
     advance_time(eng, 540.0, dt=2.0, monitors=False)
     co_10m = eng.state.co
     assert co_10m < co_1m - 0.08
 
-    # Stacking with 15 mmHg pneumoperitoneum elevates peak pressure further; PEEP recruits mechanics.
+    # Stacking with 15 mmHg pneumoperitoneum elevates peak pressure, Ecw, EL, and AOP further;
+    # PEEP unloads both Ecw and EL (Shono 2020; Tharp 2020; Covotta 2024; Grieco 2019b, 2023).
     pp = copy.deepcopy(eng)
     pp.start_pneumoperitoneum(15.0)
     advance_time(pp, 120.0, dt=2.0, monitors=False)
     paw_pp_peep5 = pp.state.paw_peak
     assert paw_pp_peep5 > paw_1m + 3.0
     assert not pp.state.cardiac_arrest
+    assert pp.aeration.airway_opening_pressure_add > eng.aeration.airway_opening_pressure_add + 1.5
     e_add_5 = pp.hemo.trend_elastance_add_for_peep(5.0)
     e_add_12 = pp.hemo.trend_elastance_add_for_peep(12.0)
     assert e_add_12 < e_add_5
+    el_add_5 = pp.hemo.trend_lung_elastance_add_for_peep(5.0, pneumo_elastance=8.0)
+    el_add_15 = pp.hemo.trend_lung_elastance_add_for_peep(15.0, pneumo_elastance=8.0)
+    assert el_add_15 < 0.5 * el_add_5
+    # Obese Trendelenburg + PnP raises AOP markedly above non-obese (Grieco 2019b, 2023; Tharp 2020).
+    assert (
+        pp.hemo.trend_airway_opening_pressure_add_cmh2o(15.0, bmi=42.0)
+        > pp.hemo.trend_airway_opening_pressure_add_cmh2o(15.0, bmi=24.0) + 2.5
+    )
 
-    # Teardown symmetry: returning to supine restores baseline CVP, CO, and airway pressure.
+    # Teardown symmetry: returning to supine restores baseline CVP, CO, airway pressure, and aeration adds.
     eng.set_position("supine")
     advance_time(eng, 600.0, dt=2.0, monitors=False)
     assert eng.state.co == pytest.approx(co0, abs=0.10)
     assert eng.state.cvp == pytest.approx(cvp0, abs=0.25)
     assert eng.state.paw_peak == pytest.approx(paw0, abs=0.3)
+    assert eng.aeration.lung_elastance_add < 1e-4
+    assert eng.aeration.airway_opening_pressure_add < 1e-4
 
     # Startup parity and step-1 continuity: steady_state and awake Trendelenburg start smoothly.
     hm_tr = HemodynamicModel(Patient(position="trendelenburg"))
@@ -2396,7 +2413,10 @@ def test_trendelenburg_hemodynamics_respiratory_stacking_pregnancy_vae_and_symme
     start_tr = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True, position="trendelenburg",
     )
-    advance_time(start_tr, 10.0, dt=1.0, monitors=False)
+    el_tr0 = start_tr.aeration.lung_elastance_add
+    advance_time(start_tr, 1.0, dt=1.0, monitors=False)
+    assert start_tr.aeration.lung_elastance_add == pytest.approx(el_tr0, abs=1e-6)
+    advance_time(start_tr, 9.0, dt=1.0, monitors=False)
     assert start_tr.state.cvp == pytest.approx(cvp_1m, abs=0.5)
     assert start_tr.state.paw_peak == pytest.approx(paw_1m, abs=0.5)
 

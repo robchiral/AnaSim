@@ -2265,6 +2265,7 @@ def step_respiration(
             )
         ),
         closure_shunt=engine.aeration.closure_absorption_shunt,
+        airway_opening_pressure_add=engine.aeration.airway_opening_pressure_add,
     )
     if dt > 0.0:
         gas_vol = engine.resp.gas_volume_l
@@ -2718,6 +2719,7 @@ def step_coronary_from_state(
         po2=coronary_po2,
         epicardial_dilation=hemo.epicardial_coronary_dilation,
         microvascular_dilation=hemo.microvascular_coronary_dilation,
+        adenosine_hyperemia=hemo.adenosine_coronary_hyperemia,
     )
     after = (coronary.ischemia, coronary.shock_stunning, coronary.injury, coronary.energy_failure)
     if (

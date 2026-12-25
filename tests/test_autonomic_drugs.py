@@ -835,3 +835,67 @@ def test_nicardipine_arterial_vasodilation_hfref_hepatic_and_neutral_icp(engine_
     ob.set_drug_rate("nicardipine", 10.0)
     advance_time(ob, 600.0, dt=5.0, monitors=False)
     assert ob.resp.state.p_arterial_o2 < pao2_ob0 - 8.0
+
+
+@pytest.mark.clinical
+def test_nicardipine_terminal_pk_and_coronary_vasodilator_cfr_ceiling(engine_factory, advance_time):
+    """Cook 1990 / Wilson 1987, 1990 / Aarnoudse 2004 / Ogilby 1992 / Takeishi 1994 / Brown 1981:
+    NicardipinePK matches 3-compartment t1/2_gamma (~14.4 h) and Varea (~8.4 L/kg); neither
+    nicardipine nor adenosine bypasses fixed epicardial stenosis CFR, hypotensive nicardipine
+    in normotensive CAD SVT worsens ischemia while nitroglycerin relieves it, and adenosine
+    hyperemia provokes coronary steal in severe CAD while sparing normal coronaries."""
+    import math
+
+    import numpy as np
+
+    from anasim.core.enums import RhythmType
+    from anasim.patient.pk_models import NicardipinePK
+    from anasim.physiology.coronary import CoronaryModel
+
+    pk84 = NicardipinePK(Patient(weight=84.5))
+    mat_a, _ = pk84.get_ss_matrices()
+    eigs = np.sort(np.abs(np.linalg.eigvals(mat_a[:3, :3])))
+    t_half_gamma_h = (math.log(2.0) / float(eigs[0])) / 60.0
+    v_area_l_kg = (pk84.cl1_base / float(eigs[0])) / 84.5
+    assert 11.0 <= t_half_gamma_h <= 18.0
+    assert 6.0 <= v_area_l_kg <= 11.0
+
+    # Isolated fixed-hemodynamics check: neither nicardipine nor adenosine exceeds CFR, and
+    # adenosine provokes steal in severe CAD while sparing normal coronaries.
+    for cfr in (5.0, 2.0, 1.3):
+        cm_base = CoronaryModel(cfr, 70.0, 90.0, 9.0)
+        cm_nic = CoronaryModel(cfr, 70.0, 90.0, 9.0)
+        cm_adeno = CoronaryModel(cfr, 70.0, 90.0, 9.0)
+        cm_base.step(60.0, 70.0, 120.0, 72.0, 9.0, 13.5, 98.0)
+        cm_nic.step(60.0, 70.0, 120.0, 72.0, 9.0, 13.5, 98.0, microvascular_dilation=0.85)
+        cm_adeno.step(60.0, 70.0, 120.0, 72.0, 9.0, 13.5, 98.0, adenosine_hyperemia=0.90)
+        assert cm_nic.supply_demand_ratio <= cm_base.supply_demand_ratio + 1e-6
+        if cfr >= 3.5:
+            assert cm_adeno.supply_demand_ratio == pytest.approx(cm_base.supply_demand_ratio, rel=1e-6)
+        elif cfr <= 1.3:
+            assert cm_adeno.supply_demand_ratio < cm_base.supply_demand_ratio * 0.90
+    # Continuity across reserve = 2.5 at low DBP (no step jump in nicardipine conductance).
+    cm_lo = CoronaryModel(2.499, 70.0, 90.0, 9.0)
+    cm_hi = CoronaryModel(2.501, 70.0, 90.0, 9.0)
+    cm_lo.step(0.0, 120.0, 140.0, 55.0, 9.0, 13.5, 98.0, microvascular_dilation=0.85)
+    cm_hi.step(0.0, 120.0, 140.0, 55.0, 9.0, 13.5, 98.0, microvascular_dilation=0.85)
+    assert cm_lo.supply_demand_ratio == pytest.approx(cm_hi.supply_demand_ratio, abs=1e-3)
+
+    # Full-engine normotensive CAD SVT: crashing MAP with 2 mg nicardipine worsens ischemia,
+    # whereas nitroglycerin relieves stenosis resistance and improves S/D and ST depression.
+    svt = engine_factory(
+        config=SimulationConfig(mode="awake", rng_seed=1), start=True, coronary_flow_reserve=2.0,
+    )
+    svt.hemo.rhythm_type = RhythmType.SVT
+    advance_time(svt, 180.0, dt=1.0, monitors=False)
+    svt_nic = copy.deepcopy(svt)
+    svt_ntg = copy.deepcopy(svt)
+    svt_nic.give_drug_bolus("nicardipine", 2.0)
+    svt_ntg.set_drug_rate("nitroglycerin", 50.0)
+    for eng in (svt, svt_nic, svt_ntg):
+        advance_time(eng, 90.0, dt=1.0, monitors=False)
+    assert svt_nic.state.map < svt.state.map - 15.0
+    assert svt_nic.hemo.coronary.supply_demand_ratio < svt.hemo.coronary.supply_demand_ratio - 0.05
+    assert svt_nic.hemo.coronary.st_depression_mv > svt.hemo.coronary.st_depression_mv + 0.015
+    assert svt_ntg.hemo.coronary.supply_demand_ratio > svt.hemo.coronary.supply_demand_ratio + 0.03
+    assert svt_ntg.hemo.coronary.st_depression_mv < svt.hemo.coronary.st_depression_mv - 0.01

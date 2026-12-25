@@ -1023,3 +1023,23 @@ def test_furosemide_and_adenosine_advisories_and_central_model_ceiling(engine_fa
                 break
             eng.give_drug_bolus("adenosine", 24.0)
         assert blocked_at is not None and 7 <= blocked_at <= 10
+
+    # Nicardipine warns (non-blocking) during active MH or dantrolene therapy (including paused),
+    # but stays silent for MH susceptibility alone without active crisis or dantrolene.
+    from anasim.scenarios.runtime import SAFETY_REVIEW
+
+    mh = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=94),
+        start=True,
+    )
+    mh.malignant_hyperthermia._susceptible = True
+    assert check_drug_administration(mh, "nicardipine", amount=0.5) is None
+    mh.start_malignant_hyperthermia()
+    fb_mh = check_drug_administration(mh, "nicardipine", amount=0.5)
+    assert fb_mh is not None and not fb_mh.blocked and fb_mh.code == "ccb_in_mh"
+    assert "ccb_in_mh" in SAFETY_REVIEW
+
+    dant = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=95))
+    dant.give_drug_bolus("dantrolene", 175.0)
+    fb_dant = check_drug_administration(dant, "nicardipine", amount=0.5)
+    assert fb_dant is not None and not fb_dant.blocked and fb_dant.code == "ccb_in_mh"

@@ -700,6 +700,16 @@ def check_drug_administration(
                 "bicarbonate_in_hypernatremia",
                 "Hypertonic 8.4% sodium bicarbonate (1000 mEq/L Na⁺) can worsen severe hypernatremia (Na⁺ > 155 mmol/L).",
             ))
+    if key == "nicardipine":
+        if (
+            engine.malignant_hyperthermia.active
+            or engine.state.dantrolene_ce > 0.05
+            or engine.pk["dantrolene"].state.c1 > 0.05
+        ):
+            warnings.append(ActionFeedback(
+                "ccb_in_mh",
+                "Avoid calcium channel blockers (including nicardipine) during active malignant hyperthermia or dantrolene therapy; CCBs are ineffective for MH, can precipitate hyperkalemia and cardiovascular collapse with dantrolene (especially non-dihydropyridines), and dihydropyridines may promote skeletal-muscle Ca²⁺ release.",
+            ))
     if key == "succinylcholine":
         if engine.malignant_hyperthermia.active or engine.malignant_hyperthermia.susceptible:
             warnings.append(ActionFeedback(

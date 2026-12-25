@@ -42,7 +42,7 @@ COMPRESSION_DUTY = 0.5  # Share of each cycle spent compressing
 # Effective thoracic pressure drive and sub-FRC / airway-closure respiratory
 # coupling during sternal compressions, calibrated to clinical, cadaver, and
 # bench/manikin CPR mechanics and capnography studies (Deakin 2007; Cordioli 2016;
-# Duchatelet 2018; Grieco 2019; Neumamm 2021; Orlob 2021; Lesimple 2022).
+# Duchatelet 2018; Grieco 2019a; Neumamm 2021; Orlob 2021; Lesimple 2022).
 COMPRESSION_PRESSURE_CMH2O = 31.0  # Effective pleural/thoracic pulse amplitude at 5.5 cm depth
 COMPRESSION_SUB_FRC_COMPLIANCE_FRAC = 0.28  # Stiffened sub-equilibrium compliance fraction
 COMPRESSION_SUB_FRC_KNEE_L = 0.16  # Smooth transition scale below PEEP equilibrium (L)

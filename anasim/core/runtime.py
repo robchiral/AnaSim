@@ -644,7 +644,7 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
         or nx.unconsciousness > 0.0
         or nx.absorbed_epi_ng_ml > 0.0
     ):
-        nx.step(dt, circulation=pre_circ)
+        nx.step(dt, circulation=pre_circ, trendelenburg_level=hemo.trendelenburg_level)
     if nx.epidural_catheter and nx.epidural_infusion_ml_hr > 0.0:
         epi_pk = engine.pk.get(nx.epidural_infusion_drug)
         if isinstance(epi_pk, _EpiduralAbsorptionPK):
@@ -1097,7 +1097,9 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
         + engine.opioid_toxicity.chest_wall_stiffness_add
     )
     engine.aeration.chest_wall_elastance_add = engine._combined_chest_wall_elastance_add()
+    engine.aeration.lung_elastance_add = engine._trend_lung_elastance_add()
     engine.aeration.closing_pressure_add = engine._combined_closing_pressure_add()
+    engine.aeration.airway_opening_pressure_add = engine._trend_airway_opening_pressure_add()
     engine.aeration.pleural_collapse = engine.pneumothorax.lung_collapse_fraction
     engine.aeration.crisis_shunt = 1.0 - (
         (1.0 - engine.pneumothorax.shunt_fraction) * (1.0 - engine.embolism.extra_shunt)

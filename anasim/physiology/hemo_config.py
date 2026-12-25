@@ -529,12 +529,22 @@ class HemodynamicConfig:
     # Furosemide: luminal urinary excretion rate (mcg/min) drives loop diuresis
     # (Hammarlund 1985; Brater 1981, 1986, 1998; Chawla 2013), while fast
     # extrarenal prostaglandin venodilation precedes diuresis (Dikshit 1973;
-    # Pickkers 1997; Jhund 2000).
+    # Pickkers 1997; Jhund 2000). Starling plasma-oncotic and congested-edema
+    # transcapillary refill parameters are calibrated to euvolemic and congested
+    # loop-diuretic/ultrafiltration partitioning (Baylis and De Beer 1981;
+    # Schuster 1984; Marenzi 2001; Perhonen 2001; Zdolsek 2012; Ogawa 2013;
+    # Miller and Mullan 2014; Miller 2021; Aronson 2022; Noddeland 2025).
     furosemide_er50_mcg_min: float = 95.0
     furosemide_er_gamma: float = 1.6
     furosemide_emax_uop_ml_min: float = 26.0
     furosemide_veno_c50: float = 1.2  # mcg/mL
     furosemide_venous_pooling_fraction: float = 0.14
+    starling_refill_kf_ml_min_mmhg: float = 2.1
+    starling_refill_cap_ml_min: float = 14.0
+    starling_edema_kf_ml_min_mmhg: float = 2.5
+    starling_sigma: float = 0.90
+    starling_glycocalyx_margin_mmhg: float = 1.2
+    starling_alb_threshold_g_l: float = 43.2
 
     # Adenosine (mcg/mL at AV-node effect site): transient A1 AV-nodal block and
     # pause (DiMarco 1983, 1985, 1990; Rankin 1989; Belardinelli 1989) plus brief

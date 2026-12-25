@@ -2327,7 +2327,7 @@ class AnesthesiaVentilator:
             peep_area = peep_eff * t
             distending = (
                 raw_distending
-                * aeration.distending_recoil_scale
+                * aeration.effective_distending_recoil_scale
                 / max(1.0, aeration.effective_chest_wall_stiffness)
             )
             if (

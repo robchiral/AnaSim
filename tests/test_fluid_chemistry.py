@@ -1958,3 +1958,83 @@ def test_furosemide_diuresis_venodilation_electrolytes_ckd_and_evlw(engine_facto
     advance_time(hf_ctrl, 3120.0, dt=10.0, monitors=False)
     assert hf_furo.hemo.lung_water_ml < hf_ctrl.hemo.lung_water_ml - 120.0
     assert hf_furo.state.sao2 > hf_ctrl.state.sao2 + 0.5
+
+
+@pytest.mark.clinical
+def test_furosemide_starling_refill_partitioning_and_elderly_pk(engine_factory, advance_time):
+    """Euvolemic loop diuresis recruits interstitial water via plasma oncotic Starling refill
+    so plasma volume falls ~9-15% at 1-2 h and partially recovers by 4 h with >65% of urine
+    drawn from ISF (Baylis and De Beer 1981; Perhonen 2001; Zdolsek 2012; Ogawa 2013; Noddeland 2025).
+    Congested HFrEF draws >80% from ISF with near-preserved PV, whereas nondiuretic CKD
+    hemodilutes mildly and still clears EVLW (Schuster 1984; Miller and Mullan 2014; Miller 2021). Furosemide
+    renal tubular clearance scales linearly with creatinine clearance while nonrenal clearance
+    stays age-invariant (Andreasen 1983; Kerremans 1983; Mühlberg 1986; Van Wart 2014)."""
+    from anasim.patient.pk_models import FurosemidePK
+
+    eng = engine_factory(
+        config=SimulationConfig(mode="awake", maintenance_fluid_ml_hr=0.0, rng_seed=1), start=True,
+    )
+    fb = eng.hemo.fluids
+    pv0 = fb.active_plasma_l * 1000.0
+    isf0 = fb.interstitial_l * 1000.0
+    tbw0 = (fb.ecf_l + fb.icf_l) * 1000.0
+    eng.give_drug_bolus("furosemide", 40.0)
+    advance_time(eng, 3600.0, dt=2.0, monitors=False)
+    dpv_1h = (fb.active_plasma_l * 1000.0 - pv0) / pv0
+    alb_1h = fb.plasma_albumin_g_l
+    advance_time(eng, 3600.0, dt=2.0, monitors=False)
+    uop_2h = eng.hemo.total_urine_out_ml
+    pv_share_2h = (pv0 - fb.active_plasma_l * 1000.0) / uop_2h
+    isf_share_2h = (isf0 - fb.interstitial_l * 1000.0) / uop_2h
+    advance_time(eng, 7200.0, dt=2.0, monitors=False)
+    uop_4h = eng.hemo.total_urine_out_ml
+    dpv_4h = (fb.active_plasma_l * 1000.0 - pv0) / pv0
+    isf_share_4h = (isf0 - fb.interstitial_l * 1000.0) / uop_4h
+    tbw_4h = (fb.ecf_l + fb.icf_l) * 1000.0
+    assert -0.15 < dpv_1h < -0.09
+    assert 46.0 < alb_1h < 51.0
+    assert pv_share_2h < 0.35 and isf_share_2h > 0.62
+    assert dpv_4h > dpv_1h + 0.015 and isf_share_4h > 0.68
+    assert tbw_4h + uop_4h == pytest.approx(tbw0, abs=1e-4)
+
+    # Congested HFrEF diuretic vs nondiuretic CKD contrast.
+    def _congested_hfref(rf: float):
+        e = engine_factory(
+            config=SimulationConfig(mode="awake", maintenance_fluid_ml_hr=0.0, rng_seed=1),
+            start=True, heart_failure="hfref", renal_function=rf,
+        )
+        f = e.hemo.fluids
+        f.ecf_l += 2.0
+        f.amounts["sodium"] += 280.0
+        f.amounts["potassium"] += 8.0
+        f.amounts["chloride"] += 208.0
+        f.base_meq += 80.0
+        e.hemo.lung_water_ml = 400.0
+        return e
+
+    hf_diur = _congested_hfref(1.0)
+    pv_d0 = hf_diur.hemo.fluids.active_plasma_l * 1000.0
+    isf_d0 = hf_diur.hemo.fluids.interstitial_l * 1000.0
+    hf_diur.give_drug_bolus("furosemide", 60.0)
+    advance_time(hf_diur, 14400.0, dt=5.0, monitors=False)
+    dpv_d = (hf_diur.hemo.fluids.active_plasma_l * 1000.0 - pv_d0) / pv_d0
+    isf_share_d = (isf_d0 - hf_diur.hemo.fluids.interstitial_l * 1000.0) / hf_diur.hemo.total_urine_out_ml
+    assert abs(dpv_d) < 0.05 and isf_share_d > 0.80 and hf_diur.hemo.lung_water_ml < 100.0
+
+    hf_ckd = _congested_hfref(0.15)
+    pv_c0 = hf_ckd.hemo.fluids.active_plasma_l * 1000.0
+    hf_ckd.give_drug_bolus("furosemide", 40.0)
+    advance_time(hf_ckd, 14400.0, dt=5.0, monitors=False)
+    dpv_c = (hf_ckd.hemo.fluids.active_plasma_l * 1000.0 - pv_c0) / pv_c0
+    assert 0.02 < dpv_c < 0.10 and hf_ckd.hemo.lung_water_ml < 280.0
+
+    # Elderly furosemide tubular clearance follows creatinine clearance with flat CLnr and Vdss.
+    f_young = FurosemidePK(Patient(age=27.0, weight=71.0, creatinine_clearance_ml_min=135.0))
+    f_old = FurosemidePK(Patient(age=64.0, weight=76.0, creatinine_clearance_ml_min=95.0))
+    f_same_crcl_40 = FurosemidePK(Patient(age=40.0, weight=70.0, creatinine_clearance_ml_min=58.0))
+    f_same_crcl_80 = FurosemidePK(Patient(age=80.0, weight=70.0, creatinine_clearance_ml_min=58.0))
+    assert f_old.renal_clearance_l_min == pytest.approx(f_young.renal_clearance_l_min * (95.0 / 135.0), rel=1e-6)
+    assert f_same_crcl_40.renal_clearance_l_min == pytest.approx(f_same_crcl_80.renal_clearance_l_min, rel=1e-9)
+    assert f_old.cl1_base * (1.0 - f_old.renal_fraction) == pytest.approx(
+        f_young.cl1_base * (1.0 - f_young.renal_fraction) * ((76.0 / 71.0) ** 0.75), rel=0.08,
+    )

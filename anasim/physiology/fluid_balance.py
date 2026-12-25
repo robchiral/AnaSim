@@ -1648,16 +1648,18 @@ class FluidBalance:
                 c_na = amounts["sodium"] / ecf_loop
                 c_k = amounts["potassium"] / ecf_loop
                 c_cl = amounts["chloride"] / ecf_loop
-                # Loop-diuretic urine composition (Brater 1981, 1998; Hammarlund 1985):
-                # ~75-80 mM Na+, marked kaliuresis (28 mM K+ at K=4.0), modest Ca2+/Mg2+ loss,
-                # and Cl- > Na+ + cations (negative urine SID -> contraction metabolic alkalosis).
+                # Loop-diuretic urine composition (Brater 1981, 1998; Hammarlund 1985;
+                # Noddeland 2025): nearly iso-osmotic natriuresis (~106 mM Na+, Na/K ~4.1,
+                # minimal serum Na+ shift), marked kaliuresis (26 mM K+ at K=4.0), modest
+                # Ca2+/Mg2+ loss, and Cl- > Na+ + cations (negative urine SID -> contraction
+                # metabolic alkalosis).
                 u_na_conc = clamp(
-                    78.0 * (c_na / 140.0) * (1.0 - 0.55 * clamp01((132.0 - c_na) / 10.0)),
-                    25.0,
-                    110.0,
+                    106.0 * (c_na / 140.0) * (1.0 - 0.55 * clamp01((132.0 - c_na) / 10.0)),
+                    35.0,
+                    130.0,
                 )
-                u_k_conc = clamp(28.0 * (max(0.5, c_k) / 4.0) ** 1.3, 4.0, 65.0)
-                u_cl_excess = 14.0 * clamp01((c_cl - 75.0) / 25.0)
+                u_k_conc = clamp(26.0 * (max(0.5, c_k) / 4.0) ** 1.3, 4.0, 65.0)
+                u_cl_excess = 13.0 * clamp01((c_cl - 75.0) / 25.0)
                 l_na = min(amounts["sodium"], loop_u * u_na_conc)
                 l_k = min(amounts["potassium"], loop_u * u_k_conc)
                 l_ca = min(amounts["calcium"], loop_u * 1.8)

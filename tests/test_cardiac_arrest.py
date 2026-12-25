@@ -944,7 +944,7 @@ def test_cpr_ventilation_vcv_and_pcv_mechanics(engine_factory, advance_time):
 @pytest.mark.clinical
 def test_cpr_peep_airway_closure_obesity_and_thoracic_distension(engine_factory, advance_time):
     """PEEP-dependent airway closure, obesity closing pressure, and thoracic distension
-    recoil timing during CPR (Grieco 2019; Lesimple 2022)."""
+    recoil timing during CPR (Grieco 2019a; Lesimple 2022)."""
     base_std = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.2, rng_seed=7), start=True)
     base_obese = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=0.2, rng_seed=7), start=True, weight=110, height=170,

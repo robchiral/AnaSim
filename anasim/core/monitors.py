@@ -483,6 +483,27 @@ def average_cvp(state: SimulationState, venous_mean: float, dt: float) -> None:
     state.display_cvp = venous_mean
 
 
+def adenosine_pause_atrial_pacing(
+    engine: SimulationEngine, rhythm: RhythmType,
+) -> tuple[float | None, bool]:
+    """Return (atrial_hr, aai_atrial_capture) during adenosine complete AV block."""
+    hemo = engine.hemo
+    if hemo.adenosine_av_block < hemo.config.adenosine_pause_threshold:
+        return None, False
+    intrinsic_atrial = hemo.atrial_rhythm_hr()
+    pacemaker = engine.pacemaker
+    aai_capture = (
+        pacemaker.mode == "aai"
+        and pacemaker.status.delivering_spikes
+        and not pacemaker.status.captured
+        and pacemaker.rate_bpm > 0.0
+        and pacemaker.output_ma >= pacemaker.status.threshold_ma
+        and rhythm in (RhythmType.SINUS, RhythmType.SINUS_BRADY)
+        and pacemaker.rate_bpm >= intrinsic_atrial
+    )
+    return (pacemaker.rate_bpm if aai_capture else intrinsic_atrial), aai_capture
+
+
 def step_cardiac_monitors(
     engine: SimulationEngine,
     dt: float,
@@ -531,6 +552,7 @@ def step_cardiac_monitors(
     hyperk_block = engine.hemo.hyperkalemia_block
     magnesium_block = engine.hemo.magnesium_block
     adeno_av_block = engine.hemo.adenosine_av_block
+    atrial_hr, aai_atrial_capture = adenosine_pause_atrial_pacing(engine, rhythm)
     if ionized_calcium is None:
         _, ionized_calcium = arterial_ph_and_ica(engine, "coronary")
     start_time = engine.state.time
@@ -656,6 +678,7 @@ def step_cardiac_monitors(
                 cardiac_cycle._previous_rr_s,
                 adeno_av_block,
                 invariants_dirty=ecg_invariants_dirty or cc_rhythm is not rhythm,
+                atrial_hr=atrial_hr,
             )
             if cc_org and cc_rhythm is rhythm:
                 ecg_invariants_dirty = False
@@ -760,6 +783,8 @@ def step_cardiac_monitors(
                 cardiac_sample = cardiac_cycle.seed(
                     hemo_hr, rhythm, paced_capture=hemo_paced_capture,
                 )
+            adeno_av_block = engine.hemo.adenosine_av_block
+            atrial_hr, aai_atrial_capture = adenosine_pause_atrial_pacing(engine, rhythm)
         # Compressions, when running, envelope any weaker intrinsic beat rather than adding onto MAP.
         comp_pulse = 0.0
         comp_sample = (
@@ -837,7 +862,9 @@ def step_cardiac_monitors(
                                paced_wide_qrs=paced_wide,
                                pacing_spikes=pacing_spikes,
                                unpaced_spike=unpaced_spike,
-                               adenosine_av_block=adeno_av_block)
+                               adenosine_av_block=adeno_av_block,
+                               atrial_hr=atrial_hr,
+                               atrial_paced_spike=bool(unpaced_spike and aai_atrial_capture))
         if perfusion_co > 0.0:
             s_sbp = arterial_sample.systolic
             s_dbp = arterial_sample.diastolic

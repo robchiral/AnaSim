@@ -524,6 +524,54 @@ def test_adenosine_av_pause_route_potency_arrhythmia_selectivity_and_bronchospas
     assert af.state.rhythm_type == RhythmType.AFIB
     assert len(af_pause_ecg) > 10 and (max(af_pause_ecg) - min(af_pause_ecg)) > 0.05
 
+    # Sinus and SVT adenosine complete AV block render non-conducted P waves (~0.08 mV Lead II,
+    # scaled 0.6x in Lead V5 including paused lead switching) without QRS complexes
+    # (Belardinelli 1989; DiMarco 1983, 1985; Rankin 1989; Glatter 1999).
+    sinus_ad = engine_factory(config=SimulationConfig(mode="awake", dt=0.05, rng_seed=1), start=True)
+    sinus_ad.give_drug_bolus("adenosine", 12.0)
+    sinus_pause_ecg: list[float] = []
+    lead_ratio: float | None = None
+    for _ in range(320):
+        sinus_ad.step(0.025)
+        if sinus_ad.hemo.adenosine_av_block >= 0.72 and not sinus_ad.cardiac_cycle.current.organized:
+            sinus_pause_ecg.append(sinus_ad.state.ecg_voltage)
+            if lead_ratio is None and len(sinus_pause_ecg) == 30:
+                sinus_ad.running = False
+                saved_el = sinus_ad.ecg._adeno_p_elapsed_s
+                sinus_ad.ecg._adeno_p_elapsed_s = 0.0
+                sinus_ad.set_ecg_lead("II")
+                ii_val = sinus_ad.state.ecg_voltage
+                sinus_ad.set_ecg_lead("V5")
+                v5_val = sinus_ad.state.ecg_voltage
+                sinus_ad.set_ecg_lead("II")
+                sinus_ad.ecg._adeno_p_elapsed_s = saved_el
+                sinus_ad.running = True
+                lead_ratio = v5_val / ii_val
+    assert len(sinus_pause_ecg) > 40
+    assert 0.06 < max(sinus_pause_ecg) < 0.14
+    assert lead_ratio == pytest.approx(0.60, abs=0.02)
+
+    # Unconverted SVT also renders non-conducted atrial P waves during adenosine AV block,
+    # and explicit atrial_hr=0.0 produces flatline (no phantom 60 bpm P waves).
+    svt_ad = engine_factory(config=SimulationConfig(mode="awake", dt=0.05, rng_seed=1), start=True)
+    svt_ad.set_rhythm("SVT")
+    svt_ad.arrhythmias.rng = _NoConvertRng()
+    svt_ad.give_drug_bolus("adenosine", 12.0)
+    svt_pause_ecg: list[float] = []
+    for _ in range(320):
+        svt_ad.step(0.025)
+        if svt_ad.hemo.adenosine_av_block >= 0.72 and not svt_ad.cardiac_cycle.current.organized:
+            svt_pause_ecg.append(svt_ad.state.ecg_voltage)
+    assert len(svt_pause_ecg) > 20 and 0.06 < max(svt_pause_ecg) < 0.14
+    zero_p = [
+        svt_ad.ecg.step_raw(
+            0.02, False, False, 0.0, 0.85, RhythmType.SINUS, 0.0, 0.0, 0.0,
+            4.0, 0.0, 0.0, False, (), noise_u=0.5, adenosine_av_block=0.95, atrial_hr=0.0,
+        )
+        for _ in range(60)
+    ]
+    assert max(abs(v) for v in zero_p) < 1e-6
+
     vt = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.25, rng_seed=1), start=True)
     vt.set_rhythm("VTACH")
     advance_time(vt, 5.0, dt=0.25, monitors=False)

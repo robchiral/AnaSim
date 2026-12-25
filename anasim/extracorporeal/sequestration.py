@@ -60,6 +60,10 @@ SEQUESTRATION_SPECS: dict[str, SequestrationSpec] = {
     "ropivacaine": SequestrationSpec(adsorption_cl_l_min=0.10, capacity_mass=50.0, coat_tau_s=14400.0),
     # Morphine (Shekar 2012: 103% recovery), remifentanil (hydrophilic ester), NMBAs, pressors:
     # negligible circuit sequestration (omitted -> 0.0).
+    # Nitroglycerin and nicardipine are also omitted: large nitroglycerin losses occurred on
+    # obsolete polyurethane bubble-oxygenator defoamers (Dasta 1983, 1986; Booth 1991), whereas
+    # modern hollow-fiber polypropylene/PMP membranes show minimal binding relative to NTG's
+    # ~7 L/min arterial clearance; nicardipine lacks ex-vivo extraction or in-vivo circuit PK data.
 }
 
 

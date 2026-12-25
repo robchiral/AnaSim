@@ -276,6 +276,7 @@ class ECGMonitor:
         self._last_magnesium_block = -1.0
         self._last_ionized_calcium = -1.0
         self._last_adenosine_av_block = -1.0
+        self._adeno_p_elapsed_s: float | None = None
         self._lead = "II"
         self._lead_gains = _LEAD_GAINS["II"]
 
@@ -290,7 +291,9 @@ class ECGMonitor:
         if value != self._lead:
             self._lead = value
             self._lead_gains = _LEAD_GAINS[value]
-            self.invalidate_cached_window()
+            self._rhythm = None
+            self._vulnerable_window = None
+            self._vulnerable_key = None
 
     def trigger_shock_artifact(self) -> None:
         """Start a brief defibrillation discharge artifact and amplifier recovery transient."""
@@ -481,6 +484,30 @@ class ECGMonitor:
         self._rhythm = None
         self._vulnerable_window = None
         self._vulnerable_key = None
+        self._adeno_p_elapsed_s = None
+
+    def _adeno_p_wave_mv(
+        self,
+        phase: float,
+        p_period: float,
+        conduction_failure: float,
+        hyperkalemia_block: float,
+        magnesium_block: float,
+    ) -> float:
+        """Evaluate non-conducted Gaussian P wave during adenosine complete AV block."""
+        hyperk = clamp01(hyperkalemia_block)
+        mg = clamp01(magnesium_block)
+        p_scale = (
+            (1.0 - _ramp(conduction_failure, _P_FADE))
+            * (1.0 - clamp01(hyperk / 0.4))
+            * (1.0 - clamp01((mg - 0.55) / 0.40))
+        )
+        if p_scale <= 0.0:
+            return 0.0
+        d = phase if phase <= 0.5 * p_period else phase - p_period
+        if -0.15 < d < 0.15:
+            return 0.08 * self._lead_gains[0] * p_scale * _EXP(-0.5 * (d / 0.030) ** 2)
+        return 0.0
 
     def vulnerable_for_state(
         self,
@@ -632,6 +659,8 @@ class ECGMonitor:
         adenosine_av_block: float = 0.0,
         *,
         invariants_dirty: bool | None = None,
+        atrial_hr: float | None = None,
+        atrial_paced_spike: bool = False,
     ) -> float:
         """Fast scalar path for batched and single-sample monitor steps."""
         artifact = extra_artifact
@@ -647,16 +676,56 @@ class ECGMonitor:
             self._rhythm = None
             self._vulnerable_window = None
             self._vulnerable_key = None
-            if shock_spike is not None:
-                return shock_spike
             f_wave_val = 0.0
-            if rhythm_type is RhythmType.AFIB and adenosine_av_block >= 0.72:
-                # Transient AV block pauses QRS complexes while unmasking atrial f-waves.
-                f_amplitude = 0.05 * self._lead_gains[0] * (1.0 + 0.4 * self._f_envelope.step(dt, self.rng))
-                f_wave_val = f_amplitude * self._f_wave.step(dt, self.rng)
+            if (
+                rhythm_type in (RhythmType.SINUS, RhythmType.SINUS_BRADY, RhythmType.SVT)
+                and adenosine_av_block >= 0.72
+                and sodium_block < SILENT_BLOCK
+                and magnesium_block < SILENT_BLOCK
+            ):
+                # Adenosine blocks the AV-node N-zone while preserving atrial depolarization,
+                # so regular non-conducted P waves march through ventricular standstill
+                # (Belardinelli 1989; DiMarco 1983, 1985; Favale 1985; Rankin 1989; Glatter 1999).
+                if atrial_hr is not None:
+                    if not math.isfinite(atrial_hr) or atrial_hr <= 0.0:
+                        p_hr = 0.0
+                    else:
+                        p_hr = 20.0 if atrial_hr < 20.0 else (260.0 if atrial_hr > 260.0 else atrial_hr)
+                elif rr_interval_s > 0.0 and math.isfinite(rr_interval_s):
+                    raw_hr = 60.0 / rr_interval_s
+                    p_hr = 30.0 if raw_hr < 30.0 else (200.0 if raw_hr > 200.0 else raw_hr)
+                else:
+                    p_hr = 60.0
+                if p_hr <= 0.0:
+                    self._adeno_p_elapsed_s = None
+                    if shock_spike is not None:
+                        return shock_spike
+                else:
+                    p_period = 60.0 / p_hr
+                    if atrial_paced_spike:
+                        self._adeno_p_elapsed_s = max(0.0, p_period - 0.045)
+                    elif self._adeno_p_elapsed_s is None:
+                        self._adeno_p_elapsed_s = min(0.285, 0.5 * p_period)
+                    else:
+                        self._adeno_p_elapsed_s = (self._adeno_p_elapsed_s + dt) % p_period
+                    if shock_spike is not None:
+                        return shock_spike
+                    f_wave_val = self._adeno_p_wave_mv(
+                        self._adeno_p_elapsed_s, p_period,
+                        conduction_failure, hyperkalemia_block, magnesium_block,
+                    )
+            else:
+                self._adeno_p_elapsed_s = None
+                if shock_spike is not None:
+                    return shock_spike
+                if rhythm_type is RhythmType.AFIB and adenosine_av_block >= 0.72:
+                    # Transient AV block pauses QRS complexes while unmasking atrial f-waves.
+                    f_amplitude = 0.05 * self._lead_gains[0] * (1.0 + 0.4 * self._f_envelope.step(dt, self.rng))
+                    f_wave_val = f_amplitude * self._f_wave.step(dt, self.rng)
             u = self.rng.random() if noise_u is None else noise_u
             return f_wave_val + u * 0.02 - 0.01 + artifact
 
+        self._adeno_p_elapsed_s = None
         if rhythm_type is RhythmType.VFIB:
             self._rhythm = None
             self._vulnerable_window = None
@@ -759,10 +828,36 @@ class ECGMonitor:
         paced_wide_qrs: bool = False,
         pacing_spikes: tuple[float, ...] = (),
         adenosine_av_block: float = 0.0,
+        atrial_hr: float | None = None,
     ) -> float:
         """Evaluate the instantaneous ECG voltage for the current lead without advancing timers or RNG."""
         rhythm_type = cycle.rhythm_type
         if rhythm_type is RhythmType.ASYSTOLE or rhythm_type is RhythmType.VFIB or not cycle.organized:
+            if (
+                not cycle.organized
+                and rhythm_type in (RhythmType.SINUS, RhythmType.SINUS_BRADY, RhythmType.SVT)
+                and adenosine_av_block >= 0.72
+                and sodium_block < SILENT_BLOCK
+                and magnesium_block < SILENT_BLOCK
+                and self._adeno_p_elapsed_s is not None
+            ):
+                if atrial_hr is not None:
+                    if not math.isfinite(atrial_hr) or atrial_hr <= 0.0:
+                        return 0.0
+                    p_hr = 20.0 if atrial_hr < 20.0 else (260.0 if atrial_hr > 260.0 else atrial_hr)
+                elif cycle.rr_interval_s > 0.0 and math.isfinite(cycle.rr_interval_s):
+                    raw_hr = 60.0 / cycle.rr_interval_s
+                    p_hr = 30.0 if raw_hr < 30.0 else (200.0 if raw_hr > 200.0 else raw_hr)
+                else:
+                    p_hr = 60.0
+                p_period = 60.0 / p_hr
+                return float(self._adeno_p_wave_mv(
+                    self._adeno_p_elapsed_s % p_period,
+                    p_period,
+                    clamp_finite(conduction_failure, 0.0, 1.0, 0.0),
+                    hyperkalemia_block,
+                    magnesium_block,
+                ))
             return 0.0
         spikes = tuple(pacing_spikes) if pacing_spikes else ()
         self._last_paced_wide = bool(paced_wide_qrs)
@@ -812,7 +907,9 @@ class ECGMonitor:
              paced_wide_qrs: bool = False,
              pacing_spikes: tuple[float, ...] = (),
              unpaced_spike: bool = False,
-             adenosine_av_block: float = 0.0) -> float:
+             adenosine_av_block: float = 0.0,
+             atrial_hr: float | None = None,
+             atrial_paced_spike: bool = False) -> float:
         """Advance timing and noise; return voltage (mV).
 
         compression_phase, 0-1 through each chest compression, adds compression artifact.
@@ -844,4 +941,6 @@ class ECGMonitor:
             ionized_calcium=ionized_calcium,
             previous_rr_s=cycle.previous_rr_s,
             adenosine_av_block=adenosine_av_block,
+            atrial_hr=atrial_hr,
+            atrial_paced_spike=atrial_paced_spike,
         )

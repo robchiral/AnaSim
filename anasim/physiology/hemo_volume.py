@@ -17,6 +17,16 @@ if TYPE_CHECKING:
 MAX_HEMATOCRIT = 0.7
 
 
+def _cop_mmhg(albumin_g_l: float) -> float:
+    """Landis-Pappenheimer colloid osmotic pressure (mmHg) from albumin concentration (g/L)."""
+    c = max(0.0, albumin_g_l) / 6.0  # g/dL total protein equivalent (albumin ~60% of TP)
+    return 2.1 * c + 0.16 * c * c + 0.009 * c * c * c
+
+
+_COP_P0_MMHG = _cop_mmhg(42.0)
+_COP_I0_MMHG = _cop_mmhg(14.0)
+
+
 def add_volume(
     model: HemodynamicModel,
     amount_ml: float,
@@ -158,6 +168,7 @@ def step_intravascular_volume(
     pulmonary_flow_prev: float | None = None,
     osmotic_diuresis_ml_min: float = 0.0,
     furosemide_er_mcg_min: float = 0.0,
+    furo_venous_eff: float = 0.0,
     toxic_lung_water_ml_min: float = 0.0,
 ) -> None:
     """Advance crystalloid kinetics, urine, capillary leak, refill, and lung water."""
@@ -243,8 +254,19 @@ def step_intravascular_volume(
             0.0,
             (blood_volume - circ_ext_vol - model.blood_volume_0) / max(1.0, model.blood_volume_0),
         )
-        vol_mod = (1.0 - 0.62 * clamp01((vol_def - 0.05) / 0.18)) * (
-            1.0 + 0.30 * clamp01(vol_ex / 0.15)
+        initial_isf_l = max(1.0, model.fluids.initial_ecf_l - model.fluids.initial_plasma_l)
+        ecf_def = max(
+            0.0,
+            (model.fluids.initial_ecf_l - model.fluids.ecf_l) / max(1.0, model.fluids.initial_ecf_l),
+        )
+        alb_now = model.fluids.plasma_albumin_g_l if model.fluids.active_plasma_l > 0.0 else 42.0
+        eff_depl = max(vol_def, ecf_def)
+        onc_brake = 1.0 - 0.25 * clamp01((alb_now - 43.0) / 8.0)
+        isf_ex_frac = max(0.0, (model.fluids.interstitial_l - initial_isf_l) / initial_isf_l)
+        vol_mod = (
+            (1.0 - 0.65 * clamp01((eff_depl - 0.025) / 0.115))
+            * onc_brake
+            * (1.0 + 0.30 * clamp01(max(vol_ex, isf_ex_frac) / 0.15))
         )
         loop_ml_min = (
             cfg.furosemide_emax_uop_ml_min
@@ -338,28 +360,129 @@ def step_intravascular_volume(
 
     vol_deficit_ml = model.blood_volume_0 - (blood_volume - circ_ext_vol)
     inflam_leak_keep = clamp01(1.0 - max(sepsis_sev, anaph_sev) / 0.15)
-    if cfg.vol_clearance is None and inflam_leak_keep > 0.0 and vol_deficit_ml > 50.0 and circulation > 0.0:
-        # Falling capillary hydrostatic pressure recruits protein-free interstitial
-        # water (Starling transcapillary refill, ~200-270 mL/h peak) while perfusing;
-        # expanded interstitium (e.g. during osmotic diuresis) equilibrates across
-        # capillaries faster via raised interstitial pressure and plasma oncotic rise.
+    furo_veno = clamp01(furo_venous_eff) if math.isfinite(furo_venous_eff) else 0.0
+    delivered_loop_ml_min = (loop_out_ml / dt_min) if (loop_out_ml > 0.0 and dt_min > 0.0) else 0.0
+    furo_active = clamp01(max(furo_veno, delivered_loop_ml_min / 6.0))
+    if cfg.vol_clearance is None and inflam_leak_keep > 0.0 and circulation > 0.0:
         interstitial_avail_ml = max(0.0, (model.fluids.interstitial_l - 6.0) * 1000.0)
-        refill_drive = (
-            clamp01((vol_deficit_ml - 50.0) / 950.0)
-            * (0.45 + 0.55 * clamp01((85.0 - map_prev) / 35.0))
-            * circulation
-        )
-        initial_isf_l = model.fluids.initial_ecf_l - model.fluids.initial_plasma_l
+        initial_isf_l = max(1.0, model.fluids.initial_ecf_l - model.fluids.initial_plasma_l)
         isf_excess_ml = max(0.0, (model.fluids.interstitial_l - initial_isf_l) * 1000.0)
-        excess_rate_ml_min = 0.015 * isf_excess_ml * circulation
+        isf_frac = (model.fluids.interstitial_l - initial_isf_l) / initial_isf_l
+        size_scale = model.fluids.lean_mass_kg / 70.0
+        alb_p = model.fluids.plasma_albumin_g_l if model.fluids.active_plasma_l > 0.0 else 42.0
+        hemo_rate_ml_min = 0.0
+        starling_rate_2a = 0.0
+        excess_isf_rate = 0.0
+        if vol_deficit_ml > 50.0:
+            # Falling capillary hydrostatic pressure recruits protein-free interstitial
+            # water (Starling transcapillary refill, ~200-270 mL/h peak) while perfusing;
+            # expanded interstitium equilibrates back continuously above the 50 mL threshold.
+            refill_drive = (
+                clamp01((vol_deficit_ml - 50.0) / 950.0)
+                * (0.45 + 0.55 * clamp01((85.0 - map_prev) / 35.0))
+                * circulation
+            )
+            hemo_rate_ml_min = 4.5 * refill_drive
+            excess_isf_rate = (
+                0.015 * isf_excess_ml * circulation * clamp01((vol_deficit_ml - 50.0) / 50.0)
+            )
+            if alb_p > cfg.starling_alb_threshold_g_l:
+                # Protein-free hemoconcentration raises plasma colloid osmotic pressure
+                # against steep non-linear interstitial compliance (Baylis and De Beer 1981;
+                # Perhonen 2001; Zdolsek 2012; Ogawa 2013; Aronson 2022; Noddeland 2025).
+                alb_i = model.fluids.interstitial_albumin_g / max(1e-6, model.fluids.interstitial_l)
+                d_cop_p = _cop_mmhg(alb_p) - _COP_P0_MMHG
+                d_cop_i = _cop_mmhg(alb_i) - _COP_I0_MMHG
+                d_pi = (
+                    26.0 * isf_frac
+                    if isf_frac < 0.0
+                    else 5.5 * (1.0 - math.exp(-isf_frac / 0.12))
+                )
+                pv_def_frac = max(
+                    0.0,
+                    (model.fluids.initial_plasma_l - model.fluids.active_plasma_l)
+                    / max(1e-6, model.fluids.initial_plasma_l),
+                )
+                d_pc = -(10.0 * pv_def_frac + 1.5 * furo_veno)
+                net_starling = max(
+                    0.0,
+                    cfg.starling_sigma * (d_cop_p - d_cop_i)
+                    - d_pc
+                    + d_pi
+                    - cfg.starling_glycocalyx_margin_mmhg,
+                )
+                alb_gate = clamp01((alb_p - cfg.starling_alb_threshold_g_l) / 0.5)
+                def_gate = clamp01((vol_deficit_ml - 50.0) / 25.0)
+                starling_rate_2a = (
+                    min(
+                        cfg.starling_refill_cap_ml_min * size_scale,
+                        cfg.starling_refill_kf_ml_min_mmhg * size_scale * net_starling,
+                    )
+                    * alb_gate
+                    * def_gate
+                    * circulation
+                )
+        edema_rate_ml_min = 0.0
+        if furo_active > 0.0 and isf_excess_ml > 20.0:
+            # Venodilation and diuretic unloading mobilize congested interstitial edema
+            # even before plasma falls below BV0 (Schuster 1984; Marenzi 2001; Miller and Mullan 2014; Miller 2021).
+            d_pi_edema = 4.5 * (1.0 - math.exp(-max(0.0, isf_frac) / 0.12))
+            rap_excess = max(0.0, model._last_rap_tm - cfg.rap_baseline)
+            lap_excess_tm = max(0.0, model._effective_lap_tm() - model._lung_water_threshold)
+            bv_ex_frac = (blood_volume - circ_ext_vol - model.blood_volume_0) / max(1.0, model.blood_volume_0)
+            d_pc_edema = (
+                1.0 * rap_excess
+                + 0.35 * lap_excess_tm
+                + 95.0 * max(0.0, bv_ex_frac)
+                - 12.0 * max(0.0, -bv_ex_frac)
+                - 2.4 * furo_active
+            )
+            edema_mmhg = max(0.0, d_pi_edema - d_pc_edema - cfg.starling_glycocalyx_margin_mmhg)
+            edema_gate = clamp01((isf_excess_ml - 20.0) / 40.0)
+            edema_rate_ml_min = (
+                min(
+                    cfg.starling_refill_cap_ml_min * size_scale,
+                    cfg.starling_edema_kf_ml_min_mmhg * size_scale * edema_mmhg,
+                )
+                * furo_active
+                * edema_gate
+                * circulation
+            )
+        deficit_cap_ml = max(0.0, vol_deficit_ml) * 0.65
+        hemo_base_ml = min(
+            interstitial_avail_ml,
+            deficit_cap_ml,
+            hemo_rate_ml_min * inflam_leak_keep * dt_min,
+        )
+        deficit_starling_ml = min(
+            interstitial_avail_ml,
+            deficit_cap_ml,
+            (hemo_rate_ml_min + starling_rate_2a + excess_isf_rate) * inflam_leak_keep * dt_min,
+        )
+        edema_refill_ml = min(
+            interstitial_avail_ml,
+            isf_excess_ml,
+            edema_rate_ml_min * inflam_leak_keep * dt_min,
+        )
         autotransfusion_ml = min(
             interstitial_avail_ml,
-            vol_deficit_ml * 0.65,
-            (4.5 * refill_drive + excess_rate_ml_min) * inflam_leak_keep * dt_min,
+            max(deficit_starling_ml, min(interstitial_avail_ml, hemo_base_ml + edema_refill_ml)),
         )
         if autotransfusion_ml > 0.0:
             model.fluids.shift_water(autotransfusion_ml)
             blood_volume += autotransfusion_ml
+            if edema_refill_ml > 0.0 and isf_excess_ml > 0.0:
+                cryst_i = max(0.0, model.crystalloid.interstitial_ml)
+                non_prot_third = max(0.0, model.total_third_space_ml - model._protein_third_space_ml)
+                tracked_isf = cryst_i + non_prot_third
+                if tracked_isf > 1e-9:
+                    from_tracked = min(edema_refill_ml, autotransfusion_ml, isf_excess_ml, tracked_isf)
+                    cryst_share = cryst_i / tracked_isf
+                    model.crystalloid.interstitial_ml = max(0.0, cryst_i - from_tracked * cryst_share)
+                    model.total_third_space_ml = max(
+                        model._protein_third_space_ml,
+                        model.total_third_space_ml - from_tracked * (1.0 - cryst_share),
+                    )
 
     # Lung water filters from blood above the Starling/oncotic LAP threshold and
     # returns over hours; hypoalbuminemia (<34 g/L) lowers colloid osmotic pressure
@@ -392,12 +515,12 @@ def step_intravascular_volume(
     else:
         filtration_ml = 0.0
     evlw_clearance_speedup = 1.0
-    if loop_out_ml > 0.0 and model.lung_water_ml > 0.0:
+    if (delivered_loop_ml_min > 0.0 or furo_veno > 0.0) and model.lung_water_ml > 0.0:
         # Furosemide lowers hydrostatic LAP below the Starling threshold and concentrates
-        # plasma oncotic pressure, accelerating EVLW clearance (Biddle and Yu 1979;
-        # Schuster 1984; Wickerts 1991).
+        # plasma oncotic pressure, accelerating EVLW clearance even when diuresis is
+        # blunted in CKD (Biddle and Yu 1979; Schuster 1984; Wickerts 1991).
         lap_unload_drive = clamp01((eff_threshold - eff_lap) / 10.0)
-        diuresis_drive = clamp01(loop_ml_min / 6.0)
+        diuresis_drive = clamp01(max(delivered_loop_ml_min / 6.0, 0.45 * furo_veno))
         oncotic_boost = 1.0 + 0.45 * clamp01((plasma_alb_g_l - 40.0) / 8.0)
         evlw_clearance_speedup = 1.0 + 5.5 * diuresis_drive * (0.35 + 0.65 * lap_unload_drive) * oncotic_boost
     lung_clearance_ml = (

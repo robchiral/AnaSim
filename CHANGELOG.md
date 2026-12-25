@@ -28,7 +28,7 @@
 - Updated the browser workspace to a single-screen layout with live line
   placement, trends markers, and keyboard shortcuts.
 - Updated neuraxial anesthesia with epidural catheter removal, stronger
-  ropivacaine boluses, and pregnancy-adjusted spread.
+  ropivacaine boluses, and pregnancy- and position-adjusted spread.
 - Recalibrated BIS and EMG responses across hypnotics, paralysis, sedation, and
   seizures.
 - Recalibrated basal metabolic scaling, anesthetic thermoregulation, and

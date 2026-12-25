@@ -897,3 +897,49 @@ def test_epidural_surgical_topup_is_monotone_in_block_density():
         nm.step(10.0)
     assert nm.density > dens_before + 0.10
     assert nm.surgical_analgesia("lower_abdominal") > 0.7
+
+
+@pytest.mark.clinical
+def test_hyperbaric_spinal_early_trendelenburg_spread_and_fixation(engine_factory, advance_time):
+    """Early head-down Trendelenburg advances hyperbaric spinal cephalad spread ~1.5-2.3
+    dermatomes and retains the gained level after returning supine (Sinclair 1982), tapers as
+    CSF fixation progresses over 5-30 min (Kim 2007; Ariyama 2009; Veering 1988), leaves
+    isobaric spinal unchanged, and is dt-invariant."""
+    def _run_spinal(baricity: str, tilt_at_s: float | None, *, return_supine_at_s: float | None = None, dt: float = 1.0):
+        eng = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+        eng.give_spinal("bupivacaine", 12.5, baricity=baricity)
+        peak = 0.0
+        for s in range(0, 2400, 10):
+            if tilt_at_s is not None and s == int(tilt_at_s):
+                eng.set_position("trendelenburg")
+            if return_supine_at_s is not None and s == int(return_supine_at_s):
+                eng.set_position("supine")
+            advance_time(eng, 10.0, dt=dt, monitors=False)
+            peak = max(peak, eng.neuraxial.sensory_level)
+        return peak, eng.neuraxial.sensory_level
+
+    sup_peak, sup_end = _run_spinal("hyperbaric", None)
+    t0_peak, _ = _run_spinal("hyperbaric", 0.0)
+    t0_ret_peak, _ = _run_spinal("hyperbaric", 0.0, return_supine_at_s=600.0)
+    t5_peak, _ = _run_spinal("hyperbaric", 300.0)
+    t30_peak, t30_end = _run_spinal("hyperbaric", 1800.0)
+    t0_dt02_peak, _ = _run_spinal("hyperbaric", 0.0, dt=0.2)
+    t0_dt20_peak, _ = _run_spinal("hyperbaric", 0.0, dt=2.0)
+
+    assert 1.5 <= (t0_peak - sup_peak) <= 2.4
+    assert t0_ret_peak == pytest.approx(t0_peak, abs=0.10)
+    assert sup_peak + 0.6 < t5_peak < t0_peak - 0.5
+    assert abs(t30_peak - sup_peak) < 0.05 and (t30_end - sup_end) < 0.25
+    assert t0_dt02_peak == pytest.approx(t0_dt20_peak, abs=0.05)
+
+    iso_sup_peak, iso_sup_end = _run_spinal("isobaric", None)
+    iso_t0_peak, iso_t0_end = _run_spinal("isobaric", 0.0)
+    assert iso_t0_peak == pytest.approx(iso_sup_peak, abs=1e-9)
+    assert iso_t0_end == pytest.approx(iso_sup_end, abs=1e-9)
+
+    # Multi-drug hyperbaric top-ups under Trendelenburg respect the 54.0 aggregate depot ceiling.
+    nm = NeuraxialModel()
+    nm.give_spinal("bupivacaine", 50.0, baricity="hyperbaric")
+    nm.give_spinal("lidocaine", 200.0, baricity="hyperbaric")
+    nm.step(600.0, circulation=0.0, trendelenburg_level=1.0)
+    assert sum(nm._spinal_depots.values()) <= 54.0 + 1e-9
