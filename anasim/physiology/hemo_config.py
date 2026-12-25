@@ -138,8 +138,9 @@ class HemodynamicConfig:
     int_hr: float = -0.088
     ec50_int_hr: float = 2.0
     int_sv: float = -0.062
-    # Su shares the direct SV EC50 (0.44); a higher EC50 makes the stroke-volume
-    # interaction grow with propofol dose, as the higher-dose trials fall further.
+    # Su 2023 uses its direct SV EC50 (0.44 mcg/mL) for the interaction; a higher
+    # EC50 makes the stroke-volume interaction grow with propofol dose, as the
+    # higher-dose trials fall further.
     ec50_int_sv: float = 4.0
 
     # Calibrated with Li 2024 PK in the Su circulation to de Keijzer 2026

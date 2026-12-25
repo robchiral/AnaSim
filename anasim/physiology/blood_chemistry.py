@@ -29,7 +29,7 @@ _DEOXY_CARBAMINO_RATIO = 10.0**(6.1 - 4.80)
 _RBC_PH_GRADIENT = 0.77 * _LN_10  # d(rbc pH)/d(plasma pH) times ln 10 (Rees Eq. 24r).
 _HERMITE_TABLE = get_hermite_table()
 _EXP = math.exp
-# Precomputed fixed-pH 9.90 (non-bicarbonate ceiling) and pH 9.95 (oxygenator domain) factors.
+# Precomputed fixed-pH 9.90 factors for the non-bicarbonate ceiling.
 _ALB_990, _PI_990 = buffer_bases(9.90)
 _PLASMA_RATIO_990 = _EXP(_LN_10 * (9.90 - 6.1))
 _WEAK_FRAC_990 = 1.0 / (1.0 + _PLASMA_BUFFER_RATIO / _PLASMA_RATIO_990)

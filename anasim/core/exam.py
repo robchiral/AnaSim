@@ -126,6 +126,17 @@ def _append_motor_weakness(
     return status
 
 
+def _is_adenosine_pause(engine: SimulationEngine) -> bool:
+    """Return True during a brief non-arrest adenosine-induced AV-nodal pause."""
+    hemo = engine.hemo
+    return (
+        not engine.state.cardiac_arrest
+        and hemo.adenosine_av_block >= hemo.config.adenosine_pause_threshold
+        and hemo.rhythm_type not in (RhythmType.VFIB, RhythmType.ASYSTOLE, RhythmType.VTACH)
+        and hemo.state.hr <= 0.0
+    )
+
+
 def _exam_neuro(engine: SimulationEngine) -> ExamFinding:
     sync_inhaled_agents(engine)
     sync_pk_state(engine)
@@ -148,8 +159,9 @@ def _exam_neuro(engine: SimulationEngine) -> ExamFinding:
     status: ExamStatus = "normal"
 
     circulating = _is_circulating(engine)
+    adeno_pause = _is_adenosine_pause(engine)
 
-    if state.cardiac_arrest or not circulating:
+    if state.cardiac_arrest or (not circulating and not adeno_pause):
         parts.append("unresponsive; no spontaneous circulation; eyelash reflex absent")
         status = "critical"
     elif state.convulsions:
@@ -717,6 +729,9 @@ def _exam_cardiac(engine: SimulationEngine) -> ExamFinding:
             parts.append(f"aortic valve closed; minimal native ejection, LV distension risk ({echo_tag})")
         else:
             parts.append(f"aortic valve opening with native LV ejection on VA ECMO ({echo_tag})")
+    elif _is_adenosine_pause(engine):
+        status = _elevate(status, "caution")
+        parts.append("transient complete AV block (adenosine pause); brief ventricular standstill")
     elif state.cardiac_arrest or not engine.spontaneous_circulation:
         status = "critical"
         parts.append(_arrest_motion_clause())
@@ -811,7 +826,7 @@ def _exam_neuraxial(engine: SimulationEngine) -> ExamFinding:
     ga_drug_unconscious = loss_of_response(engine, include_non_drug=False, dex_sedation=False)
     nmba_paralyzed, mg_paralyzed, weak_nmb, hypermag_weak, _ = _nmb_and_mg_status(engine)
 
-    if state.cardiac_arrest or not circulating:
+    if state.cardiac_arrest or (not circulating and not _is_adenosine_pause(engine)):
         parts = ["sensory/motor level not testable during cardiac arrest"]
         status: ExamStatus = "critical"
         ts = float(state.time)

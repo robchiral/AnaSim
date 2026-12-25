@@ -684,9 +684,16 @@ class NeuraxialModel:
             if scaled_old <= 1e-6:
                 self._epidural_depot_densities[drug_norm] = density
             else:
-                self._epidural_depot_densities[drug_norm] = (
-                    scaled_old * self._epidural_depot_densities[drug_norm] + added_weight * density
-                ) / (scaled_old + added_weight)
+                old_dep_d = self._epidural_depot_densities[drug_norm]
+                blended = (scaled_old * old_dep_d + added_weight * density) / (scaled_old + added_weight)
+                if density > old_dep_d:
+                    # A concentrated surgical top-up over a dilute labor block must never
+                    # produce weaker block density than the same bolus given de novo.
+                    cov = clamp01(target / max(1.0, old_total, target))
+                    floor_d = old_dep_d + cov * (density - old_dep_d)
+                    self._epidural_depot_densities[drug_norm] = max(blended, floor_d)
+                else:
+                    self._epidural_depot_densities[drug_norm] = blended
             if old_drug_level <= 1e-6:
                 self._epidural_densities[drug_norm] = self._epidural_depot_densities[drug_norm]
         tau_on = 360.0 if drug_norm == "bupivacaine" else (390.0 if drug_norm == "ropivacaine" else 240.0)
@@ -774,13 +781,27 @@ class NeuraxialModel:
         self._epidural_depot = min(27.5, dep_w)
         self._epidural_level = min(27.5, lvl_w)
         if lvl_w > 1e-6:
-            self._epidural_density = (
+            weighted_d = (
                 sum(self._epidural_levels[d] * self._epidural_densities[d] for d in NEURAXIAL_DRUGS) / lvl_w
             )
+            # Cross-drug surgical top-ups (e.g. 2% lidocaine over 0.1% bupivacaine)
+            # bathe surgical roots at least at the denser drug's coverage envelope.
+            env_ref = max(1e-6, min(14.0, self._epidural_level))
+            env_d = max(
+                self._epidural_densities[d] * clamp01(self._epidural_levels[d] / env_ref)
+                for d in NEURAXIAL_DRUGS
+            )
+            self._epidural_density = max(weighted_d, env_d)
         elif self._epidural_depot > 1e-6:
-            self._epidural_density = (
+            weighted_d = (
                 sum(self._epidural_depots[d] * self._epidural_depot_densities[d] for d in NEURAXIAL_DRUGS) / dep_w
             )
+            env_ref = max(1e-6, min(14.0, self._epidural_depot))
+            env_d = max(
+                self._epidural_depot_densities[d] * clamp01(self._epidural_depots[d] / env_ref)
+                for d in NEURAXIAL_DRUGS
+            )
+            self._epidural_density = max(weighted_d, env_d)
         else:
             self._epidural_density = 0.0
 

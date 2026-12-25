@@ -20,11 +20,8 @@ from anasim.physiology.blood_gas_math import temperature_pco2_scale
 
 
 class CerebralModel:
-    # Graded postanoxic cortical and caudal brainstem impairment thresholds
-    # (equivalent normothermic anoxic seconds). Supply of 10-42% counts partially
-    # (severe below 20%, slower penumbral accumulation 20-42%). Cortical injury
-    # rises across 4-10 equivalent anoxic minutes (Astrup 1981; Hofmeijer 2015)
-    # so partial recovery remains possible beyond 5 min (O'Keefe 2025).
+    # Postanoxic cortical and brainstem impairment thresholds (equivalent normothermic
+    # anoxic seconds; supply of 10-42% counts partially).
     CORTICAL_INJURY_ONSET_S = 245.0
     CORTICAL_INJURY_SPAN_S = 355.0  # Reaches saturation at 600 equivalent anoxic s (~10 min)
     CORTICAL_INJURY_CURVE = 1.6  # Concave onset so cortex impairs faster than brainstem early
@@ -158,32 +155,36 @@ class CerebralModel:
                 eff_pressure = pressure + luxury_drive * (passive_pressure - pressure)
                 cbf_actual = max(cbf_actual, eff_pressure * dilated_cbf)
         self.last_cbf_ratio = cbf_actual
-
-        if pa_co2 > 60.0:
-            if temp_c < 37.0:
-                narcosis_paco2 = pa_co2 * temperature_pco2_scale(temp_c)
-                narcosis_ph = ph + 0.0147 * (37.0 - temp_c)
-            else:
-                narcosis_paco2 = pa_co2
-                narcosis_ph = ph
-            if narcosis_paco2 > 60.0:
-                hypercapnia = clamp01((narcosis_paco2 - 60.0) / 40.0)
-                acidemia = clamp01((7.3 - narcosis_ph) / 0.2)
-                self.co2_narcosis = max(clamp01((narcosis_paco2 - 100.0) / 40.0), hypercapnia * acidemia)
-            else:
-                self.co2_narcosis = 0.0
-            if narcosis_paco2 > 90.0:
-                medullary_co2 = max(
-                    clamp01((narcosis_paco2 - 110.0) / 35.0),
-                    clamp01((narcosis_paco2 - 90.0) / 40.0) * clamp01((7.22 - narcosis_ph) / 0.14),
-                )
-                self.co2_respiratory_depression = 0.95 * medullary_co2 * medullary_co2
-            else:
-                self.co2_respiratory_depression = 0.0
-        else:
-            self.co2_narcosis = 0.0
-            self.co2_respiratory_depression = 0.0
+        self.co2_narcosis, self.co2_respiratory_depression = self._co2_narcosis_targets(pa_co2, ph, temp_c)
         self.hypoglycemic_dysfunction = clamp01((42.0 - glucose_mg_dl) / 22.0) if glucose_mg_dl < 42.0 else 0.0
+
+    @staticmethod
+    def _co2_narcosis_targets(pa_co2: float, ph: float, temp_c: float) -> tuple[float, float]:
+        """Return (narcosis_target, medullary_resp_depression_target) from in-vivo PaCO2 and pH."""
+        # temperature_pco2_scale(temp_c) < 1 for temp_c < 37 C, so pa_co2 <= 60 never triggers narcosis.
+        if pa_co2 <= 60.0:
+            return 0.0, 0.0
+        if temp_c < 37.0:
+            narcosis_paco2 = pa_co2 * temperature_pco2_scale(temp_c)
+            narcosis_ph = ph + 0.0147 * (37.0 - temp_c)
+        else:
+            narcosis_paco2 = pa_co2
+            narcosis_ph = ph
+        if narcosis_paco2 > 60.0:
+            hypercapnia = clamp01((narcosis_paco2 - 60.0) / 40.0)
+            acidemia = clamp01((7.3 - narcosis_ph) / 0.2)
+            target_co2 = max(clamp01((narcosis_paco2 - 100.0) / 40.0), hypercapnia * acidemia)
+        else:
+            target_co2 = 0.0
+        if narcosis_paco2 > 90.0:
+            medullary_co2 = max(
+                clamp01((narcosis_paco2 - 110.0) / 35.0),
+                clamp01((narcosis_paco2 - 90.0) / 40.0) * clamp01((7.22 - narcosis_ph) / 0.14),
+            )
+            target_resp_dep = 0.95 * medullary_co2 * medullary_co2
+        else:
+            target_resp_dep = 0.0
+        return target_co2, target_resp_dep
 
     def step(
         self,
@@ -207,7 +208,16 @@ class CerebralModel:
         if not math.isfinite(dt) or dt <= 0.0:
             return
         dt = min(dt, 86400.0)
-        if not math.isfinite(pa_co2 + map_mmhg + venous_pressure + hb + saturation + ph + temp_c + glucose_mg_dl):
+        if math.isfinite(pa_co2 + map_mmhg + venous_pressure + hb + saturation + ph + temp_c + glucose_mg_dl):
+            pa_co2 = 15.0 if pa_co2 < 15.0 else (200.0 if pa_co2 > 200.0 else float(pa_co2))
+            map_mmhg = 0.0 if map_mmhg < 0.0 else (300.0 if map_mmhg > 300.0 else float(map_mmhg))
+            venous_pressure = 0.0 if venous_pressure < 0.0 else (100.0 if venous_pressure > 100.0 else float(venous_pressure))
+            hb = 0.0 if hb < 0.0 else (30.0 if hb > 30.0 else float(hb))
+            saturation = 0.0 if saturation < 0.0 else (100.0 if saturation > 100.0 else float(saturation))
+            ph = 6.2 if ph < 6.2 else (8.0 if ph > 8.0 else float(ph))
+            temp_c = 15.0 if temp_c < 15.0 else (42.0 if temp_c > 42.0 else float(temp_c))
+            glucose_mg_dl = 0.0 if glucose_mg_dl < 0.0 else (2000.0 if glucose_mg_dl > 2000.0 else float(glucose_mg_dl))
+        else:
             pa_co2 = clamp_finite(float(pa_co2), 15.0, 200.0, self.csf_paco2)
             map_mmhg = clamp_finite(float(map_mmhg), 0.0, 300.0, 0.0)
             venous_pressure = clamp_finite(float(venous_pressure), 0.0, 100.0, 10.0)
@@ -216,9 +226,6 @@ class CerebralModel:
             ph = clamp_finite(float(ph), 6.2, 8.0, 7.4)
             temp_c = clamp_finite(float(temp_c), 15.0, 42.0, 37.0)
             glucose_mg_dl = clamp_finite(float(glucose_mg_dl), 0.0, 2000.0, 90.0)
-        # Normal supply is maintained above CPP 40 mmHg (MAP 50 at ICP 10 mmHg),
-        # shifted rightward in chronic hypertension. Elevated venous outflow
-        # pressure reduces CPP without adding phantom gain.
         target_csf = clamp(pa_co2, 15.0, 200.0)
         if target_csf != self.csf_paco2:
             self.csf_paco2 += (target_csf - self.csf_paco2) * -math.expm1(-dt / self.CSF_ADAPTATION_TAU_S)
@@ -261,6 +268,8 @@ class CerebralModel:
         # hypercapnia, NTG, prolonged >3 h edema) still reduces CPP and autoregulatory reserve.
         cpp = map_mmhg + 4.5 * trend_l - outflow_pressure
         eff_ccp_shift = self._ccp_shift + 5.0 * self._trend_congestion
+        # Normal supply holds above CPP 40 mmHg (MAP 50 at ICP 10 mmHg), shifted
+        # rightward in chronic hypertension.
         pressure = clamp01((cpp - eff_ccp_shift) / self._cpp_span)
         # Upper autoregulatory limit breakthrough (hypertensive encephalopathy / luxury hyperemia).
         upper_breakthrough = 1.0 + 0.55 * clamp01((cpp - self._upper_cpp) / 40.0)
@@ -368,11 +377,8 @@ class CerebralModel:
                     self.CORTICAL_INJURY_ONSET_S + self.DYSFUNCTION_STUNNING_SPAN_S,
                     self.ischemic_stunning_s + anoxic_inc,
                 )
-                # Beyond ~4 min of global anoxia (the electrical-to-circulatory boundary in
-                # Weisfeldt and Becker 2002), cortical impairment rises across 4-10 min
-                # (Astrup 1981; Hofmeijer 2015; Jørgensen and Malchow-Møller 1981) ahead of
-                # caudal brainstem failure, leaving partial recovery possible beyond 5 min
-                # (O'Keefe 2025).
+                # Cortical impairment starts beyond ~4 min (Weisfeldt and Becker 2002
+                # electrical-to-circulatory boundary) ahead of caudal brainstem failure.
                 cort_frac = clamp01((self.anoxic_s - self.CORTICAL_INJURY_ONSET_S) / self.CORTICAL_INJURY_SPAN_S)
                 self.cortical_injury = max(
                     self.cortical_injury,
@@ -406,31 +412,7 @@ class CerebralModel:
         # retention does so only above 100 mmHg. Gating pH by PaCO2 keeps
         # metabolic acidosis from causing narcosis. Evaluate on in-vivo PaCO2/pH
         # during hypothermia so pH-stat CO2 addition does not falsely trigger narcosis.
-        # temperature_pco2_scale(temp_c) < 1 for temp_c < 37 C, so pa_co2 <= 60 never triggers narcosis.
-        if pa_co2 > 60.0:
-            if temp_c < 37.0:
-                narcosis_paco2 = pa_co2 * temperature_pco2_scale(temp_c)
-                narcosis_ph = ph + 0.0147 * (37.0 - temp_c)
-            else:
-                narcosis_paco2 = pa_co2
-                narcosis_ph = ph
-            if narcosis_paco2 > 60.0:
-                hypercapnia = clamp01((narcosis_paco2 - 60.0) / 40.0)
-                acidemia = clamp01((7.3 - narcosis_ph) / 0.2)
-                target_co2 = max(clamp01((narcosis_paco2 - 100.0) / 40.0), hypercapnia * acidemia)
-            else:
-                target_co2 = 0.0
-            if narcosis_paco2 > 90.0:
-                medullary_co2 = max(
-                    clamp01((narcosis_paco2 - 110.0) / 35.0),
-                    clamp01((narcosis_paco2 - 90.0) / 40.0) * clamp01((7.22 - narcosis_ph) / 0.14),
-                )
-                target_resp_dep = 0.95 * medullary_co2 * medullary_co2
-            else:
-                target_resp_dep = 0.0
-        else:
-            target_co2 = 0.0
-            target_resp_dep = 0.0
+        target_co2, target_resp_dep = self._co2_narcosis_targets(pa_co2, ph, temp_c)
         if (
             target_co2 != self.co2_narcosis
             or target_resp_dep != self.co2_respiratory_depression

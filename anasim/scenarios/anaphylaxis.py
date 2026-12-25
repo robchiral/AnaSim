@@ -1,6 +1,6 @@
 """Anaphylaxis response scenario."""
 
-from anasim.core.action_log import ACTION_EVENT_START
+from anasim.core.action_log import ACTION_EVENT_START, ACTION_INFUSION_RATE
 
 from .base import (
     CRISIS_BRIEFING,
@@ -16,10 +16,12 @@ from .base import (
     create_observe_step,
     crisis_outcomes,
     equilibrate_maintenance_fio2,
+    infusion_delivered,
+    infusion_running,
+    infusion_set_in_case,
     require_all,
     require_crisis_resolved_with_map,
     require_fluid_bolus,
-    require_infusion_started,
     require_oxygen_flow,
     require_tracheal_ventilation,
 )
@@ -54,15 +56,16 @@ def _require_bronchospasm_improved(engine) -> tuple[bool, str]:
 
 
 def _require_epinephrine_started() -> Requirement:
-    """Check that epinephrine was bolused or started after anaphylaxis began."""
-    infusion_check = require_infusion_started(
-        "epi", fail_message="Give epinephrine (bolus or infusion)", event_name="anaphylaxis",
-    )
-
+    """Check that epinephrine was bolused or delivered by infusion after anaphylaxis began."""
     def check(engine) -> tuple[bool, str]:
         if bolus_given_in_case(engine, "epi", event_name="anaphylaxis"):
             return True, ""
-        return infusion_check(engine)
+        rates = engine.actions.since_event("anaphylaxis", ACTION_INFUSION_RATE, labels=("epi",))
+        if infusion_delivered(rates, engine.state.time):
+            return True, ""
+        if infusion_running(engine, "epi") and not infusion_set_in_case(engine, "epi", event_name="anaphylaxis"):
+            return False, "Adjust the infusion rate"
+        return False, "Give epinephrine (bolus or infusion)"
     return check
 
 

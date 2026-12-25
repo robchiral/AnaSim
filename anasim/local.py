@@ -85,7 +85,7 @@ class LocalServer(ThreadingHTTPServer):
                 try:
                     self.session.replay_waves()
                     info = self.session.info_data()
-                    snap = self.session.snapshot()
+                    snap = self.session.snapshot(omit_unchanged_controls=True)
                 except Exception as error:
                     self.finish_recording()
                     self.error = str(error)
@@ -109,7 +109,7 @@ class LocalServer(ThreadingHTTPServer):
                     raise ValueError("Session settings must be a JSON object")
                 session = WebSession(params, self.recordings_dir, retain_recordings=True)
                 info = session.info_data()
-                snap = session.snapshot()
+                snap = session.snapshot(omit_unchanged_controls=True)
             except Exception as error:  # reported like the browser worker does
                 return [{"type": "create_error", "message": str(error)}]
             self.finish_recording()
@@ -126,7 +126,7 @@ class LocalServer(ThreadingHTTPServer):
             if self.session is None:
                 return []
             try:
-                snap = self.session.snapshot()
+                snap = self.session.snapshot(omit_unchanged_controls=True)
             except Exception as error:
                 self.finish_recording()
                 self.error = str(error)
@@ -142,7 +142,7 @@ class LocalServer(ThreadingHTTPServer):
                 result["error"] = str(error)
                 return [result]
             try:
-                snap = self.session.snapshot()
+                snap = self.session.snapshot(omit_unchanged_controls=True)
             except Exception as error:
                 self.finish_recording()
                 self.error = str(error)
@@ -166,7 +166,7 @@ class LocalHandler(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
-    def reply(self, status, body, content_type="application/json"):
+    def reply(self, status, body, content_type="application/json") -> bool:
         if isinstance(body, (list, dict)):
             body = json.dumps(body, separators=(",", ":")).encode()
         self.send_response(status)
@@ -176,11 +176,12 @@ class LocalHandler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'")
-        self.end_headers()
         try:
+            self.end_headers()
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
-            pass
+            return False
+        return True
 
     def route(self):
         if self.headers.get("Host") != self.server.host:
@@ -220,7 +221,10 @@ class LocalHandler(BaseHTTPRequestHandler):
         except (ValueError, TypeError, KeyError) as error:
             self.reply(400, {"error": str(error)})
         else:
-            self.reply(200, messages)
+            if not self.reply(200, messages):
+                with self.server.lock:
+                    if self.server.session is not None:
+                        self.server.session._controls_dirty = True
 
 
 def run(*, port=0, open_browser=True, recordings_dir="recordings") -> int:

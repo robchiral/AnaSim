@@ -180,6 +180,7 @@ class CardioplegiaController:
         self.reperfusion_pending: bool = False
         self._dose_recorded: bool = True
         self._dose_delivered_ml: float = 0.0
+        self._dose_start_protection_window_s: float = self.protection_window_s
 
     def step_myocardial_temperature(
         self,
@@ -250,15 +251,14 @@ class CardioplegiaController:
         self.manual_arrest_hold = False
         self._dose_recorded = False
         self._dose_delivered_ml = 0.0
-        self.protection_window_s = rec.protection_window_s
+        self._dose_start_protection_window_s = self.protection_window_s
+        # Keep the active protection window until the new dose meets delivery criteria.
         # Preview initial CS pressure with patient viscosity so paused readouts match step 1.
-        visc_safe = clamp_finite(viscosity_ratio, 0.2, 10.0, 1.0)
-        eff_visc = visc_safe * (1.0 - 0.35 * rec.crystalloid_fraction)
         if norm_route == "antegrade" or not can_infuse:
             self.last_cs_pressure_mmhg = 0.0
         else:
-            cold_cs_scale = 1.0 - 0.35 * clamp01((temp - 10.0) / 27.0)
-            self.last_cs_pressure_mmhg = flow * 0.145 * (0.75 + 0.25 * max(0.4, eff_visc)) * cold_cs_scale
+            eff_visc = self._effective_viscosity(viscosity_ratio, rec.crystalloid_fraction)
+            self.last_cs_pressure_mmhg = self._cs_pressure_mmhg(flow, temp, eff_visc)
         return rec
 
     def stop_infusion(self) -> None:
@@ -285,15 +285,23 @@ class CardioplegiaController:
             self.breakthrough = False
             self.reperfusion_pending = False
 
+    @staticmethod
+    def _effective_viscosity(viscosity_ratio: float, crystalloid_fraction: float) -> float:
+        visc_safe = clamp_finite(viscosity_ratio, 0.2, 10.0, 1.0)
+        return visc_safe * (1.0 - 0.35 * crystalloid_fraction)
+
+    @staticmethod
+    def _cs_pressure_mmhg(flow_ml_min: float, temp_c: float, eff_visc: float) -> float:
+        cold_cs_scale = 1.0 - 0.35 * clamp01((temp_c - 10.0) / 27.0)
+        return flow_ml_min * 0.145 * (0.75 + 0.25 * max(0.4, eff_visc)) * cold_cs_scale
+
     def estimate_cs_pressure(self, *, viscosity_ratio: float = 1.0) -> float:
         """Estimate retrograde coronary sinus pressure (mmHg) for current active infusion settings."""
         if not self.active_infusion or self.infusion_stalled or self.route != "retrograde":
             return 0.0
         rec = self.recipe(self.protocol, self.phase)
-        visc_safe = clamp_finite(viscosity_ratio, 0.2, 10.0, 1.0)
-        eff_visc = visc_safe * (1.0 - 0.35 * rec.crystalloid_fraction)
-        cold_cs_scale = 1.0 - 0.35 * clamp01((self.temp_c - 10.0) / 27.0)
-        return self.flow_ml_min * 0.145 * (0.75 + 0.25 * max(0.4, eff_visc)) * cold_cs_scale
+        eff_visc = self._effective_viscosity(viscosity_ratio, rec.crystalloid_fraction)
+        return self._cs_pressure_mmhg(self.flow_ml_min, self.temp_c, eff_visc)
 
     def step(
         self,
@@ -404,8 +412,7 @@ class CardioplegiaController:
                 realized_flow = self.flow_ml_min
             else:
                 realized_flow = min(self.flow_ml_min, delivered_ml / (dt / 60.0))
-            visc_safe = clamp_finite(viscosity_ratio, 0.2, 10.0, 1.0)
-            eff_visc = visc_safe * (1.0 - 0.35 * rec.crystalloid_fraction)
+            eff_visc = self._effective_viscosity(viscosity_ratio, rec.crystalloid_fraction)
             if self.route == "antegrade":
                 # Aortic root pressure ~70-100 mmHg at 250 mL/min; rises modestly with CAD stenosis.
                 root_r = (0.31 + 0.14 * cad_severity) * max(0.5, eff_visc)
@@ -419,8 +426,7 @@ class CardioplegiaController:
                 # Retrograde CS catheter: target <=40 mmHg (Ikonomidis 1994; canine Partington 1989).
                 # Warm perfusate (37 °C) runs lower CS pressure (~16-28 mmHg at 200-300 mL/min)
                 # than cold perfusate (8-10 °C), which exceeds 40 mmHg above ~280-320 mL/min.
-                cold_cs_scale = 1.0 - 0.35 * clamp01((self.temp_c - 10.0) / 27.0)
-                cs_p = realized_flow * 0.145 * (0.75 + 0.25 * max(0.4, eff_visc)) * cold_cs_scale
+                cs_p = self._cs_pressure_mmhg(realized_flow, self.temp_c, eff_visc)
                 out.delivery_pressure_mmhg = cs_p
                 out.coronary_sinus_pressure_mmhg = cs_p
                 # Retrograde bypasses epicardial stenoses but underperfuses the RV free wall
@@ -448,6 +454,7 @@ class CardioplegiaController:
             adequate_vol_ml = min(100.0, 0.25 * rec.default_volume_ml)
             adequate_dose = self._dose_delivered_ml + 1e-6 >= adequate_vol_ml and self.protection >= 0.25
             if adequate_dose:
+                self.protection_window_s = rec.protection_window_s
                 self.time_since_dose_s = 0.0
                 self.breakthrough = False
                 self.last_protocol_used = rec.protocol
@@ -455,8 +462,24 @@ class CardioplegiaController:
                     self.had_antegrade_this_clamp = True
                 else:
                     self.had_retrograde_this_clamp = True
-            elif self.time_since_dose_s > 0.0:
-                self.time_since_dose_s *= math.exp(-delivered_ml / max(50.0, adequate_vol_ml))
+            else:
+                if (
+                    self.protection >= 0.25
+                    and self.doses_this_clamp <= 1
+                    and not self.had_antegrade_this_clamp
+                    and not self.had_retrograde_this_clamp
+                ):
+                    self.protection_window_s = rec.protection_window_s
+                elif rec.phase == "hot_shot" and self.protection_window_s > rec.protection_window_s:
+                    # Warm reperfusion hot shots shorten rather than extend cold-arrest protection.
+                    blend = clamp01(self._dose_delivered_ml / max(1.0, adequate_vol_ml))
+                    start_win = max(self.protection_window_s, self._dose_start_protection_window_s)
+                    self.protection_window_s = min(
+                        self.protection_window_s,
+                        start_win + blend * (rec.protection_window_s - start_win),
+                    )
+                if rec.phase != "hot_shot" and self.time_since_dose_s > 0.0:
+                    self.time_since_dose_s *= math.exp(-delivered_ml / max(50.0, adequate_vol_ml))
             if rec.phase == "hot_shot":
                 # Retrograde-only warm reperfusion leaves RV free-wall O2 extraction elevated (Allen 1995);
                 # aerobic energy recovery requires oxygenated post-oxygenator perfusate.

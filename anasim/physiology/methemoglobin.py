@@ -1,24 +1,9 @@
-"""Local-anesthetic methemoglobinemia and methylene blue reduction kinetics.
+"""Local-anesthetic methemoglobinemia and methylene blue kinetics.
 
-Grounded in:
-- Guay 2009 (Anesth Analg 108:837-845; 242 clinical episodes): benzocaine
-  accounts for 65.7% of LA-related episodes (single 20% topical spray can reach
-  29-40% MetHb; rebound can occur 2.5-18 h post-methylene blue), prilocaine
-  28.1% (peak up to 42%), and lidocaine 5.0%. Recommended methylene blue dosing
-  is 1-2 mg/kg IV (maximum cumulative dose 7 mg/kg; excess paradoxically
-  oxidizes hemoglobin; contraindicated/ineffective in G6PD deficiency; transient
-  false SpO2 dip noted in 5 patients), clearing MetHb to <= 2% in 0.33-36.2 h
-  vs 15-36 h untreated.
-- Barker 1989 (Anesthesiology 70:112-117; n=5 dogs): two-wavelength
-  pulse oximetry optical bias plateauing near 85% (82-86%) at MetHb >= 30-35%
-  despite normal PaO2, with linearly falling fractional SaO2 = FSaO2 * (1 - MetHb).
-- Peter 2000 (Eur J Clin Pharmacol 56:247-250; n=7): IV methylene blue PK
-  (triexponential blood clearance, terminal t1/2 ~5.25-6.6 h).
-- Leyh 2003 (J Thorac Cardiovasc Surg 125:1426-1431; n=54): IV methylene blue
-  2 mg/kg raises SVR ~40% (547 -> 766 dyn*s*cm^-5 at 1 h) in post-CPB vasoplegia.
-- Licker 2008 (Anaesthesia 63:352-357; n=11 vs 11): IV methylene blue 5 mg/kg
-  lowers propofol induction and maintenance requirements ~50% (~31-33% lower Ce
-  at matched BIS, ~14-20 pt BIS drop at matched propofol Ce).
+Oxidative MetHb formation, rebound, endogenous clearance, and methylene blue
+reduction (1-2 mg/kg IV, 7 mg/kg cumulative toxicity ceiling) follow Guay 2009.
+Vasoplegia SVR rescue (Leyh 2003; Kirov 2001) and propofol sparing (Licker 2008)
+are documented on their respective helper functions below.
 """
 
 from __future__ import annotations
@@ -317,15 +302,21 @@ class MethemoglobinModel:
         mb_before = self._mb_optical_load_mg_kg
         # Optical dye bolus flushes in with circulation and clears linearly from central arterial pass
         # (~100 s tau) before mapping through the saturating pulse-ox optical curve so split boluses add.
-        if self._pending_mb_optical_load_mg_kg > 0.0 and circ > 0.0:
-            flush = self._pending_mb_optical_load_mg_kg * -math.expm1(-dt * circ / 15.0)
-            self._pending_mb_optical_load_mg_kg = max(0.0, self._pending_mb_optical_load_mg_kg - flush)
-            if self._pending_mb_optical_load_mg_kg < 1e-4:
-                flush += self._pending_mb_optical_load_mg_kg
+        if (self._pending_mb_optical_load_mg_kg > 0.0 or self._mb_optical_load_mg_kg > 0.0) and circ > 0.0:
+            k_flush = circ / 15.0
+            k_clear = circ / 100.0
+            e_flush = math.exp(-k_flush * dt)
+            e_clear = math.exp(-k_clear * dt)
+            pend0 = self._pending_mb_optical_load_mg_kg
+            # Exact 2-stage cascade solution: d(pend)/dt = -k_flush*pend, d(load)/dt = k_flush*pend - k_clear*load.
+            self._mb_optical_load_mg_kg = (
+                self._mb_optical_load_mg_kg * e_clear
+                + pend0 * (k_flush / (k_flush - k_clear)) * (e_clear - e_flush)
+            )
+            self._pending_mb_optical_load_mg_kg = max(0.0, pend0 * e_flush)
+            if self._pending_mb_optical_load_mg_kg < 1e-4 and circ >= 0.01:
+                self._mb_optical_load_mg_kg += self._pending_mb_optical_load_mg_kg
                 self._pending_mb_optical_load_mg_kg = 0.0
-            self._mb_optical_load_mg_kg += flush
-        if self._mb_optical_load_mg_kg > 0.0 and circ > 0.0:
-            self._mb_optical_load_mg_kg *= math.exp(-dt * circ / 100.0)
             if self._mb_optical_load_mg_kg < 2e-4 and self._pending_mb_optical_load_mg_kg <= 0.0:
                 self._mb_optical_load_mg_kg = 0.0
         self._arterial_mb_optical_load = max(
@@ -339,17 +330,22 @@ class MethemoglobinModel:
         self.mb_optical_dip = self._optical_dip_for_load(self._arterial_mb_optical_load)
         self._pending_mb_optical_dip = self._optical_dip_for_load(self._pending_mb_optical_load_mg_kg)
 
-        # Oxidizer depot absorption/conversion requires systemic perfusion.
+        # Oxidizer depot absorption/conversion requires systemic perfusion; use step-average
+        # depot mass so coarse standalone steps stay dt-invariant.
         oxidation_rate = 0.0
         if self.oxidizer_load > 0.0 and circ > 0.0:
-            oxidation_rate += self._conv_rate_per_min * self.oxidizer_load * circ
-            self.oxidizer_load *= math.exp(-dt * circ / self._depot_tau_s)
+            x_ox = dt * circ / self._depot_tau_s
+            avg_ox = self.oxidizer_load * (-math.expm1(-x_ox) / x_ox if x_ox > 1e-6 else 1.0)
+            oxidation_rate += self._conv_rate_per_min * avg_ox * circ
+            self.oxidizer_load *= math.exp(-x_ox)
             if self.oxidizer_load < 1e-4:
                 self.oxidizer_load = 0.0
         if self._rebound_load > 0.0 and circ > 0.0:
             # Slow secondary absorption/o-toluidine oxidation (tau ~2.5 h) drives rebound MetHb (Guay 2009).
-            oxidation_rate += 0.0085 * self._rebound_load * circ
-            self._rebound_load *= math.exp(-dt * circ / 9000.0)
+            x_reb = dt * circ / 9000.0
+            avg_reb = self._rebound_load * (-math.expm1(-x_reb) / x_reb if x_reb > 1e-6 else 1.0)
+            oxidation_rate += 0.0085 * avg_reb * circ
+            self._rebound_load *= math.exp(-x_reb)
             if self._rebound_load < 1e-4:
                 self._rebound_load = 0.0
 

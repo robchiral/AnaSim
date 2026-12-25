@@ -43,10 +43,9 @@ check cohort screening or `--workers N` to set parallelism.
   timing, balanced tidal volumes (`|VTi - VTe| / VTe <= 8%`), and smooth
   monotonic passive expiration.
 - **Channel alignment**: VueLink and IntelliBridge serial bridges introduce a
-  fixed channel offset between `AWP_WAV` and `FLOW_WAV` (`48 to 88 ms` across
-  the 24 eligible windows). Breath templates align airway pressure at its
-  departure from PEEP and flow at its zero-flow inspiratory crossing on both
-  measured and simulated traces.
+  fixed device-specific channel offset between `AWP_WAV` and `FLOW_WAV`. Breath
+  templates align airway pressure at its departure from PEEP and flow at its
+  zero-flow inspiratory crossing on both measured and simulated traces.
 - **Unconditioned expiration**: Because anonymization strips patient
   demographics, case resistance and compliance are identified from inspiration
   alone. Passive expiratory trajectories and five-slice time constants remain

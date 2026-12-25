@@ -34,9 +34,9 @@ Run from the repository root with the `validation` dependency group defined in
 [`mover_data.py`](mover_data.py) caches an encounter and MAR index under
 `validation/mover/.mover_cache/`. The six evaluation scripts accept
 `--workers N`; `mover_mechanics_nmb.py` uses `--cache-dir` and `--out-dir`
-instead of `--cache` and `--output`. `mover_induction.py` also accepts
-`--arms`, `--dry-run`, `--interpolate-sevo`, and `--exclude-ob` (for the
-optional `tiva_fentanyl` arm).
+instead of `--cache` and `--output`. `mover_induction.py` also accepts `--arms`, `--include-tiva-fentanyl`,
+`--exclude-ob` (for the optional `tiva_fentanyl` arm), `--dry-run`, and
+`--interpolate-sevo`.
 
 ```bash
 python -m validation.mover.mover_data
@@ -63,7 +63,7 @@ python -m validation.mover.mover_mechanics_nmb
 
 Induction, vasoactive, and TOF replays apply recorded MAR drug timestamps.
 `mover_induction.py` holds 1-minute inspired sevoflurane and ventilator tracks
-causally by default, `mover_sevo_uptake.py` linearly interpolates inspired
-sevoflurane at a fixed cardiac index of 2.6 L/min/m², and the maintenance
+causally by default, and `mover_sevo_uptake.py` linearly interpolates inspired
+sevoflurane at a fixed cardiac index of 2.6 L/min/m². The maintenance
 vasoactive, ABG, and peak inspiratory pressure scripts use steady-state median
 ventilator settings.

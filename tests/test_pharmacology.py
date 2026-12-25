@@ -1310,9 +1310,11 @@ def test_favie_2019_hypothermic_morphine_and_m6g_clearance():
 
 @pytest.mark.clinical
 def test_suzuki_2000_nmj_sevoflurane_equilibration_lag(engine_factory, advance_time):
-    """Suzuki 2000 / Lowry 1998: sevoflurane potentiation at the peripheral NMJ equilibrates
-    gradually (t1/2 = 12 min), remaining small at early induction (~2 min), partial at 15 min,
-    and largely equilibrated by 30-60 min, while steady-state balanced anesthesia starts equilibrated."""
+    """Sevoflurane potentiation at the peripheral NMJ equilibrates gradually (calibrated
+    t1/2 = 12 min; vecuronium equilibration in Suzuki 2000 extended to rocuronium; rocuronium
+    potentiation in Lowry 1998), remaining small at early induction (~2 min), partial at 15 min,
+    and largely equilibrated by 30-60 min, while steady-state balanced anesthesia starts
+    equilibrated."""
     pt = Patient(age=40, weight=70.0, height=170.0, sex="male")
     tof = TOFModel(pt)
     assert tof.nmj_mac_sevo == 0.0
@@ -1697,3 +1699,39 @@ def test_tci_nan_target_is_atomic_and_young_adult_crcl_matches_validation(patien
         renal_function=0.5, creatinine_clearance_ml_min=0.5 * expected_crcl,
     )
     assert young_matched.renal_function == pytest.approx(0.5)
+
+
+@pytest.mark.invariant
+def test_ntg_zero_co_clearance_morphine_sux_large_dt_and_singular_decay(patient):
+    """Nitroglycerin intravascular clearance persists at co_ratio=0, Morphine/Succinylcholine stay
+    dt-invariant at dt=5 s, and MammillaryPK.simulate_decay handles singular rate matrices cleanly."""
+    from anasim.patient.pk_models import (
+        MammillaryPK,
+        MorphinePK,
+        NitroglycerinPK,
+        SuccinylcholinePK,
+    )
+
+    # 1. Nitroglycerin intravascular RBC/vascular clearance continues at circulation=0 without tissue delivery.
+    ntg = NitroglycerinPK(patient)
+    ntg.state.c1 = 10.0
+    ntg.circulation = 0.0
+    ntg.update_hemodynamics(1.0, 0.0)
+    ntg.step(120.0, 0.0)
+    assert ntg.state.c1 < 4.0 and ntg.state.c2 == 0.0 and ntg.state.ce == 0.0
+
+    # 2. MorphinePK and SuccinylcholinePK stay dt-invariant across dt=0.5 s vs 5.0 s.
+    for cls, dose in ((MorphinePK, 10.0), (SuccinylcholinePK, 100.0)):
+        m_fine, m_coarse = cls(patient), cls(patient)
+        m_fine.state.c1 = m_coarse.state.c1 = dose / m_fine.v1
+        for _ in range(120):
+            m_fine.step(0.5, 0.0)
+        for _ in range(12):
+            m_coarse.step(5.0, 0.0)
+        assert m_coarse.state.ce == pytest.approx(m_fine.state.ce, rel=0.02)
+
+    # 3. Singular rate matrix (cl1=0, ke0=0) in simulate_decay returns finite max time without LinAlgError.
+    deg = MammillaryPK(v1=5.0, cl1=0.0, ke0=0.0)
+    deg.state.c1 = deg.state.ce = 2.0
+    t_dec = deg.simulate_decay(0.5, max_seconds=30)
+    assert math.isfinite(t_dec) and t_dec >= 0.5

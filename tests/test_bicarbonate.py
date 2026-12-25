@@ -135,9 +135,9 @@ def test_bicarbonate_rate_dependent_hyperosmolar_and_alkalemic_vasodilation(engi
     assert slow_min_map > rapid_min_map + 3.0
 
     # Calibrated alkalemia above pH 7.50 produces direct alkalemic vasodilation.
-    alk = copy.deepcopy(base)
-    s_norm = alk.hemo.step(1.0, 0.0, 0.0, 0.0, pit=-1.4, paco2=40.0, pao2=95.0, ph=7.40, ph_37=7.40)
-    s_alk = alk.hemo.step(1.0, 0.0, 0.0, 0.0, pit=-1.4, paco2=40.0, pao2=95.0, ph=7.65, ph_37=7.65)
+    norm_h, alk_h = copy.deepcopy(base.hemo), copy.deepcopy(base.hemo)
+    s_norm = norm_h.step(1.0, 0.0, 0.0, 0.0, pit=-1.4, paco2=40.0, pao2=95.0, ph=7.40, ph_37=7.40)
+    s_alk = alk_h.step(1.0, 0.0, 0.0, 0.0, pit=-1.4, paco2=40.0, pao2=95.0, ph=7.65, ph_37=7.65)
     assert s_alk.svr < s_norm.svr * 0.88
 
 

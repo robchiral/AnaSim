@@ -203,18 +203,24 @@ def test_propofol_bolus_clearance_cap_and_hypovolemic_pressor_response(patient):
 
 @pytest.mark.invariant
 def test_zero_flow_arrest_halts_endogenous_norepinephrine_spillover(patient):
-    """Zero-flow cardiac arrest halts basal sympathetic spillover, and reset restores baseline."""
+    """Zero-flow cardiac arrest halts basal sympathetic spillover and clearance, and reset restores baseline."""
     pk = NorepinephrinePK(patient)
     c1_0, ce_0 = pk.state.c1, pk.state.ce
-    pk.update_hemodynamics(1.0, 0.0, 0.0)
+    pk.circulation = 0.0
+    pk.state.c1 = 0.0
+    pk.state.ce = 0.0
     for _ in range(120):
         pk.step(1.0, 0.0)
-    assert pk.state.c1 == pytest.approx(c1_0, abs=1e-12)
-    assert pk.state.ce == pytest.approx(ce_0, abs=1e-12)
+    assert pk.state.c1 == pytest.approx(0.0, abs=1e-12)
+    assert pk.state.ce == pytest.approx(0.0, abs=1e-12)
+    assert pk.effective_basal_input_rate == 0.0
 
     pk.state.c1 = 40.0
+    pk.step(60.0, 0.0)
+    assert pk.state.c1 == pytest.approx(40.0, abs=1e-12)
+
     pk.reset()
-    assert pk.state.c1 == pytest.approx(c1_0)
+    assert pk.state.c1 == pytest.approx(c1_0) and pk.state.ce == pytest.approx(ce_0)
     assert pk.circulation == 1.0 and pk.cl1_scale == 1.0
 
     # Equilibrating endogenous norepinephrine at zero circulation neither divides by zero

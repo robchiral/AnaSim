@@ -28,7 +28,8 @@ def add_volume(
 ) -> None:
     """Add fluid or blood (positive) or remove blood (negative).
 
-    Retained volume also gives a transient Frank-Starling SV rise via tde_sv.
+    Retained volume above baseline also gives a transient Frank-Starling SV rise
+    via tde_sv (unless suppress_tde is set or the patient has HFrEF).
     """
     cfg = model.config
     amount_ml = finite_number("amount_ml", amount_ml)

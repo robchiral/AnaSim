@@ -11,7 +11,6 @@ from anasim.core.action_log import (
     ACTION_LIPID_INFUSION,
     ACTION_NEURAXIAL,
     ACTION_TCI_TARGET,
-    ActionRecord,
 )
 from anasim.core.clinical_actions import (
     is_high_dose_epi_in_last,
@@ -35,6 +34,7 @@ from .base import (
     format_unmet_int,
     full_cpb_bypass,
     has_arterial_ecmo_support,
+    infusion_delivered,
     is_circulating,
     patient_stable,
     require_ecmo_monitored_map,
@@ -70,21 +70,11 @@ def _last_onset_reached(engine) -> bool:
     )
 
 
-def _infusion_delivered(rates: tuple[ActionRecord, ...], now: float, minimum_rate: float) -> bool:
-    """A rate must run for positive simulation time before it counts."""
-    end = now
-    for record in reversed(rates):
-        if record.amount >= minimum_rate and record.time < end:
-            return True
-        end = record.time
-    return False
-
-
 def _benzodiazepine_given(engine) -> bool:
     boluses = engine.actions.since_event("last_crisis", ACTION_DRUG_BOLUS, labels=("midazolam",))
     infusions = engine.actions.since_event("last_crisis", ACTION_INFUSION_RATE, labels=("midazolam",))
     bolus_total = sum(r.amount for r in boluses if r.amount > 0.0)
-    return bolus_total >= 1.0 or _infusion_delivered(infusions, engine.state.time, 5.0)
+    return bolus_total >= 1.0 or infusion_delivered(infusions, engine.state.time, 5.0)
 
 
 def _seizures_controlled(engine) -> bool:
@@ -110,7 +100,7 @@ def _lipid_bolus_started(engine) -> bool:
 
 def _lipid_infusion_started(engine) -> bool:
     rates = engine.actions.since_event("last_crisis", ACTION_LIPID_INFUSION)
-    return _infusion_delivered(rates, engine.state.time, 5.0)
+    return infusion_delivered(rates, engine.state.time, 5.0)
 
 
 def _airway_supported(engine) -> bool:
@@ -124,11 +114,11 @@ def _contraindicated_drugs_avoided(engine) -> bool:
         return False
     boluses = engine.actions.since_event(
         "last_crisis", ACTION_DRUG_BOLUS,
-        labels=("vaso", "esmolol", "labetalol", "lidocaine", "bupivacaine", "ropivacaine", "flumazenil"),
+        labels=("vaso", "esmolol", "labetalol", "nicardipine", "lidocaine", "bupivacaine", "ropivacaine", "flumazenil"),
     )
     infusions = engine.actions.since_event(
         "last_crisis", ACTION_INFUSION_RATE,
-        labels=("vaso", "esmolol", "lidocaine"),
+        labels=("vaso", "esmolol", "nicardipine", "lidocaine"),
     )
     neuraxial = engine.actions.since_event("last_crisis", ACTION_NEURAXIAL)
     if any(r.amount > 0.0 for r in (*boluses, *infusions)):
@@ -136,7 +126,7 @@ def _contraindicated_drugs_avoided(engine) -> bool:
     # Also reject pre-existing contraindicated infusions left running during LAST.
     if any(
         engine.infusion_rates.get(key, 0.0) > 1e-9
-        for key in ("vaso", "esmolol", "lidocaine")
+        for key in ("vaso", "esmolol", "nicardipine", "lidocaine")
     ):
         return False
     if engine.neuraxial.epidural_infusion_ml_hr > 1e-9:

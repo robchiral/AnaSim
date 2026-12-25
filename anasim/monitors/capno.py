@@ -536,9 +536,9 @@ class EtCO2Readout:
             self._last_full_breath_clock is not None
             and (self._clock - self._last_full_breath_clock) <= self.peak_window_s
         )
-        # Track the newest valid breath immediately on full-VT breaths (> dead space)
-        # so abrupt CO2 drops (e.g., cardioplegia arrest, PE) are not masked for the
-        # 11 s rolling peak window.
+        # Track the newest valid breath immediately on full-VT breaths (> 1.35 * dead space)
+        # so abrupt CO2 drops (e.g., cardioplegia arrest, PE) are not masked for
+        # peak_window_s.
         # Filter shallow interposed breaths (<70% of the rolling peak) while full breaths
         # continue within peak_window_s, accepting sustained shallow breaths once no
         # recent full breath is present.
@@ -893,6 +893,7 @@ def step_capno_batch(
     s_idx = 0
     bin_end = substep_dt
     tot_t = 0.0
+    wrote_exhale_gases = False
     while s_idx < n_samples:
         item = samples[s_idx]
         s_idx += 1
@@ -902,7 +903,7 @@ def step_capno_batch(
             continue
         if not cpr_oscillating:
             tot_t += d
-            if s_idx < n_samples and tot_t < bin_end + 1e-9:
+            if s_idx < n_samples and tot_t < bin_end - 1e-12:
                 nxt0 = samples[s_idx]
                 nd0 = nxt0[0]
                 if tot_t + nd0 <= bin_end + 1e-9 or not (0.0 < nd0 < _inf and -_inf < nxt0[1] < _inf):
@@ -959,34 +960,37 @@ def step_capno_batch(
             else:
                 c_no_flow_s += d
             if c_exhaling:
-                is_fresh = (
-                    c_inhaled > dead_space
-                    and (not cpr_oscillating or c_inhaled > dead_space_cpr or c_inhale_dur_s + 1e-9 >= 0.45)
-                )
-                if is_fresh:
-                    c_breath_vol = c_inhaled
-                    c_exhaled_alv = 0.0
-                    c_exhale_t = 0.0
-                    c_cleft_rem = 0.0
-                    c_breath_idx += 1
-                    c_inhaled = 0.0
-                    c_inhale_dur_s = 0.0
-                elif cpr_oscillating:
-                    rem_inh = c_inhaled - exhaled
-                    c_inhaled = rem_inh if rem_inh > 0.0 else 0.0
-                    if c_inhaled <= 1e-9:
+                if c_inhaled > 0.0:
+                    is_fresh = (
+                        c_inhaled > dead_space
+                        and (not cpr_oscillating or c_inhaled > dead_space_cpr or c_inhale_dur_s + 1e-9 >= 0.45)
+                    )
+                    if is_fresh:
+                        c_breath_vol = c_inhaled
+                        c_exhaled_alv = 0.0
+                        c_exhale_t = 0.0
+                        c_cleft_rem = 0.0
+                        c_breath_idx += 1
+                        c_inhaled = 0.0
                         c_inhale_dur_s = 0.0
-                else:
-                    if (
-                        0.0 < c_inhaled <= 0.75 * dead_space
-                        and c_inhale_dur_s <= 0.65 + 1e-9
-                        and c_exhaled_alv > dead_space
-                        and prev_no_flow_s <= 1.5 + 1e-9
-                    ):
-                        c_cleft_rem = c_inhaled + capno.PHASE_II_CLEFT_VOLUME
-                    exh_alv = c_exhaled_alv - c_inhaled
-                    c_exhaled_alv = exh_alv if exh_alv > 0.0 else 0.0
-                    c_inhaled = 0.0
+                    elif cpr_oscillating:
+                        rem_inh = c_inhaled - exhaled
+                        c_inhaled = rem_inh if rem_inh > 0.0 else 0.0
+                        if c_inhaled <= 1e-9:
+                            c_inhale_dur_s = 0.0
+                    else:
+                        if (
+                            c_inhaled <= 0.75 * dead_space
+                            and c_inhale_dur_s <= 0.65 + 1e-9
+                            and c_exhaled_alv > dead_space
+                            and prev_no_flow_s <= 1.5 + 1e-9
+                        ):
+                            c_cleft_rem = c_inhaled + capno.PHASE_II_CLEFT_VOLUME
+                        exh_alv = c_exhaled_alv - c_inhaled
+                        c_exhaled_alv = exh_alv if exh_alv > 0.0 else 0.0
+                        c_inhaled = 0.0
+                        c_inhale_dur_s = 0.0
+                elif c_inhale_dur_s != 0.0:
                     c_inhale_dur_s = 0.0
                 leaving = c_exhaled_alv + 0.5 * exhaled
                 remaining = c_breath_vol - leaving - dead_space
@@ -1280,7 +1284,9 @@ def step_capno_batch(
         if exhaling_r and not cpr_oscillating:
             r_had_exh_peak = False
         if exhaling_r and et_gases is not None:
-            readout._exhale_gases = et_gases
+            if not wrote_exhale_gases:
+                readout._exhale_gases = et_gases
+                wrote_exhale_gases = True
             r_saw_exhale_gases = True
         if (
             exhaling_r

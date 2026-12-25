@@ -472,8 +472,9 @@ def test_exam_obstruction_effort_stage2_bucking_anaphylaxis_ptx_and_functional_s
     engine_factory, advance_time,
 ):
     """Complete obstruction with effort does not report Apneic, Stage II ETT bucking is reported,
-    cardiac exam detects anaphylaxis vasoplegia and 6-10 mmHg tension PTX, and normoxic anemic MetHb
-    uses functional SaO2 without false central cyanosis."""
+    cardiac exam detects anaphylaxis vasoplegia and 6-10 mmHg tension PTX, normoxic anemic MetHb
+    uses functional SaO2 without false central cyanosis, and transient adenosine AV pause reports
+    as an adenosine pause rather than EMD or cardiac arrest."""
     from anasim.core.projection import loss_of_response
 
     steady_base = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=77), start=True)
@@ -496,7 +497,7 @@ def test_exam_obstruction_effort_stage2_bucking_anaphylaxis_ptx_and_functional_s
     assert buck_chest.status == "caution"
     assert "bucking" in buck_chest.summary.lower()
 
-    # 3. Cardiac exam detects non-septic vasoplegia (anaphylaxis) and tension PTX at 6 <= pleural_pressure < 10 mmHg.
+    # 3. Cardiac exam detects non-septic vasoplegia (anaphylaxis) and tension PTX at 6 <= pleural_pressure_mmhg < 10 mmHg.
     ana = copy.deepcopy(steady_base)
     ana.start_anaphylaxis()
     advance_time(ana, 80.0, dt=2.0, monitors=False)
@@ -527,3 +528,21 @@ def test_exam_obstruction_effort_stage2_bucking_anaphylaxis_ptx_and_functional_s
     circ = methb.perform_exam("circulation")
     assert "central cyanosis" not in circ.summary.lower()
     assert "slate-gray cyanosis" not in circ.summary.lower()
+
+    # 5. Transient adenosine AV pause is reported as adenosine pause rather than EMD or cardiac arrest.
+    ad = copy.deepcopy(steady_base)
+    ad.give_drug_bolus("adenosine", 6.0)
+    saw_pause = False
+    for _ in range(120):
+        ad.step(0.25)
+        if ad.state.hr == 0.0 and not ad.state.cardiac_arrest:
+            card = ad.perform_exam("cardiac")
+            neuro = ad.perform_exam("neuro")
+            nx = ad.perform_exam("neuraxial")
+            assert "adenosine pause" in card.summary.lower()
+            assert "electromechanical dissociation" not in card.summary.lower()
+            assert "no spontaneous circulation" not in neuro.summary.lower()
+            assert "cardiac arrest" not in nx.summary.lower()
+            saw_pause = True
+            break
+    assert saw_pause

@@ -88,6 +88,7 @@ SAFETY_REVIEW = {
     "opioid_rigidity_blocked": "Treat opioid-induced glottic rigidity with a neuromuscular blocker or naloxone before attempting intubation.",
     "vasopressin_in_last": "Avoid vasopressin in local anesthetic systemic toxicity; it worsens pulmonary edema and resuscitation outcomes.",
     "beta_blocker_in_last": "Avoid beta-blockers during local anesthetic systemic toxicity.",
+    "ccb_in_last": "Avoid calcium channel blockers during local anesthetic systemic toxicity.",
     "lidocaine_in_last": "Avoid local anesthetics (including lidocaine, bupivacaine, or ropivacaine) during local anesthetic systemic toxicity.",
     "flumazenil_in_last": "Avoid flumazenil during local anesthetic systemic toxicity; it removes benzodiazepine seizure protection.",
     "high_dose_epi_in_last": "Use reduced epinephrine doses (≤ 1 mcg/kg) during LAST resuscitation.",
@@ -119,6 +120,7 @@ class CaseRun:
         self.fired: set[str] = set()
         self.used_actions: set[str] = set()
         self.achieved_at: dict[str, float] = {}
+        self._milestone_latched: set[str] = set()
         self.observations: list[dict] = []
         self.safety: list[dict] = []
         self.hints: list[dict] = []
@@ -173,10 +175,12 @@ class CaseRun:
         for outcome in self.scenario.outcomes:
             if outcome.on_action is not None:
                 continue
-            if outcome.milestone and outcome.id in self.achieved_at:
+            if outcome.milestone and outcome.id in self._milestone_latched:
                 continue
             if outcome.check(self.engine):
-                self.achieved_at.setdefault(outcome.id, self.elapsed)
+                first_at = self.achieved_at.setdefault(outcome.id, self.elapsed)
+                if outcome.milestone and (dt > 0.0 or self.elapsed > first_at + 1e-9):
+                    self._milestone_latched.add(outcome.id)
             else:
                 self.achieved_at.pop(outcome.id, None)
 

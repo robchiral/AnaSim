@@ -42,10 +42,10 @@ def test_limited_coronary_reserve_causes_reversible_ischemia_during_normoxic_tac
     ]
     for engine in engines:
         _ventilate(engine)
-        advance_time(engine, 30, monitors=False)
+        advance_time(engine, 30, dt=5.0, monitors=False)
         assert engine.state.myocardial_ischemia < 0.01
         engine.set_rhythm(RhythmType.SVT.value)
-        advance_time(engine, 90, monitors=False)
+        advance_time(engine, 90, dt=5.0, monitors=False)
         assert engine.state.sao2 > 98
     normal, coronary = engines
     peak = coronary.state.myocardial_ischemia
@@ -55,7 +55,7 @@ def test_limited_coronary_reserve_causes_reversible_ischemia_during_normoxic_tac
     assert coronary.state.st_depression_mv > 0.075
     assert coronary.state.co < 0.90 * normal.state.co
     coronary.set_rhythm(RhythmType.SINUS.value)
-    advance_time(coronary, 180, monitors=False)
+    advance_time(coronary, 180, dt=5.0, monitors=False)
     assert coronary.state.myocardial_ischemia < 0.15 * peak
     assert coronary.state.co > 0.9 * coronary.hemo.base_co_l_min
 
@@ -67,7 +67,7 @@ def test_limited_coronary_reserve_causes_reversible_ischemia_during_normoxic_tac
         baseline_rr=0,
     )
     _ventilate(anemic)
-    advance_time(anemic, 90, monitors=False)
+    advance_time(anemic, 90, dt=5.0, monitors=False)
     assert anemic.state.sao2 > 98
     assert anemic.state.myocardial_ischemia > 0.15
 
@@ -362,7 +362,8 @@ def test_steady_state_startup_adapts_to_patient_conditions(profile, engine_facto
             height=170.0,
             sex="male",
         )
-        advance_time(engine, 30.0, dt=0.5, monitors=True)
+        advance_time(engine, 20.0, dt=1.0, monitors=False)
+        advance_time(engine, 10.0, dt=0.5, monitors=True)
         assert engine.state.paw_peak < 39.0
         assert "Ppeak" not in engine.state.alarms
     else:
@@ -400,7 +401,7 @@ def test_pregnancy_changes_resting_gases_and_circulation_and_responds_to_positio
         position="left_lateral",
     )
     for engine in (control, pregnant, lateral):
-        advance_time(engine, 60, monitors=False)
+        advance_time(engine, 60, dt=5.0, monitors=False)
     assert 30 < pregnant.state.pa_co2 < 34
     assert 7.42 < pregnant.state.ph < 7.46
     assert 19 < pregnant.state.hco3 < 24
@@ -417,7 +418,7 @@ def test_pregnancy_changes_resting_gases_and_circulation_and_responds_to_positio
     assert 4.4 <= pregnant.coagulation.state.fibrinogen_g_l <= 5.4
     before = pregnant.state.co
     pregnant.set_position("left_lateral")
-    advance_time(pregnant, 60, monitors=False)
+    advance_time(pregnant, 60, dt=5.0, monitors=False)
     assert pregnant.state.co > 1.1 * before
     assert pregnant.state.co == pytest.approx(lateral.state.co, rel=0.04)
 
@@ -713,7 +714,7 @@ def test_hfref_caps_anaphylaxis_unloading_co_rise(engine_factory, advance_time):
     base_co = anaph.state.co
     for eng in (anaph, normal):
         eng.start_anaphylaxis()
-        advance_time(eng, 180.0, dt=1.0, monitors=False)
+        advance_time(eng, 180.0, dt=5.0, monitors=False)
     assert base_co < anaph.state.co < 1.45 * base_co
     assert anaph.state.co < normal.state.co
 
@@ -726,13 +727,13 @@ def test_hfref_inodilators_lower_lap_and_raise_co(engine_factory, advance_time):
         heart_failure="hfref",
     )
     hf_ctrl.give_fluid(1000.0)
-    advance_time(hf_ctrl, 120.0, dt=1.0, monitors=False)
+    advance_time(hf_ctrl, 120.0, dt=5.0, monitors=False)
     hf = copy.deepcopy(hf_ctrl)
     hf.give_drug_bolus("milri", 3500.0)
     hf.set_drug_rate("milri", 0.5)
     hf.set_drug_rate("dobu", 5.0)
-    advance_time(hf_ctrl, 240.0, dt=1.0, monitors=False)
-    advance_time(hf, 240.0, dt=1.0, monitors=False)
+    advance_time(hf_ctrl, 240.0, dt=5.0, monitors=False)
+    advance_time(hf, 240.0, dt=5.0, monitors=False)
     assert hf.state.lap < hf_ctrl.state.lap - 4.0
     assert hf.state.co > hf_ctrl.state.co + 0.5
 
@@ -806,10 +807,10 @@ def test_fowler_1986_and_steen_1978_hfref_beta1_downregulation(engine_factory, a
             start=True,
             heart_failure=heart_failure,
         )
-        advance_time(eng, 30.0, dt=1.0, monitors=False)
+        advance_time(eng, 30.0, dt=5.0, monitors=False)
         ci0 = eng.state.co / eng.patient.bsa
         eng.set_drug_rate("dobu", 8.2)
-        advance_time(eng, 300.0, dt=1.0, monitors=False)
+        advance_time(eng, 300.0, dt=5.0, monitors=False)
         return eng.state.co / eng.patient.bsa - ci0
 
     normal_gain = _dob_ci_gain("none")
@@ -826,6 +827,6 @@ def test_fowler_1986_and_steen_1978_hfref_beta1_downregulation(engine_factory, a
     pp0 = epi.state.sbp - epi.state.dbp
     co0 = epi.state.co
     epi.set_drug_rate("epi", 0.04 * epi.patient.weight)
-    advance_time(epi, 300.0, dt=1.0, monitors=False)
+    advance_time(epi, 300.0, dt=5.0, monitors=False)
     assert epi.state.co > co0 * 1.05
     assert (epi.state.sbp - epi.state.dbp) > pp0 * 1.15

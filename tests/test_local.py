@@ -39,7 +39,14 @@ def test_native_session_recovers_waveforms_controls_and_recording(server, tmp_pa
     with OPENER.open(server.url + "runtime.json") as runtime:
         assert json.load(runtime) == {"backend": "native"}
     assert request(server, "init")[0]["type"] == "ready"
-    request(server, "create", params={"mode": "awake"})
+    created = request(server, "create", params={"mode": "awake"})
+    assert created[1]["snap"]["controls"]["airway"] == "None"
+    # Unchanged native polls omit controls; live commands resend updated controls.
+    assert request(server, "poll")[0]["snap"]["controls"] is None
+    rate_reply = request(server, "cmd", id=10, name="drug_rate", args={"key": "propofol", "rate": 100})
+    assert rate_reply[1]["snap"]["controls"]["drugs"]["propofol"]["rate"] == pytest.approx(100.0)
+    assert request(server, "poll")[0]["snap"]["controls"] is None
+    request(server, "cmd", id=11, name="drug_rate", args={"key": "propofol", "rate": 0})
     request(server, "cmd", id=1, name="record", args={"active": True})
     mask_reply = request(server, "cmd", id=2, name="airway", args={"mode": "Mask"})
     assert [msg["type"] for msg in mask_reply] == ["result", "tick"]

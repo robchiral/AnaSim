@@ -180,9 +180,13 @@ def st_analyzable_scale(
     magnesium_block: float = 0.0,
     *,
     paced_wide_qrs: bool = False,
+    adenosine_av_block: float = 0.0,
+    hr: float | None = None,
 ) -> float:
     """Fraction (0-1) of ischemic ST deviation analyzable on the surface ECG."""
     if paced_wide_qrs:
+        return 0.0
+    if (hr is not None and hr <= 0.0) or (rhythm != RhythmType.VTACH and adenosine_av_block >= 0.72):
         return 0.0
     morphology = _MORPHOLOGIES.get(rhythm)
     if morphology is None or not morphology.t_amplitude:
@@ -557,6 +561,54 @@ class ECGMonitor:
         x2 = (t - t_onset) / (t_end - t_onset)
         return r1 * (1.0 - x2 * x2 * (3.0 - 2.0 * x2))
 
+    def step_invariants_changed(
+        self,
+        rhythm_type: RhythmType,
+        conduction_failure: float,
+        sodium_block: float,
+        potassium: float,
+        hyperkalemia_block: float,
+        magnesium_block: float,
+        paced_wide_qrs: bool,
+        pacing_spikes: tuple[float, ...],
+        ionized_calcium: float,
+        adenosine_av_block: float,
+    ) -> bool:
+        """Check once per simulation step whether step-invariant ECG morphology inputs changed."""
+        return (
+            rhythm_type is not self._rhythm
+            or paced_wide_qrs is not self._last_paced_wide
+            or (
+                conduction_failure != self._last_cond_failure
+                and (conduction_failure > _P_FADE[0] or self._last_cond_failure > 0.0)
+            )
+            or (
+                sodium_block != self._last_sodium_block
+                and (sodium_block > 0.0 or self._last_sodium_block > 0.0)
+            )
+            or (
+                potassium != self._last_potassium
+                and (potassium < 3.5 or potassium > 5.3 or self._last_potassium != 4.0)
+            )
+            or (
+                hyperkalemia_block != self._last_hyperk_block
+                and (hyperkalemia_block > 0.0 or self._last_hyperk_block > 0.0)
+            )
+            or (
+                magnesium_block != self._last_magnesium_block
+                and (magnesium_block > 0.0 or self._last_magnesium_block > 0.0)
+            )
+            or (
+                ionized_calcium != self._last_ionized_calcium
+                and (ionized_calcium < 1.10 or self._last_ionized_calcium < 1.10)
+            )
+            or (
+                adenosine_av_block != self._last_adenosine_av_block
+                and (adenosine_av_block > 0.0 or self._last_adenosine_av_block > 0.0)
+            )
+            or (pacing_spikes is not self._last_pacing_spikes and pacing_spikes != self._last_pacing_spikes)
+        )
+
     def step_raw(
         self,
         dt: float,
@@ -578,6 +630,8 @@ class ECGMonitor:
         ionized_calcium: float = 1.20,
         previous_rr_s: float | None = None,
         adenosine_av_block: float = 0.0,
+        *,
+        invariants_dirty: bool | None = None,
     ) -> float:
         """Fast scalar path for batched and single-sample monitor steps."""
         artifact = extra_artifact
@@ -616,10 +670,8 @@ class ECGMonitor:
         rr_s = self._rr_s
         rr2 = rr_s[2]
         rr_changed = rr_interval_s != rr2 and abs(rr_interval_s - rr2) > 1e-6
-        if (
+        needs_place = (
             beat_started
-            or rhythm_type is not self._rhythm
-            or paced_wide_qrs is not self._last_paced_wide
             or (
                 rr_changed
                 and elapsed_s
@@ -628,41 +680,22 @@ class ECGMonitor:
                 - (0.5 * (dt if dt > 1e-4 else 1e-4) if pacing_spikes else 0.0)
             )
             or (
-                conduction_failure != self._last_cond_failure
-                and (conduction_failure > _P_FADE[0] or self._last_cond_failure > 0.0)
-            )
-            or (
-                sodium_block != self._last_sodium_block
-                and (sodium_block > 0.0 or self._last_sodium_block > 0.0)
-            )
-            or (
-                potassium != self._last_potassium
-                and (potassium < 3.5 or potassium > 5.3 or self._last_potassium != 4.0)
-            )
-            or (
-                hyperkalemia_block != self._last_hyperk_block
-                and (hyperkalemia_block > 0.0 or self._last_hyperk_block > 0.0)
-            )
-            or (
-                magnesium_block != self._last_magnesium_block
-                and (magnesium_block > 0.0 or self._last_magnesium_block > 0.0)
-            )
-            or (
-                ionized_calcium != self._last_ionized_calcium
-                and (ionized_calcium < 1.10 or self._last_ionized_calcium < 1.10)
-            )
-            or (
-                adenosine_av_block != self._last_adenosine_av_block
-                and (adenosine_av_block > 0.0 or self._last_adenosine_av_block > 0.0)
-            )
-            or (
                 previous_rr_s is not None
                 and previous_rr_s != rr_s[1]
                 and 0.0 < previous_rr_s < _INF
                 and abs(previous_rr_s - rr_s[1]) > 1e-6
             )
-            or (pacing_spikes is not self._last_pacing_spikes and pacing_spikes != self._last_pacing_spikes)
-        ):
+            or (
+                self.step_invariants_changed(
+                    rhythm_type, conduction_failure, sodium_block, potassium,
+                    hyperkalemia_block, magnesium_block, paced_wide_qrs,
+                    pacing_spikes, ionized_calcium, adenosine_av_block,
+                )
+                if invariants_dirty is None
+                else invariants_dirty
+            )
+        )
+        if needs_place:
             self._last_paced_wide = paced_wide_qrs
             self._last_pacing_spikes = pacing_spikes
             self._place_beats_raw(
@@ -725,6 +758,7 @@ class ECGMonitor:
         ionized_calcium: float = 1.20,
         paced_wide_qrs: bool = False,
         pacing_spikes: tuple[float, ...] = (),
+        adenosine_av_block: float = 0.0,
     ) -> float:
         """Evaluate the instantaneous ECG voltage for the current lead without advancing timers or RNG."""
         rhythm_type = cycle.rhythm_type
@@ -746,6 +780,7 @@ class ECGMonitor:
             pacing_spikes=spikes,
             ionized_calcium=ionized_calcium,
             previous_rr_s=cycle.previous_rr_s,
+            adenosine_av_block=adenosine_av_block,
         )
         elapsed_s = cycle.elapsed_s
         val = 0.0

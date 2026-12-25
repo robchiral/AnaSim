@@ -589,27 +589,27 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Kaplan et al. (1976). *Anesthesiology*. [Nitroglycerin infusion during coronary-artery surgery](https://pubmed.ncbi.nlm.nih.gov/820217/).
 - Flaherty et al. (1982). *Circulation*. [Intravenous nitroglycerin versus sodium nitroprusside for post-CABG hypertension](https://pubmed.ncbi.nlm.nih.gov/6804108/).
 - Brown et al. (1981). *Circulation*. [Stenosis vasodilatation as a major component of nitroglycerin action](https://pubmed.ncbi.nlm.nih.gov/6794931/).
-- Levy et al. (2007). *Ann Emerg Med*. [High-dose intravenous nitroglycerin in severe decompensated heart failure](https://doi.org/10.1016/j.annemergmed.2007.02.022).
-- Anjou-Lindskog et al. (1982). *Acta Anaesthesiol Scand*. [Nitroglycerin effects on central hemodynamics and VA/Q distribution after coronary bypass](https://pubmed.ncbi.nlm.nih.gov/6815975/).
-- Anjou-Lindskog et al. (1984). *Acta Anaesthesiol Scand*. [Nitroglycerin effects on central hemodynamics and VA/Q distribution during FiO₂ 1.0 after coronary bypass](https://pubmed.ncbi.nlm.nih.gov/6424390/).
+- Levy et al. (2007). *Ann Emerg Med*. [High-dose intravenous nitroglycerin in severe decompensated heart failure](https://pubmed.ncbi.nlm.nih.gov/17509731/).
+- Anjou-Lindskog et al. (1982). *Acta Anaesthesiol Scand*. [Nitroglycerin effects on central hemodynamics and V/Q distribution after coronary bypass](https://pubmed.ncbi.nlm.nih.gov/6815975/).
+- Anjou-Lindskog et al. (1984). *Acta Anaesthesiol Scand*. [Nitroglycerin effects on central hemodynamics and V/Q distribution during FiO₂ 1.0 after coronary bypass](https://pubmed.ncbi.nlm.nih.gov/6424390/).
 - Casthely et al. (1982). *Anesth Analg*. [Intrapulmonary shunting during induced hypotension](https://pubmed.ncbi.nlm.nih.gov/6802027/).
 - Cottrell et al. (1980). *J Neurosurg*. [Intracranial pressure during nitroglycerin-induced hypotension](https://pubmed.ncbi.nlm.nih.gov/6775054/).
 - Ghani et al. (1983). *J Neurosurg*. [Effects of intravenous nitroglycerin on intracranial pressure and volume pressure response](https://pubmed.ncbi.nlm.nih.gov/6402569/).
-- Elkayam et al. (1987). *J Am Coll Cardiol*. [Early hemodynamic tolerance to continuous high-dose nitroglycerin in heart failure](https://pubmed.ncbi.nlm.nih.gov/3104435/).
+- Elkayam et al. (1987). *Circulation*. [Early hemodynamic tolerance to continuous intravenous nitroglycerin in heart failure](https://pubmed.ncbi.nlm.nih.gov/3113764/).
 - Packer et al. (1987). *N Engl J Med*. [Prevention and reversal of nitrate tolerance in congestive heart failure](https://pubmed.ncbi.nlm.nih.gov/3114637/).
 - Zimrin et al. (1988). *Circulation*. [Antianginal effects of continuous intravenous nitroglycerin over 24 hours](https://pubmed.ncbi.nlm.nih.gov/3131041/).
-- Cook et al. (1990). *Clin Pharmacol Ther*. [Pharmacokinetics, pharmacodynamics, and minimum effective clinical dose of intravenous nicardipine](https://doi.org/10.1038/clpt.1990.97).
+- Cook et al. (1990). *Clin Pharmacol Ther*. [Pharmacokinetics, pharmacodynamics, and minimum effective clinical dose of intravenous nicardipine](https://pubmed.ncbi.nlm.nih.gov/2357865/).
 - Cheung et al. (1990). *Am Heart J*. [Acute pharmacokinetic and hemodynamic effects of intravenous bolus nicardipine](https://pubmed.ncbi.nlm.nih.gov/2301242/).
 - Cheung et al. (1999). *Anesth Analg*. [Nicardipine intravenous bolus dosing during general anesthesia for cardiac operations](https://pubmed.ncbi.nlm.nih.gov/10553821/).
-- Razak et al. (1990). *Clin Pharmacol Ther*. [Effect of hepatic cirrhosis on pharmacokinetics and blood pressure response to nicardipine](https://doi.org/10.1038/clpt.1990.58).
-- Ahmed et al. (1991). *Br J Clin Pharmacol*. [Inhibitory effect of uraemia on hepatic clearance and metabolism of nicardipine](https://doi.org/10.1111/j.1365-2125.1991.tb05613.x).
+- Razak et al. (1990). *Clin Pharmacol Ther*. [Effect of hepatic cirrhosis on pharmacokinetics and blood pressure response to nicardipine](https://pubmed.ncbi.nlm.nih.gov/2328554/).
+- Ahmed et al. (1991). *Br J Clin Pharmacol*. [Inhibitory effect of uraemia on hepatic clearance and metabolism of nicardipine](https://pubmed.ncbi.nlm.nih.gov/1888642/).
 - Wallin et al. (1989). *Arch Intern Med*. [Intravenous nicardipine for severe hypertension](https://pubmed.ncbi.nlm.nih.gov/2688586/).
 - Halpern et al. (1992). *Crit Care Med*. [Multicenter comparison of intravenous nicardipine and sodium nitroprusside for postoperative hypertension](https://pubmed.ncbi.nlm.nih.gov/1458938/).
-- Bernard et al. (1991). *Anesth Analg*. [Deliberate hypotension with nicardipine or nitroprusside during total hip arthroplasty](https://doi.org/10.1213/00000539-199109000-00020).
-- Bernard et al. (1992). *Anesth Analg*. [Long-term hypotensive technique with nicardipine and nitroprusside during isoflurane anesthesia](https://doi.org/10.1213/00000539-199208000-00005).
+- Bernard et al. (1991). *Anesth Analg*. [Deliberate hypotension with nicardipine or nitroprusside during total hip arthroplasty](https://pubmed.ncbi.nlm.nih.gov/1867428/).
+- Bernard et al. (1992). *Anesth Analg*. [Long-term hypotensive technique with nicardipine and nitroprusside during isoflurane anesthesia](https://pubmed.ncbi.nlm.nih.gov/1632531/).
 - Aroney et al. (1989). *J Am Coll Cardiol*. [Inotropic effect of nicardipine in patients with heart failure](https://pubmed.ncbi.nlm.nih.gov/2808990/).
-- van Wezel et al. (1989). *Am J Cardiol*. [Antihypertensive and anti-ischemic effects of nicardipine and nitroprusside during CABG](https://doi.org/10.1016/0002-9149(89)90977-6).
-- Vincent et al. (1997). *J Cardiothorac Vasc Anesth*. [Intravenous nicardipine for postoperative arterial hypertension](https://doi.org/10.1016/S1053-0770(97)90206-8).
+- van Wezel et al. (1989). *Am J Cardiol*. [Antihypertensive and anti-ischemic effects of nicardipine and nitroprusside during CABG](https://pubmed.ncbi.nlm.nih.gov/2679035/).
+- Vincent et al. (1997). *J Cardiothorac Vasc Anesth*. [Intravenous nicardipine for postoperative arterial hypertension](https://pubmed.ncbi.nlm.nih.gov/9105985/).
 - Nishiyama et al. (2000). *Can J Anaesth*. [Continuous nicardipine infusion after evacuation of acute cerebral hemorrhage](https://pubmed.ncbi.nlm.nih.gov/11132741/).
 - Suard et al. (2025). *Clin Pharmacol Ther*. [Oxygenation effects of nicardipine versus urapidil in intensive care](https://pubmed.ncbi.nlm.nih.gov/39604146/).
 
@@ -620,15 +620,15 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - McIntosh-Yellin et al. (1993). *J Am Coll Cardiol*. [Safety and efficacy of central intravenous bolus adenosine for supraventricular tachycardia](https://pubmed.ncbi.nlm.nih.gov/8354807/).
 - DiMarco et al. (1983). *Circulation*. [Electrophysiologic effects and therapeutic use of adenosine for paroxysmal supraventricular tachycardia](https://pubmed.ncbi.nlm.nih.gov/6640877/).
 - DiMarco et al. (1985). *J Am Coll Cardiol*. [Diagnostic and therapeutic use of adenosine in supraventricular tachyarrhythmias](https://pubmed.ncbi.nlm.nih.gov/4019929/).
-- DiMarco et al. (1990). *Ann Intern Med*. [Adenosine dose ranging and comparison with verapamil for paroxysmal supraventricular tachycardia](https://doi.org/10.7326/0003-4819-113-2-104).
+- DiMarco et al. (1990). *Ann Intern Med*. [Adenosine dose ranging and comparison with verapamil for paroxysmal supraventricular tachycardia](https://pubmed.ncbi.nlm.nih.gov/2193560/).
 - Rankin et al. (1989). *Br Heart J*. [Value and limitations of adenosine in narrow and broad complex tachycardias](https://pubmed.ncbi.nlm.nih.gov/2789911/).
 - Belardinelli et al. (1989). *Prog Cardiovasc Dis*. [The cardiac effects of adenosine](https://pubmed.ncbi.nlm.nih.gov/2664879/).
 - Sollevi et al. (1984). *Anesthesiology*. [Controlled hypotension with adenosine in cerebral aneurysm surgery](https://pubmed.ncbi.nlm.nih.gov/6486502/).
-- Biaggioni et al. (1987). *Circ Res*. [Cardiovascular and respiratory effects of adenosine in conscious humans](https://doi.org/10.1161/01.res.61.5.779).
-- Wilson et al. (1990). *Circulation*. [Effects of adenosine on human coronary arterial circulation](https://doi.org/10.1161/01.cir.82.5.1595).
+- Biaggioni et al. (1987). *Circ Res*. [Cardiovascular and respiratory effects of adenosine in conscious man](https://pubmed.ncbi.nlm.nih.gov/3677336/).
+- Wilson et al. (1990). *Circulation*. [Effects of adenosine on human coronary arterial circulation](https://pubmed.ncbi.nlm.nih.gov/2225364/).
 - Fullerton et al. (1996). *Chest*. [Adenosine as a selective pulmonary vasodilator in cardiac surgical patients](https://pubmed.ncbi.nlm.nih.gov/8549214/).
 - Cushley et al. (1983). *Br J Clin Pharmacol*. [Inhaled adenosine and guanosine on airway resistance in normal and asthmatic subjects](https://pubmed.ncbi.nlm.nih.gov/6303374/).
-- Burki et al. (2005). *J Appl Physiol*. [Intravenous adenosine and dyspnea in humans](https://doi.org/10.1152/japplphysiol.00913.2004).
+- Burki et al. (2005). *J Appl Physiol*. [Intravenous adenosine and dyspnea in humans](https://pubmed.ncbi.nlm.nih.gov/15377651/).
 
 ## Heart and brain oxygen supply
 
@@ -838,7 +838,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Brater (1998). *N Engl J Med*. [Diuretic therapy](https://pubmed.ncbi.nlm.nih.gov/9691107/).
 - Chawla et al. (2013). *Crit Care*. [Standardization of the furosemide stress test in acute kidney injury](https://pubmed.ncbi.nlm.nih.gov/24053972/).
 - Dikshit et al. (1973). *N Engl J Med*. [Renal and extrarenal hemodynamic effects of furosemide after acute myocardial infarction](https://pubmed.ncbi.nlm.nih.gov/4697939/).
-- Pickkers et al. (1997). *Circulation*. [Direct prostaglandin-mediated venodilator effects of furosemide in humans](https://doi.org/10.1161/01.CIR.96.6.1847).
+- Pickkers et al. (1997). *Circulation*. [Direct prostaglandin-mediated venodilator effects of furosemide in humans](https://pubmed.ncbi.nlm.nih.gov/9323071/).
 - Jhund et al. (2000). *Br J Clin Pharmacol*. [Acute vascular effects of furosemide in heart failure](https://pubmed.ncbi.nlm.nih.gov/10886111/).
 - Biddle and Yu (1979). *Am J Cardiol*. [Furosemide effects on hemodynamics and lung water in acute pulmonary edema](https://pubmed.ncbi.nlm.nih.gov/758775/).
 - Schuster et al. (1984). *Am J Med*. [Blood volume following furosemide-induced diuresis](https://pubmed.ncbi.nlm.nih.gov/6711572/).
@@ -1102,14 +1102,11 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Reference Values for Arterial Stiffness' Collaboration (2010). *Eur Heart J*. [Reference values for aortic pulse wave velocity across age and blood pressure](https://pubmed.ncbi.nlm.nih.gov/20530030/).
 - Piccioli et al. (2023). *Front Cardiovasc Med*. [Contractility and pulse pressure during dobutamine](https://pubmed.ncbi.nlm.nih.gov/37424904/).
 - Bennett et al. (2010). *J Heart Lung Transplant*. [Blood pressure measurement reliability in continuous-flow left ventricular assist devices](https://pubmed.ncbi.nlm.nih.gov/20060321/).
-- Russell et al. (1990). *Can J Anaesth*. [Arterial to end-tidal CO₂ gradient during postoperative support](https://pubmed.ncbi.nlm.nih.gov/2115404/).
-- Luján et al. (2008). *Med Sci Monit*. [Arterial to end-tidal CO₂ gradient in airway obstruction](https://pubmed.ncbi.nlm.nih.gov/18758420/).
 - Yaron et al. (1996). *Ann Emerg Med*. [Capnographic slope and airway obstruction in asthma](https://pubmed.ncbi.nlm.nih.gov/8839525/).
 - DuBois et al. (1952). *J Appl Physiol*. [Alveolar CO₂ during the respiratory cycle](https://pubmed.ncbi.nlm.nih.gov/14907569/).
 - Bhavani-Shankar et al. (1992). *Can J Anaesth*. [Capnometry and anaesthesia](https://pubmed.ncbi.nlm.nih.gov/1643689/).
 - Verscheure et al. (2016). *Crit Care*. [Volumetric capnography: lessons from the past and current clinical applications](https://pubmed.ncbi.nlm.nih.gov/27334879/).
 - Blanch et al. (1999). *Eur Respir J*. [Volumetric capnography and Phase III slope in acute lung injury](https://pubmed.ncbi.nlm.nih.gov/10414403/).
-- Kim et al. (2019). *Am J Emerg Med*. [Arterial to end-tidal CO₂ gap after cardiac arrest](https://pubmed.ncbi.nlm.nih.gov/29685358/).
 - Tusman et al. (2009). *Respir Physiol Neurobiol*. [Pulmonary blood flow generation of cardiogenic oscillations](https://pubmed.ncbi.nlm.nih.gov/19439200/).
 - MacLeod et al. (2005). *Anaesthesia*. [Finger pulse-oximeter desaturation delay during mild hypothermia](https://pubmed.ncbi.nlm.nih.gov/15601275/).
 - Lima et al. (2002). *Crit Care Med*. [Peripheral perfusion index from the pulse oximetry signal](https://pubmed.ncbi.nlm.nih.gov/12072670/).
@@ -1267,15 +1264,15 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Reich et al. (1989). *Crit Care Med*. [Trendelenburg position and passive leg raising in anesthetized patients with coronary artery disease](https://pubmed.ncbi.nlm.nih.gov/2702840/).
 - Terai et al. (1995). *Am J Emerg Med*. [Mild Trendelenburg effects on central hemodynamics and internal jugular vein flow](https://pubmed.ncbi.nlm.nih.gov/7755812/).
 - Reuter et al. (2003). *Eur J Anaesthesiol*. [Trendelenburg positioning after cardiac surgery and intrathoracic blood volume](https://pubmed.ncbi.nlm.nih.gov/12553383/).
-- Geerts et al. (2012). *J Clin Anesth*. [Comprehensive review of Trendelenburg position versus passive leg raising](https://pubmed.ncbi.nlm.nih.gov/23228872/).
-- Kalmar et al. (2010). *Br J Anaesth*. [Cardiovascular, cerebrovascular, and respiratory homeostasis during steep Trendelenburg and pneumoperitoneum](https://doi.org/10.1093/bja/aeq018).
-- Lestar et al. (2011). *Anesth Analg*. [Hemodynamic perturbations during 45-degree Trendelenburg robotic prostatectomy](https://doi.org/10.1213/ANE.0b013e3182075d1f).
+- Geerts et al. (2012). *J Clin Anesth*. [Review of Trendelenburg position versus passive leg raising](https://pubmed.ncbi.nlm.nih.gov/23228872/).
+- Kalmar et al. (2010). *Br J Anaesth*. [Cardiovascular, cerebrovascular, and respiratory homeostasis during steep Trendelenburg and pneumoperitoneum](https://pubmed.ncbi.nlm.nih.gov/20167583/).
+- Lestar et al. (2011). *Anesth Analg*. [Hemodynamic perturbations during 45-degree Trendelenburg robotic prostatectomy](https://pubmed.ncbi.nlm.nih.gov/21233502/).
 - Cinnella et al. (2013). *Anesthesiology*. [Recruitment maneuver and PEEP effects on respiratory mechanics during laparoscopic surgery](https://pubmed.ncbi.nlm.nih.gov/23196259/).
 - Tharp et al. (2020). *Anesthesiology*. [Body habitus, pneumoperitoneum, and Trendelenburg effects on pulmonary mechanics](https://pubmed.ncbi.nlm.nih.gov/32675698/).
-- Ukere et al. (2016). *Br J Anaesth*. [Electrical impedance tomography assessment of regional ventilation across body positions](https://doi.org/10.1093/bja/aew188).
-- Kalmar et al. (2012). *Br J Anaesth*. [Cerebral hemodynamic physiology during steep Trendelenburg and pneumoperitoneum](https://doi.org/10.1093/bja/aer448).
+- Ukere et al. (2016). *Br J Anaesth*. [Electrical impedance tomography assessment of regional ventilation across body positions](https://pubmed.ncbi.nlm.nih.gov/27440635/).
+- Kalmar et al. (2012). *Br J Anaesth*. [Cerebral hemodynamic physiology during steep Trendelenburg and pneumoperitoneum](https://pubmed.ncbi.nlm.nih.gov/22258202/).
 - Schramm et al. (2014). *Anaesthesia*. [Time course of cerebrovascular autoregulation during extreme Trendelenburg positioning](https://pubmed.ncbi.nlm.nih.gov/24256501/).
-- Robba et al. (2016). *Br J Anaesth*. [Non-invasive intracranial pressure assessment during pneumoperitoneum and Trendelenburg positioning](https://doi.org/10.1093/bja/aew356).
+- Robba et al. (2016). *Br J Anaesth*. [Non-invasive intracranial pressure assessment during pneumoperitoneum and Trendelenburg positioning](https://pubmed.ncbi.nlm.nih.gov/27956677/).
 - Mavrocordatos et al. (2000). *J Neurosurg Anesthesiol*. [Neck position and head elevation effects on intracranial pressure in anesthetized patients](https://pubmed.ncbi.nlm.nih.gov/10636614/).
 
 ## Neuraxial anesthesia

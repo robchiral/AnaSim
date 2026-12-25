@@ -1,8 +1,8 @@
 """Infusion rate unit conversion.
 
 Model units: mg/sec for propofol, ketamine, lidocaine, rocuronium, amiodarone,
-furosemide, adenosine, esmolol, protamine, and tranexamic acid, mU/sec for
-vasopressin and insulin, U/sec for heparin, and ug/sec for the other drugs.
+furosemide, esmolol, protamine, and tranexamic acid, mU/sec for vasopressin
+and insulin, U/sec for heparin, and ug/sec for the other drugs.
 """
 
 import math

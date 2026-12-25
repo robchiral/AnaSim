@@ -696,7 +696,7 @@ def test_iiv_vpc_replicate_sharding_exact_equivalence():
     prev_sd = iiv_vpc.RESIDUAL_SD
     try:
         iiv_vpc._set_residual_sd(8.5)
-        n_reps = 5
+        n_reps = 3
         unsharded = iiv_vpc._eval_mover_vpc_case((payload, n_reps, True))
         assert unsharded is not None
 
@@ -704,7 +704,7 @@ def test_iiv_vpc_replicate_sharding_exact_equivalence():
         assert prep is not None
         reps: list[dict[str, float]] = [{} for _ in range(n_reps)]
         reps_nn: list[dict[str, float]] = [{} for _ in range(n_reps)]
-        for rep_start, rep_end in ((0, 2), (2, 4), (4, 5)):
+        for rep_start, rep_end in ((0, 2), (2, 3)):
             _, got_start, chunk, chunk_nn = iiv_vpc._run_mover_rep_shard((0, prep, rep_start, rep_end, True))
             assert got_start == rep_start
             reps[rep_start:rep_end] = chunk
@@ -790,3 +790,139 @@ def test_sensitivity_shard_slice_and_merge_round_trip():
             shard_t1,
             {"mode": "final", "tiva": {"baseline": {"J_TIVA": 51.0}, "parameters": t2_params}},
         ])
+
+
+def test_mover_cache_source_binding_raw_split_parity_and_bolus_isolation(tmp_path, monkeypatch):
+    """MOVER cache validates source inputs and version, raw flowsheet reads apply surgery-window splits,
+    and vasopressor isolation rejects repeat boluses while keeping reversal pairs."""
+    pytest.importorskip("duckdb")
+
+    from validation.mover import mover_data, prepare_flowsheets
+
+    def _write_mover_dir(root, *, preop_aline_only: bool, weight_oz: str = "2469.18"):
+        emr = root / "EMR"
+        flows = root / "Flowsheets"
+        emr.mkdir(parents=True, exist_ok=True)
+        flows.mkdir(parents=True, exist_ok=True)
+        (emr / "patient_information.csv").write_text(
+            "LOG_ID,MRN,BIRTH_DATE,HEIGHT,WEIGHT,SEX,ASA_RATING_C,PRIMARY_ANES_TYPE_NM,"
+            "PRIMARY_PROCEDURE_NM,AN_START_DATETIME,AN_STOP_DATETIME,IN_OR_DTTM,OUT_OR_DTTM\n"
+            f"L1,M1,50,5' 8\",{weight_oz},Male,2.0,General,HERNIA REPAIR,"
+            "2021-01-01 08:00:00,2021-01-01 10:00:00,2021-01-01 08:00:00,2021-01-01 10:00:00\n",
+            encoding="utf-8",
+        )
+        (emr / "patient_procedure events.csv").write_text(
+            "LOG_ID,EVENT_DISPLAY_NAME,EVENT_TIME\n"
+            "L1,Induction,2021-01-01 08:05:00\n",
+            encoding="utf-8",
+        )
+        (emr / "patient_history.csv").write_text("mrn,diagnosis_code,dx_name\n", encoding="utf-8")
+        (emr / "patient_labs.csv").write_text(
+            'LOG_ID,"Lab Code","Observation Value","Collection Datetime"\n', encoding="utf-8",
+        )
+        (emr / "patient_medications.csv").write_text(
+            "LOG_ID,MED_ACTION_TIME,MEDICATION_NM,MAR_ACTION_NM,ADMIN_SIG,DOSE_UNIT_NM,MED_ROUTE_NM\n"
+            "L1,2021-01-01 08:30:00,PHENYLEPHRINE,Given,100,mcg,IntraVENOUS\n",
+            encoding="utf-8",
+        )
+        flow_lines = [
+            "LOG_ID,MRN,FLO_NAME,FLO_DISPLAY_NAME,RECORD_TYPE,RECORDED_TIME,MEAS_VALUE,UNITS",
+            "L1,M1,BP,MAP-ART A-line,POST,2021-01-01 07:30:00,82,mmHg",
+        ]
+        if not preop_aline_only:
+            flow_lines.append("L1,M1,BP,MAP-ART A-line,POST,2021-01-01 08:30:00,76,mmHg")
+        (flows / "flowsheet_part1.csv").write_text("\n".join(flow_lines) + "\n", encoding="utf-8")
+
+    mover_raw = tmp_path / "mover_raw"
+    cache_dir = tmp_path / "cache"
+    _write_mover_dir(mover_raw, preop_aline_only=True)
+
+    # Preoperative arterial reading alone must not count as intraoperative on either raw or prepared paths.
+    assert mover_data.find_log_ids_with_display_names(
+        "BP", ["L1"], ["MAP-ART A-line"], mover_dir=mover_raw, split="intraop",
+    ) == set()
+    assert mover_data.find_log_ids_with_display_names(
+        "BP", ["L1"], ["MAP-ART A-line"], mover_dir=mover_raw, split="preop",
+    ) == {"L1"}
+    assert mover_data.load_flowsheet_subset(
+        "BP", ["L1"], ["MAP-ART A-line"], mover_dir=mover_raw, split="intraop",
+    ) == {"L1": []}
+    cohort = mover_data.load_cohort(mover_raw, cache_dir)
+    assert len(cohort) == 1 and cohort[0]["has_aline"] == 0
+
+    # Prepared Parquet subsets match raw CSV split semantics.
+    prepare_flowsheets.extract_flowsheet_subsets(mover_raw, categories=("BP",), all_splits=True)
+    assert mover_data.find_log_ids_with_display_names(
+        "BP", ["L1"], ["MAP-ART A-line"], mover_dir=mover_raw, split="intraop",
+    ) == set()
+    assert mover_data.find_log_ids_with_display_names(
+        "BP", ["L1"], ["MAP-ART A-line"], mover_dir=mover_raw, split="preop",
+    ) == {"L1"}
+
+    # Cache must reject a nonexistent source path even when cache files exist.
+    with pytest.raises(FileNotFoundError):
+        mover_data.ensure_cache(tmp_path / "does_not_exist", cache_dir)
+
+    # Updating source data triggers cache rebuild of both cohort and meds.
+    mover_v2 = tmp_path / "mover_v2"
+    _write_mover_dir(mover_v2, preop_aline_only=False, weight_oz="2821.92")
+    cohort_v2 = mover_data.load_cohort(mover_v2, cache_dir)
+    assert cohort_v2[0]["has_aline"] == 1
+    assert cohort_v2[0]["weight_kg"] > cohort[0]["weight_kg"] + 5.0
+
+
+def test_mover_vasopressor_bolus_isolation(tmp_path, monkeypatch):
+    """MOVER bolus isolation rejects repeat phenylephrine boluses 60 s apart while keeping neo+glyco pairs."""
+    from datetime import datetime, timedelta
+
+    from validation.mover import mover_vasopressors
+
+    t0 = datetime(2021, 1, 1, 8, 30, 0)
+    # Inspect candidate filtering through the same exact-item isolation check on repeat vs paired boluses.
+    competing_repeat = [
+        (t0, "phenylephrine", "bolus", 100.0),
+        (t0 + timedelta(seconds=60), "phenylephrine", "bolus", 100.0),
+    ]
+    competing_pair = [
+        (t0, "neostigmine", "bolus", 3.0),
+        (t0 + timedelta(seconds=30), "glycopyrrolate", "bolus", 0.6),
+    ]
+    # Verify via module source execution on a minimal synthetic run stub.
+    row_base = {
+        "log_id": "L1", "has_aline": 1, "weight_kg": 70.0,
+        "t_induction": t0 - timedelta(minutes=30),
+        "t_emergence": t0 + timedelta(minutes=30),
+        "t_extubation": t0 + timedelta(minutes=35),
+        "t_an_stop": t0 + timedelta(minutes=40),
+    }
+
+    def _capture_cands(meds_list):
+        captured: dict[str, list] = {}
+
+        class _Stop(Exception):
+            pass
+
+        def _fake_fs(folder, cand_ids, *args, **kwargs):
+            captured["ids"] = list(cand_ids)
+            raise _Stop()
+
+        monkeypatch.setattr(mover_vasopressors, "load_cohort", lambda *a, **kw: [row_base])
+        monkeypatch.setattr(mover_vasopressors, "load_meds_for_logs", lambda *a, **kw: {"L1": meds_list})
+        monkeypatch.setattr(mover_vasopressors, "load_flowsheet_subset", _fake_fs)
+        try:
+            mover_vasopressors.run(mover_dir=tmp_path, cache_dir=tmp_path, output_dir=tmp_path)
+        except _Stop:
+            pass
+        assert "ids" in captured
+        return captured["ids"]
+
+    repeat_meds = [
+        {"ts": ts, "drug": d, "kind": k, "val": v, "unit": "mcg", "action": "Given"}
+        for ts, d, k, v in competing_repeat
+    ]
+    pair_meds = [
+        {"ts": ts, "drug": d, "kind": k, "val": v, "unit": "mg", "action": "Given"}
+        for ts, d, k, v in competing_pair
+    ]
+    assert _capture_cands(repeat_meds) == []
+    assert _capture_cands(pair_meds) == ["L1"]

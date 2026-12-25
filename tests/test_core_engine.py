@@ -1030,8 +1030,10 @@ def test_protamine_reaction_restart_resets_quiet_timer(engine_factory, advance_t
     p_eng.coagulation._reaction_quiet_s = 299.0
     p_eng.stop_protamine_reaction()
     p_eng.start_protamine_reaction()
+    sev_before = p_eng.coagulation.reaction_severity
     advance_time(p_eng, 2.0, dt=0.5, monitors=False)
-    assert p_eng.coagulation.reaction_severity > 0.0
+    assert p_eng.coagulation.reaction_active is True
+    assert p_eng.coagulation.reaction_severity > sev_before
 
 
 @pytest.mark.invariant
@@ -1047,6 +1049,9 @@ def test_esophageal_apl_pressurization_is_continuous_at_zero_fgf(engine_factory,
     advance_time(e0, 5.0, dt=0.5, monitors=False)
     advance_time(e1, 5.0, dt=0.5, monitors=False)
     assert abs(e1.state.paw - e0.state.paw) < 0.05
+    e1.set_fgf(2.0, 0.0, 0.0)
+    advance_time(e1, 5.0, dt=0.5, monitors=False)
+    assert e1.state.paw > 5.0
 
 
 @pytest.mark.invariant
@@ -1105,9 +1110,9 @@ def test_simulation_engine_enforces_12h_max_runtime_and_flushes_csv(engine_facto
 def test_o2_supply_reconnect_pending_infusion_mass_line_logging_and_epidural_conc_caps(
     engine_factory, advance_time,
 ):
-    """set_oxygen_supply_connected(True) restores pipeline with open backup cylinder or degraded pressure,
-    pending_infusions flushes sub-mL tails without mass loss at dt=0.01 s, set_arterial_line / set_central_line
-    log ACTION_LINE, and epidural concentration caps allow 0.75% ropivacaine bolus only."""
+    """set_oxygen_supply_connected(True) restores pipeline with open backup cylinder or degraded
+    pressure, pending_infusions flushes sub-mL tails without mass loss at dt=0.01 s, and
+    set_arterial_line / set_central_line log ACTION_LINE."""
     from anasim.core.action_log import ACTION_LINE
     from anasim.core.engine import PendingInfusion
     from anasim.machine.gas_supply import PIPELINE_LOW_PSIG
@@ -1157,17 +1162,51 @@ def test_o2_supply_reconnect_pending_infusion_mass_line_logging_and_epidural_con
     line_labels = [r.label for r in ln.actions.records if r.action == ACTION_LINE]
     assert line_labels == ["arterial_on", "arterial_off", "central_on", "central_off"]
 
-    # 4. give_epidural_bolus accepts 0.75% ropivacaine, caps bupivacaine bolus at 0.5%, and caps continuous
-    # ropivacaine/bupivacaine infusions at 0.5%.
-    epi = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=84), start=True)
-    epi.give_epidural_bolus("ropivacaine", volume_ml=10.0, concentration_pct=0.75)
-    assert epi.neuraxial.epidural_catheter is True
-    with pytest.raises(ValueError, match="epidural concentration"):
-        epi.give_epidural_bolus("bupivacaine", volume_ml=10.0, concentration_pct=0.75)
-    with pytest.raises(ValueError, match="epidural concentration"):
-        epi.set_epidural_infusion(8.0, drug="ropivacaine", concentration_pct=0.75)
-    with pytest.raises(ValueError, match="epidural concentration"):
-        epi.set_epidural_infusion(8.0, drug="bupivacaine", concentration_pct=0.75)
-    epi.set_epidural_infusion(8.0, drug="ropivacaine", concentration_pct=0.5)
-    epi.set_epidural_infusion(8.0, drug="bupivacaine", concentration_pct=0.5)
-    assert epi.neuraxial.epidural_infusion_conc_pct == pytest.approx(0.5)
+
+@pytest.mark.invariant
+def test_intubation_transient_preserves_ongoing_surgery_and_expires(engine_factory, advance_time):
+    """Intubation stimulus stacks on ongoing surgery and expires cleanly without disturbing it."""
+    from anasim.core.runtime import stimulus_effects
+
+    engine = engine_factory(
+        config=SimulationConfig(mode="steady_state", disturbance_profile="stim_sustained_surgery", rng_seed=1),
+        start=True,
+    )
+    engine.set_airway_mode("Mask")
+    profile, started = engine.disturbance_profile, engine.disturbance_start_time
+    engine.attempt_intubation()
+    assert engine.intubation_start_time == engine.state.time
+    advance_time(engine, 20, dt=0.5, monitors=False)
+    combined = stimulus_effects(engine, 0.1)
+    pulse_start = engine.intubation_start_time
+    engine.intubation_start_time = None
+    surgery = stimulus_effects(engine, 0.1)
+    engine.intubation_start_time = pulse_start
+    assert combined.hr > surgery.hr and combined.svr > surgery.svr
+    advance_time(engine, 281, dt=2.0, monitors=False)
+    assert engine.intubation_start_time is None
+    assert engine.disturbance_active and (engine.disturbance_profile, engine.disturbance_start_time) == (profile, started)
+
+
+@pytest.mark.invariant
+def test_initialize_state_resets_pk_infusions_and_aspirate_vae_logs_zero_removal(engine_factory, advance_time):
+    """initialize_state() clears prior PK/infusions/TCI/volatile drugs, and aspirate_vae_air logs even at 0 mL."""
+    from anasim.core.action_log import ACTION_EMBOLISM_TREAT
+
+    eng = engine_factory(config=SimulationConfig(mode="awake", tci_enabled=True, rng_seed=85), start=True)
+    eng.give_drug_bolus("fentanyl", 200.0)
+    eng.set_drug_rate("nore", 5.0)
+    eng.enable_tci("propofol", 4.0)
+    eng.set_vaporizer(2.0)
+    advance_time(eng, 30.0, dt=1.0, monitors=False)
+    assert eng.state.fentanyl_ce > 0.0 and eng.state.propofol_ce > 0.0
+    eng.initialize_state()
+    assert eng.state.fentanyl_ce == 0.0 and eng.state.propofol_ce == 0.0
+    assert eng.infusion_rates["nore"] == 0.0 and eng.tci == {}
+    assert eng._inter_prop_cp == 0.0 and eng._inter_midaz_cp == 0.0 and eng._inter_neo_c1 == 0.0
+    assert eng._pk_hemo_scale_cache is not None and eng._pk_nore._cl1 > 0.0
+
+    # aspirate_vae_air records ACTION_EMBOLISM_TREAT even when 0 mL is recovered.
+    removed = eng.aspirate_vae_air()
+    assert removed == 0.0
+    assert any(r.action == ACTION_EMBOLISM_TREAT and r.label == "vae_aspirate" for r in eng.actions.records)

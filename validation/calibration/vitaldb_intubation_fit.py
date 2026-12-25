@@ -121,10 +121,11 @@ RESP_FIELDS = ("mv", "va", "rr", "vt", "etco2", "etco2_signal_valid")
 _ORIG_STEP = vr.step_headless
 
 
-def _recording_step(engine: SimulationEngine, dt: float) -> None:
+def _recording_step(engine: SimulationEngine, dt: float) -> bool:
     """Advance the engine and keep its ventilation and CO2 state (``record_resp`` mechanisms only)."""
-    _ORIG_STEP(engine, dt)
+    advanced = _ORIG_STEP(engine, dt)
     _CAP.setdefault("resp", []).append((engine.state.time, *(float(getattr(engine.state, f)) for f in RESP_FIELDS)))
+    return advanced
 
 
 VENT_MECH: dict[str, Any] = {}

@@ -140,9 +140,8 @@ def _preoxygenate() -> ScenarioStep:
 
 
 def _require_loc(engine) -> tuple[bool, str]:
-    bis = monitor_value(engine, "bis")
     ga_loc = loss_of_response(engine, dex_sedation=False)
-    if ga_loc >= 0.85 or (math.isfinite(bis) and bis < 65.0 and ga_loc >= 0.15):
+    if math.isfinite(ga_loc) and ga_loc >= 0.85:
         return True, ""
     return False, "Awaiting loss of consciousness (check Neuro in Exam & labs)"
 
@@ -217,7 +216,7 @@ def _give_rocuronium() -> ScenarioStep:
 def _require_intubation_depth(engine) -> tuple[bool, str]:
     bis = monitor_value(engine, "bis")
     ga_loc = loss_of_response(engine, dex_sedation=False)
-    if ga_loc >= 0.90 or (math.isfinite(bis) and bis < 60.0 and ga_loc >= 0.15):
+    if math.isfinite(ga_loc) and (ga_loc >= 0.90 or (ga_loc >= 0.85 and math.isfinite(bis) and bis < 60.0)):
         return True, ""
     return False, "Deepen hypnosis before intubation (check Neuro in Exam & labs)"
 

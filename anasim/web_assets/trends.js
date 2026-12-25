@@ -479,15 +479,16 @@ export class Trends {
     if (tableKey === this._lastTableKey) return;
     this._lastTableKey = tableKey;
     const rows = [];
-    const tof = this.nmbRows.filter((row) => usableNmb(row, "tof"));
+    const tof = this.nmbRows.filter((row) => row[1] === "tof");
     let index = latestIdx;
     let tofIndex = tof.length - 1;
     for (let t = latestBucket; t >= start; t -= interval) {
       while (index >= 0 && this.samples[index].time > t + 0.5) index--;
       if (index < 0) break;
-      // The latest TOF ratio within one row interval, as a cuff reading would be charted.
+      // Select the latest TOF train in the interval and show a ratio only when valid.
       while (tofIndex >= 0 && tof[tofIndex][0] > t + 0.5) tofIndex--;
-      const ratio = tofIndex >= 0 && tof[tofIndex][0] > t - interval ? tof[tofIndex][2] : null;
+      const latestTof = tofIndex >= 0 && tof[tofIndex][0] > t - interval ? tof[tofIndex] : null;
+      const ratio = latestTof && usableNmb(latestTof, "tof") ? latestTof[2] : null;
       rows.push({ time: t, sample: this.samples[index], tof: ratio });
     }
     for (const entry of this.events) {

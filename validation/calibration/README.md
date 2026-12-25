@@ -18,7 +18,7 @@ Scripts that replay VitalDB cases read cached tracks from
 ```bash
 python -m validation.calibration.vitaldb_noise
 python -m validation.calibration.literature_runner
-python -m validation.calibration.vitaldb_intubation_fit cv --names ...
+python -m validation.calibration.vitaldb_intubation_fit cv --names lit_pulse stretch_30
 python -m validation.calibration.etomidate_intubation
 python -m validation.calibration.target_suite
 python -m validation.calibration.sensitivity --mode final
@@ -37,8 +37,8 @@ summary JSON to stdout.
 | Script | Output | Scope |
 |--------|--------|-------|
 | `vitaldb_noise.py` | [results/vitaldb_bp_noise.json](results/vitaldb_bp_noise.json), `results/vitaldb_art_sbp_residuals.npz` | Empirical VitalDB cuff-vs-arterial within-patient SD (6.02 mmHg) and detrended 90-s pre-incision arterial SAP residual bank |
-| `literature_runner.py` | JSON via `--out` | Protocol-matched replays of 20 TIVA studies (30 arms) and 5 N₂O-free sevoflurane studies (8 steady-state endpoints) with VitalDB nadir noise and discrepancy-adjusted `z` at `tau = 3` percentage points |
-| `vitaldb_intubation_fit.py` | JSON to stdout (`run` writes `results/vitaldb_fit/<name>.json`; saved CV: [results/vitaldb_intubation_cv.json](results/vitaldb_intubation_cv.json)) | Fivefold patient-grouped cross-validation of post-intubation decay profiles across 795 VitalDB inductions (511 TIVA and 284 sevoflurane) |
+| `literature_runner.py` | stdout (JSON via `--out`) | Protocol-matched replays of 20 TIVA studies (30 arms) and 5 N₂O-free sevoflurane studies (8 steady-state endpoints) with VitalDB nadir noise and discrepancy-adjusted `z` at `tau = 3` percentage points |
+| `vitaldb_intubation_fit.py` | JSON to stdout (`run` writes `results/vitaldb_fit/<name>.json`; saved CV: [results/vitaldb_intubation_cv.json](results/vitaldb_intubation_cv.json)) | Fivefold patient-grouped cross-validation of post-intubation decay profiles across 795 VitalDB inductions (511 TIVA and 284 BIS-timed and ventilator-onset-anchored sevoflurane) |
 | `etomidate_intubation.py` | JSON to stdout (saved multi-profile summary: [results/etomidate_intubation_cv.json](results/etomidate_intubation_cv.json)) | Six published etomidate intubation studies checking the intubation response without propofol vasodilation |
 | `target_suite.py` | stdout (`--out` for JSON; `--save-baseline` writes [results/target_suite_baseline.json](results/target_suite_baseline.json)) | Composite TIVA and sevoflurane calibration objectives (`J_TIVA`, `J_sevo`) and VitalDB/study error limits |
 | `sensitivity.py` | [results/sensitivity_final.json](results/sensitivity_final.json) | One-at-a-time `±25%` sensitivity analysis across 26 TIVA and surgical-stimulus parameters and 10 sevoflurane and overlap parameters |

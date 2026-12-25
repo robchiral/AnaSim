@@ -208,24 +208,49 @@ def calc_nore_effects_split(
     """
     if ce_nore <= 0.0:
         return 0.0, 1.0, 1.0, 1.0
-    ce_n = _finite_nonneg(ce_nore)
-    if ce_n <= 0.0:
-        return 0.0, 1.0, 1.0, 1.0
-    basal_n = _finite_nonneg(basal_nore_ce)
-    depth = clamp01(anesthetic_depth)
-    n_scale = _finite_nonneg(nore_scale, 1.0)
-    exo_threshold = 1.35 * basal_n
-    basal_eff = max(0.0, min(ce_n, exo_threshold) - basal_n * (1.0 - depth)) * n_scale
-    exo_eff = max(0.0, ce_n - exo_threshold) * n_scale
-    if basal_eff <= 0.0 and exo_eff <= 0.0:
-        return 0.0, 1.0, 1.0, 1.0
-    age_c = _finite_nonneg(age_chronotropy, 1.0)
-    b1_dr = _finite_pos(beta1_dr, 1.0)
-    a_dr = _finite_pos(alpha_dr, 1.0)
-    hf_hr = _finite_nonneg(hf_beta_hr, 1.0)
-    hf_sv = _finite_nonneg(hf_beta_sv, 1.0)
-    pr = clamp01(preload_reserve)
-    basal_pr = pr if basal_preload_reserve is None else clamp01(basal_preload_reserve)
+    if math.isfinite(
+        ce_nore + basal_nore_ce + age_chronotropy + beta1_dr + alpha_dr
+        + anesthetic_depth + nore_scale + hf_beta_hr + hf_beta_sv + preload_reserve
+        + (0.0 if basal_preload_reserve is None else basal_preload_reserve)
+    ):
+        ce_n = float(ce_nore)
+        basal_n = basal_nore_ce if basal_nore_ce > 0.0 else 0.0
+        depth = 0.0 if anesthetic_depth <= 0.0 else (1.0 if anesthetic_depth >= 1.0 else float(anesthetic_depth))
+        n_scale = nore_scale if nore_scale > 0.0 else 0.0
+        exo_threshold = 1.35 * basal_n
+        basal_eff = max(0.0, min(ce_n, exo_threshold) - basal_n * (1.0 - depth)) * n_scale
+        exo_eff = max(0.0, ce_n - exo_threshold) * n_scale
+        if basal_eff <= 0.0 and exo_eff <= 0.0:
+            return 0.0, 1.0, 1.0, 1.0
+        age_c = age_chronotropy if age_chronotropy > 0.0 else 0.0
+        b1_dr = beta1_dr if beta1_dr > 1e-6 else 1e-6
+        a_dr = alpha_dr if alpha_dr > 1e-6 else 1e-6
+        hf_hr = hf_beta_hr if hf_beta_hr > 0.0 else 0.0
+        hf_sv = hf_beta_sv if hf_beta_sv > 0.0 else 0.0
+        pr = 0.0 if preload_reserve <= 0.0 else (1.0 if preload_reserve >= 1.0 else float(preload_reserve))
+        if basal_preload_reserve is None:
+            basal_pr = pr
+        else:
+            basal_pr = 0.0 if basal_preload_reserve <= 0.0 else (1.0 if basal_preload_reserve >= 1.0 else float(basal_preload_reserve))
+    else:
+        ce_n = _finite_nonneg(ce_nore)
+        if ce_n <= 0.0:
+            return 0.0, 1.0, 1.0, 1.0
+        basal_n = _finite_nonneg(basal_nore_ce)
+        depth = clamp01(anesthetic_depth)
+        n_scale = _finite_nonneg(nore_scale, 1.0)
+        exo_threshold = 1.35 * basal_n
+        basal_eff = max(0.0, min(ce_n, exo_threshold) - basal_n * (1.0 - depth)) * n_scale
+        exo_eff = max(0.0, ce_n - exo_threshold) * n_scale
+        if basal_eff <= 0.0 and exo_eff <= 0.0:
+            return 0.0, 1.0, 1.0, 1.0
+        age_c = _finite_nonneg(age_chronotropy, 1.0)
+        b1_dr = _finite_pos(beta1_dr, 1.0)
+        a_dr = _finite_pos(alpha_dr, 1.0)
+        hf_hr = _finite_nonneg(hf_beta_hr, 1.0)
+        hf_sv = _finite_nonneg(hf_beta_sv, 1.0)
+        pr = clamp01(preload_reserve)
+        basal_pr = pr if basal_preload_reserve is None else clamp01(basal_preload_reserve)
 
     if basal_eff > 0.0:
         basal_beta = hill_function(basal_eff / b1_dr, 25.0, 1.0)
@@ -396,18 +421,36 @@ def compute_anesthetic_factors(
         and eff_etom_sv == 0.0
     ):
         return 1.0, 1.0, 1.0
-    viability = clamp01(brainstem_viability)
-    vagal_safe = clamp01(vagal)
-    vagal_age = clamp(age_vagal_tone, 0.25, 1.50) if math.isfinite(age_vagal_tone) else 1.0
-    vagal_eff_scale = (1.0 - vagal_safe) * vagal_age
-    symp_gain = clamp(sympathetic_gain, 0.0, 4.0) if math.isfinite(sympathetic_gain) else 1.0
-    emax_sv = clamp(emax_prop_sv_age, -0.95, 0.0) if math.isfinite(emax_prop_sv_age) else cfg.emax_prop_sv_typ
-    cp = 0.0 if ce_prop == 0.0 else _finite_nonneg(ce_prop)
-    cr = 0.0 if ce_opioid == 0.0 else _finite_nonneg(ce_opioid)
-    cs = 0.0 if ce_sevo == 0.0 else _finite_nonneg(ce_sevo)
-    cr_vagal = 0.0 if ce_remi_vagal == 0.0 else _finite_nonneg(ce_remi_vagal)
-    midaz_adj = 0.0 if adjunct_midaz == 0.0 else _finite_nonneg(adjunct_midaz)
-    etom_adj = 0.0 if adjunct_etom == 0.0 else _finite_nonneg(adjunct_etom)
+    if math.isfinite(
+        ce_prop + ce_opioid + ce_sevo + ce_remi_vagal + sympathetic_gain
+        + emax_prop_sv_age + vagal + adjunct_midaz + adjunct_etom
+        + eff_etom_tpr + eff_etom_sv + brainstem_viability + age_vagal_tone
+    ):
+        viability = 0.0 if brainstem_viability <= 0.0 else (1.0 if brainstem_viability >= 1.0 else float(brainstem_viability))
+        vagal_safe = 0.0 if vagal <= 0.0 else (1.0 if vagal >= 1.0 else float(vagal))
+        vagal_age = 0.25 if age_vagal_tone < 0.25 else (1.50 if age_vagal_tone > 1.50 else float(age_vagal_tone))
+        vagal_eff_scale = (1.0 - vagal_safe) * vagal_age
+        symp_gain = 0.0 if sympathetic_gain < 0.0 else (4.0 if sympathetic_gain > 4.0 else float(sympathetic_gain))
+        emax_sv = -0.95 if emax_prop_sv_age < -0.95 else (0.0 if emax_prop_sv_age > 0.0 else float(emax_prop_sv_age))
+        cp = ce_prop if ce_prop > 0.0 else 0.0
+        cr = ce_opioid if ce_opioid > 0.0 else 0.0
+        cs = ce_sevo if ce_sevo > 0.0 else 0.0
+        cr_vagal = ce_remi_vagal if ce_remi_vagal > 0.0 else 0.0
+        midaz_adj = adjunct_midaz if adjunct_midaz > 0.0 else 0.0
+        etom_adj = adjunct_etom if adjunct_etom > 0.0 else 0.0
+    else:
+        viability = clamp01(brainstem_viability)
+        vagal_safe = clamp01(vagal)
+        vagal_age = clamp(age_vagal_tone, 0.25, 1.50) if math.isfinite(age_vagal_tone) else 1.0
+        vagal_eff_scale = (1.0 - vagal_safe) * vagal_age
+        symp_gain = clamp(sympathetic_gain, 0.0, 4.0) if math.isfinite(sympathetic_gain) else 1.0
+        emax_sv = clamp(emax_prop_sv_age, -0.95, 0.0) if math.isfinite(emax_prop_sv_age) else cfg.emax_prop_sv_typ
+        cp = 0.0 if ce_prop == 0.0 else _finite_nonneg(ce_prop)
+        cr = 0.0 if ce_opioid == 0.0 else _finite_nonneg(ce_opioid)
+        cs = 0.0 if ce_sevo == 0.0 else _finite_nonneg(ce_sevo)
+        cr_vagal = 0.0 if ce_remi_vagal == 0.0 else _finite_nonneg(ce_remi_vagal)
+        midaz_adj = 0.0 if adjunct_midaz == 0.0 else _finite_nonneg(adjunct_midaz)
+        etom_adj = 0.0 if adjunct_etom == 0.0 else _finite_nonneg(adjunct_etom)
     if cr > 0.0 and cfg.opioid_cv_saturation > 0.0:
         cr = cfg.opioid_cv_saturation * math.tanh(cr / cfg.opioid_cv_saturation)
 
@@ -494,6 +537,23 @@ class ReceptorBlockade:
     alpha_response: float
 
 
+def _no_receptor_blockade(age_chronotropy: float) -> ReceptorBlockade:
+    return ReceptorBlockade(
+        beta1_dr=1.0,
+        beta2_dr=1.0,
+        alpha_dr=1.0,
+        beta_occ=0.0,
+        alpha_occ=0.0,
+        vagal=0.0,
+        vagal_hr=0.0,
+        amiodarone=0.0,
+        amiodarone_hr=0.0,
+        beta_response=1.0,
+        sympathetic_hr_response=age_chronotropy,
+        alpha_response=1.0,
+    )
+
+
 def compute_receptor_blockade(
     cfg: HemodynamicConfig,
     ce_esmolol: float,
@@ -519,56 +579,48 @@ def compute_receptor_blockade(
         and ce_amiodarone_hr <= 0.0
         and ce_neostigmine <= 0.0
     ):
-        age_chronotropy = clamp(float(age_chronotropy), 0.0, 2.0) if math.isfinite(age_chronotropy) else 1.0
-        return ReceptorBlockade(
-            beta1_dr=1.0,
-            beta2_dr=1.0,
-            alpha_dr=1.0,
-            beta_occ=0.0,
-            alpha_occ=0.0,
-            vagal=0.0,
-            vagal_hr=0.0,
-            amiodarone=0.0,
-            amiodarone_hr=0.0,
-            beta_response=1.0,
-            sympathetic_hr_response=age_chronotropy,
-            alpha_response=1.0,
-        )
-    ce_esmolol = 0.0 if ce_esmolol == 0.0 else _finite_nonneg(ce_esmolol)
-    ce_labetalol = 0.0 if ce_labetalol == 0.0 else _finite_nonneg(ce_labetalol)
-    ce_glyco = 0.0 if ce_glyco == 0.0 else _finite_nonneg(ce_glyco)
-    ce_atropine = 0.0 if ce_atropine == 0.0 else _finite_nonneg(ce_atropine)
-    ce_amiodarone = 0.0 if ce_amiodarone == 0.0 else _finite_nonneg(ce_amiodarone)
-    ce_amiodarone_hr = 0.0 if ce_amiodarone_hr == 0.0 else _finite_nonneg(ce_amiodarone_hr)
-    ce_prop_cv = 0.0 if ce_prop_cv == 0.0 else _finite_nonneg(ce_prop_cv)
-    ce_sevo_pos = 0.0 if ce_sevo == 0.0 else _finite_nonneg(ce_sevo)
-    ce_neostigmine = 0.0 if ce_neostigmine == 0.0 else _finite_nonneg(ce_neostigmine)
-    age_chronotropy = clamp(float(age_chronotropy), 0.0, 2.0) if math.isfinite(age_chronotropy) else 1.0
-    age_antimuscarinic = clamp(float(age_antimuscarinic), 0.0, 2.0) if math.isfinite(age_antimuscarinic) else 1.0
-    brainstem_viability = clamp01(float(brainstem_viability)) if math.isfinite(brainstem_viability) else 1.0
-    if (
-        ce_esmolol <= 0.0
-        and ce_labetalol <= 0.0
-        and ce_glyco <= 0.0
-        and ce_atropine <= 0.0
-        and ce_amiodarone <= 0.0
-        and ce_amiodarone_hr <= 0.0
-        and ce_neostigmine <= 0.0
+        age_c = clamp(float(age_chronotropy), 0.0, 2.0) if math.isfinite(age_chronotropy) else 1.0
+        return _no_receptor_blockade(age_c)
+    if math.isfinite(
+        ce_esmolol + ce_labetalol + ce_glyco + ce_atropine + ce_amiodarone
+        + ce_amiodarone_hr + ce_prop_cv + ce_sevo + ce_neostigmine
+        + age_chronotropy + age_antimuscarinic + brainstem_viability
     ):
-        return ReceptorBlockade(
-            beta1_dr=1.0,
-            beta2_dr=1.0,
-            alpha_dr=1.0,
-            beta_occ=0.0,
-            alpha_occ=0.0,
-            vagal=0.0,
-            vagal_hr=0.0,
-            amiodarone=0.0,
-            amiodarone_hr=0.0,
-            beta_response=1.0,
-            sympathetic_hr_response=age_chronotropy,
-            alpha_response=1.0,
-        )
+        ce_esmolol = ce_esmolol if ce_esmolol > 0.0 else 0.0
+        ce_labetalol = ce_labetalol if ce_labetalol > 0.0 else 0.0
+        ce_glyco = ce_glyco if ce_glyco > 0.0 else 0.0
+        ce_atropine = ce_atropine if ce_atropine > 0.0 else 0.0
+        ce_amiodarone = ce_amiodarone if ce_amiodarone > 0.0 else 0.0
+        ce_amiodarone_hr = ce_amiodarone_hr if ce_amiodarone_hr > 0.0 else 0.0
+        ce_prop_cv = ce_prop_cv if ce_prop_cv > 0.0 else 0.0
+        ce_sevo_pos = ce_sevo if ce_sevo > 0.0 else 0.0
+        ce_neostigmine = ce_neostigmine if ce_neostigmine > 0.0 else 0.0
+        age_chronotropy = 0.0 if age_chronotropy < 0.0 else (2.0 if age_chronotropy > 2.0 else float(age_chronotropy))
+        age_antimuscarinic = 0.0 if age_antimuscarinic < 0.0 else (2.0 if age_antimuscarinic > 2.0 else float(age_antimuscarinic))
+        brainstem_viability = 0.0 if brainstem_viability <= 0.0 else (1.0 if brainstem_viability >= 1.0 else float(brainstem_viability))
+    else:
+        ce_esmolol = 0.0 if ce_esmolol == 0.0 else _finite_nonneg(ce_esmolol)
+        ce_labetalol = 0.0 if ce_labetalol == 0.0 else _finite_nonneg(ce_labetalol)
+        ce_glyco = 0.0 if ce_glyco == 0.0 else _finite_nonneg(ce_glyco)
+        ce_atropine = 0.0 if ce_atropine == 0.0 else _finite_nonneg(ce_atropine)
+        ce_amiodarone = 0.0 if ce_amiodarone == 0.0 else _finite_nonneg(ce_amiodarone)
+        ce_amiodarone_hr = 0.0 if ce_amiodarone_hr == 0.0 else _finite_nonneg(ce_amiodarone_hr)
+        ce_prop_cv = 0.0 if ce_prop_cv == 0.0 else _finite_nonneg(ce_prop_cv)
+        ce_sevo_pos = 0.0 if ce_sevo == 0.0 else _finite_nonneg(ce_sevo)
+        ce_neostigmine = 0.0 if ce_neostigmine == 0.0 else _finite_nonneg(ce_neostigmine)
+        age_chronotropy = clamp(float(age_chronotropy), 0.0, 2.0) if math.isfinite(age_chronotropy) else 1.0
+        age_antimuscarinic = clamp(float(age_antimuscarinic), 0.0, 2.0) if math.isfinite(age_antimuscarinic) else 1.0
+        brainstem_viability = clamp01(float(brainstem_viability)) if math.isfinite(brainstem_viability) else 1.0
+        if (
+            ce_esmolol <= 0.0
+            and ce_labetalol <= 0.0
+            and ce_glyco <= 0.0
+            and ce_atropine <= 0.0
+            and ce_amiodarone <= 0.0
+            and ce_amiodarone_hr <= 0.0
+            and ce_neostigmine <= 0.0
+        ):
+            return _no_receptor_blockade(age_chronotropy)
     if ce_esmolol > 0.0 or ce_labetalol > 0.0:
         esmolol_beta = ce_esmolol / cfg.esmolol_kb
         labetalol_beta = ce_labetalol / cfg.labetalol_kb_beta

@@ -156,6 +156,7 @@ from .action_log import (
     ACTION_BAG_MASK,
     ACTION_BLOOD_GAS,
     ACTION_CHEST_DECOMPRESS,
+    ACTION_CIRCULATION_LOST,
     ACTION_CIRCULATION_RESTORED,
     ACTION_COAG_PANEL,
     ACTION_COMPRESSIONS,
@@ -202,7 +203,6 @@ from .drug_api import (
     population_tci_reference_co,
 )
 from .drug_registry import DRUG_REGISTRY, get_drug_spec, resolve_bolus_drug
-from .exam import ExamFinding, perform_patient_exam
 from .initialization import initialize_engine_state
 from .state import (
     AirwayStatus,
@@ -212,6 +212,9 @@ from .state import (
     WaveformSample,
 )
 from .tci import TCIController
+
+if TYPE_CHECKING:
+    from .exam import ExamFinding
 
 OUTPUT_WINDOW_S = 20.0  # Waveform history kept in output_buffer
 BAG_RR_RANGE = (1.0, 40.0)  # breaths/min
@@ -442,7 +445,9 @@ class SimulationEngine(DrugControllerMixin):
         self.etco2_readout = EtCO2Readout()
         self._tol_current = 0.0
         self._pk_hemo_scale_cache: tuple[float, float, float, float] | None = None
-        self._st_scale_cache: tuple[tuple[RhythmType, float, float, float, float, bool], float] | None = None
+        self._st_scale_cache: (
+            tuple[tuple[RhythmType, float, float, float, float, bool, bool, bool], float] | None
+        ) = None
         self._last_pk_circulation: float | None = None
         self._last_synced_circulation: float | None = None
         self._pk_blood_out_ml = 0.0
@@ -467,6 +472,7 @@ class SimulationEngine(DrugControllerMixin):
 
         self._pulseless_s = 0.0
         self._last_rosc_time = -math.inf
+        self._circulation_lost_logged = False
         self._crisis_induced_arrhythmia = False
         self._intravascular_epidural_epi_active = False
         self._auto_placed_high_spinal_catheter = False
@@ -486,6 +492,7 @@ class SimulationEngine(DrugControllerMixin):
         self._step_gas = None
         self._last_synced_circulation = None
         self._last_rosc_time = -math.inf
+        self._circulation_lost_logged = False
         self._crisis_induced_arrhythmia = False
         self._intravascular_epidural_epi_active = False
         self._auto_placed_high_spinal_catheter = False
@@ -494,6 +501,10 @@ class SimulationEngine(DrugControllerMixin):
         self._txa_bolus_mg = 0.0
         self._dantrolene_given_mg = 0.0
         self._adenosine_bronch = 0.0
+        self._inter_prop_cp = self._last_inter_prop_cp = 0.0
+        self._inter_midaz_cp = self._last_inter_midaz_cp = 0.0
+        self._inter_neo_c1 = self._last_inter_neo_c1 = 0.0
+        self._inter_neo_ce_nmj = self._last_inter_neo_ce_nmj = 0.0
         self._inter_sux_c1 = self._last_inter_sux_c1 = 0.0
         self._tox_ph = None
         self._last_crisis_pending = False
@@ -512,6 +523,27 @@ class SimulationEngine(DrugControllerMixin):
         self._applied_inter_neo_ce_nmj = -1.0
         self._nmb_idle_clean = False
         self._resp_fluid_sync_snap = None
+        if self._initialized:
+            for model in self._pk_all_models:
+                model.reset()
+            for key, model in self.pump_pk.items():
+                model.reset()
+                model.update_hemodynamics(1.0, population_tci_reference_co(key))
+            self.tci.clear()
+            self._tci_accumulators.clear()
+            self._pump_needs_reset.clear()
+            for key in self.infusion_rates:
+                self.infusion_rates[key] = 0.0
+            self.pk_sevo.reset()
+            self.pk_n2o.reset()
+            self.pk_albuterol.reset()
+            self.lipid_infusion_ml_min = 0.0
+            self.magnesium_infusion_g_hr = 0.0
+            self._pulseless_s = 0.0
+            self._pk_hemo_pending = None
+            self._pk_hemo_scale_cache = None
+            self._pk_hemo_applied_gen = [0] * len(self._pk_all_entries)
+            self._last_pk_circulation = None
         self.state.temp_c = self.patient.baseline_temp
         self.state.fluid_warmer = self.config.fluid_warmer_enabled
         initialize_engine_state(self)
@@ -1328,7 +1360,7 @@ class SimulationEngine(DrugControllerMixin):
             self.actions.record(self.state.time, ACTION_FLUID, label=label, amount=volume_ml)
 
     def give_drug_bolus(self, drug_name: str, amount: float):
-        """Give a hand bolus in the drug's registry unit; it adds dose / V1 to C1.
+        """Give a hand bolus in the drug's registry unit; it adds dose / V1 to C1 (or the distal cardiac transit pool for central-line adenosine).
 
         Population TCI pump models omit it. Sugammadex goes to the TOF model for binding.
         """
@@ -2125,8 +2157,7 @@ class SimulationEngine(DrugControllerMixin):
         """Aspirate intravascular air from a right-atrial CVC; returns mL removed."""
         removed = self.embolism.aspirate_vae()
         self._sync_thoracic_crisis_state()
-        if removed > 0.0:
-            self.actions.record(self.state.time, ACTION_EMBOLISM_TREAT, label="vae_aspirate", amount=removed)
+        self.actions.record(self.state.time, ACTION_EMBOLISM_TREAT, label="vae_aspirate", amount=removed)
         return removed
 
     def _sync_neuraxial_state(self) -> None:
@@ -3039,8 +3070,16 @@ class SimulationEngine(DrugControllerMixin):
             )
             if st.blood_flow_l_min < 0.05:
                 q_blend = clamp01(st.blood_flow_l_min / 0.05)
-                st.post_oxy_po2 = st.pre_oxy_po2 + q_blend * (st.post_oxy_po2 - st.pre_oxy_po2)
-                st.post_oxy_so2 = st.pre_oxy_so2 + q_blend * (st.post_oxy_so2 - st.pre_oxy_so2)
+                ecmo.blend_last_pass_for_low_flow(
+                    q_blend,
+                    transport.co2[2],
+                    transport.oxygen[2],
+                    transport.base[2],
+                    transport.hb[2],
+                    self.state.temp_c,
+                    self.resp._chemistry_for_pool(2),
+                    methb_fraction=methb,
+                )
         if ecmo.is_arterial_support:
             self.resp._update_extracorporeal_regional_gases(
                 ecmo, ecmo._last_pass, pulm_q, self.state.temp_c,
@@ -4105,9 +4144,15 @@ class SimulationEngine(DrugControllerMixin):
         self.hemo.sync_unstim_rate()
 
     def _record_circulation_restored(self, time: float) -> None:
-        if time != self._last_rosc_time:
+        if time != self._last_rosc_time or self._circulation_lost_logged:
             self._last_rosc_time = time
+            self._circulation_lost_logged = False
             self.actions.record(time, ACTION_CIRCULATION_RESTORED)
+
+    def _record_circulation_lost(self, time: float) -> None:
+        if not self._circulation_lost_logged:
+            self._circulation_lost_logged = True
+            self.actions.record(time, ACTION_CIRCULATION_LOST)
 
     def _sync_cardiac_state(
         self,
@@ -4139,9 +4184,15 @@ class SimulationEngine(DrugControllerMixin):
         else:
             should_reseed = bool(reseed_monitors)
         if was_intrinsic_perfusing is False and runtime_core.is_perfusing(self, hemo_state):
-            self._record_circulation_restored(float(self.state.time if rosc_time is None else rosc_time))
+            if self.state.cardiac_arrest or self._circulation_lost_logged:
+                self._record_circulation_restored(float(self.state.time if rosc_time is None else rosc_time))
+        elif (
+            not runtime_core.is_systemic_perfusing(self, hemo_state)
+            and (was_intrinsic_perfusing is True or hemo_state.rhythm_type in PULSELESS_RHYTHMS)
+        ):
+            self._record_circulation_lost(float(self.state.time if rosc_time is None else rosc_time))
         if runtime_core.is_systemic_perfusing(self, hemo_state):
-            if self.state.cardiac_arrest or self._pulseless_s > 0.0:
+            if self.state.cardiac_arrest or self._circulation_lost_logged:
                 self._record_circulation_restored(float(self.state.time if rosc_time is None else rosc_time))
             self._pulseless_s = 0.0
             self.state.cardiac_arrest = False
@@ -4275,6 +4326,7 @@ class SimulationEngine(DrugControllerMixin):
                 ionized_calcium=self.hemo.fluids.arterial_ionized_calcium(coronary_ph),
                 paced_wide_qrs=paced_wide,
                 pacing_spikes=pacing_spikes,
+                adenosine_av_block=self.hemo.adenosine_av_block,
             )
 
     def set_cpr_quality(
@@ -4812,6 +4864,8 @@ class SimulationEngine(DrugControllerMixin):
 
     def perform_exam(self, domain: str) -> ExamFinding:
         """Perform a bedside physical exam or focused ultrasound assessment."""
+        from .exam import perform_patient_exam
+
         finding = perform_patient_exam(self, domain)
         self.exam_findings.append(finding)
         self.actions.record(
@@ -4836,29 +4890,40 @@ class SimulationEngine(DrugControllerMixin):
         if self.recorder:
             self.recorder.stop()
 
+    def _advance_step(self, dt: float, *, update_monitors: bool = True) -> tuple[bool, bool]:
+        """Advance the clock by up to dt, stopping at MAX_SIMULATION_TIME_S.
+
+        Returns ``(advanced, reached_limit)``.
+        """
+        if not math.isfinite(dt) or dt <= 0.0 or not self.running:
+            return False, self.max_time_reached
+        remaining = MAX_SIMULATION_TIME_S - self.state.time
+        if remaining <= 1e-9:
+            self.running = False
+            return False, True
+        step_dt = min(dt, remaining)
+        reached_limit = (remaining - step_dt) <= 1e-9
+        if step_dt >= MIN_DT_S:
+            runtime_core.step_simulation(self, step_dt, update_monitors=update_monitors)
+            self.state.time = (
+                MAX_SIMULATION_TIME_S if reached_limit else round(self.state.time + step_dt, 9)
+            )
+        elif reached_limit:
+            self.state.time = MAX_SIMULATION_TIME_S
+        else:
+            return False, False
+        if reached_limit:
+            self.running = False
+        return True, reached_limit
+
     def step(self, dt: float):
         """Advance by up to dt, stopping at MAX_SIMULATION_TIME_S; a RecordingError occurs after the state has advanced."""
         dt = bounded_number("dt", dt, 0.0, 2.0, unit="s")
         if 0.0 < dt < MIN_DT_S:
             raise ValueError(f"dt must be 0 or at least {MIN_DT_S:g} s")
-        if dt == 0.0 or not self.running:
+        advanced, reached_limit = self._advance_step(dt, update_monitors=True)
+        if not advanced:
             return
-        remaining = MAX_SIMULATION_TIME_S - self.state.time
-        if remaining <= 1e-9:
-            self.running = False
-            return
-        step_dt = min(dt, remaining)
-        reached_limit = (remaining - step_dt) <= 1e-9
-        if step_dt >= MIN_DT_S:
-            runtime_core.step_simulation(self, step_dt)
-            self.state.time = (
-                MAX_SIMULATION_TIME_S if reached_limit else round(self.state.time + step_dt, 9)
-            )
-        else:
-            self.state.time = MAX_SIMULATION_TIME_S
-            reached_limit = True
-        if reached_limit:
-            self.running = False
         output = self.output_buffer
         cutoff = self.state.time - OUTPUT_WINDOW_S
         while len(output) > 1 and output[0].time < cutoff:

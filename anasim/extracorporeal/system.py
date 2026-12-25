@@ -6,6 +6,7 @@ import math
 
 from anasim.core.utils import clamp, clamp01, clamp_finite
 from anasim.patient.domain import bounded_number, require_bool
+from anasim.physiology.blood_gas_math import resolve_blood_contents
 
 from .cardioplegia import (
     CORONARY_SINUS_HIGH_MMHG,
@@ -335,7 +336,9 @@ class ExtracorporealSystem:
     def _finish_ecmo_session(self, fresh: bool, prime: float) -> float:
         st = self.state
         st.reservoir_volume_ml = 0.0
-        st.aortic_cross_clamp = st.cardioplegia_arrest = st.bypass_alarm_mode = st.reservoir_low_alarm = False
+        st.aortic_cross_clamp = st.cardioplegia_arrest = st.reservoir_low_alarm = False
+        if fresh or st.mode is not ExtracorporealMode.VA_ECMO:
+            st.bypass_alarm_mode = False
         if fresh:
             st.primed_volume_ml = prime
             return prime
@@ -599,30 +602,86 @@ class ExtracorporealSystem:
     def blend_last_pass_for_low_flow(
         self,
         q_blend: float,
-        pre_pco2_37: float,
-        pre_ph_37: float,
-        pre_po2: float,
-        pre_so2: float,
+        pre_co2_mmol_l: float,
+        pre_o2_l_l: float,
+        base_meq_l: float,
+        hb_g_dl: float,
+        temp_c: float,
+        chemistry,
+        *,
+        methb_fraction: float = 0.0,
     ) -> None:
-        """Blend cached post-oxygenator pass toward pre-oxygenator inlet across ultra-low flow."""
+        """Blend cached post-oxygenator contents toward inlet across ultra-low flow and re-resolve equilibrium."""
         lp = self._last_pass
         if lp is None:
             return
         w = clamp01(q_blend)
+        co2_blend = pre_co2_mmol_l + w * (lp.co2_out_mmol_l - pre_co2_mmol_l)
+        o2_blend = pre_o2_l_l + w * (lp.o2_out_l_l - pre_o2_l_l)
+        methb = clamp01(methb_fraction)
+        frac_scale = 1.0 - methb
+        hb_o2 = max(0.0, float(hb_g_dl)) * frac_scale
+        pco2_37, ph_37, po2_out, sat_out, _, _ = resolve_blood_contents(
+            chemistry,
+            co2_blend,
+            o2_blend,
+            base_meq_l,
+            hb_o2,
+            temp_c,
+            pco2_guess=lp.pre_pco2_37 + w * (lp.pco2_out_37 - lp.pre_pco2_37),
+            ph_guess=lp.pre_ph_37 + w * (lp.ph_out_37 - lp.pre_ph_37),
+            po2_guess=lp.pre_po2 + w * (lp.post_po2 - lp.pre_po2),
+            methb_fraction=methb,
+        )
+        post_so2 = float(sat_out * frac_scale * 100.0)
+        pre_po2 = lp.pre_po2
+        pre_so2 = lp.pre_so2
+        pre_pco2_37 = lp.pre_pco2_37
+        pre_ph_37 = lp.pre_ph_37
+        if self.is_vv:
+            recirc = clamp01(self.state.recirculation_fraction)
+            if recirc >= 1.0 - 1e-9:
+                pre_po2 = float(po2_out)
+                pre_so2 = post_so2
+                pre_pco2_37 = float(pco2_37)
+                pre_ph_37 = float(ph_37)
+            elif recirc > 0.0:
+                pre_co2_eff = pre_co2_mmol_l + recirc * (co2_blend - pre_co2_mmol_l)
+                pre_o2_eff = pre_o2_l_l + recirc * (o2_blend - pre_o2_l_l)
+                p_pre_co2, p_pre_ph, p_pre_po2, sat_pre, _, _ = resolve_blood_contents(
+                    chemistry,
+                    pre_co2_eff,
+                    pre_o2_eff,
+                    base_meq_l,
+                    hb_o2,
+                    temp_c,
+                    pco2_guess=lp.pre_pco2_37,
+                    ph_guess=lp.pre_ph_37,
+                    po2_guess=lp.pre_po2,
+                    methb_fraction=methb,
+                )
+                pre_po2 = float(p_pre_po2)
+                pre_so2 = float(sat_pre * frac_scale * 100.0)
+                pre_pco2_37 = float(p_pre_co2)
+                pre_ph_37 = float(p_pre_ph)
         self._last_pass = OxygenatorPassResult(
-            co2_out_mmol_l=lp.co2_out_mmol_l,
-            o2_out_l_l=lp.o2_out_l_l,
-            pco2_out_37=pre_pco2_37 + w * (lp.pco2_out_37 - pre_pco2_37),
-            ph_out_37=pre_ph_37 + w * (lp.ph_out_37 - pre_ph_37),
+            co2_out_mmol_l=co2_blend,
+            o2_out_l_l=o2_blend,
+            pco2_out_37=float(pco2_37),
+            ph_out_37=float(ph_37),
             o2_transfer_l_min=lp.o2_transfer_l_min,
             co2_removal_l_min=lp.co2_removal_l_min,
-            pre_po2=lp.pre_po2,
-            pre_so2=lp.pre_so2,
-            post_po2=pre_po2 + w * (lp.post_po2 - pre_po2),
-            post_so2=pre_so2 + w * (lp.post_so2 - pre_so2),
-            pre_pco2_37=lp.pre_pco2_37,
-            pre_ph_37=lp.pre_ph_37,
+            pre_po2=pre_po2,
+            pre_so2=pre_so2,
+            post_po2=float(po2_out),
+            post_so2=post_so2,
+            pre_pco2_37=pre_pco2_37,
+            pre_ph_37=pre_ph_37,
         )
+        self.state.pre_oxy_po2 = pre_po2
+        self.state.pre_oxy_so2 = pre_so2
+        self.state.post_oxy_po2 = float(po2_out)
+        self.state.post_oxy_so2 = post_so2
 
     def set_heater_cooler(self, on: bool, target_c: float | None = None) -> None:
         if not self.is_active:
@@ -671,7 +730,7 @@ class ExtracorporealSystem:
                     -math.expm1(-dt * cpb_flow_frac * max(0.2, circ) / 1800.0)
                 )
         elif self.state.post_cpb_vasoplegia > 0.0 and circ > 0.0:
-            # Post-CPB vasoplegia resolves slowly over hours (tau ~4 h) unless treated with pressors/MB.
+            # Post-CPB vasoplegia resolves slowly over hours (tau ~4 h); pressors/MB counteract the SVR fall downstream.
             self.state.post_cpb_vasoplegia *= math.exp(-dt * circ / 14400.0)
             if self.state.post_cpb_vasoplegia < 1e-4:
                 self.state.post_cpb_vasoplegia = 0.0
@@ -976,7 +1035,17 @@ class ExtracorporealSystem:
         """
         st = self.state
         cfg = self.config
-        if not self.is_cpb or not math.isfinite(dt) or dt <= 0.0:
+        if (
+            not self.is_cpb
+            or not math.isfinite(dt)
+            or dt <= 0.0
+            or not (
+                math.isfinite(patient_blood_volume_ml)
+                and math.isfinite(patient_stressed_vol_ml)
+                and math.isfinite(patient_mcfp_mmhg)
+                and math.isfinite(venous_compliance_ml_mmhg)
+            )
+        ):
             return 0.0, st.blood_flow_l_min if self.is_active else 0.0
 
         dt = min(dt, 3600.0)

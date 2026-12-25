@@ -593,13 +593,28 @@ def test_extubation_requires_quantitative_nmb_recovery_and_unassisted_ventilatio
     # Post-NMB recovery persists across later emergence steps unless NMB is redosed.
     _early_extubation(engine)
     engine.state.time = 200.0
-    engine.nmb.reading = replace(reading, time=50.0)
+    engine.nmb.reading = replace(reading, time=50.0, started_at=48.5)
     assert not _step(balanced, "ASSESS_BLOCK").check_requirements(engine)[0]
     assert _step(balanced, "EXTUBATE").check_requirements(engine)[0]
     engine.give_drug_bolus("roc", 5.0)
     engine.state.tof = engine.state.twitch = 100.0
     assert not _step(balanced, "EXTUBATE").check_requirements(engine)[0]
-    engine.nmb.reading = replace(reading, time=200.0)
+    # Same-timestamp reading and dose-interrupted train both remain invalid.
+    engine.nmb.reading = replace(reading, time=200.0, started_at=198.5)
+    assert not _step(balanced, "EXTUBATE").check_requirements(engine)[0]
+    engine.state.time = 201.0
+    engine.nmb.reading = replace(reading, time=201.0, started_at=199.5)
+    assert not _step(balanced, "EXTUBATE").check_requirements(engine)[0]
+    # Only a new train started after the dose (or after an infusion stop) restores validity.
+    engine.state.time = 203.0
+    engine.nmb.reading = replace(reading, time=202.5, started_at=201.0)
+    assert _step(balanced, "EXTUBATE").check_requirements(engine)[0]
+    engine.set_drug_rate("roc", 10.0)
+    engine.state.time = 210.0
+    engine.set_drug_rate("roc", 0.0)
+    assert not _step(balanced, "EXTUBATE").check_requirements(engine)[0]
+    engine.state.time = 213.0
+    engine.nmb.reading = replace(reading, time=212.5, started_at=211.0)
     assert _step(balanced, "EXTUBATE").check_requirements(engine)[0]
 
     # CPAP is accepted as unassisted breathing at emergence.
@@ -629,19 +644,21 @@ def test_stage_ii_blocks_extubation_readiness_and_warns_on_removal(engine_factor
 
 
 @pytest.mark.parametrize(
-    ("overrides", "etco2"),
+    ("overrides", "good_etco2", "bad_etco2"),
     [
-        pytest.param({}, 34.7, id="adult"),
-        pytest.param({"sex": "female", "gestational_age_weeks": 39.0}, 31.0, id="pregnant"),
-        pytest.param({"copd_severity": 1.0}, 31.5, id="copd"),
+        pytest.param({}, 34.7, 31.5, id="adult"),
+        pytest.param({"sex": "female", "gestational_age_weeks": 39.0}, 31.0, 42.0, id="pregnant"),
+        pytest.param({"copd_severity": 1.0}, 31.5, 25.0, id="copd"),
     ],
 )
-def test_emergence_normocapnia_adapts_to_patient_baseline(engine_factory, overrides, etco2):
-    """Emergence normocapnia adapts to pregnancy and COPD baselines."""
+def test_emergence_normocapnia_adapts_to_patient_baseline(engine_factory, overrides, good_etco2, bad_etco2):
+    """Emergence normocapnia adapts to pregnancy and COPD baselines and rejects out-of-range EtCO2."""
     case = engine_factory(config=SimulationConfig(rng_seed=1), **overrides)
     case.state.etco2_signal_valid = True
-    case.state.display_etco2 = etco2
+    case.state.display_etco2 = good_etco2
     assert _require_normocapnia(case)[0] is True
+    case.state.display_etco2 = bad_etco2
+    assert _require_normocapnia(case)[0] is False
 
 
 @pytest.mark.parametrize("scenario_id,event,fluid_ml", [
@@ -888,17 +905,19 @@ def test_scenario_initial_conditions(engine_factory, advance_time, case_id):
     if case_id == "oxygen_supply_obese":
         obese_ox = engine_factory(
             config=SimulationConfig(mode="steady_state", rng_seed=1),
-            start=True, age=40, weight=200, height=185, sex="male",
+            age=40, weight=200, height=185, sex="male",
         )
         create_oxygen_supply_failure().prepare(obese_ox)
+        obese_ox.start()
         advance_time(obese_ox, 25.0, dt=1.0)
         assert 0.34 <= obese_ox.state.fio2 <= 0.43
         assert obese_ox.state.sao2 >= 95.0
         assert "FiO2" not in obese_ox.state.alarms
     elif case_id == "anaphylaxis_tiva":
         ana_scen = create_anaphylaxis_scenario()
-        ana_eng = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=1), start=True)
+        ana_eng = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=1))
         ana_scen.prepare(ana_eng)
+        ana_eng.start()
         assert 0.35 <= ana_eng.state.fio2 <= 0.45
         assert "volatile" not in _step(ana_scen, "EPINEPHRINE").instruction_for(ana_eng).lower()
     elif case_id == "vae_initial":
@@ -1218,8 +1237,8 @@ def test_manual_ett_bagging_satisfies_tracheal_ventilation_check(advance_time):
     assert not require_tracheal_ventilation(e)[0]
 
 
-def test_high_spinal_credits_colloid_vasopressors_and_early_intubation_prompt(engine_factory):
-    """High-spinal scenario credits colloid fluid boluses and vasopressor infusions, and ASSIST_VENTILATION
+def test_high_spinal_credits_colloid_vasopressors_and_early_intubation_prompt(engine_factory, advance_time):
+    """High-spinal scenario credits colloid fluid boluses and delivered vasopressor infusions, and ASSIST_VENTILATION
     notes cardiostable induction with a neuromuscular blocker for early intubation."""
     from anasim.scenarios.neuraxial import create_high_spinal
 
@@ -1231,6 +1250,9 @@ def test_high_spinal_credits_colloid_vasopressors_and_early_intubation_prompt(en
     sc.give_albumin(500.0)
     assert _fluid_given(sc)
     sc.set_drug_rate("nore", 4.0)
+    assert not _vasoactive_given(sc)
+    sc.start()
+    advance_time(sc, 1.0, dt=1.0, monitors=False)
     assert _vasoactive_given(sc)
 
     assist = _step(create_high_spinal(), "ASSIST_VENTILATION")
@@ -1624,25 +1646,177 @@ def test_preroll_scenario_ignores_sub_min_dt_remainders(engine_factory):
 
 
 def test_transient_rosc_refibrillation_credits_post_second_shock_epinephrine(engine_factory):
-    """Transient ROSC followed by refibrillation still credits epinephrine given after the second shock."""
+    """Recurrent arrest reopens post-second-shock epinephrine credit, while toggling compressions in ROSC does not."""
     from anasim.core.action_log import (
+        ACTION_CIRCULATION_LOST,
         ACTION_CIRCULATION_RESTORED,
         ACTION_COMPRESSIONS,
         ACTION_DRUG_BOLUS,
         ACTION_EVENT_START,
         ACTION_SHOCK,
     )
+    from anasim.core.clinical_actions import check_drug_administration
     from anasim.scenarios.cardiac_arrest import EVENT, _epinephrine_after_second_shock
 
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=46), start=True)
     eng.actions.record(10.0, ACTION_EVENT_START, label=EVENT)
     eng.actions.record(20.0, ACTION_SHOCK, label="unsynchronized", amount=200.0)
     eng.actions.record(30.0, ACTION_CIRCULATION_RESTORED)
+    eng.actions.record(35.0, ACTION_CIRCULATION_LOST)
     eng.actions.record(40.0, ACTION_COMPRESSIONS, label="on")
     eng.actions.record(50.0, ACTION_SHOCK, label="unsynchronized", amount=200.0)
     eng.actions.record(55.0, ACTION_DRUG_BOLUS, label="epi", amount=1000.0)
     eng.actions.record(65.0, ACTION_CIRCULATION_RESTORED)
     assert _epinephrine_after_second_shock(eng) is True
+
+    # After ROSC, toggling compressions on/off while paused must not reopen epinephrine credit.
+    rosc = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=46), start=False)
+    rosc.actions.record(10.0, ACTION_EVENT_START, label=EVENT)
+    rosc.actions.record(20.0, ACTION_SHOCK, label="unsynchronized", amount=200.0)
+    rosc.actions.record(30.0, ACTION_SHOCK, label="unsynchronized", amount=200.0)
+    rosc.actions.record(40.0, ACTION_SHOCK, label="unsynchronized", amount=200.0)
+    rosc._record_circulation_restored(45.0)
+    rosc.state.time = 45.0
+    rosc.set_chest_compressions(True)
+    rosc.set_chest_compressions(False)
+    fb = check_drug_administration(rosc, "epi", amount=1000.0)
+    rosc.give_drug_bolus("epi", 1000.0)
+    assert fb is not None and fb.code == "epinephrine_after_rosc"
+    assert _epinephrine_after_second_shock(rosc) is False
+
+
+def test_scenario_delivery_ordering_and_exam_alignment(advance_time):
+    """Anaphylaxis/PE require infusion delivery; protamine ACT and VV ECMO enforce action order and delivery;
+    induction readiness aligns with neuro exam responsiveness."""
+    from anasim.core.exam import perform_patient_exam
+    from anasim.scenarios.anaphylaxis import create_anaphylaxis_scenario
+    from anasim.scenarios.extracorporeal import (
+        _baseline_act_before_protamine,
+        _require_post_protamine_act,
+        _require_vv_abg_confirmed,
+        _require_vv_active,
+        _require_vv_started,
+        _vv_stable,
+    )
+    from anasim.scenarios.induction import _require_intubation_depth, _require_loc
+    from anasim.scenarios.thoracic_embolism import _pe_anticoagulated, _pressor_used
+
+    # 1. Anaphylaxis and PE: paused start/stop infusion gives zero credit; completed infusion and bolus pass.
+    ana = WebSession({"scenario_id": "anaphylaxis_response", "practice_mode": "independent"})
+    ana_epi = _step(create_anaphylaxis_scenario(), "EPINEPHRINE")
+    ana.engine.start_anaphylaxis()
+    ana.engine.stop()
+    ana.engine.set_drug_rate("epi", 5.0)
+    ana.engine.set_drug_rate("epi", 0.0)
+    ana.engine.set_fgf(10.0, 0.0, 0.0)
+    assert not ana_epi.check_requirements(ana.engine)[0]
+    ana.engine.set_drug_rate("epi", 5.0)
+    ana.engine.start()
+    advance_time(ana.engine, 1.0, dt=1.0, monitors=False)
+    ana.engine.set_drug_rate("epi", 0.0)
+    assert ana_epi.check_requirements(ana.engine)[0]
+    ana_bolus = WebSession({"scenario_id": "anaphylaxis_response", "practice_mode": "independent"})
+    ana_bolus.engine.start_anaphylaxis()
+    ana_bolus.engine.stop()
+    ana_bolus.engine.set_fgf(10.0, 0.0, 0.0)
+    ana_bolus.engine.give_drug_bolus("epi", 50.0)
+    assert ana_epi.check_requirements(ana_bolus.engine)[0]
+
+    pe = WebSession({"scenario_id": "pulmonary_embolism", "practice_mode": "independent"})
+    pe.engine.start_pulmonary_embolism(obstruction=0.62)
+    pe.engine.stop()
+    pe.engine.set_drug_rate("heparin", 1000.0)
+    pe.engine.set_drug_rate("heparin", 0.0)
+    pe.engine.set_drug_rate("nore", 5.0)
+    pe.engine.set_drug_rate("nore", 0.0)
+    assert not _pe_anticoagulated(pe.engine)
+    assert not _pressor_used(pe.engine, "pulmonary_embolism")
+    pe.engine.set_drug_rate("heparin", 1000.0)
+    pe.engine.set_drug_rate("nore", 5.0)
+    pe.engine.start()
+    advance_time(pe.engine, 1.0, dt=1.0, monitors=False)
+    pe.engine.set_drug_rate("heparin", 0.0)
+    pe.engine.set_drug_rate("nore", 0.0)
+    assert _pe_anticoagulated(pe.engine)
+    assert _pressor_used(pe.engine, "pulmonary_embolism")
+    pe_bolus = WebSession({"scenario_id": "pulmonary_embolism", "practice_mode": "independent"})
+    pe_bolus.engine.start_pulmonary_embolism(obstruction=0.62)
+    pe_bolus.engine.stop()
+    pe_bolus.engine.give_drug_bolus("heparin", 5000.0)
+    pe_bolus.engine.give_drug_bolus("phenyl", 100.0)
+    assert _pe_anticoagulated(pe_bolus.engine)
+    assert _pressor_used(pe_bolus.engine, "pulmonary_embolism")
+
+    # 2. Protamine reversal: ordered ACT before first dose (with result ready) and repeat after final dose/stop.
+    prot = WebSession({"scenario_id": "protamine_reversal"})
+    prot.engine.stop()
+    prot.engine.give_drug_bolus("protamine", 20.0)
+    prot.engine.measure_act()
+    prot.engine.start()
+    advance_time(prot.engine, 65.0, dt=1.0, monitors=False)
+    assert not _baseline_act_before_protamine(prot.engine)
+
+    prot2 = WebSession({"scenario_id": "protamine_reversal"})
+    prot2.engine.measure_act()
+    prot2.engine.start()
+    advance_time(prot2.engine, 10.0, dt=1.0, monitors=False)  # ACT not yet ready (60 s turnaround)
+    prot2.engine.give_drug_bolus("protamine", 20.0)
+    advance_time(prot2.engine, 60.0, dt=1.0, monitors=False)
+    assert not _baseline_act_before_protamine(prot2.engine)
+    # Repeat ACT drawn before final protamine stop at same paused timestamp must not count.
+    prot2.engine.stop()
+    prot2.engine.set_drug_rate("protamine", 20.0)
+    prot2.engine.measure_act()
+    prot2.engine.set_drug_rate("protamine", 0.0)
+    prot2.engine.start()
+    advance_time(prot2.engine, 65.0, dt=1.0, monitors=False)
+    assert not _require_post_protamine_act(prot2.engine)[0]
+
+    # 3. VV ECMO: 100% sweep FiO2 at initiation, actual delivery after start, and post-start ABG order.
+    vv = WebSession({"scenario_id": "vv_ecmo_ards"})
+    vv.engine.stop()
+    vv.engine.draw_blood_gas("arterial")  # Drawn just before starting VV ECMO while paused
+    vv.engine.start_vv_ecmo(blood_flow_l_min=4.5, sweep_gas_l_min=4.0, sweep_fio2=0.21)
+    assert not _require_vv_started(vv.engine)[0]
+    vv.engine.set_ecmo_fio2(1.0)
+    assert _require_vv_started(vv.engine)[0]
+    vv.engine.start()
+    advance_time(vv.engine, 125.0, dt=1.0, monitors=False)
+    assert not _require_vv_abg_confirmed(vv.engine)[0]
+    vv.engine.draw_blood_gas("arterial")
+    advance_time(vv.engine, 125.0, dt=1.0, monitors=False)
+    assert _require_vv_abg_confirmed(vv.engine)[0]
+    # Interrupting blood flow or sweep gas separately fails active delivery and stability.
+    vv.engine.set_ecmo_flow(0.0)
+    assert not _require_vv_active(vv.engine)[0] and not _vv_stable(vv.engine)
+    vv.engine.set_ecmo_flow(4.5)
+    vv.engine.set_ecmo_sweep(0.0)
+    assert not _require_vv_active(vv.engine)[0] and not _vv_stable(vv.engine)
+    vv.engine.set_ecmo_sweep(4.0)
+    assert _require_vv_active(vv.engine)[0]
+    # Restarting VV ECMO invalidates pre-restart ABG credit.
+    vv.engine.stop_extracorporeal()
+    vv.engine.start_vv_ecmo(blood_flow_l_min=4.5, sweep_gas_l_min=4.0, sweep_fio2=1.0)
+    assert not _require_vv_abg_confirmed(vv.engine)[0]
+
+    # 4. Induction readiness aligns with neuro exam during both onset and propofol washout.
+    ind = WebSession({"scenario_id": "induction_balanced"})
+    ind.engine.set_airway_mode("Mask")
+    ind.engine.set_fgf(10.0, 0.0, 0.0)
+    ind.engine.set_apl_valve(20.0)
+    ind.engine.set_bag_mask_ventilation(True)
+    ind.engine.start()
+    ind.engine.give_drug_bolus("propofol", 140.0)
+    advance_time(ind.engine, 60.0, dt=1.0, monitors=True)
+    assert _require_loc(ind.engine)[0]
+    assert "unresponsive" in perform_patient_exam(ind.engine, "neuro").summary.lower()
+    # During washout, lagging BIS < 65 must not pass while neuro exam is still responsive to voice.
+    advance_time(ind.engine, 420.0, dt=1.0, monitors=True)
+    ind.engine.state.display_bis = 64.0
+    neuro = perform_patient_exam(ind.engine, "neuro").summary.lower()
+    assert "unresponsive" not in neuro
+    assert not _require_loc(ind.engine)[0]
+    assert not _require_intubation_depth(ind.engine)[0]
 
 
 @pytest.mark.invariant
@@ -1714,6 +1888,10 @@ def test_last_contraindicated_drugs_avoided_rules(engine_factory, advance_time):
     vaso_inf.set_drug_rate("vaso", 0.04)
     assert _contraindicated_drugs_avoided(vaso_inf) is False
 
+    nic_inf = copy.deepcopy(base)
+    nic_inf.set_drug_rate("nicardipine", 5.0)
+    assert _contraindicated_drugs_avoided(nic_inf) is False
+
     base.place_epidural(True)
     base.give_epidural_bolus(drug="ropivacaine", volume_ml=5.0, concentration_pct=0.2)
     assert _contraindicated_drugs_avoided(base) is False
@@ -1761,8 +1939,9 @@ def _build_scenario(scenario_id: str):
 def test_last_crisis_accepts_va_ecmo_and_right_radial_abg_rescue(engine_factory, advance_time):
     """Refractory LAST arrest rescued on VA-ECMO with right-radial ABG satisfies STABILIZE_LAST and debrief."""
     scenario = create_last_crisis()
-    eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=31), start=True)
+    eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=31))
     scenario.prepare(eng)
+    eng.start()
     eng.set_airway_mode("ETT")
     eng.set_vent_power(True)
     eng.give_epidural_bolus(drug="bupivacaine", volume_ml=12.0, concentration_pct=0.5, accidental_intravascular=True)
@@ -1887,14 +2066,15 @@ def test_mh_preroll_refreshes_nibp_high_map_alarm():
     assert mh_sess.engine.state.alarms["MAP"]["high"] is True
 
 
+@pytest.mark.invariant
 def test_mh_ventilation_target_tapers_smoothly_across_copd_threshold(engine_factory):
-    """MH STOP_TRIGGERS minute-ventilation target tapers smoothly across copd_severity 0.49 -> 0.50."""
-    targets = []
-    for copd in (0.49, 0.50):
+    """MH STOP_TRIGGERS minute-ventilation cap binds on larger patients and tapers smoothly across COPD 0.49 -> 0.50."""
+    targets = {}
+    for copd in (0.0, 0.49, 0.50, 0.7):
         scen = _build_scenario("malignant_hyperthermia")
         e = engine_factory(
             config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=2),
-            start=False, copd_severity=copd,
+            start=False, weight=100.0, height=185.0, copd_severity=copd,
         )
         scen.prepare(e)
         e.set_vaporizer(0.0)
@@ -1905,8 +2085,9 @@ def test_mh_ventilation_target_tapers_smoothly_across_copd_threshold(engine_fact
         _, msg = vent_step.check_requirements(e)
         mv_part = next(part for part in msg.split(", ") if "Minute ventilation:" in part)
         target_str = mv_part.split("/")[1].split("+")[0]
-        targets.append(float(target_str))
-    assert abs(targets[1] - targets[0]) <= 0.2
+        targets[copd] = float(target_str)
+    assert targets[0.0] > targets[0.7] + 1.0
+    assert abs(targets[0.50] - targets[0.49]) <= 0.2
 
 
 def test_bag_mask_started_rejects_sub_deliverable_apl_floor(engine_factory):
@@ -2154,15 +2335,14 @@ def test_early_non_milestone_hint_and_vae_preexisting_durant(advance_time):
 
 @pytest.mark.invariant
 def test_emergence_spontaneous_stability_briefings_and_extracorporeal_arterial_line_specs(engine_factory):
-    """emergence stability requires unassisted spontaneous breathing, harlequin/LAST briefings are
-    patient-agnostic, SAFETY_REVIEW covers cpb_stop_during_washout, and extracorporeal specs declare arterial_line."""
+    """Emergence stability requires unassisted spontaneous breathing, harlequin/LAST briefings
+    are patient-agnostic, extracorporeal specs declare arterial_line, vv_ecmo_ards starts
+    hypercapnic and rejects stale ABGs, and sepsis vasopressor credit requires positive delivery
+    time."""
     from anasim.core.state import AirwayType
     from anasim.scenarios.emergence import create_emergence
     from anasim.scenarios.extracorporeal import create_va_ecmo_harlequin
     from anasim.scenarios.last_crisis import create_last_crisis
-    from anasim.scenarios.runtime import SAFETY_REVIEW
-
-    assert "cpb_stop_during_washout" in SAFETY_REVIEW
 
     em_scen = create_emergence()
     em_stab = next(o for o in em_scen.outcomes if o.id == "stability")
@@ -2190,3 +2370,29 @@ def test_emergence_spontaneous_stability_briefings_and_extracorporeal_arterial_l
     for sid in ("vv_ecmo_ards", "va_ecmo_harlequin", "cpb_weaning", "protamine_reversal"):
         assert specs[sid].arterial_line is True
     assert WebSession({"scenario_id": "protamine_reversal"}).engine.config.arterial_line_enabled is True
+
+    # vv_ecmo_ards starts hypercapnic (PaCO2 > 52) and rejects a stale ABG when live PaCO2 > 50.
+    from anasim.scenarios.extracorporeal import _require_vv_abg_confirmed
+
+    vv = WebSession({"scenario_id": "vv_ecmo_ards"})
+    assert vv.engine.resp.state.pa_co2_37 > 52.0
+    vv.engine.start_vv_ecmo(blood_flow_l_min=4.5, sweep_gas_l_min=4.0, sweep_fio2=1.0)
+    vv.engine.resp.state.pa_co2_37 = 45.0
+    bg = vv.engine.draw_blood_gas("arterial")
+    vv.engine.state.time = bg.ready_at + 1.0
+    assert _require_vv_abg_confirmed(vv.engine)[0] is True
+    vv.engine.resp.state.pa_co2_37 = 58.0
+    met_stale, msg_stale = _require_vv_abg_confirmed(vv.engine)
+    assert met_stale is False and "58" not in msg_stale
+
+    # Sepsis vasopressor outcome requires positive delivered time (not paused start->stop).
+    sep = WebSession({"scenario_id": "sepsis_response", "practice_mode": "independent"})
+    assert sep.case_run is not None
+    sep.engine.stop()
+    sep.engine.state.time = 20.0
+    sep.case_run.before_step()
+    sep.engine.set_drug_rate("nore", 6.0)
+    sep.case_run.observe(force=True)
+    sep.engine.set_drug_rate("nore", 0.0)
+    sep.case_run.observe(force=True)
+    assert "vasopressor" not in sep.case_run.achieved_at

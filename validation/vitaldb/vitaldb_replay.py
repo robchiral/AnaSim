@@ -16,7 +16,6 @@ from typing import Any
 
 import numpy as np
 
-from anasim.core import runtime as runtime_core
 from anasim.core.engine import SimulationEngine
 from anasim.core.state import SimulationConfig
 from anasim.patient.patient import Patient
@@ -434,12 +433,10 @@ def window_medians(
     return out if len(out) == 2 else None
 
 
-def step_headless(engine: SimulationEngine, dt: float) -> None:
-    """Advance the full engine without 100 Hz monitor waveform rendering."""
-    if dt <= 0.0 or not engine.running:
-        return
-    runtime_core.step_simulation(engine, dt, update_monitors=False)
-    engine.state.time = round(engine.state.time + dt, 9)
+def step_headless(engine: SimulationEngine, dt: float) -> bool:
+    """Advance the full engine without 100 Hz monitor waveform rendering, honoring MAX_SIMULATION_TIME_S."""
+    advanced, _reached_limit = engine._advance_step(dt, update_monitors=False)
+    return advanced
 
 
 _INDUCTION_ONLY = False
@@ -1022,7 +1019,10 @@ def run_hemodynamic_replay(
         if vasopressor_ug_s:
             for drug_key, rate_arr in vasopressor_ug_s.items():
                 engine.infusion_rates[drug_key] = float(rate_arr[i - 1])
-        step_headless(engine, float(dt))
+        target_time = round(engine.state.time + float(dt), 9)
+        advanced = step_headless(engine, float(dt))
+        if not advanced or engine.state.time + 1e-6 < target_time:
+            raise Excluded("trajectory truncated at 12-hour simulation limit")
         if extra_outputs:
             out[i] = (
                 engine.state.map, engine.state.hr, engine.state.et_sevo,

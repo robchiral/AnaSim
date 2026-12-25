@@ -71,8 +71,8 @@ def test_age_and_peep_set_anesthetized_oxygenation(engine_factory, advance_time)
     assert awake.resp.state.p_alveolar_o2 - awake.state.pao2 == pytest.approx(12.6, abs=2.0)
 
     def settle(engine, seconds=600):
-        advance_time(engine, float(seconds), dt=2.0, monitors=False)
-        advance_time(engine, 20.0, dt=1.0, monitors=False)
+        advance_time(engine, float(seconds), dt=5.0, monitors=False)
+        advance_time(engine, 20.0, dt=2.0, monitors=False)
 
     gradient, shunt = [], []
     for age in (25, 65):
@@ -913,7 +913,7 @@ def test_hedenstierna_2020_age_bmi_shunt_and_elderly_zeep_oxygenation(engine_fac
         eng = copy.deepcopy(base) if peep == 0.0 else base
         eng.set_fgf(3.7, 6.3)
         eng.set_vent_settings(mode="VCV", vt=0.48, rr=12, peep=peep, ie="1:2")
-        advance_time(eng, 600.0, dt=2.0, monitors=False)
+        advance_time(eng, 600.0, dt=5.0, monitors=False)
         pao2_by_peep.append((eng.state.pao2, eng.state.fio2))
     pf_zeep = pao2_by_peep[0][0] / pao2_by_peep[0][1]
     pf_peep5 = pao2_by_peep[1][0] / pao2_by_peep[1][1]
@@ -942,7 +942,7 @@ def test_hedenstierna_2020_age_bmi_shunt_and_elderly_zeep_oxygenation(engine_fac
         )
         eng.set_fgf(2.4, 7.6)
         eng.set_vent_settings(mode="VCV", vt=0.50, rr=12.0, peep=0.0, ie="1:2")
-        advance_time(eng, 1200.0, dt=2.0, monitors=False)
+        advance_time(eng, 1200.0, dt=5.0, monitors=False)
         pf_by_bmi[wt] = eng.state.pao2 / eng.state.fio2
     assert pf_by_bmi[130.0] < pf_by_bmi[101.0] - 25.0
 
@@ -969,8 +969,8 @@ def test_reinius_2009_and_talab_2009_morbid_obesity_recollapse_and_peep_protecti
     reinius_peep10 = copy.deepcopy(reinius_zeep)
     reinius_zeep.set_vent_settings(mode="VCV", vt=0.55, rr=12.0, peep=0.0, ie="1:2")
     reinius_peep10.set_vent_settings(mode="VCV", vt=0.55, rr=12.0, peep=10.0, ie="1:2")
-    advance_time(reinius_zeep, 1200.0, dt=2.0, monitors=False)
-    advance_time(reinius_peep10, 1200.0, dt=2.0, monitors=False)
+    advance_time(reinius_zeep, 1200.0, dt=5.0, monitors=False)
+    advance_time(reinius_peep10, 1200.0, dt=5.0, monitors=False)
     assert reinius_zeep.aeration.atelectatic > 0.25
     assert reinius_zeep.state.pao2 / reinius_zeep.state.fio2 < 275.0
     assert reinius_peep10.aeration.atelectatic < 0.12
@@ -983,8 +983,8 @@ def test_reinius_2009_and_talab_2009_morbid_obesity_recollapse_and_peep_protecti
     talab_10.set_vent_settings(mode="VCV", vt=0.50, rr=12.0, peep=10.0, ie="1:2")
     talab_5.start_pneumoperitoneum(13.0)
     talab_10.start_pneumoperitoneum(13.0)
-    advance_time(talab_5, 1800.0, dt=2.0, monitors=False)
-    advance_time(talab_10, 1800.0, dt=2.0, monitors=False)
+    advance_time(talab_5, 1800.0, dt=5.0, monitors=False)
+    advance_time(talab_10, 1800.0, dt=5.0, monitors=False)
     assert talab_5.aeration.atelectatic > talab_10.aeration.atelectatic + 0.10
     assert (talab_10.state.pao2 / talab_10.state.fio2) > (talab_5.state.pao2 / talab_5.state.fio2) + 80.0
 
@@ -1001,8 +1001,8 @@ def test_reinius_2009_and_talab_2009_morbid_obesity_recollapse_and_peep_protecti
     ob42_p10 = copy.deepcopy(ob42_p5)
     ob42_p5.set_vent_settings(mode="VCV", vt=0.50, rr=12.0, peep=5.0, ie="1:2")
     ob42_p10.set_vent_settings(mode="VCV", vt=0.50, rr=12.0, peep=10.0, ie="1:2")
-    advance_time(ob42_p5, 1200.0, dt=2.0, monitors=False)
-    advance_time(ob42_p10, 1200.0, dt=2.0, monitors=False)
+    advance_time(ob42_p5, 1200.0, dt=5.0, monitors=False)
+    advance_time(ob42_p10, 1200.0, dt=5.0, monitors=False)
     assert ob42_p5.aeration.atelectatic > 0.18
     assert ob42_p10.aeration.atelectatic < 0.08
     assert (ob42_p10.state.pao2 / ob42_p10.state.fio2) > (ob42_p5.state.pao2 / ob42_p5.state.fio2) + 60.0
@@ -1161,7 +1161,7 @@ def test_lundh_1984_dantzker_1975_high_fio2_closure_shunt_and_eep_absorption(eng
     for label, o2_frac in (("29_init", 0.29), ("53", 0.53), ("85", 0.85), ("29_ret", 0.29)):
         air = 12.0 * max(0.0, (1.0 - o2_frac) / 0.79)
         eng.set_fgf(12.0 - air, air, 0.0)
-        advance_time(eng, 1800.0, dt=2.0, monitors=False)
+        advance_time(eng, 1800.0, dt=5.0, monitors=False)
         stages[label] = (
             eng.aeration.shunt_fraction,
             eng.aeration.closure_absorption_shunt,

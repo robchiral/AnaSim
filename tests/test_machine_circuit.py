@@ -741,3 +741,16 @@ def test_o2_flush_refills_bag_dilutes_agent_pressurizes_closed_apl_and_needs_o2_
     advance_time(engine, 1.6, dt=0.2, monitors=False)
     assert engine.circuit.delivered_o2_flush_flow() == 0.0
     assert engine.circuit.reservoir_volume < res_before + 0.05
+
+
+@pytest.mark.invariant
+def test_vaporizer_sub_epsilon_snaps_to_zero(engine_factory):
+    """set_vaporizer(5e-7) snaps cleanly to 0.0 so sub-epsilon settings leave no residual volatile dial state."""
+    vap = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=75), start=True)
+    vap.set_vaporizer(5e-7)
+    assert vap.vaporizer.state.setting == 0.0
+    assert vap.circuit.vaporizer_setting == 0.0
+    assert vap.circuit.vaporizer_on is False
+    vap.set_vaporizer(2.0)
+    assert vap.vaporizer.state.setting == pytest.approx(2.0)
+    assert vap.circuit.vaporizer_on is True

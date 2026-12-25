@@ -115,19 +115,13 @@ def _find_raw_flowsheets(mover_dir: Path, glob_pattern: str) -> list[Path]:
     )
 
 
-def generate_patient_timings(
-    patient_info_csv: Path,
-    output_csv: Path,
-) -> int:
-    """Build `patient_timings.csv` (`LOG_ID, MRN, START_TIME, END_TIME`) from `patient_information.csv`."""
-    output_csv.parent.mkdir(parents=True, exist_ok=True)
-    con = _duckdb().connect()
-    in_sql = str(patient_info_csv).replace("'", "''")
-    out_sql = str(output_csv).replace("'", "''")
+VALID_SPLITS: tuple[str, ...] = ("intraop", "preop", "postop", "unknown")
 
-    con.execute(
-        f"""
-        CREATE TEMP TABLE timings AS
+
+def patient_timings_sql(patient_info_csv: Path) -> str:
+    """SQL query yielding distinct `(LOG_ID, MRN, start_ts, end_ts)` surgery bounds."""
+    in_sql = str(patient_info_csv).replace("'", "''")
+    return f"""
         WITH parsed AS (
             SELECT trim(LOG_ID) AS LOG_ID,
                    trim(MRN) AS MRN,
@@ -140,17 +134,47 @@ def generate_patient_timings(
         bounds AS (
             SELECT LOG_ID,
                    MRN,
-                   LEAST(t_in, t_as) AS START_TIME,
-                   GREATEST(t_out, t_ae) AS END_TIME
+                   LEAST(t_in, t_as) AS start_ts,
+                   GREATEST(t_out, t_ae) AS end_ts
             FROM parsed
         )
-        SELECT DISTINCT LOG_ID, MRN,
-               strftime(START_TIME, '%Y-%m-%d %H:%M:%S') AS START_TIME,
-               strftime(END_TIME, '%Y-%m-%d %H:%M:%S') AS END_TIME
+        SELECT DISTINCT LOG_ID, MRN, start_ts, end_ts
         FROM bounds
         WHERE LOG_ID IS NOT NULL AND MRN IS NOT NULL
-          AND START_TIME IS NOT NULL AND END_TIME IS NOT NULL
-          AND END_TIME > START_TIME
+          AND start_ts IS NOT NULL AND end_ts IS NOT NULL
+          AND end_ts > start_ts
+    """
+
+
+def flowsheet_split_case_sql(recorded_col: str = "f.RECORDED_TIME", timing_alias: str = "t") -> str:
+    """SQL CASE expression mapping a flowsheet timestamp onto preop/intraop/postop/unknown."""
+    ts_expr = f"TRY_CAST({recorded_col} AS TIMESTAMP)"
+    return (
+        "CASE "
+        f"WHEN {timing_alias}.start_ts IS NULL OR {ts_expr} IS NULL THEN 'unknown' "
+        f"WHEN {ts_expr} < {timing_alias}.start_ts THEN 'preop' "
+        f"WHEN {ts_expr} > {timing_alias}.end_ts THEN 'postop' "
+        "ELSE 'intraop' "
+        "END"
+    )
+
+
+def generate_patient_timings(
+    patient_info_csv: Path,
+    output_csv: Path,
+) -> int:
+    """Build `patient_timings.csv` (`LOG_ID, MRN, START_TIME, END_TIME`) from `patient_information.csv`."""
+    output_csv.parent.mkdir(parents=True, exist_ok=True)
+    con = _duckdb().connect()
+    out_sql = str(output_csv).replace("'", "''")
+
+    con.execute(
+        f"""
+        CREATE TEMP TABLE timings AS
+        SELECT LOG_ID, MRN,
+               strftime(start_ts, '%Y-%m-%d %H:%M:%S') AS START_TIME,
+               strftime(end_ts, '%Y-%m-%d %H:%M:%S') AS END_TIME
+        FROM ({patient_timings_sql(patient_info_csv)})
         """
     )
     n_rows = int(con.execute("SELECT COUNT(*) FROM timings").fetchone()[0])
@@ -206,12 +230,7 @@ def extract_flowsheet_subsets(
                f.RECORDED_TIME,
                f.MEAS_VALUE,
                f.UNITS,
-               CASE
-                   WHEN t.start_ts IS NULL OR TRY_CAST(f.RECORDED_TIME AS TIMESTAMP) IS NULL THEN 'unknown'
-                   WHEN TRY_CAST(f.RECORDED_TIME AS TIMESTAMP) < t.start_ts THEN 'preop'
-                   WHEN TRY_CAST(f.RECORDED_TIME AS TIMESTAMP) > t.end_ts THEN 'postop'
-                   ELSE 'intraop'
-               END AS split_name
+               {flowsheet_split_case_sql("f.RECORDED_TIME", "t")} AS split_name
         FROM read_csv({files_sql}, header=true, all_varchar=true, ignore_errors=true, strict_mode=false, union_by_name=true) f
         LEFT JOIN timings t
           ON trim(f.LOG_ID) = t.LOG_ID AND trim(f.MRN) = t.MRN

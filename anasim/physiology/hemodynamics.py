@@ -354,7 +354,8 @@ class HemodynamicModel:
         self._rv_pit_preload = 1.0
         self._lv_pit_preload = 1.0
         self._last_mcfp = self.mcfp_0
-        self._last_rap = cfg.rap_baseline
+        trend_icp_init = self._trend_icp_add()
+        self._last_rap = cfg.rap_baseline + trend_icp_init
         self._last_rap_tm = cfg.rap_baseline
         self._last_pvr = cfg.pvr_wood_baseline
         self._last_eff_pvr = 1.0
@@ -370,8 +371,8 @@ class HemodynamicModel:
         self._last_preload_factor = self._position_preload
         self._last_preload_sv_factor = self._frank_starling(self._position_preload)
         self._last_cpr_filling = self._frank_starling(self._position_preload, passive_cpr=True)
-        self._last_lap = self._lap(self._position_preload)
-        self._last_lap_tm = self._last_lap
+        self._last_lap_tm = self._lap(self._position_preload)
+        self._last_lap = self._last_lap_tm + trend_icp_init
         self._nore_anesthetic_depth = 0.0
         resting_lap = self._lap(1.0)
         self._resting_lap = resting_lap
@@ -767,7 +768,19 @@ class HemodynamicModel:
         surge = max(0.0, lvl - adp)
         unload = max(0.0, adp - lvl)
         hypo_reserve = 1.0 - 0.70 * clamp01((self._volume_deficit_fraction - 0.08) / 0.22)
-        return (0.55 * lvl + 1.25 * surge) * hypo_reserve - 0.55 * unload
+        return (0.55 * lvl + 1.25 * surge - 0.55 * unload) * hypo_reserve
+
+    def _effective_mcfp(self, mcfp: float, *, include_pneumo: bool = True) -> float:
+        """Effective mean circulatory filling pressure (mmHg) including gravitational and splanchnic shifts.
+
+        Positive gravitational/splanchnic additions taper smoothly to zero as stressed
+        volume empties (mcfp -> 0), preventing phantom venous return from an empty
+        vasculature while leaving normal and mildly hypovolemic filling (mcfp >= 2) unchanged.
+        """
+        mcfp_add = (self._pneumo_mcfp_add if include_pneumo else 0.0) + self._trend_mcfp_add()
+        if mcfp_add > 0.0:
+            mcfp_add *= clamp01(mcfp / 2.0)
+        return max(0.0, mcfp + mcfp_add)
 
     def trend_elastance_add_for_peep(
         self, peep_cmh2o: float, *, bmi: float = 24.0, pneumo_elastance: float = 0.0,
@@ -860,7 +873,8 @@ class HemodynamicModel:
     ):
         """Add fluid or blood (positive) or remove blood (negative).
 
-        Retained volume also gives a transient Frank-Starling SV rise via tde_sv.
+        Retained volume above baseline also gives a transient Frank-Starling SV rise
+        via tde_sv (unless suppress_tde is set or the patient has HFrEF).
         """
         _volume_add_volume(
             self,
@@ -1068,11 +1082,13 @@ class HemodynamicModel:
             return
         propofol = clamp(ce_prop, 0.0, 6.5)
         if propofol > 0.0:
-            stressed_fraction = math.exp(-cfg.propofol_venous_pooling_slope * propofol)
+            prop_ref_frac = math.exp(-cfg.propofol_venous_pooling_slope * propofol)
+            stressed_fraction = prop_ref_frac
             self.venous_return_resistance = self._baseline_venous_resistance * math.exp(
                 -cfg.propofol_venous_resistance_slope * propofol
             )
         else:
+            prop_ref_frac = 1.0
             stressed_fraction = 1.0
             self.venous_return_resistance = self._baseline_venous_resistance
         # Nitroglycerin and early extrarenal furosemide venodilation act fractionally on
@@ -1085,7 +1101,6 @@ class HemodynamicModel:
         self._venous_stressed_fraction = stressed_fraction
         # Keep Guyton venous reference normalized to the anesthetic-only baseline so
         # venodilators reduce preload and filling pressures (CVP/LAP).
-        prop_ref_frac = math.exp(-cfg.propofol_venous_pooling_slope * propofol) if propofol > 0.0 else 1.0
         self._venous_reference_mcfp = self._baseline_stressed_volume * prop_ref_frac / self.cv
         # Only exogenous norepinephrine above the propofol-shifted baseline recruits veins.
         eff_nore = max(0.0, ce_nore - 1.5 * self._basal_nore_ce) * nore_scale
@@ -1201,7 +1216,10 @@ class HemodynamicModel:
         return renal_co_factor * hypovol_k10 * (1.0 - 0.12 * sepsis_sev) * self._pneumo_renal_factor
 
     def get_hematocrit(self) -> float:
-        return clamp(self.active_red_cell_volume_ml / self.active_blood_volume_ml, 0.0, MAX_HEMATOCRIT)
+        rc = self.red_cell_volume_ml
+        bv = self.blood_volume
+        hct = (rc if rc > 0.0 else 0.0) / (bv if bv > 1e-6 else 1e-6)
+        return 0.0 if hct < 0.0 else (MAX_HEMATOCRIT if hct > MAX_HEMATOCRIT else hct)
 
     @staticmethod
     def calc_oxygen_content(hb_g_dl: float, sao2_frac: float, pao2: float) -> float:
@@ -1221,7 +1239,7 @@ class HemodynamicModel:
         stressed_vol = self._calc_stressed_volume(sepsis_sev)
         mcfp = stressed_vol / self.cv if self.cv > 0.0 else self.mcfp_0
         eff_rvr = max(0.1, self.venous_return_resistance * self._pneumo_rvr_factor)
-        return max(0.0, mcfp + self._pneumo_mcfp_add + self._trend_mcfp_add()) * self._last_starling_keep / eff_rvr
+        return self._effective_mcfp(mcfp) * self._last_starling_keep / eff_rvr
 
     def _lap(self, preload_factor: float) -> float:
         """Left atrial pressure (mmHg) from LV filling relative to baseline."""
@@ -1841,12 +1859,12 @@ class HemodynamicModel:
                 )
                 if self._trendelenburg_level == 0.0 and self._trendelenburg_adapted < 1e-5:
                     self._trendelenburg_adapted = 0.0
-        trend_mcfp = self._trend_mcfp_add()
-        delta_p = max(0.0, mcfp + self._pneumo_mcfp_add + trend_mcfp - vr_rap) * starling_keep
+        eff_mcfp = self._effective_mcfp(mcfp)
+        delta_p = max(0.0, eff_mcfp - vr_rap) * starling_keep
         eff_rvr = self.venous_return_resistance * self._pneumo_rvr_factor
         vr_flow_raw = delta_p / max(0.1, eff_rvr)
         vr_flow_l_min = vr_flow_raw
-        vr_max_l_min = max(0.0, mcfp + self._pneumo_mcfp_add + trend_mcfp) * starling_keep / max(0.1, eff_rvr)
+        vr_max_l_min = eff_mcfp * starling_keep / max(0.1, eff_rvr)
         # Active ventricular pumping (tachycardia/inotropy in hemorrhage, sepsis, anaphylaxis)
         # lowers RAP below resting vr_rap along the Guyton curve up to vr_max_l_min.
         active_rv_vr = max(vr_flow_raw, min(vr_max_l_min, self._last_uncapped_intrinsic_co))
@@ -2247,7 +2265,7 @@ class HemodynamicModel:
             )
             vr_headroom = 1.0 + 0.45 * clamp01(1.15 - tpr_ratio_vr)
             ref_scale = 1.0 / max(0.55, self._pulm_reference_factor)
-            eff_mcfp = max(0.0, self._last_mcfp + self._pneumo_mcfp_add + self._trend_mcfp_add())
+            eff_mcfp = self._effective_mcfp(self._last_mcfp)
             max_vr_co = max(
                 0.0,
                 eff_mcfp
@@ -2656,7 +2674,7 @@ class HemodynamicModel:
         eff_rvr_va = max(0.1, self.venous_return_resistance * self._pneumo_rvr_factor)
         vr_max_rem = max(
             0.0,
-            max(0.0, self._last_mcfp + self._pneumo_mcfp_add + self._trend_mcfp_add()) * self._last_starling_keep / eff_rvr_va
+            self._effective_mcfp(self._last_mcfp) * self._last_starling_keep / eff_rvr_va
             - self._ecmo_venous_drain_l_min,
         )
         va_inflow_cap = max(
@@ -3267,9 +3285,10 @@ class HemodynamicModel:
         """Advance the model by dt seconds and return the updated HemoState.
 
         Drug inputs follow their PK model units (mcg/mL for propofol, etomidate,
-        ketamine, esmolol, and amiodarone; ng/mL for opioids, midazolam,
-        dexmedetomidine, catecholamines, phenylephrine, milrinone, labetalol,
-        anticholinergics, neostigmine, ephedrine, and albuterol; mU/L for
+        ketamine, esmolol, amiodarone, furosemide, and adenosine; ng/mL for opioids,
+        midazolam, dexmedetomidine, catecholamines, phenylephrine, milrinone,
+        nitroglycerin, nicardipine, labetalol, anticholinergics, neostigmine,
+        ephedrine, and albuterol; mcg/min for furosemide_er_mcg_min; mU/L for
         vasopressin; MAC for sevoflurane and N2O), pressures are in mmHg except
         peep_cmH2O (cmH2O), temp_c/myocardial_temp_c are in °C, and dist_* are
         stimulation deltas (bpm, mL, Wood units). Optional site fallbacks default
@@ -4852,7 +4871,10 @@ class HemodynamicModel:
             # Update dynamic vasomotor PVR modifiers: ketamine sympathetic pulmonary
             # constriction (Spotoft 1979), alpha-1 pressor PVR vs vasopressin pulmonary
             # sparing (Currigan 2014), and peripheral alpha-2B dexmedetomidine PVR.
-            prev_pvr_mods = (self._ketamine_pvr_factor, self._alpha_pvr_factor, self._dex_pvr_factor)
+            if sub_dt == 0.0:
+                prev_ket_pvr = self._ketamine_pvr_factor
+                prev_alpha_pvr = self._alpha_pvr_factor
+                prev_dex_pvr = self._dex_pvr_factor
             self._ketamine_pvr_factor = (
                 1.0 + 0.24 * ketamine * (0.5 + 0.5 * self._reflex_alpha_tone)
                 if ketamine > 0.0
@@ -4869,7 +4891,11 @@ class HemodynamicModel:
                 if dex_vasc > 0.0
                 else 1.0
             )
-            if sub_dt == 0.0 and (self._ketamine_pvr_factor, self._alpha_pvr_factor, self._dex_pvr_factor) != prev_pvr_mods:
+            if sub_dt == 0.0 and (
+                self._ketamine_pvr_factor != prev_ket_pvr
+                or self._alpha_pvr_factor != prev_alpha_pvr
+                or self._dex_pvr_factor != prev_dex_pvr
+            ):
                 f_frank_starling = self._update_pulmonary_coupling(
                     dt=0.0,
                     pao2=pao2,
@@ -4909,9 +4935,13 @@ class HemodynamicModel:
             )
             self.vasopressor_sv_factor = combined_sv_factor
             self._non_phenyl_sv_factor = agonist_sv * ket_sv * ket_loss
-            # Track LV systolic emptying from positive inotropes and afterload unloading
-            # so inodilators/inotropes relieve elevated LAP in heart failure.
-            afterload_unload = clamp(1.0 / max(0.65, mil_svr_factor * dobu_svr_factor), 1.0, 1.35)
+            # Track LV systolic emptying from positive inotropes and arterial afterload
+            # unloading so inodilators and vasodilators relieve elevated LAP in heart failure.
+            afterload_unload = clamp(
+                1.0 / max(0.65, mil_svr_factor * dobu_svr_factor * nic_svr_factor * ntg_svr_factor),
+                1.0,
+                1.35,
+            )
             self._last_lv_emptying = clamp(max(1.0, self._non_phenyl_sv_factor) * afterload_unload, 1.0, 1.8)
             self.delta_tpr_vasopressors = self.base_tpr * (
                 combined_svr_factor - 1.0 - cfg.alpha_block_tpr * alpha_occ * resting_tone * viability
@@ -5419,8 +5449,11 @@ class HemodynamicModel:
         self._trendelenburg_level = 1.0 if self.position == "trendelenburg" else 0.0
         self._trendelenburg_adapted = self._trendelenburg_level
         self._pulm_reference_factor, _ = flow_factor(self._venous_reference_mcfp)
+        trend_init_add = self._trend_mcfp_add()
+        if trend_init_add > 0.0:
+            trend_init_add *= clamp01(self._last_mcfp / 2.0)
         vr_flow_init, starling_keep_init = flow_factor(
-            self._last_mcfp, pit_init, mcfp_add=self._trend_mcfp_add(),
+            self._last_mcfp, pit_init, mcfp_add=trend_init_add,
         )
         vr_rap_init = self.config.rap_baseline * min(1.0, self._last_mcfp / self.mcfp_0)
         self._pulm_flow_factor, eff_pvr_init, rap_tm_init, rap_init, _, _ = (

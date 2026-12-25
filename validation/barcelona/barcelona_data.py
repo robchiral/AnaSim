@@ -30,8 +30,6 @@ import numpy as np
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 CACHE_DIR = PACKAGE_DIR / ".barcelona_cache"
-META_DIR = CACHE_DIR / "meta"
-SESSIONS_DIR = CACHE_DIR / "sessions"
 RESULTS_DIR = PACKAGE_DIR / "results"
 DEFAULT_WORKERS = min(8, max(1, os.cpu_count() or 4))
 
@@ -618,7 +616,6 @@ class VitalStreamParser:
             if data_off + 8 <= len(payload):
                 # SAVE_REC for STR stores (DWORD unused/0, STR text) or direct STR depending on version
                 try:
-                    # In Vital spec, STR record payload has a 4-byte reserved field then STR(len + utf8)
                     (first_u32,) = struct.unpack_from("<I", payload, data_off)
                     if data_off + 4 + first_u32 == len(payload):
                         text, _ = _unpack_str(payload, data_off)
@@ -843,7 +840,6 @@ def load_records_metadata(cache_dir: Path = CACHE_DIR) -> list[dict[str, Any]]:
     if csv_path.is_file():
         with csv_path.open("r", encoding="utf-8-sig", newline="") as fh:
             for row in csv.DictReader(fh):
-                # Match by filename, rel_path, or session id
                 for col in ("file", "filename", "file_name", "path", "rel_path", "record", "session_id"):
                     val = (row.get(col) or "").strip()
                     if val:

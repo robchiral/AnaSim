@@ -1,6 +1,7 @@
 """Oxygen-limited metabolism, lactate kinetics, and buffer-base accounting."""
 
 import copy
+import math
 
 import pytest
 from scipy.integrate import solve_ivp
@@ -122,16 +123,20 @@ def test_reference_studies_bound_lactate_responses():
 
 
 def test_elevated_lactate_clears_more_slowly_than_resting_turnover():
-    model = LactateModel(70.0)
-    model.endogenous_mmol = 8.6 * model.volume_l
-    target = 0.9 + (8.6 - 0.9) / 2.0
-    for seconds in range(1, 3601):
-        model.step(1.0, 0.0, 1.0)
-        if model.concentration <= target:
-            assert 40.0 < seconds / 60.0 < 60.0
-            break
-    else:
-        pytest.fail("Excess lactate did not halve within 60 minutes")
+    def _halving_min(start_conc: float) -> float:
+        m = LactateModel(70.0)
+        m.endogenous_mmol = start_conc * m.volume_l
+        target = 0.9 + (start_conc - 0.9) / 2.0
+        for sec in range(1, 3601):
+            m.step(1.0, 0.0, 1.0)
+            if m.concentration <= target:
+                return sec / 60.0
+        pytest.fail(f"Excess lactate from {start_conc} did not halve within 60 minutes")
+
+    t_low = _halving_min(1.5)
+    t_high = _halving_min(8.6)
+    assert 40.0 < t_high < 60.0
+    assert t_high > t_low + 5.0
 
 
 @pytest.mark.invariant
@@ -339,7 +344,9 @@ def test_post_shock_volume_changes_preserve_lactate_buffer_base_recovery():
 @pytest.mark.invariant
 def test_zero_oxygen_supply_halts_lactate_clearance_without_division_by_zero():
     """Complete arrest (oxygen_supply == 0) halts oxidative clearance without division by zero."""
-    arrest = LactateModel(70.0)
-    arrest.endogenous_mmol = 100.0
+    arrest, normoxic = LactateModel(70.0), LactateModel(70.0)
+    arrest.endogenous_mmol = normoxic.endogenous_mmol = 100.0
     arrest.step(60.0, 0.0, 0.0)
-    assert arrest.endogenous_mmol >= 100.0
+    normoxic.step(60.0, 0.0, 1.0)
+    assert math.isfinite(arrest.endogenous_mmol) and arrest.endogenous_mmol >= 100.0
+    assert arrest.endogenous_mmol > normoxic.endogenous_mmol + 0.5

@@ -349,7 +349,7 @@ def test_dexmedetomidine_baroreflex_dissociation_ebert(engine_factory, advance_t
     eng_hem = copy.deepcopy(base_eng)
     _settle_dex_steady(eng_hem, advance_time, 1.0, settle_s=1800.0, dt=5.0)
     hr_pre = eng_hem.state.hr
-    eng_hem.hemo.blood_volume -= 650.0
+    eng_hem.hemo.add_volume(-650.0)
     advance_time(eng_hem, 120.0, dt=1.0, monitors=False)
     assert eng_hem.state.hr - hr_pre >= 2.0
 
@@ -745,6 +745,8 @@ def test_dexmedetomidine_thermoregulation_vo2_and_cerebral_coupling(engine_facto
     cbf0 = base_eng.cerebral.last_cbf_ratio
     e_06 = copy.deepcopy(base_eng)
     _settle_dex_steady(e_06, advance_time, 0.6, settle_s=180.0)
+    e_12_normo = copy.deepcopy(base_eng)
+    _settle_dex_steady(e_12_normo, advance_time, 1.2, settle_s=180.0)
     e_12 = copy.deepcopy(base_eng)
     e_12.state.temp_c = 35.3
     advance_time(e_12, 60.0, dt=1.0, monitors=False)
@@ -752,8 +754,8 @@ def test_dexmedetomidine_thermoregulation_vo2_and_cerebral_coupling(engine_facto
     _settle_dex_steady(e_12, advance_time, 1.2, settle_s=180.0)
     assert e_12.state.shivering < 0.05
     assert -0.28 <= (e_06.cerebral.last_cbf_ratio / cbf0 - 1.0) <= -0.08
-    assert -0.38 <= (e_12.cerebral.last_cbf_ratio / cbf0 - 1.0) <= -0.12
-    assert e_12.cerebral.tissue_oxygen >= 0.98
+    assert -0.38 <= (e_12_normo.cerebral.last_cbf_ratio / cbf0 - 1.0) <= -0.12
+    assert e_12_normo.cerebral.tissue_oxygen >= 0.98
 
 
 @pytest.mark.invariant

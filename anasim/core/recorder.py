@@ -1,6 +1,7 @@
 import csv
 import json
 import math
+import operator
 import os
 import time
 from dataclasses import fields
@@ -17,14 +18,30 @@ if TYPE_CHECKING:
     from _csv import Writer
 
 STATE_FIELD_NAMES = tuple(field.name for field in fields(SimulationState))
+_STATE_ROW_GETTER = operator.attrgetter(*STATE_FIELD_NAMES)
+_DEFAULT_STATE = SimulationState()
+_ENUM_COLUMN_INDICES = tuple(
+    idx for idx, name in enumerate(STATE_FIELD_NAMES)
+    if isinstance(getattr(_DEFAULT_STATE, name), Enum)
+)
+_DICT_COLUMN_INDICES = tuple(
+    idx for idx, name in enumerate(STATE_FIELD_NAMES)
+    if isinstance(getattr(_DEFAULT_STATE, name), dict)
+)
+del _DEFAULT_STATE
 
 
-def _format_csv_value(value):
-    if isinstance(value, Enum):
-        return value.value
-    if isinstance(value, dict):
-        return json.dumps(value, separators=(",", ":"))
-    return value
+def _format_row(state: SimulationState) -> list:
+    row = list(_STATE_ROW_GETTER(state))
+    for idx in _ENUM_COLUMN_INDICES:
+        value = row[idx]
+        if isinstance(value, Enum):
+            row[idx] = value.value
+    for idx in _DICT_COLUMN_INDICES:
+        value = row[idx]
+        if isinstance(value, dict):
+            row[idx] = "{}" if not value else json.dumps(value, separators=(",", ":"))
+    return row
 
 
 class DataRecorder:
@@ -113,9 +130,8 @@ class DataRecorder:
         ):
             return
 
-        values = (getattr(state, name) for name in STATE_FIELD_NAMES)
         try:
-            self.writer.writerow(_format_csv_value(value) for value in values)
+            self.writer.writerow(_format_row(state))
         except (OSError, csv.Error, ValueError) as error:
             self._fail("write", error)
         try:

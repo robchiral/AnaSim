@@ -845,7 +845,7 @@ def test_chothia_2014_insulin_d50w_vs_d50w_alone_and_k0_independence(engine_fact
 
 @pytest.mark.clinical
 def test_porte_1966_epinephrine_and_shock_stress_hyperglycemia(engine_factory, advance_time):
-    """Porte 1966 (n=5 human epi 6 mcg/min) / Clutter 1980 / Marker 1998: epinephrine and hemorrhagic shock suppress insulin while raising glucose."""
+    """IV epinephrine suppresses insulin while raising glucose (Porte 1966, n=5 at 6 mcg/min; Clutter 1980; Marker 1998); AnaSim's hemorrhagic-shock stress coupling reproduces the same pattern."""
     epi = engine_factory(
         config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
         start=True, age=35.0, weight=70.0, height=175.0, sex="male",

@@ -431,11 +431,13 @@ class GasTransport:
             return arterial, venous, plan.venous_gain
         _, va, _ = self.volumes
         cp, ca, cv = self.oxygen
-        pulm_total = flow if pulmonary_flow is None else min(flow, max(0.0, pulmonary_flow))
-        pulmonary = pulm_total * (1.0 - shunt)
-        bypass = flow - pulmonary
-        rhs_a = va * ca + pulmonary * (cp - ca) + bypass * (cv - ca) + art_o2_delta
-        return max(0.0, (rhs_a + pulmonary * pulmonary_content) / (va + flow)), 0.0, 0.0
+        safe_flow = flow if (math.isfinite(flow) and flow > 0.0) else 0.0
+        safe_shunt = 0.0 if (math.isnan(shunt) or shunt <= 0.0) else (0.99 if shunt >= 0.99 else float(shunt))
+        pulm_total = safe_flow if pulmonary_flow is None else min(safe_flow, max(0.0, pulmonary_flow if math.isfinite(pulmonary_flow) else 0.0))
+        pulmonary = pulm_total * (1.0 - safe_shunt)
+        bypass = safe_flow - pulmonary
+        rhs_a = va * ca + pulmonary * (cp - ca) + bypass * (cv - ca) + (art_o2_delta if math.isfinite(art_o2_delta) else 0.0)
+        return max(0.0, (rhs_a + pulmonary * pulmonary_content) / (va + safe_flow)), 0.0, 0.0
 
     def finish(
         self,
@@ -455,11 +457,17 @@ class GasTransport:
         art_o2_delta: float = 0.0,
     ) -> tuple[float, float]:
         """Commit amounts and return O2 uptake and CO2 delivery at the lung."""
-        minutes = seconds / 60.0
-        flow = max(0.0, cardiac_output) * minutes / 2.0
-        pulm_half = None if pulmonary_co is None else min(flow, max(0.0, pulmonary_co) * minutes / 2.0)
+        minutes = (seconds if (math.isfinite(seconds) and seconds > 0.0) else 0.0) / 60.0
+        safe_co = cardiac_output if (math.isfinite(cardiac_output) and cardiac_output > 0.0) else 0.0
+        safe_shunt = 0.0 if (math.isnan(shunt) or shunt <= 0.0) else (0.99 if shunt >= 0.99 else float(shunt))
+        flow = safe_co * minutes / 2.0
+        pulm_half = (
+            None
+            if pulmonary_co is None
+            else min(flow, (pulmonary_co if (math.isfinite(pulmonary_co) and pulmonary_co > 0.0) else 0.0) * minutes / 2.0)
+        )
         pulm_total = flow if pulm_half is None else pulm_half
-        pulmonary = pulm_total * (1.0 - shunt)
+        pulmonary = pulm_total * (1.0 - safe_shunt)
         vp, va, vv = self.volumes
         old_cp, _, old_cv = self.co2
         arterial_co2, venous_co2 = carbon.blood(pulmonary_co2)

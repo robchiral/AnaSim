@@ -859,7 +859,6 @@ def screen_session(npz_path: Path) -> dict[str, Any]:
 def _extract_sim_template(
     paw: np.ndarray,
     flow_l_s: np.ndarray,
-    rr: float,
     srate: float,
     target_len: int,
     co2: np.ndarray | None = None,
@@ -1042,7 +1041,7 @@ def evaluate_window(
             settle_s=16.0,
             substeps=2,
         )
-        tpls = _extract_sim_template(paw_s, flw_s, win.rr, win.srate, n_tpl)
+        tpls = _extract_sim_template(paw_s, flw_s, win.srate, n_tpl)
         if tpls is None:
             return np.full(int(fit_mask.sum()), 50.0)
         p_t, f_t, _ = tpls
@@ -1072,7 +1071,7 @@ def evaluate_window(
         substeps=4,
         with_capno=True,
     )
-    tpls = _extract_sim_template(paw_sim, flw_sim, win.rr, win.srate, n_tpl, co2=co2_sim)
+    tpls = _extract_sim_template(paw_sim, flw_sim, win.srate, n_tpl, co2=co2_sim)
     if tpls is None:
         return None
     paw_st, flw_st, co2_st = tpls

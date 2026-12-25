@@ -516,6 +516,11 @@ def check_drug_administration(
                 "beta_blocker_in_last",
                 "Beta-blockers are avoided in local anesthetic systemic toxicity and can precipitate cardiovascular collapse.",
             ))
+        if key == "nicardipine":
+            warnings.append(ActionFeedback(
+                "ccb_in_last",
+                "Calcium channel blockers are avoided in local anesthetic systemic toxicity and can worsen myocardial depression and cardiovascular collapse.",
+            ))
         if key in {"lidocaine", "bupivacaine", "ropivacaine"}:
             warnings.append(ActionFeedback(
                 "lidocaine_in_last",
@@ -845,7 +850,7 @@ def check_ecmo_volatile(engine: SimulationEngine, sweep_sevo_percent: float) -> 
 
 
 def _induction_in_progress(engine: SimulationEngine) -> bool:
-    """Recognize an induction bolus before its effect-site concentration rises.
+    """Recognize an induction bolus or active induction propofol TCI before effect-site concentration rises.
 
     Used only to delay the awake-block warning; intubation checks ignore it.
     """

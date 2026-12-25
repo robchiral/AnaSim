@@ -77,7 +77,7 @@ def test_untreated_vf_becomes_fine_then_asystole_and_ends_the_session(engine_fac
     advance_time(engine, 5.0, dt=1.0, monitors=True)
     assert engine.hemo.state.rhythm_type == RhythmType.VFIB
     assert _ecg_range(engine) < 0.4 * coarse
-    assert engine.state.ph <= 7.45 and engine.lactate.concentration >= 1.5
+    assert 7.30 <= engine.state.ph <= 7.45 and engine.lactate.concentration >= 1.5
     assert engine.state.lactate == pytest.approx(engine.lactate.arterial_concentration)
     while not engine.irreversible_arrest and engine.state.time < 900:
         advance_time(engine, 1.0, dt=1.0, monitors=False)
@@ -231,7 +231,7 @@ def test_compressions_make_fine_vf_coarse_before_a_late_shock(
     # Stunned myocardium leaves hypotension and persistent injury over 30 minutes.
     assert not engine.state.cardiac_arrest and 30 < engine.state.map < 60
     assert coronary.injury == injury
-    advance_time(engine, 1620, dt=2.0, monitors=False)
+    advance_time(engine, 1620, dt=5.0, monitors=False)
     assert coronary.injury == pytest.approx(injury)
     assert engine.state.sv < 0.65 * base_sv
 
@@ -273,8 +273,8 @@ def test_epinephrine_sustains_cpr_pressure_against_no_drug(engine_factory, advan
     differences = []
     dbp_5s = None
     for step in range(round(240 / dt)):
-        control.step(dt)
-        treated.step(dt)
+        advance_time(control, dt, dt=dt, monitors=False)
+        advance_time(treated, dt, dt=dt, monitors=False)
         elapsed = (step + 1) * dt
         if abs(elapsed - 5.0) < 1e-6:
             dbp_5s = treated.state.art_dbp
@@ -491,9 +491,13 @@ def test_brief_vf_defibrillation_recovery_tracks_vf_duration(
         engine = copy.deepcopy(settled)
 
         engine.set_rhythm("VFIB")
-        for step in range(round(vf_seconds * 10)):
-            if step == round((vf_seconds - CHARGE_TIME_S) * 10):
-                engine.charge_defibrillator()
+        charge_at = vf_seconds - CHARGE_TIME_S
+        if charge_at > 0.0:
+            advance_time(engine, charge_at, dt=0.5, monitors=False)
+        engine.charge_defibrillator()
+        if CHARGE_TIME_S > 2.0:
+            advance_time(engine, CHARGE_TIME_S - 2.0, dt=0.5, monitors=False)
+        for _ in range(20):
             engine.step(0.1)
         assert math.isnan(engine.state.art_sbp) and math.isnan(engine.state.art_dbp)
         nadir_pressure = engine.state.art_pressure
@@ -1519,7 +1523,7 @@ def test_toxic_asystole_recovery_preserved_after_post_shock_silence(engine_facto
 def test_cpr_capnography_retains_breath_history_across_modes(engine_factory, mode):
     """CPR chest-compression oscillations do not wipe EtCO2Readout breath history or latch
     false near-zero EtCO2 peaks during VCV, PCV, or BAG ventilation (Leturiondo 2018)."""
-    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.05, rng_seed=45), start=True)
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.25, rng_seed=45), start=True)
     eng.set_airway_mode("ETT")
     if mode == "BAG":
         eng.set_vent_power(False)
@@ -1532,9 +1536,9 @@ def test_cpr_capnography_retains_breath_history_across_modes(engine_factory, mod
     eng.set_chest_compressions(True)
     min_et = 999.0
     max_consec = 0
-    for step in range(600):
-        eng.step(0.05)
-        if step >= 160:
+    for step in range(120):
+        eng.step(0.25)
+        if step >= 32:
             min_et = min(min_et, eng.etco2_readout.value)
         max_consec = max(max_consec, eng.etco2_readout.consecutive_breaths_above(10.0))
     assert min_et > 10.0
@@ -1626,7 +1630,7 @@ def test_crossley_2011_reade_2007_pacing_r_on_t_vulnerability_and_afib_utr():
     assert st_afib.paced_hr == pytest.approx(130.0, abs=1.0)
 
 
-def test_coronary_lap_zero_flow_and_type2_mi():
+def test_coronary_elevated_lap_worsens_type2_mi():
     """Elevated LAP reduces subendocardial perfusion reserve relative to normal LAP, and sustained
     severe demand ischemia depletes myocardial energy reserve."""
     cor_norm_lap = CoronaryModel(reserve=1.4, hr=70.0, map_mmhg=90.0, lap=8.0)

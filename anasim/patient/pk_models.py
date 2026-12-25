@@ -754,8 +754,13 @@ class MammillaryPK:
         A, B = self.get_ss_matrices()
         transition = expm(A / 60.0)
         basal_rate = self.effective_basal_input_rate
-        equilibrium = (np.linalg.solve(-A, B[:, 0] * basal_rate * 60.0)
-                       if basal_rate else np.zeros(A.shape[0]))
+        if basal_rate:
+            try:
+                equilibrium = np.linalg.solve(-A, B[:, 0] * basal_rate * 60.0)
+            except np.linalg.LinAlgError:
+                return self._simulate_decay_stepping(target_fraction, max_seconds)
+        else:
+            equilibrium = np.zeros(A.shape[0])
         x = self.state_vector() - equilibrium
         # Check every second in each block, including when Ce initially rises.
         block = min(128, max_seconds)
@@ -1244,6 +1249,18 @@ class MorphinePK(MammillaryPK):
     def step(self, dt_sec: float, input_rate_per_sec: float) -> PKState:
         if not math.isfinite(dt_sec) or dt_sec <= 0.0 or not math.isfinite(input_rate_per_sec):
             return self.state
+        if dt_sec > 5.0 and (
+            input_rate_per_sec > 0.0 or self.has_mass()
+        ):
+            dt_eff = min(dt_sec, _MAX_PK_STEP_SEC)
+            n_sub = max(1, min(720, math.ceil(dt_eff / 5.0)))
+            h = dt_eff / n_sub
+            for _ in range(n_sub):
+                self._step_single(h, input_rate_per_sec)
+            return self.state
+        return self._step_single(dt_sec, input_rate_per_sec)
+
+    def _step_single(self, dt_sec: float, input_rate_per_sec: float) -> PKState:
         state = super().step(dt_sec, input_rate_per_sec)
         if dt_sec > 0.0 and (state.c1 > 0.0 or self._m6g_actual > 0.0 or self._m6g_normal > 0.0
                              or self._m6g_ce_actual > 0.0 or self._m6g_ce_normal > 0.0):
@@ -1599,6 +1616,18 @@ class SuccinylcholinePK(MammillaryPK):
             return self.state
         if input_rate_per_sec < 0.0:
             input_rate_per_sec = 0.0
+        dt_eff = min(dt_sec, _MAX_PK_STEP_SEC)
+        if dt_eff > 5.0 and (
+            input_rate_per_sec > 0.0 or self.has_mass() or self.phase2_exposure > 0.0
+        ):
+            n_sub = max(1, min(720, math.ceil(dt_eff / 5.0)))
+            h = dt_eff / n_sub
+            for _ in range(n_sub):
+                self._step_single(h, input_rate_per_sec)
+            return self.state
+        return self._step_single(dt_eff, input_rate_per_sec)
+
+    def _step_single(self, dt_sec: float, input_rate_per_sec: float) -> PKState:
         ce_prev = self.state.ce
         if self._ce_washout_scale >= 1.0 - 1e-9:
             state = super().step(dt_sec, input_rate_per_sec)
@@ -2402,10 +2431,10 @@ class NitroglycerinPK(MammillaryPK):
     Extrahepatic vascular denitration produces high arterial clearance (6.2 L/min
     at 21 mcg/min in Armstrong 1983; 12.0 L/min in Armstrong 1982; short parent
     half-life 1.4-2.8 min in McNiff 1981 and Noonan 1985), while the peripheral
-    compartment captures the ~10-20 min active dinitrate hemodynamic offset
-    (Armstrong 1982, 1983; Casthely 1982). Fast ke0 (0.80 min^-1) reproduces
-    2-5 min bolus and infusion onset (Cottrell 1980; Imhof 1980). Hypothermia
-    slows clearance through MammillaryPK temperature scaling.
+    compartment (model t1/2_beta ~12 min) captures the slower active dinitrate
+    hemodynamic offset (Armstrong 1982, 1983). Calibrated ke0 (0.80 min^-1)
+    gives ~1.5 min bolus peak and 2-5 min infusion onset. Hypothermia slows
+    clearance through MammillaryPK temperature scaling.
     """
 
     def __init__(self, patient: Patient):
@@ -2418,8 +2447,8 @@ class NitroglycerinPK(MammillaryPK):
             v2=22.0 * lean_size,
             cl2=1.6 * lean_flow,
             ke0=0.80,
-            cl1_co_exponent=0.25,
             intravascular_clearance=True,
+            **_NO_CO_COVARIATE,
         )
 
 
@@ -2430,9 +2459,11 @@ class NicardipinePK(MammillaryPK):
     14.4 h, CL ~0.49-0.58 L/min, Css ~30-35 ng/mL per mg/h) and Cheung 1999
     anesthetized bolus kinetics (peak MAP drop at 56-101 s, 50% recovery in
     3-7 min). Predominantly hepatic CYP3A4 elimination slows markedly in cirrhosis
-    (Razak 1990) with minor renal contribution (Ahmed 1991). Lipophilic deep
-    peripheral volume V3 scales with total weight, yielding prolonged offset after
-    multi-hour infusions (Bernard 1992; Wallin 1989).
+    (Razak 1990); uremia also modestly reduces hepatic clearance (Ahmed 1991),
+    approximated here with a 10% renal-function clearance share. Enlarged
+    lipophilic deep volume V3 (scaling with total weight; model t1/2_gamma ~26 h
+    at 70 kg) yields prolonged offset after multi-hour infusions (Bernard 1992;
+    Wallin 1989).
     """
 
     def __init__(self, patient: Patient):
@@ -2460,12 +2491,14 @@ class FurosemidePK(MammillaryPK):
     """Two-compartment IV furosemide PK (mcg/mL, input mg) with urinary excretion tracking.
 
     Anchored to Hammarlund 1984, Andreasen 1983, Beermann 1977, and Van Wart 2014
-    (Vdss ~9.2 L, CL ~0.162 L/min at 70 kg lean with ~70% active proximal tubular
-    secretion and ~30% nonrenal clearance, normal t1/2_beta ~50-60 min prolonging
-    to 3-4 h in severe CKD). Primary ``ce`` tracks luminal transit equilibration
-    (ke0 0.22 min^-1, onset ~5 min, peak 15-30 min) so ``urinary_excretion_rate_mcg_min``
-    drives loop diuresis directly, while ``ce_cv`` (ke0 0.35 min^-1) drives the
-    rapid 5-15 min extrarenal prostaglandin venodilation (Dikshit 1973; Pickkers 1997).
+    (Vdss ~9.2 L, CL ~0.162 L/min at 70 kg lean with 70% active proximal tubular
+    secretion and 30% nonrenal clearance; model t1/2_beta ~45 min at normal renal
+    function, prolonging to ~2.0 h at minimum renal_function 0.05, without a
+    separate age covariate). Primary ``ce`` tracks luminal transit equilibration
+    (ke0 0.22 min^-1, peaking near 9 min) so ``urinary_excretion_rate_mcg_min``
+    drives loop diuresis directly, while ``ce_cv`` (ke0 0.35 min^-1, peaking near
+    6 min) drives early extrarenal prostaglandin venodilation (Dikshit 1973;
+    Pickkers 1997).
     """
 
     def __init__(self, patient: Patient):
@@ -2532,24 +2565,32 @@ class AdenosinePK(MammillaryPK):
 
     Whole-blood erythrocyte nucleoside uptake and deamination clear plasma adenosine
     independently of hepatic/renal function (t1/2 ~1.2 s; Möser 1989; Klabunde 1983).
-    A 6-stage circulation-gated venous transit chain reproduces peripheral IV arrival
-    (~12-15 s; Rankin 1989) with a sharp 3-10 s AV-nodal pulse, while
-    central venous injection bypasses peripheral vein transit for ~5 s onset and
-    ~2.2x effective cardiac potency (McIntosh-Yellin 1993).
+    A 9-stage circulation-gated transit chain (6 peripheral venous + 3 distal
+    cardiac stages) reproduces peripheral IV arrival (~10-11 s peak, ~7 s pause at
+    6 mg; Rankin 1989), while central venous injection enters the 3 cardiac stages
+    directly for ~5 s peak and ~2.1x effective cardiac potency (McIntosh-Yellin 1993).
     """
 
-    _TRANSIT_STAGES = 6
-    _K_TRANSIT_PER_SEC = 0.52
+    _PERIPH_STAGES = 6
+    _CARDIAC_STAGES = 3
+    _TRANSIT_STAGES = _PERIPH_STAGES + _CARDIAC_STAGES
+    _CENTRAL_ENTRY_STAGE = _PERIPH_STAGES
+    _K_PERIPH_PER_SEC = 1.25
+    _F_PERIPH_RBC = 0.18
+    _K_CARDIAC_PER_SEC = 0.43
+    _F_CARDIAC_RBC = 0.17
     _KE0_PER_SEC = 0.85
-    _CENTRAL_ENTRY_STAGE = 3
-    _CENTRAL_SURVIVAL_GAIN = 1.15
+    _PLUG_GAIN = 2.80
+    _CENTRAL_SURVIVAL_GAIN = 1.0
+    _K_RBC_BASE_PER_SEC = math.log(2.0) / 1.2
 
     def __init__(self, patient: Patient):
         lean_size = _lean_weight_kg(patient) / 70.0
         v1 = _pregnancy_v1(patient, 4.5 * lean_size)
-        k10_per_min = math.log(2.0) / (1.2 / 60.0)
+        k10_per_min = self._K_RBC_BASE_PER_SEC * 60.0
         self._transit = [0.0] * self._TRANSIT_STAGES
         self._pre_pause_circ = 0.0
+        self.av_block_pause = False
         super().__init__(
             v1=v1,
             cl1=k10_per_min * v1,
@@ -2562,6 +2603,7 @@ class AdenosinePK(MammillaryPK):
         super().reset()
         self._transit = [0.0] * self._TRANSIT_STAGES
         self._pre_pause_circ = 0.0
+        self.av_block_pause = False
 
     def has_mass(self) -> bool:
         s = self.state
@@ -2623,48 +2665,71 @@ class AdenosinePK(MammillaryPK):
             self._flush_hemodynamics()
         dt_eff = min(dt_sec, _MAX_PK_STEP_SEC)
         v1 = max(1e-6, self.v1)
-        k_clear = self.elimination_clearance / (v1 * 60.0)
+        k_rbc = self._K_RBC_BASE_PER_SEC * self._temp_met_scale
         circ = clamp01(self.circulation)
         if circ > 0.0:
             self._pre_pause_circ = circ
-        # Once an adenosine bolus is actively blocking the AV node (ce > 0.05),
-        # keep the local central wave advancing smoothly at the pre-pause flow
-        # rather than chattering across the pause threshold when ventricular CO
-        # momentarily drops to zero; pre-existing arrest (ce == 0) still blocks delivery.
-        flow_circ = self._pre_pause_circ if (circ == 0.0 and s.ce > 0.05 and self._pre_pause_circ > 0.0) else circ
-        k_tr = self._K_TRANSIT_PER_SEC * flow_circ
+        # During an explicit adenosine AV-nodal pause (not cardiac arrest), keep the
+        # local central wave advancing smoothly at pre-pause flow so the bolus does not
+        # chatter across the pause threshold; true zero-flow arrest blocks delivery.
+        flow_circ = (
+            self._pre_pause_circ
+            if (circ == 0.0 and self.av_block_pause and self._pre_pause_circ > 0.0)
+            else circ
+        )
+        k_p = self._K_PERIPH_PER_SEC * flow_circ
+        k_c = self._K_CARDIAC_PER_SEC * flow_circ
+        loss_p = self._F_PERIPH_RBC * k_rbc + 0.55 * k_rbc * (1.0 - flow_circ)
+        loss_c = self._F_CARDIAC_RBC * k_rbc + 0.55 * k_rbc * (1.0 - flow_circ)
+        r_p = k_p + loss_p
+        r_c = k_c + loss_c
         u_conc_s = input_rate_per_sec / v1
         n_sub = max(1, min(4000, math.ceil(dt_eff / 0.02)))
         h = dt_eff / n_sub
-        e_clear = math.exp(-k_clear * h) if k_clear > 0.0 else 1.0
-        u_step = (u_conc_s / k_clear) * (1.0 - e_clear) if k_clear > 1e-12 else (u_conc_s * h)
-        a_tr = -math.expm1(-k_tr * h) if k_tr > 0.0 else 0.0
-        e_tr_stasis = math.exp(-0.55 * k_clear * (1.0 - flow_circ) * h) if flow_circ < 1.0 else 1.0
+        e_p = math.exp(-r_p * h) if r_p > 0.0 else 1.0
+        e_c = math.exp(-r_c * h) if r_c > 0.0 else 1.0
+        om_e_p = -math.expm1(-r_p * h) if r_p > 0.0 else 0.0
+        om_e_c = -math.expm1(-r_c * h) if r_c > 0.0 else 0.0
+        u_step = (u_conc_s / r_p) * om_e_p if r_p > 1e-12 else (u_conc_s * h)
+        g_p = (k_p / r_p) * om_e_p if r_p > 1e-12 else 0.0
+        g_p_to_c = (k_p / r_c) * om_e_c if r_c > 1e-12 else 0.0
+        g_c = (k_c / r_c) * om_e_c if r_c > 1e-12 else 0.0
         k_e0_in = self._KE0_PER_SEC * flow_circ
         # Local endothelial/erythrocyte uptake and A1 dissociation clear the AV-node
         # biophase even during transient zero-flow ventricular pauses (Möser 1989;
         # Belardinelli 1989), preventing arrest deadlock.
         k_e0_out = self._KE0_PER_SEC
         e_ce = math.exp(-k_e0_out * h)
-        in_ce_gain = (k_e0_in / k_e0_out) * (1.0 - e_ce)
+        in_ce_gain = (k_e0_in / k_e0_out) * (1.0 - e_ce) * self._PLUG_GAIN
         c1 = s.c1
         ce = s.ce
         tr = self._transit
+        n_periph = self._PERIPH_STAGES
         n_stages = self._TRANSIT_STAGES
         for _ in range(n_sub):
-            c1_next = c1 * e_clear + u_step
+            c1_next = c1 * e_p + u_step
             if flow_circ > 0.0:
                 src = 0.5 * (c1 + c1_next)
-                for j in range(n_stages):
+                for j in range(n_periph):
                     prev = tr[j]
-                    nxt = (prev + (src - prev) * a_tr) * e_tr_stasis
+                    nxt = prev * e_p + src * g_p
+                    tr[j] = nxt
+                    src = 0.5 * (prev + nxt)
+                prev = tr[n_periph]
+                nxt = prev * e_c + src * g_p_to_c
+                tr[n_periph] = nxt
+                src = 0.5 * (prev + nxt)
+                for j in range(n_periph + 1, n_stages):
+                    prev = tr[j]
+                    nxt = prev * e_c + src * g_c
                     tr[j] = nxt
                     src = 0.5 * (prev + nxt)
                 ce = ce * e_ce + src * in_ce_gain
             else:
-                if e_tr_stasis < 1.0:
-                    for j in range(n_stages):
-                        tr[j] *= e_tr_stasis
+                for j in range(n_periph):
+                    tr[j] *= e_p
+                for j in range(n_periph, n_stages):
+                    tr[j] *= e_c
                 ce = ce * e_ce
             c1 = c1_next
         if c1 <= 1e-12 and ce <= 1e-12 and max(tr) <= 1e-12:
@@ -2673,6 +2738,7 @@ class AdenosinePK(MammillaryPK):
             for j in range(n_stages):
                 tr[j] = 0.0
             self._pre_pause_circ = 0.0
+            self.av_block_pause = False
         else:
             s.c1 = c1
             s.ce = ce

@@ -225,7 +225,8 @@ def _evaluate_pulse_pressure(
         patient = patient_from_mover(row, baseline_map=obs_map, baseline_hr=base_hr, use_preop_labs=False)
         hemo = HemodynamicModel(patient)
         aw = ArterialWaveformRenderer(
-            patient.age, bsa=patient.bsa, bmi=patient.bmi, baseline_map=patient.baseline_map
+            patient.age, bsa=patient.bsa, bmi=patient.bmi, baseline_map=patient.baseline_map,
+            sex=patient.sex,
         )
         mod_sbp, mod_dbp = aw.reference_pressures(
             hemo.state.map,

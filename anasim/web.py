@@ -5,13 +5,12 @@ The Pyodide worker and the local server (`anasim.local`) both use `WebSession`.
 
 from __future__ import annotations
 
-import inspect
 import json
 import math
 import os
 from collections import deque
 from time import time as _wall_time
-from typing import ClassVar, Literal
+from typing import TYPE_CHECKING, ClassVar, Literal
 
 import numpy as np
 
@@ -42,7 +41,6 @@ from anasim.core.constants import MAX_SIMULATION_TIME_S, MIN_DT_S, RecordingErro
 from anasim.core.drug_registry import get_drug_spec
 from anasim.core.engine import SimulationEngine
 from anasim.core.enums import RhythmType
-from anasim.core.exam import ExamFinding
 from anasim.core.monitors import (
     build_trend_point,
     display_int,
@@ -89,11 +87,27 @@ from anasim.physiology.methemoglobin import METHEMOGLOBIN_AGENTS
 from anasim.physiology.pneumoperitoneum import MAX_IAP_MMHG, MIN_IAP_MMHG
 from anasim.physiology.resuscitation import SHOCK_ENERGY_J, ShockResult
 from anasim.scenarios import SCENARIO_REGISTRY
-from anasim.scenarios.base import Scenario
-from anasim.scenarios.runtime import CaseRun
 from anasim.web_catalog import catalog, catalog_data
 
+if TYPE_CHECKING:
+    from anasim.core.exam import ExamFinding
+    from anasim.scenarios.base import Scenario
+    from anasim.scenarios.runtime import CaseRun
+
 _INTUBATION_TECHNIQUE_SET: frozenset[str] = frozenset(INTUBATION_TECHNIQUES)
+_IDLE_DRUG_STATE: dict[str, object] = {"rate": 0.0, "target": 0.0, "is_tci": False}
+
+
+def __getattr__(name: str):
+    if name == "Scenario":
+        from anasim.scenarios.base import Scenario
+
+        return Scenario
+    if name == "CaseRun":
+        from anasim.scenarios.runtime import CaseRun
+
+        return CaseRun
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 __all__ = [
@@ -391,7 +405,7 @@ def _max_display_rate(spec) -> float:
 class WebSession:
     """One simulation session driven by the browser UI."""
 
-    _CMD_SIGNATURES: ClassVar[dict[object, inspect.Signature]] = {}
+    _CMD_PARAMS: ClassVar[dict[object, tuple[str, frozenset[str], frozenset[str], bool]]] = {}
 
     def __init__(self, params: dict, recordings_dir: str | None = None, *, retain_recordings: bool = False):
         if not isinstance(params, dict) or not all(isinstance(k, str) for k in params):
@@ -483,7 +497,9 @@ class WebSession:
         self._co2_first_time = math.inf
         self._co2_last_time = -math.inf
         self._timeline: deque[dict] = deque(maxlen=TIMELINE_LENGTH)
+        self._timeline_ids: deque[tuple[str, int]] = deque(maxlen=TIMELINE_LENGTH)
         self._timeline_new: list[dict] = []
+        self._timeline_sequence = 0
         self._last_controls_sent: dict | None = None
         self._controls_dirty = True
 
@@ -494,6 +510,8 @@ class WebSession:
         self.step_status = ""
         self.step_effect_applied = False
         if spec is not None:
+            from anasim.scenarios.runtime import CaseRun
+
             self.scenario = spec.builder()
             self.scenario.prepare(self.engine)
             self.case_run = CaseRun(self.scenario, self.engine, practice_mode)
@@ -748,7 +766,12 @@ class WebSession:
         self.achieved_speed = self.speed
         self.lagging = False
 
-    def snapshot(self, *, binary_waves: bool = False) -> dict:
+    def snapshot(
+        self,
+        *,
+        binary_waves: bool = False,
+        omit_unchanged_controls: bool | None = None,
+    ) -> dict:
         """Return monitor values, new waveform samples, and control state."""
         self._update_scenario()
         notice, self.notice = self.notice, None
@@ -770,12 +793,13 @@ class WebSession:
         rhythm = self._displayed_rhythm()
         self._sync_timeline()
         timeline, self._timeline_new = self._timeline_new, []
+        dedup_controls = binary_waves if omit_unchanged_controls is None else omit_unchanged_controls
         controls_data = self._controls(rhythm=rhythm)
-        if binary_waves and not self._controls_dirty and controls_data == self._last_controls_sent:
+        if dedup_controls and not self._controls_dirty and controls_data == self._last_controls_sent:
             controls_payload: dict | None = None
         else:
             controls_payload = controls_data
-            if binary_waves:
+            if dedup_controls:
                 self._last_controls_sent = controls_data
                 self._controls_dirty = False
         return {
@@ -806,21 +830,32 @@ class WebSession:
             "scenario": self._scenario_state(),
         }
 
-    def _add_timeline(self, time: float, text: str) -> None:
-        entry = {"time": _num(time, 1), "text": text}
-        if self._timeline and self._timeline[-1] == entry:
+    def _add_timeline(
+        self,
+        time: float,
+        text: str,
+        *,
+        identity: tuple[str, int] | None = None,
+    ) -> None:
+        if identity is None:
+            self._timeline_sequence += 1
+            identity = ("event", self._timeline_sequence)
+        elif self._timeline_ids and self._timeline_ids[-1] == identity:
             return
+        entry = {"time": _num(time, 1), "text": text}
         self._timeline.append(entry)
+        self._timeline_ids.append(identity)
         self._timeline_new.append(entry)
 
     def _sync_timeline(self) -> None:
         """Add learner actions logged by the engine since the last snapshot."""
         log, index = self._timeline_cursor
         actions = self.engine.actions
-        for record in actions.records_from(index if log is actions else 0):
+        start = index if log is actions else 0
+        for offset, record in enumerate(actions.records_from(start), start=start):
             text = _timeline_text(record)
             if text is not None:
-                self._add_timeline(record.time, text)
+                self._add_timeline(record.time, text, identity=("action", offset))
         self._timeline_cursor = (actions, len(actions))
 
     def _sample_trends(self) -> None:
@@ -1298,7 +1333,7 @@ class WebSession:
         for spec in self._ui_drug_specs:
             key = spec.key
             if key not in tci_map and (not spec.has_infusion or infusion_rates.get(key, 0.0) == 0.0):
-                drugs_state[key] = {"rate": 0.0, "target": 0.0, "is_tci": False}
+                drugs_state[key] = _IDLE_DRUG_STATE
             else:
                 drugs_state[key] = engine._drug_state_for_spec(spec)
         last_crisis_active = engine.event_active("last_crisis")
@@ -1478,8 +1513,6 @@ class WebSession:
                     engine.embolism.thrombolysis_active or engine.embolism._pending_thrombolysis
                 ),
                 "vae_active": engine.embolism.vae_active,
-                # The UI only checks > 1 mL to show the patient position control.
-                "vae_air_ml": 2.0 if engine.embolism.vae_air_ml > 1.0 else 0.0,
             },
             "neuraxial": {
                 "active": engine.neuraxial.active,
@@ -1618,21 +1651,47 @@ class WebSession:
             raise ValueError(f"Unknown command: {name!r}")
         raw_func = getattr(handler, "__func__", None)
         if raw_func is not None and getattr(handler, "__self__", None) is self:
-            sig = self._CMD_SIGNATURES.get(raw_func)
-            if sig is None:
-                sig = inspect.signature(raw_func)
-                self._CMD_SIGNATURES[raw_func] = sig
-            try:
-                bound = sig.bind(self, **args)
-            except TypeError as exc:
-                raise ValueError(f"Invalid arguments for command {name!r}: {exc}") from exc
-            result = raw_func(*bound.args, **bound.kwargs)
+            spec = self._CMD_PARAMS.get(raw_func)
+            if spec is None:
+                code = raw_func.__code__
+                n_pos = code.co_argcount
+                n_kwonly = code.co_kwonlyargcount
+                self_name = code.co_varnames[0] if n_pos > 0 else "self"
+                all_names = frozenset(code.co_varnames[1 : n_pos + n_kwonly])
+                n_defaults = len(raw_func.__defaults__ or ())
+                kwdefaults = raw_func.__kwdefaults__ or {}
+                req_names = frozenset(
+                    (*code.co_varnames[1 : n_pos - n_defaults], *(
+                        n for n in code.co_varnames[n_pos : n_pos + n_kwonly] if n not in kwdefaults
+                    ))
+                )
+                spec = (self_name, all_names, req_names, bool(code.co_flags & 0x08))
+                self._CMD_PARAMS[raw_func] = spec
+            self_name, all_names, req_names, accepts_kwargs = spec
+            if self_name in args:
+                raise ValueError(
+                    f"Invalid arguments for command {name!r}: got an unexpected keyword argument {self_name!r}"
+                )
+            missing = req_names - args.keys()
+            if missing:
+                raise ValueError(
+                    f"Invalid arguments for command {name!r}: missing a required argument: {', '.join(sorted(missing))}"
+                )
+            if not accepts_kwargs:
+                unexpected = args.keys() - all_names
+                if unexpected:
+                    raise ValueError(
+                        f"Invalid arguments for command {name!r}: got an unexpected keyword argument {', '.join(sorted(unexpected))}"
+                    )
+            result = raw_func(self, **args)
         else:
+            import inspect
+
             try:
-                bound = inspect.signature(handler).bind(**args)
+                inspect.signature(handler).bind(**args)
             except TypeError as exc:
                 raise ValueError(f"Invalid arguments for command {name!r}: {exc}") from exc
-            result = handler(*bound.args, **bound.kwargs)
+            result = handler(**args)
         self._controls_dirty = True
         if not self.engine.running and name not in ("run", "speed", "record", "dismiss_feedback"):
             refresh_instant_alarms(self.engine)
@@ -2168,7 +2227,7 @@ class WebSession:
         time = self.engine.state.time
         entry = {"id": self._medication_sequence, "time": time, "key": key, "text": text}
         self._medication_history.append(entry)
-        self._add_timeline(time, text)
+        self._add_timeline(time, text, identity=("medication", self._medication_sequence))
         return {"medication": entry}
 
     def _cmd_fluid(self, kind: str, volume_ml: float):

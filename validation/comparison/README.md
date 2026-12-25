@@ -17,7 +17,9 @@ External clones and their virtual environment live under gitignored
 ```bash
 mkdir -p validation/comparison/.external
 git clone https://github.com/AnesthesiaSimulation/Python_Anesthesia_Simulator.git validation/comparison/.external/PAS
+git -C validation/comparison/.external/PAS checkout caab01b
 git clone https://github.com/ManuMerlo/AReS-Anesthesia-Response-Simulator.git validation/comparison/.external/AReS
+git -C validation/comparison/.external/AReS checkout 0f0d1f9
 
 uv venv validation/comparison/.venv
 uv pip install --python validation/comparison/.venv/bin/python \
@@ -66,13 +68,12 @@ Shared wrappers, Varvel metrics, and patient-level bootstrap 95% CIs live in
   directly to bypass broken top-level imports and missing `model_hemo`
   forwarding.
 - **AReS (`0f0d1f9`)**: Run as released at its default `t_s = 5 s` step and in
-  a corrected diagnostic mode isolating four upstream defects: each `5 s` step
-  integrates only `4 s` and `t_s = 1` raises `IndexError`; `output_init` leaves
-  hemodynamic baselines uninitialized so zero-drug runs drift toward Su
-  defaults; missing parentheses in Eleveld remifentanil `V3` collapse `V3` near
-  zero while `Minto` is unaffected; and BIS disturbance re-integrates the full
-  array each step. Hemodynamic-only runs pass `DoHMeasure.WAV`, which is
-  bit-identical on MAP, HR, SV, CO, and TPR.
+  a corrected diagnostic mode that isolates four upstream defects (each `5 s`
+  step integrates only `4 s` and `t_s = 1` raises `IndexError`; `output_init`
+  leaves hemodynamic baselines uninitialized; missing parentheses collapse
+  Eleveld remifentanil `V3` near zero while `Minto` is unaffected; and BIS
+  disturbance re-integrates the full array each step). Hemodynamic-only runs
+  pass `DoHMeasure.WAV`, which is bit-identical on MAP, HR, SV, CO, and TPR.
 - **AnaSim (Su)**: Restores the volunteer hemodynamic parameters of Su et al.
   (2023) with cardiovascular equilibration half-times set to
   `ln(2) / 0.072 = 9.63 min`, while retaining the clinical intubation response.

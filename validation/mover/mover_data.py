@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
@@ -39,6 +40,7 @@ from validation.vitaldb.vitaldb_data import cockcroft_gault_crcl
 PACKAGE_DIR = Path(__file__).resolve().parent
 DEFAULT_MOVER_DIR = Path(os.environ.get("MOVER_DATA_DIR", str(PACKAGE_DIR.parent / "MOVER")))
 CACHE_DIR = PACKAGE_DIR / ".mover_cache"
+CACHE_VERSION = 2
 RESULTS_DIR = PACKAGE_DIR / "results"
 DEFAULT_WORKERS = max(1, os.cpu_count() or 1)
 SOURCE = (
@@ -114,6 +116,9 @@ def _duckdb_conn() -> Any:
             pass
     _DUCKDB_LOCAL.pid = pid
     _DUCKDB_LOCAL.con = con
+    _DUCKDB_LOCAL.raw_flow_con = None
+    _DUCKDB_LOCAL.raw_flow_key = None
+    _DUCKDB_LOCAL.raw_flow_names = None
     return con
 
 
@@ -240,18 +245,16 @@ def classify_medication(
     """Normalize an IV MOVER medication row into `(drug, kind, value, unit)`.
 
     `kind` is `'bolus'` or `'infusion'`.
-    Canonical bolus units match AnaSim's `give_drug_bolus` for modeled drugs
-    (except dobutamine and milrinone normalize to `mg` here; hydralazine is tracked
-    for exclusion only):
-      - propofol, midazolam, etomidate, ketamine, lidocaine, hydromorphone, morphine,
-        rocuronium, succinylcholine, sugammadex, neostigmine, glycopyrrolate, atropine,
-        ephedrine, esmolol, labetalol, hydralazine, dobutamine, milrinone: `mg`
+    Bolus units match AnaSim's `give_drug_bolus` for replayed bolus drugs (all drugs
+    outside the `mcg` and `units` sets below normalize to `mg`, including exclusion-only
+    or infusion-only drugs such as dexmedetomidine, nitroglycerin, nicardipine,
+    clevidipine, hydralazine, dobutamine, dopamine, and milrinone):
       - fentanyl, remifentanil, phenylephrine, norepinephrine, epinephrine: `mcg`
       - vasopressin: `units`
-    Canonical infusion units:
-      - propofol, remifentanil, esmolol, dexmedetomidine, dobutamine, dopamine, milrinone: `mcg/kg/min`
-      - phenylephrine, norepinephrine, epinephrine, nitroglycerin, nicardipine: `mcg/min` (or `mcg/kg/min` preserved)
-      - vasopressin: `units/min`
+      - all other tracked drugs: `mg`
+    Infusion rates convert `/hr` to `/min` and `mg/min` to `mcg/min` while preserving
+    weight-indexed vs flat dosing (`mcg/kg/min`, `mcg/min`, or `units/min`; `"Stopped"`
+    rows emit `0.0`).
     """
     if not med_nm or not mar_action:
         return None
@@ -398,33 +401,30 @@ def patient_from_mover(
     return Patient(**kwargs)
 
 
-def ensure_cache(
-    mover_dir: Path = DEFAULT_MOVER_DIR,
-    cache_dir: Path = CACHE_DIR,
-    *,
-    rebuild: bool = False,
-) -> tuple[Path, Path]:
-    """Build compact Parquet cache files (`cohort.parquet` and `meds.parquet`) if absent."""
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    cohort_path = cache_dir / "cohort.parquet"
-    meds_path = cache_dir / "meds.parquet"
-    if not rebuild and cohort_path.exists() and meds_path.exists():
-        return cohort_path, meds_path
+def _file_fingerprint(path: Path) -> dict[str, Any]:
+    stat = path.stat()
+    return {
+        "path": str(path.resolve()),
+        "size": int(stat.st_size),
+        "mtime_ns": int(stat.st_mtime_ns),
+    }
 
+
+def _cache_manifest(mover_dir: Path) -> tuple[dict[str, Any], dict[str, Path], tuple[Path, str] | None, list[Path]]:
+    """Validate MOVER inputs and build a source manifest binding the Parquet cache to its inputs."""
     if not mover_dir.exists():
         raise FileNotFoundError(f"MOVER directory not found: {mover_dir}")
-
-    duckdb = _duckdb()
-    con = duckdb.connect()
-    info_sql = str(_emr_csv(mover_dir, "patient_information.csv")).replace("'", "''")
-    events_sql = str(_emr_csv(mover_dir, "patient_procedure events.csv")).replace("'", "''")
-    history_sql = str(_emr_csv(mover_dir, "patient_history.csv")).replace("'", "''")
-    labs_sql = str(_emr_csv(mover_dir, "patient_labs.csv")).replace("'", "''")
-    meds_csv_sql = str(_emr_csv(mover_dir, "patient_medications.csv")).replace("'", "''")
-
+    emr_files = {
+        "info": _emr_csv(mover_dir, "patient_information.csv"),
+        "events": _emr_csv(mover_dir, "patient_procedure events.csv"),
+        "history": _emr_csv(mover_dir, "patient_history.csv"),
+        "labs": _emr_csv(mover_dir, "patient_labs.csv"),
+        "meds": _emr_csv(mover_dir, "patient_medications.csv"),
+    }
     bp_resolved = _flowsheet_subset_source(mover_dir, "BP", "intraop")
+    raw_parts: list[Path] = []
     if bp_resolved is not None:
-        _, bp_source_sql = bp_resolved
+        bp_manifest: dict[str, Any] = {"kind": "subset", "file": _file_fingerprint(bp_resolved[0])}
     else:
         raw_parts = _raw_flowsheet_files(mover_dir)
         if not raw_parts:
@@ -433,8 +433,121 @@ def ensure_cache(
                 f"Neither {bp_expected} nor raw flowsheet_part*.csv found under {mover_dir}. "
                 "Run `python -m validation.mover.prepare_flowsheets --mover-dir <path>` to build Flowsheets/Subset/."
             )
+        bp_manifest = {"kind": "raw", "files": [_file_fingerprint(p) for p in raw_parts]}
+    manifest = {
+        "cache_version": CACHE_VERSION,
+        "mover_dir": str(mover_dir.resolve()),
+        "emr": {k: _file_fingerprint(v) for k, v in emr_files.items()},
+        "bp_source": bp_manifest,
+    }
+    return manifest, emr_files, bp_resolved, raw_parts
+
+
+def _ensure_raw_flowsheet_table(
+    con: Any,
+    mover_dir: Path,
+    raw_parts: list[Path],
+    extra_names: Sequence[str] | None = None,
+) -> str:
+    """Materialize raw flowsheet rows with surgery split classification once per DuckDB connection."""
+    from validation.mover.prepare_flowsheets import (
+        CATEGORIES,
+        flowsheet_split_case_sql,
+        patient_timings_sql,
+    )
+
+    info_path = _emr_csv(mover_dir, "patient_information.csv")
+    known_names = {nm for names in CATEGORIES.values() for nm in names}
+    requested = set(extra_names or ())
+    needed_names = sorted(known_names | requested)
+    source_key = (
+        str(mover_dir.resolve()),
+        tuple((str(p.resolve()), p.stat().st_size, p.stat().st_mtime_ns) for p in raw_parts),
+        (str(info_path.resolve()), info_path.stat().st_size, info_path.stat().st_mtime_ns),
+    )
+    cached_con = getattr(_DUCKDB_LOCAL, "raw_flow_con", None)
+    cached_key = getattr(_DUCKDB_LOCAL, "raw_flow_key", None)
+    cached_names = getattr(_DUCKDB_LOCAL, "raw_flow_names", None)
+    if (
+        cached_con is con
+        and cached_key == source_key
+        and isinstance(cached_names, set)
+        and requested.issubset(cached_names)
+    ):
+        return "_mover_raw_flows"
+
+    files_sql = "[" + ",".join("'" + str(p).replace("'", "''") + "'" for p in raw_parts) + "]"
+    names_sql = ",".join("'" + n.replace("'", "''") + "'" for n in needed_names)
+    con.execute(f"CREATE OR REPLACE TEMP TABLE _mover_timings AS {patient_timings_sql(info_path)}")
+    con.execute(
+        f"""
+        CREATE OR REPLACE TEMP TABLE _mover_raw_flows AS
+        SELECT trim(f.LOG_ID) AS LOG_ID,
+               trim(f.MRN) AS MRN,
+               f.FLO_DISPLAY_NAME,
+               f.RECORDED_TIME,
+               TRY_CAST(f.RECORDED_TIME AS TIMESTAMP) AS ts,
+               f.MEAS_VALUE,
+               {flowsheet_split_case_sql("f.RECORDED_TIME", "t")} AS split_name
+        FROM read_csv({files_sql}, header=true, all_varchar=true, ignore_errors=true, strict_mode=false, union_by_name=true) f
+        LEFT JOIN _mover_timings t
+          ON trim(f.LOG_ID) = t.LOG_ID AND trim(f.MRN) = t.MRN
+        WHERE f.FLO_DISPLAY_NAME IN ({names_sql})
+          AND f.MEAS_VALUE IS NOT NULL
+          AND trim(f.MEAS_VALUE) <> ''
+        """
+    )
+    _DUCKDB_LOCAL.raw_flow_con = con
+    _DUCKDB_LOCAL.raw_flow_key = source_key
+    _DUCKDB_LOCAL.raw_flow_names = set(needed_names)
+    return "_mover_raw_flows"
+
+
+def ensure_cache(
+    mover_dir: Path = DEFAULT_MOVER_DIR,
+    cache_dir: Path = CACHE_DIR,
+    *,
+    rebuild: bool = False,
+) -> tuple[Path, Path]:
+    """Build compact Parquet cache files (`cohort.parquet` and `meds.parquet`) when missing or stale."""
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cohort_path = cache_dir / "cohort.parquet"
+    meds_path = cache_dir / "meds.parquet"
+    meta_path = cache_dir / "cache_meta.json"
+    manifest, emr_files, bp_resolved, raw_parts = _cache_manifest(mover_dir)
+    if not rebuild and cohort_path.exists() and meds_path.exists() and meta_path.exists():
+        try:
+            existing_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            existing_meta = None
+        if existing_meta == manifest:
+            return cohort_path, meds_path
+
+    con = _duckdb().connect()
+    info_sql = str(emr_files["info"]).replace("'", "''")
+    events_sql = str(emr_files["events"]).replace("'", "''")
+    history_sql = str(emr_files["history"]).replace("'", "''")
+    labs_sql = str(emr_files["labs"]).replace("'", "''")
+    meds_csv_sql = str(emr_files["meds"]).replace("'", "''")
+
+    if bp_resolved is not None:
+        _, bp_source_sql = bp_resolved
+        bp_split_filter = ""
+    else:
+        from validation.mover.prepare_flowsheets import (
+            flowsheet_split_case_sql,
+            patient_timings_sql,
+        )
+
+        con.execute(f"CREATE TEMP TABLE _cache_timings AS {patient_timings_sql(emr_files['info'])}")
         parts_sql = "[" + ",".join("'" + str(p).replace("'", "''") + "'" for p in raw_parts) + "]"
-        bp_source_sql = f"read_csv({parts_sql}, header=true, all_varchar=true, ignore_errors=true, strict_mode=false, union_by_name=true)"
+        bp_source_sql = (
+            "(SELECT trim(f.LOG_ID) AS LOG_ID, f.FLO_DISPLAY_NAME, f.MEAS_VALUE, "
+            f"{flowsheet_split_case_sql('f.RECORDED_TIME', 't')} AS split_name "
+            f"FROM read_csv({parts_sql}, header=true, all_varchar=true, ignore_errors=true, strict_mode=false, union_by_name=true) f "
+            "LEFT JOIN _cache_timings t ON trim(f.LOG_ID) = t.LOG_ID AND trim(f.MRN) = t.MRN)"
+        )
+        bp_split_filter = "AND split_name = 'intraop'"
 
     # 1. Extract deduplicated, unique-MRN General Anesthesia adult-domain cohort with events,
     #    comorbidities, preop labs, and arterial-line presence.
@@ -442,13 +555,13 @@ def ensure_cache(
         f"""
         WITH info_dedup AS (
             SELECT *,
-                   COALESCE(TRY_STRPTIME(AN_START_DATETIME, '%m/%d/%y %H:%M'),
+                   COALESCE(TRY_STRPTIME(CAST(AN_START_DATETIME AS VARCHAR), '%m/%d/%y %H:%M'),
                             TRY_CAST(AN_START_DATETIME AS TIMESTAMP)) AS t_an_start,
-                   COALESCE(TRY_STRPTIME(AN_STOP_DATETIME, '%m/%d/%y %H:%M'),
+                   COALESCE(TRY_STRPTIME(CAST(AN_STOP_DATETIME AS VARCHAR), '%m/%d/%y %H:%M'),
                             TRY_CAST(AN_STOP_DATETIME AS TIMESTAMP)) AS t_an_stop,
-                   COALESCE(TRY_STRPTIME(IN_OR_DTTM, '%m/%d/%y %H:%M'),
+                   COALESCE(TRY_STRPTIME(CAST(IN_OR_DTTM AS VARCHAR), '%m/%d/%y %H:%M'),
                             TRY_CAST(IN_OR_DTTM AS TIMESTAMP)) AS t_in_or,
-                   COALESCE(TRY_STRPTIME(OUT_OR_DTTM, '%m/%d/%y %H:%M'),
+                   COALESCE(TRY_STRPTIME(CAST(OUT_OR_DTTM AS VARCHAR), '%m/%d/%y %H:%M'),
                             TRY_CAST(OUT_OR_DTTM AS TIMESTAMP)) AS t_out_or,
                    ROW_NUMBER() OVER (PARTITION BY LOG_ID ORDER BY AN_START_DATETIME) AS log_rn
             FROM read_csv_auto('{info_sql}', ignore_errors=true)
@@ -489,7 +602,7 @@ def ensure_cache(
                    MAX(CASE WHEN EVENT_DISPLAY_NAME LIKE 'LMA%' THEN 1 ELSE 0 END) AS has_lma
             FROM (
                 SELECT LOG_ID, EVENT_DISPLAY_NAME,
-                       COALESCE(TRY_STRPTIME(EVENT_TIME, '%m/%d/%y %H:%M'),
+                       COALESCE(TRY_STRPTIME(CAST(EVENT_TIME AS VARCHAR), '%m/%d/%y %H:%M'),
                                 TRY_CAST(EVENT_TIME AS TIMESTAMP)) AS ts
                 FROM read_csv_auto('{events_sql}', ignore_errors=true)
             )
@@ -512,6 +625,7 @@ def ensure_cache(
             SELECT DISTINCT trim(LOG_ID) AS LOG_ID, 1 AS has_aline
             FROM {bp_source_sql}
             WHERE FLO_DISPLAY_NAME IN ('MAP-ART A-line', 'BP-ART A-line', 'Arterial Line MAP (ART)', 'Arterial Line BP (ART)')
+              AND MEAS_VALUE IS NOT NULL AND trim(MEAS_VALUE) <> '' {bp_split_filter}
         ),
         prelabs AS (
             SELECT l.LOG_ID,
@@ -618,56 +732,68 @@ def ensure_cache(
         "INSERT INTO cohort VALUES (" + ",".join(["?"] * 31) + ")",
         screened,
     )
-    cohort_sql_path = str(cohort_path).replace("'", "''")
-    con.execute(f"COPY cohort TO '{cohort_sql_path}' (FORMAT PARQUET, COMPRESSION ZSTD)")
+    cohort_tmp = cache_dir / f".cohort.{os.getpid()}.tmp.parquet"
+    meds_tmp = cache_dir / f".meds.{os.getpid()}.tmp.parquet"
+    meta_tmp = cache_dir / f".cache_meta.{os.getpid()}.tmp.json"
+    try:
+        cohort_sql_path = str(cohort_tmp).replace("'", "''")
+        con.execute(f"COPY cohort TO '{cohort_sql_path}' (FORMAT PARQUET, COMPRESSION ZSTD)")
 
-    # 2. Extract and normalize IV perioperative medications within [t_an_start - 90m, t_an_stop + 15m]
-    med_raw = con.execute(
-        f"""
-        SELECT m.LOG_ID,
-               TRY_CAST(m.MED_ACTION_TIME AS TIMESTAMP) AS ts,
-               m.MEDICATION_NM,
-               m.MAR_ACTION_NM,
-               TRY_CAST(m.ADMIN_SIG AS DOUBLE) AS val,
-               m.DOSE_UNIT_NM
-        FROM read_csv('{meds_csv_sql}', header=true, all_varchar=true, ignore_errors=true, strict_mode=false) m
-        JOIN cohort c ON m.LOG_ID = c.log_id
-        WHERE m.MED_ROUTE_NM = 'IntraVENOUS'
-          AND m.MAR_ACTION_NM IN ('Given', 'New Bag', 'Rate Change', 'Restarted', 'Stopped')
-          AND TRY_CAST(m.MED_ACTION_TIME AS TIMESTAMP) BETWEEN
-              c.t_an_start - INTERVAL 90 MINUTE AND c.t_an_stop + INTERVAL 15 MINUTE
-        """
-    ).fetchall()
+        # 2. Extract and normalize IV perioperative medications within [t_an_start - 90m, t_an_stop + 15m]
+        med_raw = con.execute(
+            f"""
+            SELECT m.LOG_ID,
+                   TRY_CAST(m.MED_ACTION_TIME AS TIMESTAMP) AS ts,
+                   m.MEDICATION_NM,
+                   m.MAR_ACTION_NM,
+                   TRY_CAST(m.ADMIN_SIG AS DOUBLE) AS val,
+                   m.DOSE_UNIT_NM
+            FROM read_csv('{meds_csv_sql}', header=true, all_varchar=true, ignore_errors=true, strict_mode=false) m
+            JOIN cohort c ON m.LOG_ID = c.log_id
+            WHERE m.MED_ROUTE_NM = 'IntraVENOUS'
+              AND m.MAR_ACTION_NM IN ('Given', 'New Bag', 'Rate Change', 'Restarted', 'Stopped')
+              AND TRY_CAST(m.MED_ACTION_TIME AS TIMESTAMP) BETWEEN
+                  c.t_an_start - INTERVAL 90 MINUTE AND c.t_an_stop + INTERVAL 15 MINUTE
+            """
+        ).fetchall()
 
-    seen: set[tuple[Any, ...]] = set()
-    med_norm: list[tuple[Any, ...]] = []
-    for log_id, ts, med_nm, action, val, unit in med_raw:
-        if ts is None:
-            continue
-        parsed = classify_medication(med_nm, unit, action, val)
-        if parsed is None:
-            continue
-        drug, kind, norm_val, norm_unit = parsed
-        # Deduplicate duplicate MAR rows (e.g. identical IV SOSY + IJ SOLN entries at the same minute).
-        dedup_key = (log_id, ts, drug, kind, round(norm_val, 4), norm_unit)
-        if dedup_key in seen:
-            continue
-        seen.add(dedup_key)
-        med_norm.append((log_id, ts, drug, kind, float(norm_val), norm_unit, action))
+        seen: set[tuple[Any, ...]] = set()
+        med_norm: list[tuple[Any, ...]] = []
+        for log_id, ts, med_nm, action, val, unit in med_raw:
+            if ts is None:
+                continue
+            parsed = classify_medication(med_nm, unit, action, val)
+            if parsed is None:
+                continue
+            drug, kind, norm_val, norm_unit = parsed
+            # Deduplicate duplicate MAR rows (e.g. identical IV SOSY + IJ SOLN entries at the same minute).
+            dedup_key = (log_id, ts, drug, kind, round(norm_val, 4), norm_unit)
+            if dedup_key in seen:
+                continue
+            seen.add(dedup_key)
+            med_norm.append((log_id, ts, drug, kind, float(norm_val), norm_unit, action))
 
-    con.execute(
-        """
-        CREATE TABLE meds (
-            log_id VARCHAR, ts TIMESTAMP, drug VARCHAR, kind VARCHAR,
-            val DOUBLE, unit VARCHAR, action VARCHAR
+        con.execute(
+            """
+            CREATE TABLE meds (
+                log_id VARCHAR, ts TIMESTAMP, drug VARCHAR, kind VARCHAR,
+                val DOUBLE, unit VARCHAR, action VARCHAR
+            )
+            """
         )
-        """
-    )
-    con.executemany("INSERT INTO meds VALUES (?, ?, ?, ?, ?, ?, ?)", med_norm)
-    meds_sql_path = str(meds_path).replace("'", "''")
-    con.execute(
-        f"COPY (SELECT * FROM meds ORDER BY log_id, ts, drug) TO '{meds_sql_path}' (FORMAT PARQUET, COMPRESSION ZSTD)"
-    )
+        con.executemany("INSERT INTO meds VALUES (?, ?, ?, ?, ?, ?, ?)", med_norm)
+        meds_sql_path = str(meds_tmp).replace("'", "''")
+        con.execute(
+            f"COPY (SELECT * FROM meds ORDER BY log_id, ts, drug) TO '{meds_sql_path}' (FORMAT PARQUET, COMPRESSION ZSTD)"
+        )
+        meta_tmp.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        cohort_tmp.replace(cohort_path)
+        meds_tmp.replace(meds_path)
+        meta_tmp.replace(meta_path)
+    finally:
+        for tmp_file in (cohort_tmp, meds_tmp, meta_tmp):
+            if tmp_file.exists():
+                tmp_file.unlink(missing_ok=True)
     return cohort_path, meds_path
 
 
@@ -718,6 +844,39 @@ def load_meds_for_logs(
     return grouped
 
 
+def _resolve_flowsheet_query_source(
+    con: Any,
+    folder: str,
+    mover_dir: Path,
+    split: str,
+    display_names: Sequence[str] | None,
+    *,
+    require_source: bool,
+) -> tuple[str, str, Sequence[str] | None] | None:
+    """Resolve either pre-split Parquet/CSV or connection-cached split raw flowsheet table."""
+    from validation.mover.prepare_flowsheets import CATEGORIES, VALID_SPLITS
+
+    if split not in VALID_SPLITS:
+        raise ValueError(f"Unsupported MOVER flowsheet split {split!r}; choose from {VALID_SPLITS}")
+    resolved = _flowsheet_subset_source(mover_dir, folder, split)
+    if resolved is not None:
+        _, source_sql = resolved
+        return source_sql, "", display_names
+    raw_parts = _raw_flowsheet_files(mover_dir)
+    if not raw_parts:
+        if require_source:
+            fn = mover_dir / "Flowsheets" / "Subset" / folder / f"{split}.parquet"
+            raise FileNotFoundError(
+                f"MOVER flowsheet subset not found: {fn}. "
+                "Generate subsets from raw MOVER `flowsheet_part*.csv` with "
+                "`python -m validation.mover.prepare_flowsheets --mover-dir <path>`."
+            )
+        return None
+    effective_names = display_names if display_names is not None else CATEGORIES.get(folder)
+    table_name = _ensure_raw_flowsheet_table(con, mover_dir, raw_parts, extra_names=effective_names)
+    return table_name, f"AND f.split_name = '{split}'", effective_names
+
+
 def load_flowsheet_subset(
     folder: str,
     log_ids: Sequence[str],
@@ -729,32 +888,21 @@ def load_flowsheet_subset(
     """Read `(ts, display_name, meas_value)` rows from pre-subsetted Parquet or raw MOVER flowsheets.
 
     Reads `<mover_dir>/Flowsheets/Subset/<folder>/<split>.parquet` when present; otherwise
-    falls back to scanning raw `flowsheet_part*.csv` files directly.
+    falls back to a connection-cached raw `flowsheet_part*.csv` table classified with the
+    same surgery-window split rules.
     """
     if not log_ids:
         return {}
-    resolved = _flowsheet_subset_source(mover_dir, folder, split)
-    if resolved is not None:
-        _, source_sql = resolved
-    else:
-        raw_parts = _raw_flowsheet_files(mover_dir)
-        if not raw_parts:
-            fn = mover_dir / "Flowsheets" / "Subset" / folder / f"{split}.parquet"
-            raise FileNotFoundError(
-                f"MOVER flowsheet subset not found: {fn}. "
-                "Generate subsets from raw MOVER `flowsheet_part*.csv` with "
-                "`python -m validation.mover.prepare_flowsheets --mover-dir <path>`."
-            )
-        parts_sql = "[" + ",".join("'" + str(p).replace("'", "''") + "'" for p in raw_parts) + "]"
-        source_sql = (
-            f"read_csv({parts_sql}, header=true, all_varchar=true, ignore_errors=true, "
-            f"strict_mode=false, union_by_name=true)"
-        )
     con = _duckdb_conn()
+    resolved = _resolve_flowsheet_query_source(
+        con, folder, mover_dir, split, display_names, require_source=True,
+    )
+    assert resolved is not None
+    source_sql, split_filter, effective_names = resolved
     con.execute("CREATE OR REPLACE TEMP TABLE ids AS SELECT unnest(?::VARCHAR[]) AS LOG_ID", [list(log_ids)])
     name_filter = ""
-    if display_names:
-        quoted = ",".join("'" + n.replace("'", "''") + "'" for n in display_names)
+    if effective_names:
+        quoted = ",".join("'" + n.replace("'", "''") + "'" for n in effective_names)
         name_filter = f"AND f.FLO_DISPLAY_NAME IN ({quoted})"
     rows = con.execute(
         f"""
@@ -762,7 +910,7 @@ def load_flowsheet_subset(
                f.FLO_DISPLAY_NAME, f.MEAS_VALUE
         FROM {source_sql} f
         SEMI JOIN ids ON trim(f.LOG_ID) = ids.LOG_ID
-        WHERE f.MEAS_VALUE IS NOT NULL {name_filter}
+        WHERE f.MEAS_VALUE IS NOT NULL AND trim(f.MEAS_VALUE) <> '' {split_filter} {name_filter}
         ORDER BY 1, ts
         """
     ).fetchall()
@@ -784,27 +932,23 @@ def find_log_ids_with_display_names(
     """Return the subset of `log_ids` that have at least one non-null row for any of `display_names`."""
     if not log_ids or not display_names:
         return set()
-    resolved = _flowsheet_subset_source(mover_dir, folder, split)
-    if resolved is not None:
-        _, source_sql = resolved
-    else:
-        raw_parts = _raw_flowsheet_files(mover_dir)
-        if not raw_parts:
-            return set()
-        parts_sql = "[" + ",".join("'" + str(p).replace("'", "''") + "'" for p in raw_parts) + "]"
-        source_sql = (
-            f"read_csv({parts_sql}, header=true, all_varchar=true, ignore_errors=true, "
-            f"strict_mode=false, union_by_name=true)"
-        )
     con = _duckdb_conn()
+    resolved = _resolve_flowsheet_query_source(
+        con, folder, mover_dir, split, display_names, require_source=False,
+    )
+    if resolved is None:
+        return set()
+    source_sql, split_filter, effective_names = resolved
+    assert effective_names is not None
     con.execute("CREATE OR REPLACE TEMP TABLE ids AS SELECT unnest(?::VARCHAR[]) AS LOG_ID", [list(log_ids)])
-    quoted = ",".join("'" + n.replace("'", "''") + "'" for n in display_names)
+    quoted = ",".join("'" + n.replace("'", "''") + "'" for n in effective_names)
     rows = con.execute(
         f"""
         SELECT DISTINCT trim(f.LOG_ID) AS LOG_ID
         FROM {source_sql} f
         SEMI JOIN ids ON trim(f.LOG_ID) = ids.LOG_ID
         WHERE f.MEAS_VALUE IS NOT NULL AND trim(f.MEAS_VALUE) <> ''
+          {split_filter}
           AND f.FLO_DISPLAY_NAME IN ({quoted})
         """
     ).fetchall()

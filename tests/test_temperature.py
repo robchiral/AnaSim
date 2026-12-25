@@ -127,8 +127,9 @@ def test_zero_flow_arrest_accelerates_passive_core_cooling(engine_factory, advan
 @pytest.mark.invariant
 def test_thermal_etomidate_age_invariance(engine_factory):
     """Etomidate thermal redistribution equivalent does not double-scale with BIS age_factor,
-    while steady-state TIVA normalizes propofol thermal depth across age and pregnancy and
-    preserves downward elderly vasoconstriction shift (Kurz 1995a; Ozaki 1997)."""
+    while steady-state TIVA normalizes propofol thermal depth across age and pregnancy,
+    preserves the downward elderly vasoconstriction shift (Ozaki 1997), and keeps age-40
+    conductance ratio sex-invariant (Kurz 1995a; Ozaki 1997)."""
     young = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), age=25)
     elderly = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), age=80)
     young.state.etomidate_ce = elderly.state.etomidate_ce = 0.4
@@ -855,3 +856,12 @@ def test_thermal_extreme_fluid_heat_depth_caps_settle_shell_and_huge_dt():
         assert math.isfinite(t_huge) and math.isfinite(tm_huge.peripheral_temp_c)
         assert t_huge == pytest.approx(t_cap_dt, abs=1e-12)
         assert tm_huge.peripheral_temp_c == pytest.approx(tm_cap_dt.peripheral_temp_c, abs=1e-12)
+
+    # Large standalone dt=300 s in 1-cpt path substeps instead of Euler-overshooting.
+    tm_1cpt_fine = ThermalModel(Patient())
+    tm_1cpt_coarse = ThermalModel(Patient())
+    tf, tc = 37.0, 37.0
+    for _ in range(30):
+        tf = tm_1cpt_fine.step_temperature(10.0, tf, 43.0)
+    tc = tm_1cpt_coarse.step_temperature(300.0, tc, 43.0)
+    assert abs(tc - tf) < 0.05

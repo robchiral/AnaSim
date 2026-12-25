@@ -33,20 +33,18 @@ configuration, units, and scripted runs.
 
 Each call to `SimulationEngine.step()` runs these stages in order:
 
-1. Synchronize extracorporeal drainage limits, CPB reservoir and circuit-blood
-   volume shifts, and pending reservoir or prime mixing. Then update shivering,
-   neuraxial block, continuous epidural and magnesium infusions, thermal
-   anesthetic depth, metabolic rate, and stimulation tolerance.
+1. Synchronize extracorporeal drainage limits, CPB reservoir volume, and
+   pending prime mixing. Then update shivering, neuraxial block and infusions,
+   magnesium infusion, thermal depth, metabolic rate, and stimulation tolerance.
 2. Advance stimulation, hemorrhage, fluid infusions, anaphylaxis, and sepsis.
 3. Update pharmacokinetic (PK) covariates for blood volume, cardiac output,
    renal perfusion, core temperature, and drug interactions, then step
    target-controlled infusion (TCI) controllers.
 4. Update airway complications, the vaporizer, and the breathing circuit.
-5. Advance lipid emulsion, inhaled anesthetic uptake, intravenous drugs,
-   neuromuscular block, anticoagulation, and circuit drug sequestration. Then
-   step active drug-toxicity, hypermetabolic, thoracic, embolic, and
-   laparoscopic crisis models and apply their metabolic, mechanical, and shunt
-   effects.
+5. Advance lipid emulsion, inhaled and intravenous PK, neuromuscular block,
+   anticoagulation, and circuit drug sequestration. Then step active
+   drug-toxicity, hypermetabolic, thoracic, embolic, and laparoscopic crises
+   and apply their metabolic, mechanical, and shunt effects.
 6. Advance respiratory mechanics, lung and oxygenator gas exchange, metabolic
    models, cardioplegia, and post-bypass vasoplegia. Apply temporary pacing,
    advance coupled hemodynamics, coronary perfusion, and fluid balance, refresh
@@ -122,10 +120,9 @@ irreversible arrest or the 12-hour limit.
 
 [`clinical_actions.py`](../anasim/core/clinical_actions.py) checks intubation
 conditions, blocking safety guardrails, and non-blocking clinical safety
-warnings when learner actions are applied, and [`exam.py`](../anasim/core/exam.py)
-derives timestamped bedside physical exam
-and focused ultrasound findings directly from live engine physiology for the
-Exam & labs tab and case debrief timeline. The
+warnings when learner actions are applied. [`exam.py`](../anasim/core/exam.py)
+derives timestamped bedside physical exam and focused ultrasound findings from
+live engine physiology for the Exam & labs tab and case debrief timeline. The
 [model guide](MODELS.md#cases-and-clinical-actions) describes case behavior,
 objective checks, and action rules.
 
@@ -133,10 +130,12 @@ objective checks, and action rules.
 
 Both the local and hosted apps share `web_assets/` and
 [`WebSession`](../anasim/web.py), which handles JSON commands and returns
-snapshots of measurements, waveforms, controls, and case state. Commands run in
-order, and the simulation speed multiplies elapsed wall time into simulated
-time. `WebSession` steps the engine in 0.05-second increments up to 4x speed
-and coarser steps (up to 0.5 seconds) at higher speeds, stopping at scheduled
+snapshots of measurements, waveforms, controls, and case state. Snapshots omit
+unchanged `controls` payloads in both transports and include learner actions
+for the trends timeline without hidden case events. Commands run in order, and
+the simulation speed multiplies elapsed wall time into simulated time.
+`WebSession` steps the engine in 0.05-second increments up to 4x speed and
+coarser steps (up to 0.5 seconds) at higher speeds, stopping at scheduled
 events, trend boundaries, and recording intervals while monitors continue to
 sample waveforms every 10 ms.
 
@@ -147,39 +146,38 @@ snapshot, and the browser polls every 50 ms while running and every 5 seconds
 while paused.
 
 The hosted app runs Python and NumPy inside a Pyodide web worker, and stopping
-a recording triggers a CSV download. On load, `worker.js` imports the
-[`web_catalog.py`](../anasim/web_catalog.py) module and posts the setup catalog
+a recording triggers a CSV download. On load, `worker.js` imports
+[`web_catalog.py`](../anasim/web_catalog.py) and posts the setup catalog
 immediately while NumPy, `anasim.web`, and the lazy-loaded session UI modules in
-`app.js` finish loading in the background before session creation. During
-playback, the worker calls `advance_packed()`, `command_packed()`,
+`app.js` finish loading in the background before session creation.
+
+During playback, the worker calls `advance_packed()`, `command_packed()`,
 `take_wave_buffer()`, and `take_download_buffer()` to transfer the seven
 waveform channels as a contiguous `float32` `ArrayBuffer` and CSV exports as
-transferable UTF-8 `Uint8Array` buffers instead of JSON strings.
-`WebSession.snapshot(binary_waves=True)` omits unchanged `controls` payloads
-from packed snapshots, and `monitor.js` renders waveform sweeps incrementally on
-the canvas on the main UI thread. Sessions stop cleanly at the 12-hour
-simulation limit (`MAX_SIMULATION_TIME_S`), finishing active cases and
-recordings. Snapshots also carry learner actions for the trends timeline,
-without hidden case events. [`build_web.py`](../scripts/build_web.py) assembles
-the hosted bundle, and [pages.yml](../.github/workflows/pages.yml) publishes it.
+transferable UTF-8 `Uint8Array` buffers instead of JSON strings. `monitor.js`
+renders waveform sweeps incrementally on the canvas on the main UI thread.
+[`build_web.py`](../scripts/build_web.py) assembles the hosted bundle, and
+[pages.yml](../.github/workflows/pages.yml) publishes it.
 
 ## Validation
 
 Automated tests check published equations, gas and drug conservation, monitor
 behavior, cross-module invariants (`tests/test_invariants.py`), published
-clinical trial benchmarks (`tests/test_clinical_benchmarks.py`), and teaching
+clinical trial benchmarks (`pytest -m clinical`), and teaching
 cases in native Python and in Pyodide. The intubation hemodynamic benchmark can
 also be run directly with `python -m tests.intubation_replays` (pass
 `--sensitivity` for loading-history checks).
 
 Clinical evaluation and calibration scripts live under `validation/`:
-[VitalDB](../validation/vitaldb/README.md) and the
-[hemodynamic calibration suite](../validation/calibration/README.md) cover
-development calibration and uncalibrated VitalDB outcomes across anesthetic,
-respiratory, hemodynamic, laboratory, and thermal endpoints;
-[MOVER](../validation/mover/README.md),
-[DOSE-I](../validation/dose_i/README.md), and
-[Barcelona SICU](../validation/barcelona/README.md) provide external
-evaluations with fixed parameters; and
-[simulator comparisons](../validation/comparison/README.md) benchmark AnaSim
-against PAS 2.0 and AReS.
+
+- **Development and calibration:** [VitalDB](../validation/vitaldb/README.md)
+  and the [hemodynamic calibration suite](../validation/calibration/README.md)
+  cover development calibration and uncalibrated VitalDB outcomes across
+  anesthetic, respiratory, hemodynamic, laboratory, and thermal endpoints.
+- **External fixed-parameter evaluations:**
+  [MOVER](../validation/mover/README.md),
+  [DOSE-I](../validation/dose_i/README.md), and
+  [Barcelona SICU](../validation/barcelona/README.md) evaluate AnaSim on
+  external clinical datasets with fixed parameters.
+- **Simulator comparisons:** [comparison](../validation/comparison/README.md)
+  benchmarks AnaSim against PAS 2.0 and AReS.

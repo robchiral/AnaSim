@@ -111,7 +111,8 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str]], dt: float) -> dic
         patient = patient_from_case(case, baseline_map=map0, baseline_hr=hr0)
         hemo0 = HemodynamicModel(patient)
         aw0 = ArterialWaveformRenderer(
-            patient.age, bsa=patient.bsa, bmi=patient.bmi, baseline_map=patient.baseline_map
+            patient.age, bsa=patient.bsa, bmi=patient.bmi, baseline_map=patient.baseline_map,
+            sex=patient.sex,
         )
         mod_sbp0_raw, mod_dbp0_raw = aw0.reference_pressures(
             hemo0.state.map,

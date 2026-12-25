@@ -165,6 +165,15 @@ def _sync_pk_circulation(engine: SimulationEngine, circ: float) -> None:
         for model in engine._pk_all_models:
             model.circulation = circ
         engine._last_pk_circulation = circ
+    hemo = engine.hemo
+    engine._pk_adenosine.av_block_pause = (
+        hemo.adenosine_av_block >= hemo.config.adenosine_pause_threshold
+        and hemo.rhythm_type not in PULSELESS_RHYTHMS
+        and hemo.rhythm_type is not RhythmType.VTACH
+        and not engine.state.cardiac_arrest
+        and not hemo._electrically_silent
+        and not hemo._cardioplegia_arrest
+    )
 
 
 def _step_monitors_light(
@@ -761,6 +770,7 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
     step_pk(
         engine, dt, fi_sevo, fi_n2o, cardiac_output,
         cpb_flow_override=cpb_flow_override, upper_ph_37=upper_ph_37,
+        refresh_coag_outputs=False,
     )
     circ = engine.hemo.circulation_fraction(cardiac_output)
     if circ > 0.0 and engine._pk_succinylcholine.state.c1 > 0.01:
@@ -2190,7 +2200,7 @@ def evaluate_and_apply_pacemaker(
         mg_now = hemo.magnesium_block
         off_key = (
             rhythm_now, ischemia_now, hypoxia_now, efail_now,
-            hyperk_now, na_now, mg_now, pace_temp_c, be_val, unpaced_sv,
+            hyperk_now, na_now, mg_now, round(pace_temp_c, 2), round(be_val, 2), unpaced_sv,
         )
         if (
             dt is not None
@@ -2631,6 +2641,7 @@ def step_pk(
     *,
     cpb_flow_override: float | None = None,
     upper_ph_37: float | None = None,
+    refresh_coag_outputs: bool = True,
 ) -> None:
     """Update pharmacokinetic models and synchronize their public state."""
     state = engine.state
@@ -2852,11 +2863,15 @@ def step_pk(
         if (is_cpb and cpb_flow_override is not None)
         else (ecmo.state.blood_flow_l_min if is_cpb else 0.0)
     )
-    if upper_ph_37 is None:
-        coag_ph, coag_ica = arterial_ph_and_ica(engine, "upper")
+    if refresh_coag_outputs:
+        if upper_ph_37 is None:
+            coag_ph, coag_ica = arterial_ph_and_ica(engine, "upper")
+        else:
+            coag_ph = upper_ph_37
+            coag_ica = engine.hemo.fluids.arterial_ionized_calcium(coag_ph)
     else:
-        coag_ph = upper_ph_37
-        coag_ica = engine.hemo.fluids.arterial_ionized_calcium(coag_ph)
+        coag_ph = 7.4 if upper_ph_37 is None else upper_ph_37
+        coag_ica = 1.2
     engine.coagulation.step(
         dt,
         heparin_pk,
@@ -2876,6 +2891,7 @@ def step_pk(
         capillary_leak_ml=engine.hemo.capillary_protein_leak_ml,
         thrombolysis_level=engine.embolism.thrombolysis_level,
         txa_plasma_mg_l=engine._pk_txa.state.c1,
+        refresh_outputs=refresh_coag_outputs,
     )
     if not was_prot_rxn and engine.event_active("protamine_reaction"):
         from anasim.core.action_log import ACTION_EVENT_START
@@ -4359,6 +4375,7 @@ def step_physiology(
     else:
         pace_be = resp_state.base_excess
     pace_status = evaluate_and_apply_pacemaker(engine, dt, base_excess=pace_be)
+    pre_adeno_av = hemo.adenosine_av_block
     coronary_hook: _CoronarySubstepHook | None
     if dt > 0.0:
         hook = engine._coronary_substep_hook
@@ -4496,10 +4513,11 @@ def step_physiology(
     pace_active = engine.pacemaker.mode != "off" or engine.pacemaker._sv_transition_active
     pace_be_delta = abs(pace_be - pre_pace_be)
     eff_k_changed = abs(hemo.effective_potassium - pre_eff_k) > 1e-6
+    adeno_av_changed = abs(hemo.adenosine_av_block - pre_adeno_av) > 1e-6
     hemo_state_updated = False
     if (
         hemo_changed
-        or (pace_active and (pace_be_delta > 1e-6 or eff_k_changed))
+        or (pace_active and (pace_be_delta > 1e-6 or eff_k_changed or adeno_av_changed))
         or pace_be_delta > 0.05
     ):
         pace_status = evaluate_and_apply_pacemaker(engine, 0.0, base_excess=pace_be)
@@ -4541,6 +4559,7 @@ def step_physiology(
     )
     rhythm_changed = False
     if rhythm != hemo.rhythm_type:
+        was_perfusing = is_perfusing(engine, hemo_state)
         if (
             rhythm in (RhythmType.VTACH, RhythmType.VFIB, RhythmType.ASYSTOLE)
             and not engine.extracorporeal.state.cardioplegia_arrest
@@ -4552,6 +4571,16 @@ def step_physiology(
         hemo.rhythm_type = rhythm
         engine._sync_pacemaker()
         hemo_state = hemo.state
+        adeno_pause_only = (
+            rhythm not in PULSELESS_RHYTHMS
+            and hemo.adenosine_av_block >= hemo.config.adenosine_pause_threshold
+        )
+        if (
+            not is_systemic_perfusing(engine, hemo_state)
+            and (was_perfusing or rhythm in PULSELESS_RHYTHMS)
+            and not adeno_pause_only
+        ):
+            engine._record_circulation_lost(float(state.time) + dt)
         rhythm_changed = True
     if (
         pace_status.async_competition
@@ -4562,6 +4591,8 @@ def step_physiology(
         hemo.set_pacing_capture(captured=False)
         engine._sync_pacemaker()
         hemo_state = hemo.state
+        if not is_systemic_perfusing(engine, hemo_state):
+            engine._record_circulation_lost(float(state.time) + dt)
         rhythm_changed = True
     post_circ = hemo.circulation_fraction(hemo_state.co)
     if rhythm_changed or abs(post_circ - glucose_circ) > 1e-6:
@@ -4750,7 +4781,7 @@ def check_cardiac_arrest(engine: SimulationEngine, dt: float) -> None:
     state = engine.state
     hemo_state = engine.hemo.state
     if is_arterial_mechanical_perfusing(engine, hemo_state):
-        if state.cardiac_arrest or engine._pulseless_s > 0.0:
+        if state.cardiac_arrest or engine._circulation_lost_logged:
             engine._record_circulation_restored(float(state.time) + dt)
         engine._pulseless_s = 0.0
         state.cardiac_arrest = False
@@ -4790,10 +4821,9 @@ def check_cardiac_arrest(engine: SimulationEngine, dt: float) -> None:
             pp = _intrinsic_pulse_pressure(engine, hemo_state) if pulse_pressure is None else pulse_pressure
             if pp < ARREST_PULSE_PRESSURE_MMHG + 2.0:
                 pulseless = True
-    was_pulseless = engine._pulseless_s > 0.0
     engine._pulseless_s = engine._pulseless_s + dt if pulseless else 0.0
     if not pulseless:
-        if state.cardiac_arrest or was_pulseless:
+        if state.cardiac_arrest or engine._circulation_lost_logged:
             engine._record_circulation_restored(float(state.time) + dt)
         state.cardiac_arrest = False
         state.arrest_reason = ""
@@ -4810,6 +4840,8 @@ def check_cardiac_arrest(engine: SimulationEngine, dt: float) -> None:
     else:
         reason = "Pulseless electrical activity (negligible forward flow)"
     changed = not state.cardiac_arrest or state.arrest_reason != reason
+    if not state.cardiac_arrest:
+        engine._record_circulation_lost(float(state.time) + dt)
     state.cardiac_arrest = True
     state.arrest_reason = reason
     if changed:

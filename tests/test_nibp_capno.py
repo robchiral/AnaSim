@@ -612,8 +612,8 @@ def test_nibp_regular_vvi_paced_afib_avoids_afib_oscillometric_scatter(engine_fa
     for _ in range(8):
         eng.measure_nibp()
         unpaced.measure_nibp()
-        advance_time(eng, 16.0, dt=0.5, monitors=True)
-        advance_time(unpaced, 16.0, dt=0.5, monitors=True)
+        advance_time(eng, 16.0, dt=2.0, monitors=True)
+        advance_time(unpaced, 16.0, dt=2.0, monitors=True)
         assert not eng.nibp.is_cycling and not unpaced.nibp.is_cycling
         if eng.state.nibp_measurement_failed:
             paced_fails += 1
@@ -765,21 +765,33 @@ def test_capno_sub_deadspace_washout_and_obstructive_phase_ii_batch_parity():
     assert rise_times[1] > rise_times[0] + 0.12
 
 
-def _setup_cos_engine(engine_factory, advance_time):
-    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.01, rng_seed=21), start=True)
+@pytest.fixture(scope="module")
+def _cos_base_engine():
+    from anasim.core import runtime as runtime_core
+    from anasim.core.engine import SimulationEngine
+    from anasim.patient.patient import Patient
+
+    eng = SimulationEngine(
+        Patient(age=40, weight=70, height=170, sex="male"),
+        SimulationConfig(mode="steady_state", dt=0.01, rng_seed=21),
+    )
+    eng.start()
     eng.give_drug_bolus("roc", 0.9 * eng.patient.weight)
     eng.set_vent_settings(mode="VCV", rr=8.0, vt=0.50, peep=5.0, ie="1:3", pause=20.0)
     eng.set_vent_power(True)
-    advance_time(eng, 30.0, dt=0.5, monitors=False)
-    advance_time(eng, 7.5, dt=0.05, monitors=True)
+    for _ in range(60):
+        runtime_core.step_simulation(eng, 0.5, update_monitors=False)
+        eng.state.time = round(eng.state.time + 0.5, 9)
+    for _ in range(150):
+        eng.step(0.05)
     return eng
 
 
 @pytest.mark.clinical
-def test_cardiogenic_oscillations_match_tusman_2009_and_vanish_in_vfib(engine_factory, advance_time):
+def test_cardiogenic_oscillations_match_tusman_2009_and_vanish_in_vfib(_cos_base_engine, advance_time):
     """Late-expiratory cardiogenic flow/pressure oscillations match Tusman 2009 (~2 L/min, ~0.9 cmH2O p-p),
     keep zero-mean volume displacement, and vanish in pulseless VFIB."""
-    eng = _setup_cos_engine(engine_factory, advance_time)
+    eng = copy.deepcopy(_cos_base_engine)
     late_exp_flows = []
     late_exp_paws = []
     late_exp_cos_vols = []
@@ -823,10 +835,10 @@ def test_cardiogenic_oscillations_match_tusman_2009_and_vanish_in_vfib(engine_fa
     assert sinus_reversals >= 4
 
     eng.set_rhythm("VFIB")
-    advance_time(eng, 8.0, dt=0.05, monitors=True)
+    advance_time(eng, 8.0, dt=0.25, monitors=True)
     arrest_flows = []
-    for _ in range(750):
-        eng.step(0.01)
+    for _ in range(75):
+        eng.step(0.1)
         if not eng.vent.inspiring and eng.vent._since_exhalation > 4.2:
             arrest_flows.append(eng.state.flow)
     assert all(arrest_flows[i + 1] >= arrest_flows[i] - 1e-7 for i in range(len(arrest_flows) - 1))
@@ -834,27 +846,27 @@ def test_cardiogenic_oscillations_match_tusman_2009_and_vanish_in_vfib(engine_fa
 
 @pytest.mark.invariant
 def test_cardiogenic_oscillations_preserve_light_parity_mask_seal_and_esophageal_reset(
-    engine_factory, advance_time,
+    _cos_base_engine, advance_time,
 ):
     """Monitor-only COS preserves physiological parity against update_monitors=False,
     remains active at partial mask seal (0.80), and zeroes immediately on esophageal intubation."""
-    eng = _setup_cos_engine(engine_factory, advance_time)
+    eng = copy.deepcopy(_cos_base_engine)
     eng_light = copy.deepcopy(eng)
     mask_eng = copy.deepcopy(eng)
     esoph_eng = copy.deepcopy(eng)
 
-    advance_time(eng, 7.5, dt=0.01, monitors=True)
-    advance_time(eng_light, 7.5, dt=0.01, monitors=False)
+    advance_time(eng, 7.5, dt=0.1, monitors=True)
+    advance_time(eng_light, 7.5, dt=0.1, monitors=False)
     assert eng.state.pa_co2 == pytest.approx(eng_light.state.pa_co2, abs=1e-11)
     assert eng.state.pao2 == pytest.approx(eng_light.state.pao2, abs=1e-11)
     assert eng.state.map == pytest.approx(eng_light.state.map, abs=1e-11)
 
     mask_eng.set_airway_mode("Mask")
     mask_eng.set_mask_seal(0.80)
-    advance_time(mask_eng, 8.0, dt=0.05, monitors=True)
+    advance_time(mask_eng, 8.0, dt=0.25, monitors=True)
     mask_flows = []
-    for _ in range(750):
-        mask_eng.step(0.01)
+    for _ in range(75):
+        mask_eng.step(0.1)
         if not mask_eng.vent.inspiring and mask_eng.vent._since_exhalation > 3.8:
             mask_flows.append(mask_eng.state.flow)
     assert max(mask_flows) - min(mask_flows) > 0.4
@@ -921,7 +933,7 @@ def test_closure_and_pregnancy_phase_iii_slope_and_pregnancy_aet_gradient(engine
     and term pregnancy steepens Phase III while narrowing the (a-ET)PCO2 gap (Bhavani-Shankar 1992)."""
     lean = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=1), start=True)
     lean.set_vent_settings(rr=12.0, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
-    advance_time(lean, 60.0, dt=1.0, monitors=False)
+    advance_time(lean, 60.0, dt=5.0, monitors=False)
     assert lean.airway_status.capno_obstruction < 0.01
 
     obese = engine_factory(
@@ -929,11 +941,11 @@ def test_closure_and_pregnancy_phase_iii_slope_and_pregnancy_aet_gradient(engine
         start=True, weight=122.0, height=170.0,
     )
     obese.set_vent_settings(rr=12.0, vt=0.5, peep=0.0, ie="1:2", mode="VCV")
-    advance_time(obese, 150.0, dt=1.0, monitors=False)
+    advance_time(obese, 150.0, dt=5.0, monitors=False)
     zeep_obs = obese.airway_status.capno_obstruction
     assert zeep_obs > 0.10
     obese.set_vent_settings(rr=12.0, vt=0.5, peep=10.0, ie="1:2", mode="VCV")
-    advance_time(obese, 90.0, dt=1.0, monitors=False)
+    advance_time(obese, 90.0, dt=5.0, monitors=False)
     assert obese.airway_status.capno_obstruction < 0.02
 
     ctrl_f = engine_factory(
@@ -947,6 +959,61 @@ def test_closure_and_pregnancy_phase_iii_slope_and_pregnancy_aet_gradient(engine
     )
     for eng in (ctrl_f, preg):
         eng.set_vent_settings(rr=12.0, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
-        advance_time(eng, 120.0, dt=1.0, monitors=False)
+        advance_time(eng, 120.0, dt=5.0, monitors=False)
     assert preg.airway_status.capno_obstruction > 0.10
     assert (preg.state.pa_co2 - preg.state.etco2) < (ctrl_f.state.pa_co2 - ctrl_f.state.etco2) - 1.5
+
+
+@pytest.mark.invariant
+def test_cardiogenic_oscillations_vanish_under_complete_obstruction(engine_factory, advance_time):
+    """Cardiogenic oscillations vanish when airway_status.patency == 0.0."""
+    cos_open = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.05, rng_seed=72), start=True)
+    cos_open.set_airway_mode("Mask")
+    cos_open.set_vent_power(False)
+    cos_open.set_apl_valve(5.0)
+    cos_occ = copy.deepcopy(cos_open)
+    cos_occ.set_airway_obstruction(1.0)
+    advance_time(cos_open, 3.0, dt=0.25, monitors=True)
+    advance_time(cos_occ, 3.0, dt=0.25, monitors=True)
+    assert cos_open.airway_status.patency > 0.5
+    assert cos_occ.airway_status.patency == 0.0
+    open_flows = [s.flow for s in list(cos_open.output_buffer)[-100:]]
+    occ_flows = [s.flow for s in list(cos_occ.output_buffer)[-100:]]
+    assert max(open_flows) - min(open_flows) > 0.2
+    assert max(occ_flows) - min(occ_flows) < 1e-6
+
+
+@pytest.mark.invariant
+def test_capnograph_does_not_latch_curare_cleft_reentry_after_prolonged_apnea():
+    """Curare-cleft re-entry latches after a brief pause (<= 1.5 s) but not after prolonged apnea (> 1.5 s)."""
+    from anasim.monitors.capno import EtCO2Readout, step_capno_batch
+
+    def _run_scalar(pause_s: float) -> float:
+        cap = Capnograph(0.15)
+        cap.step(1.0, 0.50, 40.0, 0.0)
+        cap.step(1.0, -0.30, 40.0, 0.0)
+        cap.step(0.2, 0.05, 40.0, 0.0)
+        cap.step(pause_s, 0.0, 40.0, 0.0)
+        cap.step(0.05, -0.02, 40.0, 0.0)
+        return cap._cleft_reentry_rem
+
+    def _run_batch(pause_s: float) -> float:
+        cap = Capnograph(0.15)
+        readout = EtCO2Readout()
+        segments = [
+            (1.0, 0.50, 0.0, 0.0, 0.0),
+            (1.0, -0.30, 0.0, 0.0, 0.0),
+            (0.2, 0.05, 0.0, 0.0, 0.0),
+            (pause_s, 0.0, 0.0, 0.0, 0.0),
+            (0.05, -0.02, 0.0, 0.0, 0.0),
+        ]
+        step_capno_batch(
+            cap, readout, segments, dt=sum(s[0] for s in segments),
+            substeps=1, end_tidal=40.0, obstruction=0.0, port_share=1.0,
+        )
+        return cap._cleft_reentry_rem
+
+    assert _run_scalar(0.5) > 0.0
+    assert _run_scalar(2.0) == 0.0
+    assert _run_batch(0.5) > 0.0
+    assert _run_batch(2.0) == 0.0

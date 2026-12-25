@@ -63,13 +63,14 @@ def test_config_builder_rejects_invalid_documents(tmp_path, capsys):
 
 
 def test_headless_prints_arterial_map_during_arrest_and_blanks_failed_nibp(tmp_path, capsys, monkeypatch):
-    class _ArrestEngine(SimulationEngine):
-        def start(self):
-            super().start()
-            self.set_rhythm("VFIB")
-            self.measure_nibp()
+    orig_start = SimulationEngine.start
 
-    monkeypatch.setattr("anasim.cli.SimulationEngine", _ArrestEngine)
+    def _arrest_start(self):
+        orig_start(self)
+        self.set_rhythm("VFIB")
+        self.measure_nibp()
+
+    monkeypatch.setattr(SimulationEngine, "start", _arrest_start)
 
     def run_case(arterial_line: bool) -> str:
         cfg_path = tmp_path / f"cfg_{int(arterial_line)}.json"

@@ -1,6 +1,10 @@
 """Warm septic shock scenario."""
 
-from anasim.core.action_log import ACTION_CASE_ACTION, ACTION_EVENT_START
+from anasim.core.action_log import (
+    ACTION_CASE_ACTION,
+    ACTION_EVENT_START,
+    ACTION_INFUSION_RATE,
+)
 
 from .base import (
     CaseAction,
@@ -12,13 +16,13 @@ from .base import (
     action_taken_in_case,
     create_observe_step,
     equilibrate_maintenance_fio2,
+    infusion_delivered,
     patient_stable,
     preroll_scenario,
     require_all,
     require_crisis_stopped,
     require_fluid_bolus,
     require_hypotension_or_treatment,
-    require_infusion_started,
     require_map_at_least,
     require_oxygenation,
     require_tracheal_ventilation,
@@ -67,10 +71,10 @@ def create_sepsis_response() -> Scenario:
     hypotension_noted = False
     observe_done = False
     fluids = require_fluid_bolus(500, labels=("crystalloid", "plasmalyte", "saline"), event_name="sepsis")
-    vasopressor = require_infusion_started(
-        "nore", fail_message="Start or adjust norepinephrine for persistent hypotension",
-        event_name="sepsis",
-    )
+
+    def vasopressor_delivered(engine) -> bool:
+        rates = engine.actions.since_event("sepsis", ACTION_INFUSION_RATE, labels=("nore",))
+        return infusion_delivered(rates, engine.state.time)
 
     def prepare(engine) -> None:
         nonlocal decompensation_started, hypotension_noted, observe_done
@@ -228,7 +232,7 @@ def create_sepsis_response() -> Scenario:
             CaseOutcome("volume", "Volume replacement started", lambda engine: fluids(engine)[0],
                         "Replace circulating volume while treating septic shock.", milestone=True),
             CaseOutcome("vasopressor", "Vasopressor started or MAP stabilized",
-                        lambda engine: vasopressor(engine)[0] or (
+                        lambda engine: vasopressor_delivered(engine) or (
                             decompensation_started and hypotension_noted and require_map_at_least(65)(engine)[0]
                         ),
                         "Start norepinephrine promptly when fluid resuscitation does not restore MAP ≥ 65 mmHg.",

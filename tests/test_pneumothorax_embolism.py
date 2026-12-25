@@ -406,6 +406,7 @@ def test_vae_air_entrainment_requires_pulmonary_blood_flow(engine_factory, advan
     assert vae_arrest.embolism.vae_air_ml < 1.0
 
 
+@pytest.mark.clinical
 @pytest.mark.invariant
 def test_pneumoperitoneum_humoral_svr_surge_gates_on_brainstem_viability(engine_factory, advance_time):
     """Pneumoperitoneum humoral SVR surge (Joris 1998; Melville 1985) gates on brainstem viability in AnaSim."""

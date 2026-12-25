@@ -1109,15 +1109,14 @@
             <button type="button" class="btn outlined" id="c-exam-chest" data-exam="chest">Chest</button>
             <button type="button" class="btn outlined" id="c-exam-circulation" data-exam="circulation">Pulse &amp; skin</button>
             <button type="button" class="btn outlined" id="c-exam-cardiac" data-exam="cardiac">Heart &amp; echo</button>
-            <button type="button" class="btn outlined span-full" id="c-exam-neuraxial" data-exam="neuraxial">Neuraxial</button>
+            <button type="button" class="btn outlined" id="c-exam-neuraxial" data-exam="neuraxial">Neuraxial</button>
           </div>
-          <ol id="exam-results" class="exam-log" role="log" aria-live="polite" hidden></ol>
         </fieldset>
 
         <fieldset class="group">
           <legend>Order labs</legend>
           <div class="labs-order-grid">
-            <button type="button" class="btn outlined" id="c-abg">Blood gas (ABG)</button>
+            <button type="button" class="btn outlined" id="c-abg">ABG</button>
             <button type="button" class="btn outlined" id="c-act">ACT</button>
             <button type="button" class="btn outlined" id="c-coag-panel">Coag panel</button>
             <button type="button" class="btn outlined" id="c-rotem">ROTEM</button>
@@ -1135,26 +1134,59 @@
           </div>
         </fieldset>
 
+        <details class="control-drawer lab-card" id="exam-card" open hidden>
+          <summary><span>Exam findings</span></summary>
+          <ol id="exam-results" class="exam-log" role="log" aria-live="polite"></ol>
+          <details class="lab-more" id="exam-earlier" hidden>
+            <summary><span id="exam-earlier-label">Earlier findings</span></summary>
+            <ol id="exam-earlier-results" class="exam-log"></ol>
+          </details>
+        </details>
+
         <p id="labs-empty" class="dim small">No lab samples drawn yet.</p>
 
-        <section class="lab-card" id="abg-card" aria-labelledby="abg-title" hidden>
-          <div class="lab-head">
-            <h2 id="abg-title">Arterial blood gas</h2>
-            <span id="abg-pending" class="lab-status" hidden></span>
+        <details class="control-drawer lab-card" id="act-card" hidden>
+          <summary><span id="act-title">ACT</span><output id="act-latest"></output><span id="act-pending" class="lab-status" hidden></span></summary>
+          <div id="act-results" class="abg-results" hidden>
+            <table>
+              <thead></thead>
+              <tbody></tbody>
+            </table>
           </div>
+        </details>
+
+        <details class="control-drawer lab-card" id="coag-card" hidden>
+          <summary><span id="coag-title">Coag panel</span><output id="coag-latest"></output><span id="coag-pending" class="lab-status" hidden></span></summary>
+          <div id="coag-results" class="abg-results" hidden>
+            <table>
+              <thead></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </details>
+
+        <details class="control-drawer lab-card" id="glucose-card" hidden>
+          <summary><span id="glucose-title">Glucose</span><output id="glucose-latest"></output><span id="glucose-pending" class="lab-status" hidden></span></summary>
+          <div id="glucose-results" class="abg-results" hidden>
+            <table>
+              <thead></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </details>
+
+        <details class="control-drawer lab-card" id="abg-card" open hidden>
+          <summary><span id="abg-title">Arterial blood gas</span><output id="abg-latest"></output><span id="abg-pending" class="lab-status" hidden></span></summary>
           <div id="abg-results" class="abg-results" hidden>
             <table>
               <thead></thead>
               <tbody></tbody>
             </table>
           </div>
-        </section>
+        </details>
 
-        <section class="lab-card" id="rotem-card" aria-labelledby="rotem-title" hidden>
-          <div class="lab-head">
-            <h2 id="rotem-title">ROTEM</h2>
-            <span id="rotem-pending" class="lab-status" hidden></span>
-          </div>
+        <details class="control-drawer lab-card" id="rotem-card" open hidden>
+          <summary><span id="rotem-title">ROTEM</span><span id="rotem-pending" class="lab-status" hidden></span></summary>
           <div id="rotem-results" class="abg-results rotem-results" hidden>
             <p id="rotem-summary" class="rotem-summary" hidden></p>
             <div id="rotem-traces" class="rotem-traces"></div>
@@ -1162,7 +1194,7 @@
               <thead><tr><th scope="col">Assay</th><th scope="col" title="Clotting time (s)">CT</th><th scope="col" title="Clot formation time (s)">CFT</th><th scope="col" title="Alpha angle (°)">α</th><th scope="col" title="Amplitude 5 min after CT (mm)">A5</th><th scope="col" title="Amplitude 10 min after CT (mm)">A10</th><th scope="col" title="Maximum clot firmness (mm)">MCF</th><th scope="col" title="Maximum lysis (%)">ML</th></tr></thead>
               <tbody></tbody>
             </table>
-            <details class="rotem-ranges">
+            <details class="lab-more">
               <summary><span>Reference ranges</span><span id="rotem-preliminary" hidden>* Preliminary</span></summary>
               <table>
                 <thead><tr><th scope="col">Assay</th><th scope="col">CT s</th><th scope="col">A5 mm</th><th scope="col">A10 mm</th><th scope="col">MCF mm</th><th scope="col">ML %</th></tr></thead>
@@ -1175,46 +1207,7 @@
               </table>
             </details>
           </div>
-        </section>
-
-        <section class="lab-card" id="act-card" aria-labelledby="act-title" hidden>
-          <div class="lab-head">
-            <h2 id="act-title">Activated clotting time</h2>
-            <span id="act-pending" class="lab-status" hidden></span>
-          </div>
-          <div id="act-results" class="abg-results" hidden>
-            <table>
-              <thead></thead>
-              <tbody></tbody>
-            </table>
-          </div>
-        </section>
-
-        <section class="lab-card" id="coag-card" aria-labelledby="coag-title" hidden>
-          <div class="lab-head">
-            <h2 id="coag-title">Coagulation panel</h2>
-            <span id="coag-pending" class="lab-status" hidden></span>
-          </div>
-          <div id="coag-results" class="abg-results" hidden>
-            <table>
-              <thead></thead>
-              <tbody></tbody>
-            </table>
-          </div>
-        </section>
-
-        <section class="lab-card" id="glucose-card" aria-labelledby="glucose-title" hidden>
-          <div class="lab-head">
-            <h2 id="glucose-title">Point-of-care glucose</h2>
-            <span id="glucose-pending" class="lab-status" hidden></span>
-          </div>
-          <div id="glucose-results" class="abg-results" hidden>
-            <table>
-              <thead></thead>
-              <tbody></tbody>
-            </table>
-          </div>
-        </section>
+        </details>
       </div>
 
       <div class="tab-panel" id="panel-events" data-panel="Events" role="tabpanel" aria-labelledby="tab-events" hidden>

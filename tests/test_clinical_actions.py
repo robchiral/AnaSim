@@ -623,6 +623,7 @@ def test_last_contraindicated_drug_warnings_and_weight_based_epi_limit(engine_fa
         ("vaso", 40.0, "vasopressin_in_last"),
         ("esmolol", 30.0, "beta_blocker_in_last"),
         ("labetalol", 10.0, "beta_blocker_in_last"),
+        ("nicardipine", 1.0, "ccb_in_last"),
         ("flumazenil", 0.2, "flumazenil_in_last"),
         ("epi", 1000.0, "high_dose_epi_in_last"),
         ("propofol", 100.0, "propofol_in_last_cv"),
@@ -632,6 +633,8 @@ def test_last_contraindicated_drug_warnings_and_weight_based_epi_limit(engine_fa
     ):
         fb = check_drug_administration(eng, key, amount=amt)
         assert fb is not None and fb.code == code
+    fb_nic_rate = check_drug_administration(eng, "nicardipine", rate_per_s=5.0 / 3600.0)
+    assert fb_nic_rate is not None and fb_nic_rate.code == "ccb_in_last"
     assert check_drug_administration(eng, "epi", amount=50.0) is None
 
     # For a 50 kg patient, 50 mcg (1 mcg/kg) is allowed while 100 mcg (2 mcg/kg) warns.

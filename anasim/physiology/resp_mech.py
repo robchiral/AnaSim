@@ -315,25 +315,12 @@ class RespiratoryMechanics:
         """Transpulmonary pressure margin (cmH2O) before equal-pressure-point flow limitation."""
         return 5.0 * (1.0 - 0.8 * self.expiratory_obstruction)
 
-    def expiration_parameters(
+    def _expiratory_core(
         self,
-        pressure,
-        pmus,
-        series_resistance,
-        *,
         extra_resistance: float = 0.0,
-        tube_resistance: float = 0.0,
-        cpr_pressure: float = 0.0,
         static_recoil: float | None = None,
-    ) -> tuple[float, float, bool]:
-        """Expiratory resistance and a recoil-dependent flow ceiling.
-
-        Narrowed airways lose radial traction as the lung empties. A simplified
-        equal-pressure-point model limits flow independently of downstream
-        pressure (Mead 1967; Lourens 2000). Severe chronic or acute obstruction
-        reduces the transpulmonary pressure margin so passive ZEEP tidal
-        expiration becomes flow-limited.
-        """
+    ) -> tuple[float, float, float, float]:
+        """Return (intrathoracic_r, ceiling_resistance, recoil, collapse_offset)."""
         aeration = self.aeration
         inflation = self.volume + self.compliance * self.peep
         if aeration is not None:
@@ -351,15 +338,43 @@ class RespiratoryMechanics:
             + extra_resistance
             + 2.0 * (self.bronch_resistance + self.chronic_resistance) / (denom * denom)
         )
-        resistance = intrathoracic_r + tube_resistance
         obst = self.expiratory_obstruction
         ceiling_resistance = intrathoracic_r * (1.0 + 0.75 * obst * obst)
         recoil = (self.volume / self.compliance if static_recoil is None else static_recoil) + self.p2
+        collapse_offset = 5.0 * (1.0 - 0.8 * obst)
+        return intrathoracic_r, ceiling_resistance, recoil, collapse_offset
+
+    def expiration_parameters(
+        self,
+        pressure,
+        pmus,
+        series_resistance,
+        *,
+        extra_resistance: float = 0.0,
+        tube_resistance: float = 0.0,
+        cpr_pressure: float = 0.0,
+        static_recoil: float | None = None,
+        _core: tuple[float, float, float, float] | None = None,
+    ) -> tuple[float, float, bool]:
+        """Expiratory resistance and a recoil-dependent flow ceiling.
+
+        Narrowed airways lose radial traction as the lung empties. A simplified
+        equal-pressure-point model limits flow independently of downstream
+        pressure (Mead 1967; Lourens 2000). Severe chronic or acute obstruction
+        reduces the transpulmonary pressure margin so passive ZEEP tidal
+        expiration becomes flow-limited.
+        """
+        if _core is None:
+            intrathoracic_r, ceiling_resistance, recoil, collapse_offset = self._expiratory_core(
+                extra_resistance=extra_resistance, static_recoil=static_recoil,
+            )
+        else:
+            intrathoracic_r, ceiling_resistance, recoil, collapse_offset = _core
+        resistance = intrathoracic_r + tube_resistance
         free_flow = (pressure[0] + pmus[0] - cpr_pressure - recoil) / (resistance + series_resistance)
         if free_flow >= 0.0:
             # Effort or chest recoil can draw gas through the open circuit before a trigger.
             return self.resistance + extra_resistance + tube_resistance, ceiling_resistance, False
-        collapse_offset = 5.0 * (1.0 - 0.8 * obst)
         raw_ceiling = (self.peep + recoil + collapse_offset) / ceiling_resistance
         limited = free_flow < -(raw_ceiling if raw_ceiling > 0.0 else 0.0)
         return resistance, ceiling_resistance, limited
@@ -446,6 +461,69 @@ class FlowSegment:
         volume, flow = self.volume(t), self.flow(t)
         paw = self.resistance * flow + self.elastance * volume + self.p2(t) - self.m0 - self.m1 * t
         return volume, flow, paw
+
+    def append_samples(
+        self,
+        start: float,
+        end: float,
+        step_dt: float,
+        n: int,
+        vol_start: float,
+        is_final: bool,
+        vt: float,
+        f1_val: float,
+        paw1: float,
+        connected: bool,
+        peep: float,
+        vol_base: float,
+        min_paw: float,
+        samples_append,
+    ) -> None:
+        """Append uniform-step ventilator samples using exponential recurrence."""
+        previous_volume = vol_start
+        q = self.q
+        v0 = self.v0
+        if not connected:
+            for i in range(1, n + 1):
+                if i == n and is_final:
+                    volume = vt
+                else:
+                    u = end if i == n else start + step_dt * i
+                    volume = v0 + q * u
+                samples_append((step_dt, volume - previous_volume, 0.0, 0.0, 0.0))
+                previous_volume = volume
+            return
+        flow_lpm = q * 60.0
+        base_const = self.resistance * q + self.asymptote - self.m0
+        p2_amp = self.p20 - self.asymptote
+        elastance = self.elastance
+        m1 = self.m1
+        inv_tau = -1.0 / self.tau
+        d_exp = math.exp(step_dt * inv_tau)
+        e_val = 1.0 if start == 0.0 else math.exp(start * inv_tau)
+        for i in range(1, n + 1):
+            if i == n and is_final:
+                volume = vt
+                f_lpm = f1_val * 60.0
+                p_val = peep + paw1
+            else:
+                if i == n:
+                    u = end
+                    e_val = math.exp(u * inv_tau)
+                else:
+                    u = start + step_dt * i
+                    e_val *= d_exp
+                volume = v0 + q * u
+                p_val = peep + base_const + elastance * volume + p2_amp * e_val - m1 * u
+                f_lpm = flow_lpm
+            samples_append((
+                step_dt,
+                volume - previous_volume,
+                min_paw if p_val < min_paw else p_val,
+                f_lpm,
+                volume + vol_base,
+            ))
+            previous_volume = volume
 
     def dpaw(self, t: float) -> float:
         return self.elastance * self.q + (self.asymptote - self.p20) / self.tau * self._exp(t) - self.m1
@@ -541,6 +619,50 @@ class SineSegment(FlowSegment):
         r_eff = self.resistance + self.tube_k2 * abs(flow)
         paw = r_eff * flow + self.elastance * volume + self.p2(t) - self.m0 - self.m1 * t
         return volume, flow, paw
+
+    def append_samples(
+        self,
+        start: float,
+        end: float,
+        step_dt: float,
+        n: int,
+        vol_start: float,
+        is_final: bool,
+        vt: float,
+        f1_val: float,
+        paw1: float,
+        connected: bool,
+        peep: float,
+        vol_base: float,
+        min_paw: float,
+        samples_append,
+    ) -> None:
+        previous_volume = vol_start
+        if connected:
+            for i in range(1, n + 1):
+                if i == n and is_final:
+                    volume, flow, paw = vt, f1_val, paw1
+                else:
+                    u = end if i == n else start + step_dt * i
+                    volume, flow, paw = self.sample(u)
+                p_val = peep + paw
+                samples_append((
+                    step_dt,
+                    volume - previous_volume,
+                    min_paw if p_val < min_paw else p_val,
+                    flow * 60.0,
+                    volume + vol_base,
+                ))
+                previous_volume = volume
+        else:
+            for i in range(1, n + 1):
+                if i == n and is_final:
+                    volume = vt
+                else:
+                    u = end if i == n else start + step_dt * i
+                    volume = self.volume(u)
+                samples_append((step_dt, volume - previous_volume, 0.0, 0.0, 0.0))
+                previous_volume = volume
 
     def dpaw(self, t: float) -> float:
         flow = self.flow(t)
@@ -731,6 +853,184 @@ class PressureSegment:
         ev = self.start if t == 0.0 else (self.last if (t == self.last_t and self.last is not None) else self._evaluate(t))
         flow = ev[2]
         return ev[0], flow, self.p0 + self.p1 * t - self.rs * flow
+
+    def append_samples(
+        self,
+        start: float,
+        end: float,
+        step_dt: float,
+        n: int,
+        vol_start: float,
+        is_final: bool,
+        vt: float,
+        f1_val: float,
+        paw1: float,
+        connected: bool,
+        peep: float,
+        vol_base: float,
+        min_paw: float,
+        samples_append,
+    ) -> None:
+        """Append uniform-step ventilator samples using multiplicative exponential recurrence."""
+        previous_volume = vol_start
+        if n == 1 and is_final:
+            if connected:
+                p_val = peep + paw1
+                samples_append((
+                    step_dt,
+                    vt - previous_volume,
+                    min_paw if p_val < min_paw else p_val,
+                    f1_val * 60.0,
+                    vt + vol_base,
+                ))
+            else:
+                samples_append((step_dt, vt - previous_volume, 0.0, 0.0, 0.0))
+            return
+        w = self.w
+        y1 = self.y1
+        gy1 = self.gy1
+        pv = self.pv
+        slope = self.slope
+        if w * step_dt >= 1e-4:
+            df = math.exp(self._spw * step_dt)
+            ds = math.exp(self._smw * step_dt)
+            fast = 1.0 if start == 0.0 else math.exp(self._spw * start)
+            slow = 1.0 if start == 0.0 else math.exp(self._smw * start)
+            half_inv_w = self._half_inv_w
+            if connected:
+                z1 = self.z1
+                gz1 = self.gz1
+                p0_peep = peep + self.p0
+                p1 = self.p1
+                rs = self.rs
+                for i in range(1, n + 1):
+                    if i == n and is_final:
+                        volume = vt
+                        flow = f1_val
+                        p_val = peep + paw1
+                    else:
+                        if i == n:
+                            u = end
+                            fast = math.exp(self._spw * u)
+                            slow = math.exp(self._smw * u)
+                        else:
+                            u = start + step_dt * i
+                            fast *= df
+                            slow *= ds
+                        c = 0.5 * (fast + slow)
+                        g = (fast - slow) * half_inv_w
+                        volume = c * y1 + g * gy1 + pv + slope * u
+                        flow = c * z1 + g * gz1 + slope
+                        p_val = p0_peep + p1 * u - rs * flow
+                    samples_append((
+                        step_dt,
+                        volume - previous_volume,
+                        min_paw if p_val < min_paw else p_val,
+                        flow * 60.0,
+                        volume + vol_base,
+                    ))
+                    previous_volume = volume
+            else:
+                for i in range(1, n + 1):
+                    if i == n and is_final:
+                        volume = vt
+                    else:
+                        if i == n:
+                            u = end
+                            fast = math.exp(self._spw * u)
+                            slow = math.exp(self._smw * u)
+                        else:
+                            u = start + step_dt * i
+                            fast *= df
+                            slow *= ds
+                        c = 0.5 * (fast + slow)
+                        g = (fast - slow) * half_inv_w
+                        volume = c * y1 + g * gy1 + pv + slope * u
+                    samples_append((step_dt, volume - previous_volume, 0.0, 0.0, 0.0))
+                    previous_volume = volume
+            return
+        if w * end < 1e-4:
+            s = self.s
+            d_decay = math.exp(s * step_dt)
+            decay = 1.0 if start == 0.0 else math.exp(s * start)
+            if connected:
+                z1 = self.z1
+                gz1 = self.gz1
+                p0_peep = peep + self.p0
+                p1 = self.p1
+                rs = self.rs
+                for i in range(1, n + 1):
+                    if i == n and is_final:
+                        volume = vt
+                        flow = f1_val
+                        p_val = peep + paw1
+                    else:
+                        if i == n:
+                            u = end
+                            decay = math.exp(s * u)
+                        else:
+                            u = start + step_dt * i
+                            decay *= d_decay
+                        wu = w * u
+                        wu2 = wu * wu
+                        c = decay * (1.0 + 0.5 * wu2)
+                        g = decay * u * (1.0 + wu2 / 6.0)
+                        volume = c * y1 + g * gy1 + pv + slope * u
+                        flow = c * z1 + g * gz1 + slope
+                        p_val = p0_peep + p1 * u - rs * flow
+                    samples_append((
+                        step_dt,
+                        volume - previous_volume,
+                        min_paw if p_val < min_paw else p_val,
+                        flow * 60.0,
+                        volume + vol_base,
+                    ))
+                    previous_volume = volume
+            else:
+                for i in range(1, n + 1):
+                    if i == n and is_final:
+                        volume = vt
+                    else:
+                        if i == n:
+                            u = end
+                            decay = math.exp(s * u)
+                        else:
+                            u = start + step_dt * i
+                            decay *= d_decay
+                        wu = w * u
+                        wu2 = wu * wu
+                        c = decay * (1.0 + 0.5 * wu2)
+                        g = decay * u * (1.0 + wu2 / 6.0)
+                        volume = c * y1 + g * gy1 + pv + slope * u
+                    samples_append((step_dt, volume - previous_volume, 0.0, 0.0, 0.0))
+                    previous_volume = volume
+            return
+        # Crossover band where w * step_dt < 1e-4 <= w * end.
+        if connected:
+            for i in range(1, n + 1):
+                if i == n and is_final:
+                    volume, flow, paw = vt, f1_val, paw1
+                else:
+                    u = end if i == n else start + step_dt * i
+                    volume, flow, paw = self.sample(u)
+                p_val = peep + paw
+                samples_append((
+                    step_dt,
+                    volume - previous_volume,
+                    min_paw if p_val < min_paw else p_val,
+                    flow * 60.0,
+                    volume + vol_base,
+                ))
+                previous_volume = volume
+        else:
+            for i in range(1, n + 1):
+                if i == n and is_final:
+                    volume = vt
+                else:
+                    u = end if i == n else start + step_dt * i
+                    volume = self.volume(u)
+                samples_append((step_dt, volume - previous_volume, 0.0, 0.0, 0.0))
+                previous_volume = volume
 
     def dpaw(self, t: float) -> float:
         if self.rs == 0.0:

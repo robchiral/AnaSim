@@ -4,11 +4,9 @@ import math
 
 from anasim.core.action_log import (
     ACTION_CHEST_DECOMPRESS,
-    ACTION_DRUG_BOLUS,
     ACTION_EMBOLISM_TREAT,
     ACTION_EVENT_START,
     ACTION_FGF,
-    ACTION_INFUSION_RATE,
     ACTION_POSITION,
 )
 from anasim.core.projection import assisted_positive_pressure
@@ -527,11 +525,12 @@ def create_venous_air_embolism() -> Scenario:
 
 
 def _pe_anticoagulated(engine) -> bool:
-    boluses = engine.actions.since_event("pulmonary_embolism", ACTION_DRUG_BOLUS, labels=("heparin",))
-    infusions = engine.actions.since_event(
-        "pulmonary_embolism", ACTION_INFUSION_RATE, labels=("heparin",),
+    return drug_given_since_event(
+        engine,
+        "pulmonary_embolism",
+        bolus_labels=("heparin",),
+        infusion_labels=("heparin",),
     )
-    return any(r.amount > 0 for r in (*boluses, *infusions))
 
 
 def _pe_reperfused(engine) -> bool:

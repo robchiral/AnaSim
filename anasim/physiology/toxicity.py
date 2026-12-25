@@ -779,8 +779,9 @@ class LocalAnestheticToxicity:
             eff_lipid = self.lipid_effect * (
                 w_lido + w_bupi * acid_lipid_bupi + w_ropi * acid_lipid_ropi
             ) * pressors_keep
-            # Zausig 2009: lipid markedly improves bupivacaine cardiac recovery but has smaller
-            # effect on less lipophilic ropivacaine and lidocaine.
+            # Zausig 2009 (isolated rat hearts: bupivacaine, ropivacaine, mepivacaine) found
+            # stronger lipid recovery for lipophilic bupivacaine than less lipophilic agents;
+            # extended here to lidocaine.
             cond_lipid_gain = 0.22 * w_lido + 0.30 * w_ropi + 0.52 * w_bupi
             cont_lipid_gain = 0.35 * w_lido + 0.42 * w_ropi + 0.64 * w_bupi
             arr_lipid_gain = 0.35 * w_lido + 0.40 * w_ropi + 0.60 * w_bupi

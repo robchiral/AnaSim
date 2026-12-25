@@ -329,8 +329,9 @@ class TestEngineTCI:
         assert endpoints[1][1] == pytest.approx(endpoints[0][1], abs=0.01)
         assert endpoints[2][1] == pytest.approx(endpoints[1][1], rel=1e-2)
 
-    def test_tci_bolus_override_retargeting_zero_target_and_pump_pk_isolation(self, engine_factory, advance_time):
-        """Retargeting preserves plasma mode, target=0 disables TCI, and manual dosing leaves pump_pk unchanged."""
+    def test_tci_retargeting_zero_target_and_pump_pk_reset_preserves_co_scaling(self, engine_factory):
+        """Retargeting preserves plasma mode, target=0 disables TCI, and switching from manual infusion
+        resets pump_pk state while preserving reference-CO k10 scaling."""
         ctrl_eng = engine_factory(config=SimulationConfig(mode="awake", tci_enabled=True, rng_seed=1), start=True)
         ctrl_eng.enable_tci("propofol", 3.0, mode="plasma")
         assert ctrl_eng.get_drug_state("propofol")["is_tci"] is True
@@ -340,9 +341,11 @@ class TestEngineTCI:
         assert ctrl_eng.get_drug_state("propofol") == {"rate": 0.0, "target": 0.0, "is_tci": False}
 
         k10_ref = ctrl_eng.pump_pk["fentanyl"].k10
-        ctrl_eng.give_drug_bolus("fentanyl", 100.0)
-        ctrl_eng.set_drug_rate("fentanyl", 0.0)
+        ctrl_eng.pump_pk["fentanyl"].state.c1 = 1.5
+        ctrl_eng.set_drug_rate("fentanyl", 1.0)
+        assert "fentanyl" in ctrl_eng._pump_needs_reset
         ctrl_eng.enable_tci("fentanyl", 2.0)
+        assert ctrl_eng.pump_pk["fentanyl"].state.c1 == 0.0
         assert ctrl_eng.pump_pk["fentanyl"].k10 == pytest.approx(k10_ref, rel=1e-9)
 
     def test_manual_tiva_steady_state_holds_propofol_ce(self, engine_factory, advance_time):

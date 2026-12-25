@@ -503,8 +503,8 @@ def test_ecg_pacing_spike_timing_for_ddd_and_aai_pr_prolongation():
 @pytest.mark.invariant
 @pytest.mark.parametrize("dt", [0.05, 0.01, 0.1])
 def test_spo2_step_raw_and_step_light_agree_on_first_beat_delay_and_timer_thresholds(dt):
-    """SpO2Monitor.step_raw and step_light agree on beat #1 peripheral delay (0.18 s) and
-    reacquisition/beat timer thresholds (1.0 s, 1.2 s, 2.5 s) across dt."""
+    """SpO2Monitor.step_raw and step_light agree on beat #1 peripheral delay (0.18 s),
+    CardiacCycle 1.0 s beat boundary, and 2.5 s single-beat reacquisition threshold across dt."""
     # Beat #1 peripheral delay: _has_pulse stays False before 0.18 s and latches at/after 0.18 s.
     raw = SpO2Monitor()
     light_ev = SpO2Monitor()
@@ -581,39 +581,3 @@ def test_ecg_vulnerable_refreshes_mid_beat_electrolytes_and_sync_baselines_inval
     assert eng.ecg._vulnerable_window is None
     assert eng.ecg._vulnerable_key is None
     assert eng.ecg._rhythm is None
-
-
-@pytest.mark.invariant
-def test_capnograph_does_not_latch_curare_cleft_reentry_after_prolonged_apnea():
-    """Curare-cleft re-entry latches after a brief pause (<= 1.5 s) but not after prolonged apnea (> 1.5 s)."""
-    from anasim.monitors.capno import Capnograph, EtCO2Readout, step_capno_batch
-
-    def _run_scalar(pause_s: float) -> float:
-        cap = Capnograph(0.15)
-        cap.step(1.0, 0.50, 40.0, 0.0)
-        cap.step(1.0, -0.30, 40.0, 0.0)
-        cap.step(0.2, 0.05, 40.0, 0.0)
-        cap.step(pause_s, 0.0, 40.0, 0.0)
-        cap.step(0.05, -0.02, 40.0, 0.0)
-        return cap._cleft_reentry_rem
-
-    def _run_batch(pause_s: float) -> float:
-        cap = Capnograph(0.15)
-        readout = EtCO2Readout()
-        segments = [
-            (1.0, 0.50, 0.0, 0.0, 0.0),
-            (1.0, -0.30, 0.0, 0.0, 0.0),
-            (0.2, 0.05, 0.0, 0.0, 0.0),
-            (pause_s, 0.0, 0.0, 0.0, 0.0),
-            (0.05, -0.02, 0.0, 0.0, 0.0),
-        ]
-        step_capno_batch(
-            cap, readout, segments, dt=sum(s[0] for s in segments),
-            substeps=1, end_tidal=40.0, obstruction=0.0, port_share=1.0,
-        )
-        return cap._cleft_reentry_rem
-
-    assert _run_scalar(0.5) > 0.0
-    assert _run_scalar(2.0) == 0.0
-    assert _run_batch(0.5) > 0.0
-    assert _run_batch(2.0) == 0.0

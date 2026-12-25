@@ -572,3 +572,24 @@ def test_nitrous_oxide_preserves_map_with_sevoflurane_and_unmasks_depression_wit
     assert g_intact > 0.5
     assert g_spinal < g_intact - 0.5
     assert g_sepsis < g_intact - 0.5
+
+
+@pytest.mark.invariant
+def test_volatile_pk_stays_stable_and_bounded_at_tiny_lung_volume():
+    """Exponential alveolar integration prevents overshoot/NaN when lung_volume_l is tiny and dt is large."""
+    from anasim.patient.volatile_pk import VolatilePK
+
+    pk = VolatilePK(Patient(), "Sevoflurane", 0.686, 1.70, 1.80)
+    for _ in range(20):
+        pk.step(5.0, 0.08, 8.0, 5.0, lung_volume_l=0.15)
+        st = pk.state
+        assert math.isfinite(st.p_alv) and 0.0 <= st.p_alv <= 0.08 + 1e-9
+        assert math.isfinite(st.p_art) and 0.0 <= st.p_art <= 0.08 + 1e-9
+        assert math.isfinite(st.p_vrg) and 0.0 <= st.p_vrg <= 0.08 + 1e-9
+
+    # Concentrating-inflow step average in exponential branch never exceeds 1.0 into arterial/tissue pools.
+    pk_n2o = VolatilePK(Patient(), "Nitrous Oxide", 0.47, 1.1, 104.0)
+    pk_n2o.step(300.0, 0.70, 6.0, 5.0, lung_volume_l=1e-5, companion_uptake_l_min=6.0)
+    assert 0.0 <= pk_n2o.state.p_alv <= 1.0
+    assert 0.0 <= pk_n2o.state.p_art <= 1.0
+    assert 0.0 <= pk_n2o.state.p_vrg <= 1.0 and 0.0 <= pk_n2o.state.p_brain <= 1.0

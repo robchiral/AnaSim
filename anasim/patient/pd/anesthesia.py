@@ -336,6 +336,13 @@ def opioid_equivalent(remi: float, fentanyl: float, morphine: float = 0.0, hydro
     overdose narcosis scaling above normal analgesic peaks (>45 ng/mL morphine,
     >12 ng/mL hydromorphone).
     """
+    if (
+        0.0 <= remi < 1e9
+        and 0.0 <= fentanyl < 1e9
+        and morphine == 0.0
+        and hydromorphone == 0.0
+    ):
+        return remi + FENTANYL_REMI_POTENCY * fentanyl
     remi_v = _nonneg_drug_value(remi)
     fent_v = _nonneg_drug_value(fentanyl)
     morph_v = _nonneg_drug_value(morphine)
@@ -505,6 +512,14 @@ class BISModel:
         ce_opioid: float = 0.0,
         dex_relax: float = 1.0,
     ) -> float:
+        if (
+            0.0 <= ce_prop < 1e9
+            and 0.0 <= ce_adjunct < 1e9
+            and ce_etomidate == 0.0
+            and ce_midazolam == 0.0
+            and ce_dex == 0.0
+        ):
+            return ce_prop + ce_adjunct
         prop = _nonneg_drug_value(ce_prop)
         adj = _nonneg_drug_value(ce_adjunct)
         eto = _nonneg_drug_value(ce_etomidate)
@@ -681,8 +696,8 @@ class BISModel:
         ce_opioid: float = 0.0,
         temp_c: float = 37.0,
     ) -> float:
-        prop = _nonneg_drug_value(ce_prop)
-        sevo = _nonneg_drug_value(mac_sevo)
+        prop = ce_prop if 0.0 <= ce_prop < 1e9 else _nonneg_drug_value(ce_prop)
+        sevo = mac_sevo if 0.0 <= mac_sevo < 1e9 else _nonneg_drug_value(mac_sevo)
         if prop <= 0.0 and sevo <= 0.0:
             drug_bis = self.baseline
         elif sevo <= 0.0:
@@ -693,10 +708,11 @@ class BISModel:
             sevo_bis = self._sevoflurane_bis(sevo)
             drug_bis = self._propofol_bis(prop + self._propofol_ce_for_bis(sevo_bis))
         # Pure high-dose opioid EEG slowing above normal analgesic exposure.
-        opioid_excess = _nonneg_drug_value(ce_opioid) - OPIOID_NARCOSIS_THRESHOLD
+        opioid_v = ce_opioid if 0.0 <= ce_opioid < 1e9 else _nonneg_drug_value(ce_opioid)
+        opioid_excess = opioid_v - OPIOID_NARCOSIS_THRESHOLD
         if opioid_excess > 0.0:
             drug_bis *= 1.0 - 0.38 * hill_function(opioid_excess, 8.0, 2.0)
-        ket = _nonneg_drug_value(ce_ketamine)
+        ket = ce_ketamine if 0.0 <= ce_ketamine < 1e9 else _nonneg_drug_value(ce_ketamine)
         if ket > 0.0:
             ket_effect = hill_function(ket, KETAMINE_BIS_C50, KETAMINE_BIS_GAMMA)
             ket_shift = (
@@ -827,16 +843,16 @@ class BISModel:
             ce_prop + mac_sevo + ce_adjunct + ce_etomidate + ce_midazolam + ce_dex
             + ce_ketamine + ce_opioid + temp_c + disturbance_bis + cortical_function
         ):
-            prop_in = ce_prop if ce_prop > 0.0 else 0.0
-            sevo_in = mac_sevo if mac_sevo > 0.0 else 0.0
-            adj_in = ce_adjunct if ce_adjunct > 0.0 else 0.0
-            eto_in = ce_etomidate if ce_etomidate > 0.0 else 0.0
-            midaz_in = ce_midazolam if ce_midazolam > 0.0 else 0.0
-            dex_in = ce_dex if ce_dex > 0.0 else 0.0
-            ket_in = ce_ketamine if ce_ketamine > 0.0 else 0.0
-            opioid_in = ce_opioid if ce_opioid > 0.0 else 0.0
-            temp_in = float(temp_c)
-            dist_in = float(disturbance_bis)
+            prop_in = 0.0 if ce_prop <= 0.0 else (1e9 if ce_prop >= 1e9 else float(ce_prop))
+            sevo_in = 0.0 if mac_sevo <= 0.0 else (1e9 if mac_sevo >= 1e9 else float(mac_sevo))
+            adj_in = 0.0 if ce_adjunct <= 0.0 else (1e9 if ce_adjunct >= 1e9 else float(ce_adjunct))
+            eto_in = 0.0 if ce_etomidate <= 0.0 else (1e9 if ce_etomidate >= 1e9 else float(ce_etomidate))
+            midaz_in = 0.0 if ce_midazolam <= 0.0 else (1e9 if ce_midazolam >= 1e9 else float(ce_midazolam))
+            dex_in = 0.0 if ce_dex <= 0.0 else (1e9 if ce_dex >= 1e9 else float(ce_dex))
+            ket_in = 0.0 if ce_ketamine <= 0.0 else (1e9 if ce_ketamine >= 1e9 else float(ce_ketamine))
+            opioid_in = 0.0 if ce_opioid <= 0.0 else (1e9 if ce_opioid >= 1e9 else float(ce_opioid))
+            temp_in = 18.0 if temp_c < 18.0 else (45.0 if temp_c > 45.0 else float(temp_c))
+            dist_in = -100.0 if disturbance_bis < -100.0 else (100.0 if disturbance_bis > 100.0 else float(disturbance_bis))
             cort_in = clamp01(cortical_function)
         else:
             prop_in = _nonneg_drug_value(ce_prop)
@@ -1058,12 +1074,20 @@ class ClinicalResponseModel:
         *, include_dex_sedation: bool = True,
     ) -> float:
         """Shaking/shouting nonresponse probability with endpoint-specific adjunct potency."""
-        ce_prop = _nonneg_drug_value(ce_prop)
-        ce_remi = _nonneg_drug_value(ce_remi)
-        mac_sevo = _nonneg_drug_value(mac_sevo)
-        mac_n2o = _nonneg_drug_value(mac_n2o)
-        ce_ketamine = _nonneg_drug_value(ce_ketamine)
-        ce_dex = _nonneg_drug_value(ce_dex)
+        if not (
+            0.0 <= ce_prop < 1e9
+            and 0.0 <= ce_remi < 1e9
+            and 0.0 <= mac_sevo < 1e9
+            and 0.0 <= mac_n2o < 1e9
+            and 0.0 <= ce_ketamine < 1e9
+            and 0.0 <= ce_dex < 1e9
+        ):
+            ce_prop = _nonneg_drug_value(ce_prop)
+            ce_remi = _nonneg_drug_value(ce_remi)
+            mac_sevo = _nonneg_drug_value(mac_sevo)
+            mac_n2o = _nonneg_drug_value(mac_n2o)
+            ce_ketamine = _nonneg_drug_value(ce_ketamine)
+            ce_dex = _nonneg_drug_value(ce_dex)
         intensity = 0.48
         units = ce_prop * self._inv_c50_prop_age
         sevo_awake = mac_sevo * self._sevo_awake_scale
@@ -1100,18 +1124,24 @@ class ClinicalResponseModel:
         intensity: float = LARYNGOSCOPY_INTENSITY, ce_dex: float = 0.0,
     ) -> float:
         """Probability of no response to a stimulus; laryngoscopy by default."""
-        if math.isnan(intensity):
+        if math.isnan(intensity) or not math.isfinite(intensity):
             return 0.0
         if intensity <= 0.0:
             return 1.0
+        ce_prop = _nonneg_drug_value(ce_prop)
+        ce_remi = _nonneg_drug_value(ce_remi)
+        mac_sevo = _nonneg_drug_value(mac_sevo)
+        mac_n2o = _nonneg_drug_value(mac_n2o)
+        ce_ketamine = _nonneg_drug_value(ce_ketamine)
+        ce_lidocaine = _nonneg_drug_value(ce_lidocaine)
         ce_dex = _nonneg_drug_value(ce_dex)
         units = self._noxious_units(ce_prop, mac_sevo, mac_n2o, ce_ketamine)
-        lidocaine_sparing = min(0.30, 0.030 * max(0.0, ce_lidocaine))
+        lidocaine_sparing = min(0.30, 0.030 * ce_lidocaine)
         tolerance = self._probability(
             units, ce_remi, intensity * (1.0 - lidocaine_sparing),
             ce_ketamine=ce_ketamine, ce_dex=ce_dex,
         )
-        lidocaine_block = min(0.25, LIDOCAINE_BLOCK_PER_MCG_ML * max(0.0, ce_lidocaine))
+        lidocaine_block = min(0.25, LIDOCAINE_BLOCK_PER_MCG_ML * ce_lidocaine)
         dex_tol = (
             hill_function(ce_dex, DEX_TOL_C50 * self.dex_age_factor, 1.0)
             if ce_dex > 0.0

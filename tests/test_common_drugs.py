@@ -590,9 +590,10 @@ def test_morphine_rapid_bolus_histamine_hypotension_vs_slow_titration(engine_fac
 @pytest.mark.clinical
 @pytest.mark.invariant
 def test_albuterol_mdi_bronchodilation_and_high_dose_potassium_shift(engine_factory, advance_time):
-    """Dhand 1996 / Duarte 1996 / Allon and Copkney 1990: 4 puffs MDI albuterol relieves ventilated
-    bronchospasm (plateauing by 8-12 puffs); high-dose rescue puffs produce systemic absorption and
-    a mild beta-2 hypokalemic shift."""
+    """4 puffs MDI albuterol relieves ventilated bronchospasm, plateauing by 8-12 puffs
+    (Dhand 1996); high-dose rescue puffs produce systemic absorption (Duarte 1996) and a mild
+    beta-2 hypokalemic shift (extrapolated from nebulized albuterol in hemodialysis in Allon
+    and Copkney 1990)."""
     base = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     base.set_bronchospasm(0.8)
     advance_time(base, 30.0, dt=1.0, monitors=False)

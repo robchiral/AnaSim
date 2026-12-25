@@ -141,10 +141,12 @@ def oxygen_content(
     solubility: float = O2_SOLUBILITY,
 ) -> tuple[float, float]:
     """STPD L O2 per L blood and derivative per mmHg."""
+    if not (0.0 < p50 < _INF):
+        raise ValueError("p50 must be positive and finite")
     h = hb if (0.0 < hb < _INF) else (1e6 if hb == _INF else 0.0)
     s = solubility if (0.0 <= solubility < _INF) else 0.0
     if pressure == _INF:
-        return O2_PER_HB * h, s
+        return (math.inf if s > 0.0 else O2_PER_HB * h), s
     p = pressure if (0.0 < pressure < _INF) else 0.0
     saturation, derivative = saturation_gradient(p, p50)
     return O2_PER_HB * h * saturation + s * p, O2_PER_HB * h * derivative + s
@@ -303,28 +305,7 @@ def resolve_blood_contents(
         d_ph = abs(next_ph - ph)
         d_pco2 = abs(next_pco2 - pco2)
         ph, pco2 = next_ph, next_pco2
-        if converged:
-            if d_ph > 1e-12 or d_pco2 > 1e-10:
-                new_p50 = acid_base_p50(
-                    ph, pco2, temp_c,
-                    temp_p50=t_p50, pco2_scale=c_scale, methb_fraction=methb_fraction,
-                )
-                abs_dp50 = abs(new_p50 - p50)
-                if abs_dp50 > 1e-11 * p50:
-                    shifted = (
-                        _bohr_shift_update(po2, sat, p50, new_p50, hb_g_dl, sol)
-                        if abs_dp50 <= 1e-4 * p50
-                        else None
-                    )
-                    p50 = new_p50
-                    if shifted is not None:
-                        po2, sat = shifted
-                    else:
-                        po2, sat = po2_and_sat_from_content(o2_l_l, hb_g_dl, p50, po2, solubility=sol)
-                else:
-                    p50 = new_p50
-            break
-        if d_ph > 0.0 or d_pco2 > 0.0:
+        if (d_ph > 1e-12 or d_pco2 > 1e-10) if converged else (d_ph > 0.0 or d_pco2 > 0.0):
             new_p50 = acid_base_p50(
                 ph, pco2, temp_c,
                 temp_p50=t_p50, pco2_scale=c_scale, methb_fraction=methb_fraction,
@@ -343,6 +324,8 @@ def resolve_blood_contents(
                     po2, sat = po2_and_sat_from_content(o2_l_l, hb_g_dl, p50, po2, solubility=sol)
             else:
                 p50 = new_p50
+        if converged:
+            break
     else:
         raise RuntimeError("Blood O2/CO2 equilibrium did not converge")
     return pco2, ph, po2, sat, p50, hco3

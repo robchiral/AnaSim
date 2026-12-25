@@ -175,6 +175,7 @@ def test_sevoflurane_bis_preserves_interindividual_sensitivity_spread():
     assert BISModel(resistant).compute_bis(0.0, 1.0, 0.0) > BISModel(sensitive).compute_bis(0.0, 1.0, 0.0) + 8.0
 
 
+@pytest.mark.clinical
 def test_resting_sympathetic_tone_and_preop_volume_bsv_bounds():
     """Keir 2020 / Charkoudian 2005, 2006 / Jacob 2008 / Bundgaard-Nielsen 2010:
     resting sympathetic tone creates a reciprocal resting TPR-CO trade-off while

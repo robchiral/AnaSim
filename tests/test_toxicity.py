@@ -936,33 +936,37 @@ def test_last_magnesium_and_methb_step_size_invariance(engine_factory, advance_t
 @pytest.mark.invariant
 def test_methylene_blue_reductase_taper_is_smooth():
     """Methylene blue >7 mg/kg reductase ceiling transitions smoothly across the dose boundary."""
-    mb_69 = MethemoglobinModel(70.0)
-    mb_71 = MethemoglobinModel(70.0)
-    mb_69.trigger("benzocaine", severity=0.8)
-    mb_71.trigger("benzocaine", severity=0.8)
-    mb_69.record_methylene_blue_dose(6.9 * 70.0)
-    mb_71.record_methylene_blue_dose(7.1 * 70.0)
-    for _ in range(60):
-        mb_69.step(1.0, methylene_blue_ce=1.0, circulation=1.0)
-        mb_71.step(1.0, methylene_blue_ce=1.0, circulation=1.0)
+    mb_69, mb_71, mb_85 = MethemoglobinModel(70.0), MethemoglobinModel(70.0), MethemoglobinModel(70.0)
+    for model, mg_kg in ((mb_69, 6.9), (mb_71, 7.1), (mb_85, 8.5)):
+        model.trigger("benzocaine", severity=0.8, initial_fraction=0.50)
+        model.record_methylene_blue_dose(mg_kg * 70.0)
+        for _ in range(60):
+            model.step(10.0, methylene_blue_ce=1.0, circulation=1.0)
+    assert mb_85.methb_fraction - mb_69.methb_fraction > 0.08
     assert abs(mb_69.methb_fraction - mb_71.methb_fraction) < 0.02
 
 
 @pytest.mark.invariant
 def test_last_mixture_cardiotoxicity_is_smooth():
-    """Lidocaine and trace bupivacaine mixture cardiotoxicity transitions smoothly."""
+    """Lidocaine and trace bupivacaine mixture cardiotoxicity transitions smoothly under active lipid rescue."""
     t_lido = LocalAnestheticToxicity(70.0)
     t_mix = LocalAnestheticToxicity(70.0)
+    t_lido.add_lipid(200.0)
+    t_mix.add_lipid(200.0)
     for _ in range(30):
+        t_lido.step_lipid(1.0, 1.0)
+        t_mix.step_lipid(1.0, 1.0)
         t_lido.step(
-            1.0, neural_ce=8.0, cardiac_ce=8.0, ph=7.4, propofol_ce=0.0, midazolam_ce=0.0,
+            1.0, neural_ce=8.0, cardiac_ce=30.0, ph=7.4, propofol_ce=0.0, midazolam_ce=0.0,
             mac_sevo=0.0, motor_strength=1.0, cortical_function=1.0,
         )
         t_mix.step(
-            1.0, neural_ce=8.0, cardiac_ce=8.0, ph=7.4, propofol_ce=0.0, midazolam_ce=0.0,
+            1.0, neural_ce=8.0, cardiac_ce=30.0, ph=7.4, propofol_ce=0.0, midazolam_ce=0.0,
             mac_sevo=0.0, motor_strength=1.0, cortical_function=1.0, bupivacaine_cv_ce=0.1,
         )
+    assert t_lido.conduction_block > 0.2 and t_lido.contractility_loss > 0.1
     assert abs(t_lido.conduction_block - t_mix.conduction_block) < 0.08
+    assert abs(t_lido.contractility_loss - t_mix.contractility_loss) < 0.08
 
 
 @pytest.mark.invariant

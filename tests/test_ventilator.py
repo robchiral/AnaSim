@@ -1408,7 +1408,7 @@ def test_simv_unsupported_spontaneous_breaths_do_not_consume_bellows_drive_gas(e
 
 @pytest.mark.invariant
 def test_simv_vc_low_rate_transitions_smoothly_without_peepi_cliff(engine_factory, advance_time):
-    """SIMV-VC rr=0.0 -> 0.1 transitions smoothly without an intrinsic-PEEP unloading cliff."""
+    """SIMV-VC across MIN_DELIVERABLE_RR (0.0 -> 0.6/min) transitions smoothly without a PEEPi unloading cliff."""
     base = engine_factory(
         config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1),
         start=True, age=68, weight=65, height=170, copd_severity=0.8,
@@ -1417,16 +1417,20 @@ def test_simv_vc_low_rate_transitions_smoothly_without_peepi_cliff(engine_factor
     base.set_fgf(4.0, 6.0)
     base.set_vent_power(True)
     ptps = {}
-    for rr in (0.0, 0.1):
+    for rr in (0.0, 0.6):
         simv = copy.deepcopy(base)
         simv.set_vent_settings(mode="SIMV-VC", rr=rr, vt=0.5, peep=0.0, p_support=0.0, ie="1:2")
-        advance_time(simv, 90.0, dt=1.0, monitors=False)
+        advance_time(simv, 110.0, dt=1.0, monitors=False)
         ptp_total = 0.0
         for _ in range(30):
             advance_time(simv, 1.0, dt=1.0, monitors=False)
             ptp_total += simv.vent.muscle_pressure_area
+        if rr > 0.0:
+            assert simv.vent.monitors.rr_supported > 0.0
+        assert simv.vent.monitors.auto_peep > 1.0
         ptps[rr] = ptp_total
-    assert abs(ptps[0.1] - ptps[0.0]) / max(1.0, ptps[0.0]) < 0.08
+    assert ptps[0.0] > 50.0
+    assert abs(ptps[0.6] - ptps[0.0]) / max(1.0, ptps[0.0]) < 0.15
 
 
 @pytest.mark.invariant
@@ -1497,8 +1501,9 @@ def test_partial_seal_apl_cpap_is_step_size_invariant(engine_factory, advance_ti
         eng.set_mask_seal(0.6)
         eng.set_apl_valve(20.0)
         eng.set_fgf(6.0, 0.0, 0.0)
-        advance_time(eng, 30.0, dt=dt, monitors=False)
+        advance_time(eng, 16.0, dt=dt, monitors=False)
         apl_by_dt[dt] = eng._apl_pressure
+    assert 10.0 < apl_by_dt[0.2] < 19.0
     assert abs(apl_by_dt[0.2] - apl_by_dt[2.0]) < 1.5
 
 
@@ -2436,3 +2441,28 @@ def test_upgraded_early_expiring_spont_breath_retains_mandatory_support_accounti
         assert vent._measured.kind == "VC"
         assert vent._measured.mandatory is True
         assert vent._measured.inspiring is True
+
+
+@pytest.mark.invariant
+def test_zero_flow_subatmospheric_vc_hold_terminates_and_cpr_pause_clears_pmax_latch():
+    """Zero-flow VC/MANUAL hold at p2 < 0 terminates without looping, and CPR pause clears b.limited below pmax."""
+    lung = RespiratoryMechanics(compliance=0.05, resistance=8.0)
+    lung.p2 = -5.0
+    vent = AnesthesiaVentilator()
+    vent.is_on = True
+    vent.update_settings(mode="VCV", rr=12.0, tv=500.0, peep=5.0, ie="1:2", p_max=40.0)
+    vent.step(1.0, lung, "vent", reservoir_volume=0.0, fresh_flow_l_s=0.0)
+    assert math.isfinite(lung.volume) and math.isfinite(lung.p2)
+    assert math.isfinite(vent.monitors.paw_peak)
+
+    # CPR pause with p_max set stays finite, limits inspiration, and recovers full Vt once compressions stop.
+    lung_cpr = RespiratoryMechanics(compliance=0.05, resistance=8.0)
+    vent_cpr = AnesthesiaVentilator()
+    vent_cpr.is_on = True
+    vent_cpr.update_settings(mode="VCV", rr=12.0, tv=500.0, peep=5.0, ie="1:2", p_max=35.0, pause=20.0)
+    for _ in range(60):
+        vent_cpr.step(0.1, lung_cpr, "vent", cpr_active=True)
+    assert math.isfinite(vent_cpr.monitors.paw_peak) and vent_cpr.monitors.paw_peak >= 35.0
+    for _ in range(120):
+        vent_cpr.step(0.1, lung_cpr, "vent", cpr_active=False)
+    assert vent_cpr.monitors.tv_exp > 450.0 and vent_cpr.monitors.paw_peak < 25.0

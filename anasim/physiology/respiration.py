@@ -2565,7 +2565,7 @@ class RespiratoryModel:
         airway_patency: float = 1.0,
         apneic_flow_limit_l_min: float | None = None,
     ) -> int:
-        """Shared substep count for step(), oxygen_exchange_l_min(), and nitrogen_exchange_l_min()."""
+        """Shared substep count for step() and oxygen_exchange_l_min()."""
         refill_cfl_est = 0.0
         if self._apneic_gas_deficit_l > 1e-6 and airway_patency > 0.0 and dt > 0.0:
             refill_dt = min(dt, 0.25 if ecmo_flow > 0.0 else 0.5)
@@ -2763,34 +2763,6 @@ class RespiratoryModel:
             ecmo_flow=ecmo_flow, alveolar_vent_l_min=alveolar_vent_l_min,
             need_o2=True, need_n2=False,
         )[0]
-
-    def nitrogen_exchange_l_min(
-        self,
-        target_fn2: float,
-        alveolar_ventilation: float,
-        airway_patency: float,
-        vq_mismatch: float,
-        dt: float = 1.0,
-        apneic_flow_limit_l_min: float | None = None,
-        n2o_uptake_l_min: float = 0.0,
-        lung_volume_l: float | None = None,
-        cardiac_output: float = 5.0,
-        shunt_fraction: float = 0.0,
-        *,
-        exchange: PassiveExchangeTerms | None = None,
-        effective_va_l_min: float | None = None,
-        ecmo_flow: float = 0.0,
-        alveolar_vent_l_min: float | None = None,
-    ) -> float:
-        """Net N2 transport from inspired gas into the lung gas store, STPD L/min."""
-        return self._exchange_o2_n2_l_min(
-            0.0, target_fn2, alveolar_ventilation, airway_patency, vq_mismatch, dt,
-            apneic_flow_limit_l_min, n2o_uptake_l_min, lung_volume_l,
-            cardiac_output, shunt_fraction,
-            exchange=exchange, effective_va_l_min=effective_va_l_min,
-            ecmo_flow=ecmo_flow, alveolar_vent_l_min=alveolar_vent_l_min,
-            need_o2=False, need_n2=True,
-        )[1]
 
     def o2_and_n2_exchange_l_min(
         self,
@@ -3495,7 +3467,7 @@ class RespiratoryModel:
                 pao2_override=pao2_for_hvr, ce_dex=dex_pos,
             )
             # Preserve higher neural recruitment during shallow/moderate partial
-            # block (>50% central strength) so weakened muscles load realistic TTdi
+            # block (>50% central strength) so weakened muscles generate diaphragm load (TTdi)
             # and trigger PSV, while deep paralysis (<=12.5%) silences transmission.
             nmba_exp = 1.0 - 0.30 * clamp01((nmba_factor - 0.50) / 0.35)
             nmba_transmission = (nmba_factor ** nmba_exp) * clamp01((nmba_factor - 0.125) / 0.035)
@@ -3702,17 +3674,19 @@ class RespiratoryModel:
                         blood_flow_override_l_min=extracorporeal_flow_l_min,
                     )
                     if ecmo_res is not None and ecmo_flow_ref < 0.05:
-                        # Blend outlet telemetry and cached pass smoothly across ultra-low flow to avoid a cliff at 1e-6 L/min.
+                        # Blend outlet contents smoothly across ultra-low flow to avoid a cliff at 1e-6 L/min.
                         q_blend = clamp01(ecmo_flow_ref / 0.05)
-                        ecmo_st.post_oxy_po2 = ecmo_st.pre_oxy_po2 + q_blend * (ecmo_res.post_po2 - ecmo_st.pre_oxy_po2)
-                        ecmo_st.post_oxy_so2 = ecmo_st.pre_oxy_so2 + q_blend * (ecmo_res.post_so2 - ecmo_st.pre_oxy_so2)
                         extracorporeal.blend_last_pass_for_low_flow(
                             q_blend,
-                            ecmo_res.pre_pco2_37,
-                            ecmo_res.pre_ph_37,
-                            ecmo_st.pre_oxy_po2,
-                            ecmo_st.pre_oxy_so2,
+                            transport.co2[2],
+                            transport.oxygen[2],
+                            transport.base[2],
+                            transport.hb[2],
+                            temp_c,
+                            self._chemistry_for_pool(2),
+                            methb_fraction=methb,
                         )
+                        ecmo_res = extracorporeal._last_pass
                 if ecmo_res is not None and sub_dt > 0.0:
                     ecmo_o2_step = ecmo_res.o2_transfer_l_min * sub_dt / 60.0
                     ecmo_co2_step = -ecmo_res.co2_removal_l_min * sub_dt / 60.0 / _CO2_L_PER_MMOL
@@ -3919,6 +3893,7 @@ class RespiratoryModel:
                 self._update_extracorporeal_regional_gases(
                     extracorporeal, ecmo_res, pulm_co, temp_c,
                     dt_s=sub_dt, resolve=(substep_idx == count - 1),
+                    blood_flow_override_l_min=extracorporeal_flow_l_min,
                 )
             elif self._va_regional_pools is not None and sub_dt > 0.0:
                 self._step_residual_regional_gases(
@@ -4233,6 +4208,7 @@ class RespiratoryModel:
         *,
         dt_s: float = 0.0,
         resolve: bool = True,
+        blood_flow_override_l_min: float | None = None,
     ) -> None:
         """Compute upper-body, coronary, and lower-body arterial gases (VA ECMO watershed)."""
         from anasim.extracorporeal.system import watershed_ecmo_fractions
@@ -4240,6 +4216,11 @@ class RespiratoryModel:
         st = extracorporeal.state
         r = self.state
         is_peripheral_va = extracorporeal.is_arterial_support and st.cannulation.value != "central"
+        raw_q_pump = (
+            max(0.0, float(blood_flow_override_l_min))
+            if (blood_flow_override_l_min is not None and math.isfinite(blood_flow_override_l_min))
+            else st.blood_flow_l_min
+        )
         if not is_peripheral_va:
             if self._va_regional_pools is None:
                 st.upper_body_sao2 = st.lower_body_sao2 = st.coronary_sao2 = r.sao2
@@ -4250,7 +4231,7 @@ class RespiratoryModel:
             # Preserve prior peripheral-VA watershed pools through mode/cannulation transitions
             # and advect them toward the unified ascending-aortic stream via actual blood flow.
             q_pump_eff = (
-                st.blood_flow_l_min
+                raw_q_pump
                 if (extracorporeal.is_arterial_support and ecmo_res is not None)
                 else 0.0
             )
@@ -4273,7 +4254,7 @@ class RespiratoryModel:
             st.coronary_sao2, st.coronary_pao2, st.coronary_paco2_37, st.coronary_ph_37 = self._regional_cor
             return
 
-        q_pump_eff = st.blood_flow_l_min if ecmo_res is not None else 0.0
+        q_pump_eff = raw_q_pump if ecmo_res is not None else 0.0
         f_upper, f_coronary, f_lower = watershed_ecmo_fractions(
             q_pump_eff, pulm_co, st.cannulation,
         )
@@ -4448,7 +4429,7 @@ class RespiratoryModel:
         vd_native = max(0.01, dead_space - self._vd_device_delta)
         alv_keep = 1.0 - self.copd_alveolar_deadspace
 
-        # Hoist loop-invariant terms shared across all evaluations of _unassisted().
+        # Hoist loop-invariant terms for the inlined _unassisted() root evaluations.
         if eff_opioid > 0.0:
             raw_slope = self.OPIOID_SLOPE_FLOOR + (1.0 - self.OPIOID_SLOPE_FLOOR) / (
                 1.0 + (eff_opioid / (self.OPIOID_SLOPE_C50 * remi_c50_ratio)) ** self.OPIOID_SLOPE_GAMMA

@@ -148,6 +148,21 @@ class VolatilePK:
         self._lbg_temp_cache_key: tuple[float, float] | None = None
         self._lbg_temp_cache_val = self.lambda_b_g
 
+    def reset(self) -> None:
+        """Clear volatile anesthetic compartments and exchange history."""
+        self.state = VolatileState()
+        self._temp_c = float(self.patient.baseline_temp)
+        self.last_blood_uptake_l_min = 0.0
+        self.last_metabolism_l_min = 0.0
+        self.cumulative_metabolized_l = 0.0
+        self.last_exhaust_fraction = 0.0
+        self._last_p_pa = None
+        self._recorded_fi_agent = None
+        self._mac_temp_cache_key = None
+        self._mac_temp_cache_val = self.mac_age
+        self._lbg_temp_cache_key = None
+        self._lbg_temp_cache_val = self.lambda_b_g
+
     def flow_fractions(self, cardiac_output_l: float) -> tuple[float, float, float]:
         """Organ CO shares; low-CO shock shifts flow from muscle and fat toward VRG.
 
@@ -369,8 +384,6 @@ class VolatilePK:
         v_frc = self.frc
         net_btps_l = 0.0
         blood_uptake_btps_l = 0.0
-        # FRC dPalv/dt = VA (Fi - Palv) + U_companion Fi + (1-s) Q lambda_bg (Pven - Palv).
-        # Arterial blood mixes end-capillary and shunted venous blood.
         if lung_volume_l is not None and math.isfinite(lung_volume_l) and lung_volume_l >= 0.0:
             target_frc = min(lung_volume_l, 20.0)
             airway_change = (
@@ -473,8 +486,9 @@ class VolatilePK:
             cl_hep = 0.0
             k_met = 0.0
         k_brain = self.brain_equilibration_rate_min(q_co)
-        # Update all compartments from the same pressures so agent is
-        # conserved; substep so no Euler weight exceeds 0.05.
+        # Update all compartments from the same pressures so agent is conserved;
+        # substep to keep Euler weights <= 0.05 (capped at 100,000, switching to
+        # exact exponential alveolar stepping if alv_x > 0.20).
         alveolar_rate = (
             (alveolar_vent + concentrating_inflow + washout_outflow + lambda_q) / v_frc
             if v_frc > 0.0
@@ -521,7 +535,18 @@ class VolatilePK:
         )
         in_flux_const = (alveolar_vent + concentrating_inflow) * fi_agent
         out_rate = alveolar_vent + washout_outflow
+        total_alv_rate = out_rate + lambda_q
+        alv_x = total_alv_rate * inv_frc_dt
+        use_exp_alv = v_frc > 0.0 and alv_x > 0.20 and total_alv_rate > 0.0
+        if use_exp_alv:
+            alv_alpha = -math.expm1(-alv_x)
+            alv_avg_w = 1.0 - alv_alpha / alv_x
+        else:
+            alv_alpha = 0.0
+            alv_avg_w = 0.0
         branch_in_const = (alveolar_vent + concentrating_inflow) * branch_fi
+        # FRC dPalv/dt = VA (Fi - Palv) + U_companion Fi + (1-s) Q lambda_bg (Pven - Palv).
+        # Arterial blood mixes end-capillary and shunted venous blood.
         for _ in range(substeps):
             p_ven = f_vrg * p_vrg + f_mus * p_mus + f_fat * p_fat
             if standard_path:
@@ -530,17 +555,44 @@ class VolatilePK:
                 p_post_oxy = (p_ven + ecmo_equil * (ecmo_fi_agent - p_ven)) if ecmo_active else p_ven
                 p_pa = p_ven if ecmo_is_arterial else (one_minus_f_ecmo * p_ven + f_ecmo * p_post_oxy)
             if v_frc > 0.0:
-                p_lv = one_minus_shunt * p_alv + shunt_fraction * p_pa
-                airway_flux = in_flux_const - out_rate * p_alv
-                step_blood = lambda_q_dt * (p_alv - p_pa)
-                blood_uptake_btps_l += step_blood
-                cand_alv = p_alv + (airway_flux + lambda_q * (p_pa - p_alv)) * inv_frc_dt
-                next_p_alv = 0.0 if cand_alv <= 0.0 else (1.0 if cand_alv >= 1.0 else cand_alv)
-                if full_circuit:
-                    net_btps_l += (next_p_alv - p_alv) * v_frc + step_blood
+                if use_exp_alv:
+                    p_eq = (in_flux_const + lambda_q * p_pa) / total_alv_rate
+                    cand_alv = p_alv + (p_eq - p_alv) * alv_alpha
+                    if cand_alv >= 1.0:
+                        next_p_alv = 1.0
+                        if p_alv >= 1.0 or p_eq <= 1.0:
+                            p_alv_avg = 1.0
+                        else:
+                            hit_frac = min(1.0, math.log((p_eq - p_alv) / (p_eq - 1.0)) / alv_x)
+                            raw_avg = 1.0 + (p_eq - 1.0) * hit_frac - (1.0 - p_alv) / alv_x
+                            p_alv_avg = 0.0 if raw_avg <= 0.0 else (1.0 if raw_avg >= 1.0 else raw_avg)
+                    elif cand_alv <= 0.0:
+                        next_p_alv = 0.0
+                        p_alv_avg = 0.0
+                    else:
+                        next_p_alv = cand_alv
+                        raw_avg = p_alv + (p_eq - p_alv) * alv_avg_w
+                        p_alv_avg = 0.0 if raw_avg <= 0.0 else (1.0 if raw_avg >= 1.0 else raw_avg)
+                    p_lv = one_minus_shunt * p_alv_avg + shunt_fraction * p_pa
+                    step_blood = lambda_q_dt * (p_alv_avg - p_pa)
+                    blood_uptake_btps_l += step_blood
+                    if full_circuit:
+                        net_btps_l += (next_p_alv - p_alv) * v_frc + step_blood
+                    else:
+                        net_btps_l += circuit_share_dt * (branch_in_const - out_rate * p_alv_avg)
+                    p_alv = next_p_alv
                 else:
-                    net_btps_l += circuit_share_dt * (branch_in_const - out_rate * p_alv)
-                p_alv = next_p_alv
+                    p_lv = one_minus_shunt * p_alv + shunt_fraction * p_pa
+                    airway_flux = in_flux_const - out_rate * p_alv
+                    step_blood = lambda_q_dt * (p_alv - p_pa)
+                    blood_uptake_btps_l += step_blood
+                    cand_alv = p_alv + (airway_flux + lambda_q * (p_pa - p_alv)) * inv_frc_dt
+                    next_p_alv = 0.0 if cand_alv <= 0.0 else (1.0 if cand_alv >= 1.0 else cand_alv)
+                    if full_circuit:
+                        net_btps_l += (next_p_alv - p_alv) * v_frc + step_blood
+                    else:
+                        net_btps_l += circuit_share_dt * (branch_in_const - out_rate * p_alv)
+                    p_alv = next_p_alv
             else:
                 p_lv = p_pa
             if standard_path:

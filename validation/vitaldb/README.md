@@ -70,10 +70,10 @@ python -m validation.vitaldb.vitaldb_temperature
   a stopping rule that retains the first reading with `MAP < 65 mmHg`,
   `SAP < 90 mmHg`, or `HR < 45 bpm` and excludes later readings. Both scripts
   accept `--override` and `--cv-grid`; `vitaldb_co.py` and
-  `vitaldb_vasopressors.py` also accept `--override`. `vitaldb_sevo.py` infers
-  propofol bolus onset from recorded BIS shifted 30 s later and also evaluates
-  an extended surgery cohort without pre-induction BIS gating among cases with
-  a `BIS/BIS` track.
+  `vitaldb_vasopressors.py` also accept `--override`.
+- **`vitaldb_sevo.py`**: Infers propofol bolus onset from recorded BIS shifted
+  30 s later and also evaluates an extended surgery cohort without
+  pre-induction BIS gating among cases with a `BIS/BIS` track.
 - **`vitaldb_anesthetics.py`**: Unwraps syringe-change volume resets, writes
   per-patient CSV and JSON outputs alongside Markdown, and reports per-patient
   MAE rather than Varvel MDAPE.

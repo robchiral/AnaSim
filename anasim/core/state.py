@@ -130,7 +130,8 @@ class SimulationState:
 
     # Effect-site (ce) and plasma (cp) concentrations: propofol, etomidate,
     # ketamine, lidocaine, bupivacaine, ropivacaine, methylene_blue, amiodarone,
-    # dantrolene, succinylcholine, and esmolol mcg/mL, vasopressin mU/L, others ng/mL.
+    # dantrolene, succinylcholine, esmolol, furosemide, and adenosine mcg/mL,
+    # vasopressin mU/L, others ng/mL.
     propofol_ce: float = 0.0
     propofol_cp: float = 0.0
     remi_ce: float = 0.0

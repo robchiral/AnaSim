@@ -271,6 +271,7 @@ def test_recorded_sevo_updates_inspired_state_and_drives_uptake(engine_factory, 
     assert s.et_mac == pytest.approx(s.et_sevo / engine.pk_sevo.mac_age_monitor)
 
 
+@pytest.mark.invariant
 def test_recorded_sevo_substep_guard_tracks_recorded_gradient(engine_factory, monkeypatch):
     """RecordedSevo substeps only when |recorded_fi - p_alv| > 0.015, not falsely when circuit fi_agent is 0."""
     import anasim.core.runtime as rt
@@ -758,3 +759,77 @@ def test_induction_ventilation_profile_and_two_stage_replay():
     )
     assert out_pause[200, 0] >= out_pause[170, 0] - 2.0
     assert abs(out_pause[200, 0] - out_pause[170, 0]) < 3.0
+
+
+def test_vitaldb_vasopressor_step_anchor_patient_clustering_and_12h_clock_limit(engine_factory, monkeypatch):
+    """Step-up detection anchors to the exact pump change, rejects gradual ramps, clusters CIs by patient,
+    and headless replay stops cleanly at the 12-hour simulation limit."""
+    from anasim.core import engine as engine_mod
+    from anasim.core.constants import MAX_SIMULATION_TIME_S
+    from anasim.core.state import SimulationConfig
+    from validation.vitaldb.vitaldb_data import Excluded, patient_from_case
+    from validation.vitaldb.vitaldb_replay import run_hemodynamic_replay, step_headless
+    from validation.vitaldb.vitaldb_vasopressors import _find_step_ups, report
+
+    # Acute step at 600 s anchors at 600 s (not 540 s); a 60 s linear ramp is rejected.
+    grid = np.arange(0.0, 1201.0, 1.0)
+    step_rate = np.where(grid[:-1] >= 600.0, 6.0, 0.0)
+    step_events = _find_step_ups(grid, step_rate, min_step_ml_h=2.0, t_min=100.0, t_max=1100.0)
+    assert len(step_events) == 1
+    assert step_events[0][0] == pytest.approx(600.0)
+
+    ramp_rate = np.clip((grid[:-1] - 540.0) / 60.0, 0.0, 1.0) * 6.0
+    assert _find_step_ups(grid, ramp_rate, min_step_ml_h=2.0, t_min=100.0, t_max=1100.0) == []
+
+    # Clustered bootstrap reports both event and patient counts and keeps event-weighted mean.
+    md = report(
+        {
+            "eligible": 2,
+            "rows": [
+                {
+                    "drug": "nore", "median_rate_ug_kg_min": 0.05,
+                    "obs_map": 75.0, "obs_hr": 70.0,
+                    "with_map": 76.0, "with_hr": 71.0,
+                    "without_map": 70.0, "without_hr": 72.0,
+                    "steps": [
+                        {"delta_ug_kg_min": 0.05, "obs_dmap": 10.0, "mod_dmap": 8.0, "obs_dhr": -2.0, "mod_dhr": -1.0},
+                        {"delta_ug_kg_min": 0.05, "obs_dmap": 12.0, "mod_dmap": 10.0, "obs_dhr": -4.0, "mod_dhr": -3.0},
+                    ],
+                },
+                {
+                    "drug": "nore", "median_rate_ug_kg_min": 0.05,
+                    "obs_map": 75.0, "obs_hr": 70.0,
+                    "with_map": 76.0, "with_hr": 71.0,
+                    "without_map": 70.0, "without_hr": 72.0,
+                    "steps": [
+                        {"delta_ug_kg_min": 0.05, "obs_dmap": 4.0, "mod_dmap": 6.0, "obs_dhr": 0.0, "mod_dhr": 1.0},
+                    ],
+                },
+            ],
+            "exclusions": [],
+        },
+        {"generated": "2026-12-24", "dt": 1.0, "seed": 1, "override": {}},
+    )
+    assert "3 step-ups in 2 patients" in md
+
+    # Headless stepping stops at MAX_SIMULATION_TIME_S and run_hemodynamic_replay flags truncation.
+    eng = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    eng.state.time = MAX_SIMULATION_TIME_S - 0.5
+    assert step_headless(eng, 1.0) is True
+    assert eng.state.time == pytest.approx(MAX_SIMULATION_TIME_S)
+    assert eng.running is False
+    assert step_headless(eng, 1.0) is False
+
+    monkeypatch.setattr(engine_mod, "MAX_SIMULATION_TIME_S", 3.0)
+    case = dict(
+        age="50", weight="70", height="170", sex="M",
+        anestart="0", aneend="10",
+        intraop_crystalloid="0", intraop_colloid="0",
+    )
+    patient = patient_from_case(case)
+    over_grid = np.array([0.0, 1.0, 2.0, 2.5, 3.5])
+    with pytest.raises(Excluded, match="12-hour"):
+        run_hemodynamic_replay(
+            case, patient, over_grid, onset=0.0, events=[],
+            propofol_mg_s=np.zeros(4), remi_ug_s=np.zeros(4), inspired_sevo=None,
+        )

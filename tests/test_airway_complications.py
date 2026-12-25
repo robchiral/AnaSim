@@ -634,9 +634,9 @@ def test_partial_obstruction_load_compensation_hoshino_2009():
 @pytest.mark.clinical
 @pytest.mark.parametrize("airway", ["ETT", "SGA", "FONA"])
 def test_stage2_airway_removal_triggers_extubation_stimulus(engine_factory, advance_time, airway):
-    """Removing an ETT, SGA, or FONA during Stage II anesthesia triggers the extubation airway-reflex
-    window and raises laryngospasm risk above an unstimulated control (Ombaka 2019; Mathew and
-    Mathew 2015; Asai 1998)."""
+    """Removing an ETT (Asai 1998) or SGA (Ombaka 2019; Mathew and Mathew 2015), or
+    decannulating a FONA in AnaSim, during Stage II anesthesia triggers the extubation
+    airway-reflex window and raises laryngospasm risk above an unstimulated control."""
     ctrl = engine_factory(config=SimulationConfig(mode="awake", dt=0.2, rng_seed=19), start=True)
     ctrl.set_airway_mode(airway)
     ctrl.pk["propofol"].state.ce = ctrl.pk["propofol"].state.ce_response = 2.0
@@ -1210,3 +1210,28 @@ def test_opioid_free_propofol_maintenance_does_not_spuriously_buck(engine_factor
     advance_time(maint, 1170.0, dt=2.0, monitors=False)
     assert maint.state.bis < 58.0
     assert maint._ett_bucking == 0.0
+
+
+@pytest.mark.invariant
+def test_airway_crisis_repeated_activate_esophageal_resets_mechanics():
+    """Repeated activate_esophageal resets _exp_trough_vol and other esophageal mechanics state."""
+    from anasim.physiology.airway_crisis import AirwayCrisisModel
+
+    crisis = AirwayCrisisModel()
+    crisis.activate_esophageal(gastric_co2_mmhg=15.0, vent_breath_count=2)
+    crisis.esophageal_mech.volume = 0.35
+    crisis.esophageal_mech._exp_trough_vol = 0.20
+    crisis.esophageal_mech._unrefilled_absorption_l = 0.12
+    crisis.esophageal_mech._prev_ee_excess_l = 0.08
+    crisis.esophageal_breaths_delivered = 4
+
+    crisis.activate_esophageal(gastric_co2_mmhg=10.0, vent_breath_count=5)
+    assert crisis.esophageal_mech._exp_trough_vol is None
+    assert crisis.esophageal_mech._unrefilled_absorption_l == 0.0
+    assert crisis.esophageal_mech._prev_ee_excess_l is None
+    assert crisis.esophageal_mech.volume == 0.0
+    assert crisis.esophageal_breaths_delivered == 0
+    assert crisis.esophageal_co2_mmhg == 10.0
+
+    with pytest.raises(ValueError):
+        crisis.activate_esophageal(vent_breath_count=True)

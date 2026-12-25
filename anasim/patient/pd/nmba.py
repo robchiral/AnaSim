@@ -167,8 +167,10 @@ class TOFModel:
 
     Rocuronium PK holds free drug. Sugammadex binds it in plasma at finite
     rates; the complex shares sugammadex clearance. Free plasma sugammadex
-    increases effect-site efflux and controls reversal speed. Kleijn's efflux
-    rate is empirical; binding within the neuromuscular junction is unmodeled.
+    drives empirical effect-site clearance (gated Kleijn efflux plus a
+    saturable rapid-clearance term) alongside a perijunctional buffer for
+    sub-therapeutic rebound (Eleveld 2007); stoichiometric complexation inside
+    the neuromuscular junction is not modeled explicitly.
     """
 
     def __init__(self, patient: Patient):

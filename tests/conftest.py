@@ -45,7 +45,7 @@ def _build_engine(patient: Patient, config: SimulationConfig) -> SimulationEngin
         return SimulationEngine(patient, config)
     normalized = replace(
         config,
-        dt=config.dt if config.tci_enabled else 0.05,
+        dt=config.dt if (config.tci_enabled and config.mode == "steady_state") else 0.05,
         maintenance_fluid_ml_hr=None,
         rng_seed=0,
     )

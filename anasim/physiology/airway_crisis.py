@@ -295,13 +295,11 @@ class AirwayCrisisModel:
         self.esophageal_co2_mmhg = clamp(gastric_co2, 0.0, 40.0)
         self.esophageal_breaths_delivered = 0
         self._last_vent_breath_count = int(vent_breath_count)
-        self.esophageal_mech.volume = 0.0
-        self.esophageal_mech.p2 = 0.0
-        self.esophageal_mech.peep = 0.0
-        self.esophageal_mech._exp_trough_vol = None
-        self.esophageal_mech._unrefilled_absorption_l = 0.0
-        self.esophageal_mech._prev_ee_excess_l = None
-        self.esophageal_mech.effort.set_drive(0.0, 0.0)
+        self.esophageal_mech = RespiratoryMechanics(
+            compliance=ESOPHAGEAL_COMPLIANCE_L_CMH2O,
+            resistance=ESOPHAGEAL_RESISTANCE_CMH2O_L_S,
+            aeration=None,
+        )
 
     def clear_esophageal(self) -> None:
         self.esophageal_intubation = False
@@ -319,7 +317,10 @@ class AirwayCrisisModel:
             self._last_vent_breath_count = int(vent_breath_count)
             return
         delta = int(vent_breath_count) - self._last_vent_breath_count
-        if delta <= 0:
+        if delta < 0:
+            self._last_vent_breath_count = int(vent_breath_count)
+            return
+        if delta == 0:
             return
         self._last_vent_breath_count = int(vent_breath_count)
         self.esophageal_breaths_delivered += delta

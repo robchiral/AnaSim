@@ -3,6 +3,8 @@
 import math
 
 from anasim.core.action_log import (
+    ACTION_ACT,
+    ACTION_BLOOD_GAS,
     ACTION_DRUG_BOLUS,
     ACTION_EXTRACORPOREAL,
     ACTION_INFUSION_RATE,
@@ -30,6 +32,7 @@ from .base import (
     full_cpb_bypass,
     infusion_running,
     join_messages,
+    ordered_action_samples,
     preroll_scenario,
     require_all,
     require_ecmo_monitored_map,
@@ -42,10 +45,23 @@ from .base import (
 )
 
 
-def _latest_blood_gas(engine, *, since: float = -1.0, sites: tuple[str, ...] | None = None):
-    """Return the most recent drawn blood gas matching optional start time and site filter."""
-    for sample in reversed(engine.blood_gases):
-        if sample.drawn_at < since - 1e-6:
+def _latest_blood_gas(
+    engine,
+    *,
+    since: float = -1.0,
+    since_action_index: int | None = None,
+    sites: tuple[str, ...] | None = None,
+):
+    """Return the most recent drawn blood gas matching optional start time/order and site filter."""
+    paired = ordered_action_samples(engine, ACTION_BLOOD_GAS, engine.blood_gases)
+    for idx, sample in reversed(paired):
+        if since_action_index is not None:
+            if idx >= 0:
+                if idx <= since_action_index:
+                    continue
+            elif sample.drawn_at < since - 1e-6:
+                continue
+        elif sample.drawn_at < since - 1e-6:
             continue
         if sites is not None and sample.site not in sites:
             continue
@@ -83,6 +99,13 @@ def _prepare_vv_ecmo_ards(engine) -> None:
     pbw = engine.patient.predicted_body_weight()
     init_vt_l = round(max(0.26, min(0.50, 0.0055 * pbw)), 2)
     engine.set_vent_settings(mode="VCV", rr=14.0, vt=init_vt_l, peep=14.0, ie="1:2")
+    # Seed baseline permissive hypercapnia (~57 mmHg) consistent with hours of low-Vt ARDS
+    # ventilation prior to VV ECMO referral before applying refractory ARDS shunt.
+    engine.resp.state.p_alveolar_co2 = max(engine.resp.state.p_alveolar_co2, 57.0)
+    engine.resp.equilibrate_blood_gases(
+        engine.hemo.state.co,
+        engine.resp.vco2 * max(0.12, engine.thermal.metabolic_factor) / 1000.0,
+    )
     engine.set_ards_shunt(0.62)
     preroll_scenario(engine, 120.0, dt=2.0, settle_s=15.0, sample_interval_s=5.0)
 
@@ -94,19 +117,31 @@ def _require_vv_started(engine) -> tuple[bool, str]:
     msgs = []
     flow = ec.state.blood_flow_l_min
     sweep = ec.state.sweep_gas_l_min
+    sweep_fio2 = ec.state.sweep_fio2
     if not math.isfinite(flow) or flow < 3.0:
         shown_flow = format_unmet_float(flow, low=3.0)
         msgs.append(f"Blood flow: {shown_flow}/3.0+ L/min")
     if not math.isfinite(sweep) or sweep < 2.0:
         shown_sweep = format_unmet_float(sweep, low=2.0)
         msgs.append(f"Sweep gas: {shown_sweep}/2.0+ L/min")
+    if not math.isfinite(sweep_fio2) or sweep_fio2 < 0.995:
+        shown_fio2 = format_unmet_int(sweep_fio2 * 100.0, low=100.0)
+        msgs.append(f"Sweep FiO₂: {shown_fio2}%/100%")
     return not msgs, join_messages(msgs)
 
 
 def _require_vv_active(engine) -> tuple[bool, str]:
-    if not engine.extracorporeal.is_vv:
+    ec = engine.extracorporeal
+    if not ec.is_vv:
         return False, "Maintain VV ECMO support"
-    return True, ""
+    msgs = []
+    flow = ec.state.blood_flow_l_min
+    sweep = ec.state.sweep_gas_l_min
+    if not math.isfinite(flow) or flow < 0.5:
+        msgs.append("Maintain VV ECMO blood flow (≥ 0.5 L/min)")
+    if not math.isfinite(sweep) or sweep < 0.5:
+        msgs.append("Maintain VV ECMO sweep gas (≥ 0.5 L/min)")
+    return not msgs, join_messages(msgs)
 
 
 def _require_lung_rest(engine) -> tuple[bool, str]:
@@ -150,9 +185,21 @@ def _require_lung_rest(engine) -> tuple[bool, str]:
 
 
 def _require_vv_abg_confirmed(engine) -> tuple[bool, str]:
-    starts = engine.actions.since_case(ACTION_EXTRACORPOREAL, labels=("start_vv_ecmo",))
-    since = starts[-1].time if starts else 0.0
-    latest = _latest_blood_gas(engine, since=since, sites=("arterial", "right_radial", "femoral"))
+    records = engine.actions.records
+    case_start = engine.actions._case_start_index
+    start_idx: int | None = None
+    since = 0.0
+    for idx in range(len(records) - 1, case_start - 1, -1):
+        rec = records[idx]
+        if rec.action == ACTION_EXTRACORPOREAL and rec.label == "start_vv_ecmo":
+            start_idx = idx
+            since = rec.time
+            break
+    if start_idx is None:
+        return False, "Start VV ECMO and draw an ABG in Exam & labs to verify PaCO₂"
+    latest = _latest_blood_gas(
+        engine, since=since, since_action_index=start_idx, sites=("arterial", "right_radial", "femoral"),
+    )
     if latest is None:
         return False, "Draw an ABG in Exam & labs to verify PaCO₂"
     if latest.ready_at > engine.state.time + 1e-6:
@@ -160,13 +207,16 @@ def _require_vv_abg_confirmed(engine) -> tuple[bool, str]:
     if not math.isfinite(latest.pa_co2) or latest.pa_co2 > 50.0:
         shown_co2 = format_unmet_int(latest.pa_co2, high=50.0)
         return False, f"Latest ABG PaCO₂: {shown_co2}/≤50 mmHg; increase sweep gas and recheck ABG"
+    if not math.isfinite(engine.resp.state.pa_co2_37) or engine.resp.state.pa_co2_37 > 50.0:
+        return False, "Recheck an ABG in Exam & labs after adjusting ventilation or sweep gas to confirm PaCO₂ ≤ 50 mmHg"
     return True, ""
 
 
 def _vv_stable(engine) -> bool:
     state = engine.state
     return (
-        not state.cardiac_arrest
+        _require_vv_active(engine)[0]
+        and not state.cardiac_arrest
         and engine.spontaneous_circulation
         and state.sao2 >= 88.0
         and state.map >= 65.0
@@ -245,7 +295,7 @@ def create_vv_ecmo_ards() -> Scenario:
             CaseOutcome(
                 "lung_rest",
                 "Transitioned to ultra-protective lung-rest ventilation",
-                lambda engine: engine.extracorporeal.is_vv and _require_lung_rest(engine)[0],
+                lambda engine: _require_vv_active(engine)[0] and _require_lung_rest(engine)[0],
                 "Reduce tidal volume/driving pressure and respiratory rate to ultra-protective lung-rest settings once on VV ECMO.",
                 milestone=True,
             ),
@@ -710,14 +760,26 @@ def _prepare_protamine_reversal(engine) -> None:
 
 
 def _baseline_act_before_protamine(engine) -> bool:
-    prot_doses = [
-        r
-        for r in engine.actions.since_case(ACTION_DRUG_BOLUS, ACTION_INFUSION_RATE, labels=("protamine",))
-        if r.amount > 0.0
-    ]
-    first_prot_time = prot_doses[0].time if prot_doses else float("inf")
-    baseline_acts = [sample for sample in engine.acts if sample.drawn_at <= first_prot_time + 1e-6]
-    return any(sample.ready_at <= engine.state.time + 1e-6 for sample in baseline_acts)
+    records = engine.actions.records
+    case_start = engine.actions._case_start_index
+    first_prot_idx: int | None = None
+    first_prot_time = float("inf")
+    for idx in range(case_start, len(records)):
+        r = records[idx]
+        if r.action in (ACTION_DRUG_BOLUS, ACTION_INFUSION_RATE) and r.label == "protamine" and r.amount > 0.0:
+            first_prot_idx = idx
+            first_prot_time = r.time
+            break
+    paired = ordered_action_samples(engine, ACTION_ACT, engine.acts)
+    for act_idx, sample in paired:
+        if first_prot_idx is not None:
+            if act_idx >= 0 and act_idx >= first_prot_idx:
+                continue
+            if sample.ready_at > first_prot_time + 1e-6:
+                continue
+        if sample.ready_at <= engine.state.time + 1e-6:
+            return True
+    return False
 
 
 def _require_initial_act(engine) -> tuple[bool, str]:
@@ -756,22 +818,35 @@ def _require_protamine_delivered(engine) -> tuple[bool, str]:
 def _require_post_protamine_act(engine) -> tuple[bool, str]:
     if infusion_running(engine, "protamine"):
         return False, "Stop the protamine infusion in Drugs before confirming ACT"
-    all_prot = engine.actions.since_case(ACTION_DRUG_BOLUS, ACTION_INFUSION_RATE, labels=("protamine",))
+    records = engine.actions.records
+    case_start = engine.actions._case_start_index
+    last_prot_idx: int | None = None
     last_prot_time: float | None = None
     infusion_active = False
-    for r in all_prot:
+    for idx in range(case_start, len(records)):
+        r = records[idx]
+        if r.action not in (ACTION_DRUG_BOLUS, ACTION_INFUSION_RATE) or r.label != "protamine":
+            continue
         if r.action == ACTION_DRUG_BOLUS:
             if r.amount > 0.0:
+                last_prot_idx = idx
                 last_prot_time = r.time
         elif r.amount > 0.0:
             infusion_active = True
+            last_prot_idx = idx
             last_prot_time = r.time
         elif infusion_active:
             infusion_active = False
+            last_prot_idx = idx
             last_prot_time = r.time
-    if last_prot_time is None:
+    if last_prot_time is None or last_prot_idx is None:
         return False, "Administer protamine in Drugs before checking confirmatory ACT"
-    post_acts = [sample for sample in engine.acts if sample.drawn_at >= last_prot_time - 1e-6]
+    paired = ordered_action_samples(engine, ACTION_ACT, engine.acts)
+    post_acts = [
+        sample
+        for act_idx, sample in paired
+        if (act_idx > last_prot_idx if act_idx >= 0 else sample.drawn_at >= last_prot_time - 1e-6)
+    ]
     if not post_acts:
         return False, "Measure a confirmatory ACT in Exam & labs"
     latest = post_acts[-1]

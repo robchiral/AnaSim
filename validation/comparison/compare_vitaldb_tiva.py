@@ -253,7 +253,6 @@ def _summarize_model(rows: list[dict[str, Any]], key: str, rng: np.random.Genera
     mdpe = bootstrap_ci([r["ind_mdpe"] for r in mrows], stat="median")
     mdape = bootstrap_ci([r["ind_mdape"] for r in mrows], stat="median")
 
-    # Course % falls
     course_out: dict[str, tuple[float, float]] = {}
     for label in ("1-2 min", "2-5 min", "lowest in 10 min", "10 min before incision"):
         pairs = [r["course"][label] for r in mrows if label in r["course"]]

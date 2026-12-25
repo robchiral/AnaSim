@@ -112,7 +112,11 @@ def run_headless(args):
                 remainder = args.duration - steps * sim_config.dt
                 if remainder >= MIN_DT_S:
                     engine.step(remainder)
-                    if engine.irreversible_arrest and engine.recorder and engine.recorder.is_recording:
+                    if (
+                        (engine.irreversible_arrest or engine.max_time_reached)
+                        and engine.recorder
+                        and engine.recorder.is_recording
+                    ):
                         engine.recorder.log(engine.state, force=True)
         except BaseException:
             # Report the original error even if closing the CSV also fails.

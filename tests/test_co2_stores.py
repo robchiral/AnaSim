@@ -55,7 +55,16 @@ def test_apnea_and_ventilation_conserve_carbon_and_change_buffering(patient):
     )
 
 
+_CONTROLLED_CACHE: dict[tuple[tuple[object, ...], float], tuple[RespiratoryModel, dict[str, object]]] = {}
+
+
 def _controlled(patient, cardiac_output=3.0):
+    from dataclasses import astuple
+
+    key = (astuple(patient), float(cardiac_output))
+    cached = _CONTROLLED_CACHE.get(key)
+    if cached is not None:
+        return copy.deepcopy(cached[0]), dict(cached[1])
     model = RespiratoryModel(patient)
     model.frc = 2.2
     model.equilibrate_oxygen(1.0)
@@ -68,6 +77,7 @@ def _controlled(patient, cardiac_output=3.0):
     )
     for _ in range(300):
         model.step(1.0, **settings)
+    _CONTROLLED_CACHE[key] = (copy.deepcopy(model), dict(settings))
     return model, settings
 
 

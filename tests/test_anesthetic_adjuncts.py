@@ -545,7 +545,7 @@ def test_midazolam_cardiovascular_dose_response_propofol_overlap_and_high_opioid
     ind_drop_pct = 100.0 * (ind_nadir / ind_base - 1.0)
     assert -21.0 < ind_drop_pct < -6.0
 
-    # Propofol 2 mg/kg + fentanyl 2 mcg/kg +/- midazolam 2 mg: overlap avoids ~8 pp overshoot.
+    # Propofol 2 mg/kg + fentanyl 2 mcg/kg +/- midazolam 2 mg: overlapping sympatholysis keeps extra MAP drop small (0.5-4 pp).
     coind_base = _awake(engine_factory, advance_time, age=45, weight=70.0, height=170.0, sex="male")
     coind_base.set_airway_mode("ETT")
     coind_base.set_vent_power(True)
@@ -898,9 +898,10 @@ def test_ketamine_propofol_coinduction_offsets_early_hypotension(engine_factory,
 
 @pytest.mark.clinical
 def test_ketamine_hfref_blunts_pressor_and_drops_stroke_volume(engine_factory, advance_time):
-    """Spotoft 1979 (N=6 valvular heart disease, ketamine 2 mg/kg): HFrEF blunts the MAP
-    pressor rise relative to healthy controls while stroke volume drops; analgesic 0.5 mg/kg
-    ketamine during steady-state TIVA stays near-neutral."""
+    """In HFrEF, ketamine 2 mg/kg drops stroke volume (as in NYHA II-III valvular heart disease
+    in Spotoft 1979, n=6) and blunts the MAP pressor rise relative to healthy controls (depleted
+    catecholamine-reserve attenuation informed by Waxman 1980); analgesic 0.5 mg/kg ketamine
+    during steady-state TIVA stays near-neutral."""
     healthy = _awake(engine_factory, advance_time, age=50, weight=70.0, height=175.0, sex="male")
     hfref = _awake(
         engine_factory, advance_time, age=50, weight=70.0, height=175.0, sex="male", heart_failure="hfref",
@@ -1053,7 +1054,9 @@ def test_magnesium_sulfate_attenuates_intubation_pressor_surge(engine_factory, a
 
 @pytest.mark.clinical
 def test_pregnancy_lowers_propofol_bis_and_loc_requirement(engine_factory, advance_time):
-    """Mongardon 2009 / Higuchi 2001: pregnancy modestly lowers propofol BIS and LOC requirement (~10%)."""
+    """Term pregnancy modestly lowers propofol BIS and LOC requirement (~10%; extrapolated to
+    term from early-pregnancy data in Mongardon 2009 and kept modest because Higuchi 2001 found
+    no significant early-pregnancy C50 shift)."""
     nonpreg = engine_factory(
         config=SimulationConfig(mode="awake", tci_enabled=True, rng_seed=1), start=True,
         age=30.0, weight=70.0, height=165.0, sex="female",

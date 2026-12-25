@@ -341,17 +341,27 @@ def run(
 
         def isolated(
             t0: datetime,
-            allow_drugs: set[str],
+            allowed: list[tuple[datetime, str, float]],
             window_s: float = 300.0,
             *,
             _competing: list[tuple[datetime, str, str, float]] = competing_ts,
         ) -> bool:
-            for ts, d, k, _v in _competing:
+            remaining = list(allowed)
+            for ts, d, k, v in _competing:
                 dt = abs(_sec_from(ts, t0))
                 if dt > window_s:
                     continue
-                if dt <= 60.0 and d in allow_drugs and k == "bolus":
-                    continue
+                if k == "bolus":
+                    matched_idx = next(
+                        (
+                            i for i, (a_ts, a_d, a_v) in enumerate(remaining)
+                            if a_ts == ts and a_d == d and abs(a_v - v) <= 1e-9
+                        ),
+                        None,
+                    )
+                    if matched_idx is not None:
+                        remaining.pop(matched_idx)
+                        continue
                 return False
             return True
 
@@ -365,7 +375,7 @@ def run(
                     continue
                 d, v = m["drug"], float(m["val"])
                 if d == "phenylephrine" and len(cands_by_arm["phenylephrine"]) < arm_overfetch:
-                    if v in (50.0, 100.0, 200.0) and not _has_active_pressor_infusion(meds, t0) and isolated(t0, {"phenylephrine"}):
+                    if v in (50.0, 100.0, 200.0) and not _has_active_pressor_infusion(meds, t0) and isolated(t0, [(t0, "phenylephrine", v)]):
                         cands_by_arm["phenylephrine"].append(
                             {
                                 "row": row,
@@ -379,7 +389,7 @@ def run(
                         )
                         break
                 elif d == "ephedrine" and len(cands_by_arm["ephedrine"]) < arm_overfetch:
-                    if v in (5.0, 10.0) and not _has_active_pressor_infusion(meds, t0) and isolated(t0, {"ephedrine"}):
+                    if v in (5.0, 10.0) and not _has_active_pressor_infusion(meds, t0) and isolated(t0, [(t0, "ephedrine", v)]):
                         prior_eph_boluses = [
                             (_sec_from(t0, pm["ts"]), float(pm["val"]))
                             for pm in meds
@@ -407,7 +417,7 @@ def run(
                         )
                         break
                 elif d == "norepinephrine" and len(cands_by_arm["norepi_bolus"]) < arm_overfetch:
-                    if 4.0 <= v <= 20.0 and not _has_active_pressor_infusion(meds, t0) and isolated(t0, {"norepinephrine"}):
+                    if 4.0 <= v <= 20.0 and not _has_active_pressor_infusion(meds, t0) and isolated(t0, [(t0, "norepinephrine", v)]):
                         cands_by_arm["norepi_bolus"].append(
                             {
                                 "row": row,
@@ -421,7 +431,7 @@ def run(
                         )
                         break
                 elif d == "esmolol" and len(cands_by_arm["esmolol"]) < arm_overfetch:
-                    if 10.0 <= v <= 50.0 and not _has_active_pressor_infusion(meds, t0) and isolated(t0, {"esmolol"}):
+                    if 10.0 <= v <= 50.0 and not _has_active_pressor_infusion(meds, t0) and isolated(t0, [(t0, "esmolol", v)]):
                         cands_by_arm["esmolol"].append(
                             {
                                 "row": row,
@@ -435,7 +445,7 @@ def run(
                         )
                         break
                 elif d == "labetalol" and len(cands_by_arm["labetalol"]) < arm_overfetch:
-                    if 5.0 <= v <= 20.0 and not _has_active_pressor_infusion(meds, t0) and isolated(t0, {"labetalol"}):
+                    if 5.0 <= v <= 20.0 and not _has_active_pressor_infusion(meds, t0) and isolated(t0, [(t0, "labetalol", v)]):
                         cands_by_arm["labetalol"].append(
                             {
                                 "row": row,
@@ -496,20 +506,21 @@ def run(
                 if not (2.0 <= nv <= 5.0) or _sec_from(t0, t_ind) < 1200.0 or _sec_from(t_extub, t0) < 300.0:
                     continue
                 paired = [gm for gm in glycos if abs(_sec_from(gm["ts"], t0)) <= 60.0 and 0.3 <= float(gm["val"]) <= 1.0]
-                if len(paired) == 1 and isolated(t0, {"neostigmine", "glycopyrrolate"}):
+                if len(paired) == 1:
                     gv = float(paired[0]["val"])
-                    cands_by_arm["neo_glyco"].append(
-                        {
-                            "row": row,
-                            "arm": "neo_glyco",
-                            "t0": t0,
-                            "boluses": [("Neostigmine", nv), ("Glycopyrrolate", gv)],
-                            "dose_val": nv,
-                            "dose_label": f"neo {nv:.1f} + glyco {gv:.1f} mg",
-                            "require_aline": False,
-                        }
-                    )
-                    break
+                    if isolated(t0, [(t0, "neostigmine", nv), (paired[0]["ts"], "glycopyrrolate", gv)]):
+                        cands_by_arm["neo_glyco"].append(
+                            {
+                                "row": row,
+                                "arm": "neo_glyco",
+                                "t0": t0,
+                                "boluses": [("Neostigmine", nv), ("Glycopyrrolate", gv)],
+                                "dose_val": nv,
+                                "dose_label": f"neo {nv:.1f} + glyco {gv:.1f} mg",
+                                "require_aline": False,
+                            }
+                        )
+                        break
 
         if len(cands_by_arm["glyco_alone"]) < arm_overfetch:
             glycos = [m for m in meds if m["drug"] == "glycopyrrolate" and m["kind"] == "bolus"]
@@ -520,7 +531,7 @@ def run(
                     0.15 <= gv <= 0.45
                     and _sec_from(t0, t_ind) >= 900.0
                     and _sec_from(t_emerg, t0) >= 600.0
-                    and isolated(t0, {"glycopyrrolate"})
+                    and isolated(t0, [(t0, "glycopyrrolate", gv)])
                 ):
                     cands_by_arm["glyco_alone"].append(
                         {

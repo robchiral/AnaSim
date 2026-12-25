@@ -1197,7 +1197,7 @@ def test_pending_transfusion_and_bolus_vaso_tail_flush_preserve_mass_at_fine_dt(
         cm.state.fibrinogen_g_l = 1.0
         cm.state.factor_activity_pct = 40.0
 
-    # 200 steps at dt=0.01 s with 0.0005 mL/step (< 1e-3 mL old drop threshold) at low circulation.
+    # 200 steps at dt=0.01 s with 0.0005 mL/step (< 1e-3 mL) at low circulation.
     pv_f = 3000.0
     bv_f = 5000.0
     for _ in range(200):
@@ -1243,3 +1243,31 @@ def test_pending_transfusion_and_bolus_vaso_tail_flush_preserve_mass_at_fine_dt(
     cm_base.step(0.01, HeparinPK(pt), ProtaminePK(pt), protamine_rate_mg_s=0.0, circulation=1.0)
     assert cm_tail._pending_bolus_vaso_ug_ml == 0.0
     assert (cm_tail._vaso_exposure_ug_ml - cm_base._vaso_exposure_ug_ml) == pytest.approx(5e-7, rel=1e-3)
+
+
+@pytest.mark.invariant
+def test_coagulation_refresh_continuity_across_circ_1_and_rotem_inf_safety():
+    """refresh_post_physiology is continuous across circ=1.0 vs 0.9999 and compute_rotem stays finite at +inf."""
+    pt = Patient()
+    cm1, cm2 = CoagulationModel(), CoagulationModel()
+    h1, p1 = HeparinPK(pt), ProtaminePK(pt)
+    h2, p2 = HeparinPK(pt), ProtaminePK(pt)
+    h1.step(1.0, 15000.0)
+    h2.step(1.0, 15000.0)
+    cm1.step(1.0, h1, p1, circulation=1.0, refresh_outputs=False)
+    cm2.step(1.0, h2, p2, circulation=0.9999, refresh_outputs=False)
+    cm1.refresh_post_physiology(
+        1.0, temp_c=37.0, ph=7.4, hematocrit=0.40, baseline_hct=0.40,
+        ionized_calcium_mmol_l=1.2, plasma_volume_ml=3000.0, circulation=1.0,
+    )
+    cm2.refresh_post_physiology(
+        1.0, temp_c=37.0, ph=7.4, hematocrit=0.40, baseline_hct=0.40,
+        ionized_calcium_mmol_l=1.2, plasma_volume_ml=3000.0, circulation=0.9999,
+    )
+    assert abs(cm1.state.act_s - cm2.state.act_s) < 1.0
+
+    cm_inf = CoagulationModel()
+    cm_inf.state.fibrinogen_g_l = math.inf
+    cm_inf.state.platelets_10e9_l = math.inf
+    rotem = cm_inf.compute_rotem(drawn_at=0.0, ph=math.inf)
+    assert math.isfinite(rotem.extem.mcf_mm) and math.isfinite(rotem.fibtem.mcf_mm)

@@ -3,6 +3,7 @@
 import math
 
 from anasim.core.action_log import (
+    ACTION_CIRCULATION_LOST,
     ACTION_CIRCULATION_RESTORED,
     ACTION_COMPRESSIONS,
     ACTION_DRUG_BOLUS,
@@ -144,11 +145,10 @@ def _epinephrine_after_second_shock(engine) -> bool:
     for record in engine.actions.since_event(EVENT):
         if record.action == ACTION_CIRCULATION_RESTORED:
             in_rosc = True
-        elif record.action == ACTION_SHOCK and record.label == "unsynchronized":
+        elif record.action == ACTION_CIRCULATION_LOST:
             in_rosc = False
+        elif not in_rosc and record.action == ACTION_SHOCK and record.label == "unsynchronized":
             shocks += 1
-        elif record.action == ACTION_COMPRESSIONS and record.label == "on":
-            in_rosc = False
         elif not in_rosc and record.action == ACTION_DRUG_BOLUS and record.label == "epi" and shocks >= 2:
             epi_mcg += record.amount
     return epi_mcg >= 1000.0

@@ -398,8 +398,10 @@ class FluidBalance:
     @property
     def _central_strong_ion_vol_l(self) -> float:
         """Acute central distribution volume for strong-ion mixing (~blood volume, Liskaser 2000)."""
-        ecf = self.active_ecf_l
-        bv = self.active_plasma_l + self.active_red_cells_l
+        ecf = self.ecf_l if self.ecf_l > 1e-3 else 1e-3
+        p = self.plasma_l if self.plasma_l > 1e-3 else 1e-3
+        r = self.red_cells_l if self.red_cells_l > 0.0 else 0.0
+        bv = p + r
         return ecf if ecf < bv else bv
 
     @property
@@ -564,14 +566,57 @@ class FluidBalance:
 
     def arterial_ionized_calcium_pair(self, ph: float) -> tuple[float, float]:
         """Return (arterial_ionized_calcium(ph), arterial_ionized_calcium(resting_ph)) sharing cache."""
-        eff_ph = clamp_finite(ph, 5.0, 9.5, self.ph)
+        eff_ph = clamp(float(ph), 5.0, 9.5) if math.isfinite(ph) else self.ph
         if self._arterial_synced:
-            ica = self.ionized_calcium(eff_ph)
-            ica_pos = ica if ica > 0.0 else 0.0
-            if abs(eff_ph - self.resting_ph) < 1e-9:
+            rest_ph = self.resting_ph
+            if abs(eff_ph - rest_ph) < 1e-9:
+                ica = self.ionized_calcium(eff_ph)
+                ica_pos = ica if ica > 0.0 else 0.0
                 return ica_pos, ica_pos
-            ica_rest = self.ionized_calcium(self.resting_ph)
-            return ica_pos, (ica_rest if ica_rest > 0.0 else 0.0)
+            ecf = self.ecf_l if self.ecf_l > 1e-3 else 1e-3
+            ca_amt = self.amounts["calcium"]
+            ca_unmixed = self.calcium_unmixed_mmol
+            p_alb = self.active_plasma_albumin_g
+            i_alb = self.interstitial_albumin_g
+            cit = self.citrate_mmol
+            gluc = self.gluconate_mmol
+            gluc_u = self.gluconate_unmixed_mmol
+            p_vol = self.plasma_l if self.plasma_l > 1e-3 else 1e-3
+            key_eff = (eff_ph, ca_amt, ca_unmixed, ecf, p_vol, p_alb, i_alb, cit, gluc, gluc_u)
+            key_rest = (rest_ph, ca_amt, ca_unmixed, ecf, p_vol, p_alb, i_alb, cit, gluc, gluc_u)
+            ck = self._ica_cache_key
+            pk = self._ica_prev_key
+            val_eff = (
+                self._ica_cache_val if key_eff == ck
+                else (self._ica_prev_val if key_eff == pk else None)
+            )
+            val_rest = (
+                self._ica_cache_val if key_rest == ck
+                else (self._ica_prev_val if key_rest == pk else None)
+            )
+            if val_eff is None or val_rest is None:
+                total = (
+                    ca_amt / ecf
+                    + (ca_unmixed / self._central_ca_vol_l if ca_unmixed != 0.0 else 0.0)
+                )
+                alb = (p_alb + i_alb) / ecf
+                gbind = (
+                    0.0
+                    if (gluc <= 0.0 and gluc_u <= 0.0)
+                    else self.plasma_gluconate / _GLUCONATE_CA_KD
+                )
+                cit_conc = 0.0 if cit == 0.0 else cit / (ecf + 0.1 * self.lean_mass_kg)
+                if val_eff is None:
+                    a_eff = 1.0 + _albumin_binding(alb, eff_ph) + gbind
+                    val_eff = total / a_eff if cit == 0.0 else _solve_citrate_ca_free(total, a_eff, cit_conc)
+                if val_rest is None:
+                    a_rest = 1.0 + _albumin_binding(alb, rest_ph) + gbind
+                    val_rest = total / a_rest if cit == 0.0 else _solve_citrate_ca_free(total, a_rest, cit_conc)
+                self._ica_prev_key = key_rest
+                self._ica_prev_val = val_rest
+                self._ica_cache_key = key_eff
+                self._ica_cache_val = val_eff
+            return (val_eff if val_eff > 0.0 else 0.0), (val_rest if val_rest > 0.0 else 0.0)
         return self.arterial_ionized_calcium(eff_ph), self.arterial_ionized_calcium(self.resting_ph)
 
     def _extracellular_solute(self) -> float:
@@ -777,7 +822,7 @@ class FluidBalance:
         amounts["magnesium"] += water * fluid.magnesium
         amounts["phosphate"] += water * fluid.phosphate
         if fluid.potassium > 4.0 and water > 0.0:
-            self._exo_k_load_mmol += water * (fluid.potassium - 4.0)
+            self._add_exogenous_k_load(water * (fluid.potassium - 4.0))
         self.glucose_mmol += water * fluid.glucose
         self.ecf_l += water
         self.red_cells_l += cells
@@ -1411,11 +1456,20 @@ class FluidBalance:
         basal_max = 0.7 * self.lean_mass_kg / 1440.0
         basal = basal_max * temp_q10 * clamp01(oxygen_supply) * self._circulation
         urine = self.urine_pending_l
+        loop_u_pending = self.loop_urine_pending_l
+        total_urine = urine + loop_u_pending
         renal_eff = renal_function if renal_clearance_factor is None else renal_clearance_factor
+        urine_cap_ref = 0.5 * self.lean_mass_kg / 1000.0 / 60.0 * minutes
+        capacity_fixed = clamp01(
+            min(
+                max(0.0, renal_eff) * clamp01(renal_perfusion),
+                total_urine / urine_cap_ref,
+            )
+        )
         capacity = clamp01(
             min(
                 max(0.0, renal_eff) * clamp01(renal_perfusion),
-                urine / (0.5 * self.lean_mass_kg / 1000.0 / 60.0 * minutes),
+                urine / urine_cap_ref,
             )
         )
         active_ecf = self.active_ecf_l
@@ -1436,7 +1490,7 @@ class FluidBalance:
             net_acid = max(-10.0 * basal_max, min(4.0 * basal_max, basal + extra)) * capacity * minutes
         else:
             net_acid = 0.0
-        ecf_before = active_ecf + urine + self.loop_urine_pending_l
+        ecf_before = active_ecf + total_urine
         if urine > 0.0 and ecf_before > 0.0:
             conc_na = self.amounts["sodium"] / ecf_before
             conc_k = self.amounts["potassium"] / ecf_before
@@ -1464,17 +1518,21 @@ class FluidBalance:
             conc_na = conc_cl = max_na = potassium = magnesium = so4_urine_mg = calcium = phosphate = 0.0
         non_na_cations = potassium + 2.0 * (calcium + max(0.0, magnesium - so4_urine_mg))
         basal_cap = basal * capacity * minutes
+        basal_cap_fixed = basal * capacity_fixed * minutes
         if urine > 0.0:
             # Cap urinary HCO3- (~150 mM) and NH4+ (~200 mM) concentrations before osmolar scaling.
             net_acid = clamp(net_acid, basal_cap - urine * 150.0, basal_cap + urine * 200.0)
         net_acid = max(-max_na - non_na_cations, net_acid)
         compensation = net_acid - basal_cap
+        conc_na_all = (self.amounts["sodium"] / ecf_before) if ecf_before > 0.0 else 0.0
         hypo_conserve = clamp01((138.0 - conc_na) / 6.0) if urine > 0.0 else 0.0
+        hypo_conserve_all = clamp01((138.0 - conc_na_all) / 6.0) if total_urine > 0.0 else 0.0
         gluconate_urine = 0.0
+        gluconate_loop = 0.0
         prev_gluc = self.gluconate_mmol
-        if prev_gluc > 0.0 and urine > 0.0 and ecf_before > 0.0 and minutes > 0.0:
+        if prev_gluc > 0.0 and total_urine > 0.0 and ecf_before > 0.0 and minutes > 0.0:
             gluc_rf = renal_function if renal_clearance_factor is None else max(0.0, renal_clearance_factor)
-            urine_gate = clamp01(urine / (0.15 * self.lean_mass_kg / 1000.0 / 60.0 * minutes))
+            urine_gate = clamp01(total_urine / (0.15 * self.lean_mass_kg / 1000.0 / 60.0 * minutes))
             cl_gluc_ren = (
                 0.068 * (self.lean_mass_kg / 70.0)
                 * gluc_rf * clamp01(renal_perfusion) * urine_gate * self._circulation
@@ -1484,8 +1542,13 @@ class FluidBalance:
                 # Respect renal medullary concentrating limit and ADH-suppressed dilute urine
                 # during hyponatremia so obligate gluconate does not force supraphysiologic
                 # urine osmolarity or waste sodium.
-                max_gluc_conc = 300.0 * (1.0 - 0.85 * hypo_conserve)
-                gluconate_urine = min(raw_gluc_urine, urine * max_gluc_conc)
+                max_gluc_conc = 300.0 * (1.0 - 0.85 * hypo_conserve_all)
+                gluc_total = min(raw_gluc_urine, total_urine * max_gluc_conc)
+                if urine > 0.0:
+                    gluconate_urine = gluc_total * (urine / total_urine)
+                    gluconate_loop = gluc_total - gluconate_urine
+                else:
+                    gluconate_loop = gluc_total
         self.urine_pending_l = 0.0
         # Fixed acid leaves with its own unmeasured anions. Compensation excretes
         # ammonium chloride or retains chloride, while volume-expansion natriuresis
@@ -1553,11 +1616,11 @@ class FluidBalance:
             else:
                 self.gluconate_unmixed_mmol *= self.gluconate_mmol / prev_gluc
         self.renal_base_meq += compensation
-        self.net_acid_excretion_mmol += net_acid
+        self.net_acid_excretion_mmol += basal_cap_fixed + compensation
         self.fixed_acid_mmol += basal * minutes
         sid_excreted = sodium + non_na_cations - chloride - gluconate_urine
-        self.base_meq += -sid_excreted - basal * (1.0 - capacity) * minutes
-        bicarbonate = max(0.0, -net_acid)
+        self.base_meq += -sid_excreted - basal * (1.0 - capacity_fixed) * minutes
+        bicarbonate = max(0.0, -(basal_cap_fixed + compensation))
         self.bicarbonate_excreted_mmol += bicarbonate
         amounts = self.amounts
         amounts["sodium"] -= sodium
@@ -1586,7 +1649,7 @@ class FluidBalance:
                 c_k = amounts["potassium"] / ecf_loop
                 c_cl = amounts["chloride"] / ecf_loop
                 # Loop-diuretic urine composition (Brater 1981, 1998; Hammarlund 1985):
-                # ~75-80 mM Na+, marked kaliuresis (~22 mM K+ at K=4.0), modest Ca2+/Mg2+ loss,
+                # ~75-80 mM Na+, marked kaliuresis (28 mM K+ at K=4.0), modest Ca2+/Mg2+ loss,
                 # and Cl- > Na+ + cations (negative urine SID -> contraction metabolic alkalosis).
                 u_na_conc = clamp(
                     78.0 * (c_na / 140.0) * (1.0 - 0.55 * clamp01((132.0 - c_na) / 10.0)),
@@ -1607,9 +1670,21 @@ class FluidBalance:
                 else:
                     l_so4_mg = 0.0
                 l_non_na = l_k + 2.0 * (l_ca + max(0.0, l_mg - l_so4_mg))
-                l_cl = min(amounts["chloride"], l_na + l_non_na + loop_u * u_cl_excess)
-                l_sid = l_na + l_non_na - l_cl
+                l_raw_cl = l_na + l_non_na + loop_u * u_cl_excess
+                l_gluc = min(gluconate_loop, self.gluconate_mmol, l_raw_cl) if gluconate_loop > 0.0 else 0.0
+                l_cl = min(amounts["chloride"], max(0.0, l_raw_cl - l_gluc))
+                if l_gluc > 0.0 and self.gluconate_mmol > 0.0:
+                    prev_g_loop = self.gluconate_mmol
+                    self.gluconate_mmol = max(0.0, prev_g_loop - l_gluc)
+                    if self.gluconate_mmol < 1e-9:
+                        self.gluconate_mmol = 0.0
+                        self.gluconate_unmixed_mmol = 0.0
+                    else:
+                        self.gluconate_unmixed_mmol *= self.gluconate_mmol / prev_g_loop
+                l_sid = l_na + l_non_na - l_cl - l_gluc
                 self.base_meq -= l_sid
+                self.renal_base_meq -= l_sid
+                self.net_acid_excretion_mmol -= l_sid
                 amounts["sodium"] -= l_na
                 amounts["potassium"] -= l_k
                 amounts["chloride"] -= l_cl
@@ -1669,7 +1744,7 @@ class FluidBalance:
                 self._exo_k_load_mmol = 0.0
         if self._renal_k_deficit_mmol > 0.0 and self._circulation > 0.0:
             # Acute loop-diuretic K+ depletion equilibrates slowly from skeletal muscle ICF
-            # (~3 h time constant), producing realistic acute hypokalemia (Brater 1981).
+            # (4 h time constant; Brater 1981).
             self._renal_k_deficit_mmol *= math.exp(-minutes * atp_gate * self._circulation / 240.0)
             if self._renal_k_deficit_mmol < 1e-12 and self._circulation >= 0.01:
                 self._renal_k_deficit_mmol = 0.0
@@ -1688,9 +1763,8 @@ class FluidBalance:
             # faster than slower metabolic/beta-2 transcellular equilibration.
             sux_target_mmol = 0.22 * hill_function(sux_ce, 1.5, 2.0) * (0.65 * active_ecf * 4.0) if sux_ce > 0.0 else 0.0
             sux_tau = 1.2 if sux_target_mmol > self._sux_k_efflux_mmol else 3.5
-            sux_delta = (sux_target_mmol - self._sux_k_efflux_mmol) * -math.expm1(-minutes / sux_tau)
-            if sux_delta < 0.0:
-                sux_delta *= self._circulation
+            sux_rate_scale = 1.0 if sux_target_mmol >= self._sux_k_efflux_mmol else self._circulation
+            sux_delta = (sux_target_mmol - self._sux_k_efflux_mmol) * -math.expm1(-minutes * sux_rate_scale / sux_tau)
             sux_delta = clamp(
                 sux_delta,
                 -min(self.cell_na_mmol, self.amounts["potassium"]),
@@ -1791,9 +1865,9 @@ class FluidBalance:
             min(base_target_k, 1.8 * active_ecf),
             base_target_k - ins_shift_mmol - diuretic_k_drop,
         )
-        moved = (self.amounts["potassium"] - target_k) * -math.expm1(-minutes / 5.0)
-        if moved > 0.0:
-            moved *= self._circulation
+        k_diff = self.amounts["potassium"] - target_k
+        k_rate_scale = self._circulation if k_diff > 0.0 else 1.0
+        moved = k_diff * -math.expm1(-minutes * k_rate_scale / 5.0)
         moved = clamp(
             moved,
             -min(self.cell_k_mmol, self.amounts["sodium"]),
@@ -2079,6 +2153,16 @@ class FluidBalance:
             self._mg_push_tau_s = tau
         self.pending_magnesium_mmol = prev + added
 
+    def _add_exogenous_k_load(self, k_meq: float) -> None:
+        if k_meq <= 0.0:
+            return
+        if self._renal_k_deficit_mmol > 0.0:
+            repaid = min(self._renal_k_deficit_mmol, k_meq)
+            self._renal_k_deficit_mmol -= repaid
+            k_meq -= repaid
+        if k_meq > 0.0:
+            self._exo_k_load_mmol += k_meq
+
     def add_kcl(self, k_meq: float) -> None:
         """Add electroneutral KCl (mEq) to extracellular fluid with central-pass strong-ion mixing."""
         if not math.isfinite(k_meq) or k_meq <= 0.0:
@@ -2089,4 +2173,4 @@ class FluidBalance:
         unmixed_add = k_meq * max(0.0, 1.0 - vc_frac)
         self._strong_ion_unmixed["potassium"] += unmixed_add
         self._strong_ion_unmixed["chloride"] += unmixed_add
-        self._exo_k_load_mmol += k_meq
+        self._add_exogenous_k_load(k_meq)

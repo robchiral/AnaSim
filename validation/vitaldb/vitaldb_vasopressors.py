@@ -93,7 +93,7 @@ def _find_step_ups(
     t_min: float,
     t_max: float,
 ) -> list[tuple[float, float, float]]:
-    """Find isolated vasopressor infusion starts or >= 2x step-ups with 3-min quiet pre-window."""
+    """Find isolated acute vasopressor starts or >= 2x step-ups anchored to the pump change."""
     events: list[tuple[float, float, float]] = []
     sample = np.arange(t_min, t_max, 10.0)
     if len(sample) < 60:
@@ -104,11 +104,18 @@ def _find_step_ups(
         t_now = float(sample[idx])
         if t_now - last_t < 600.0:
             continue
+        # Detect an acute pump increase at idx first so gradual ramps and pre-change ticks are excluded.
+        prev_r = float(sampled_rate[idx - 1])
+        now_r = float(sampled_rate[idx])
+        if now_r - prev_r < min_step_ml_h:
+            continue
         pre = sampled_rate[idx - 18:idx]
-        post = sampled_rate[idx + 6:idx + 30]
         if float(np.ptp(pre)) > 1.0:
             continue
         pre_r = float(np.median(pre))
+        if now_r - pre_r < min_step_ml_h or (pre_r > 0.5 and now_r < 2.0 * pre_r):
+            continue
+        post = sampled_rate[idx:idx + 30]
         post_r = float(np.median(post))
         if post_r - pre_r >= min_step_ml_h and (pre_r <= 0.5 or post_r >= 2.0 * pre_r):
             if float(np.min(post)) >= pre_r + 0.5 * min_step_ml_h:
@@ -268,11 +275,32 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str]], dt: float) -> dic
     }
 
 
+def _clustered_mean_ci(
+    groups: list[list[float]],
+    rng: np.random.Generator,
+    *,
+    n_boot: int = 500,
+) -> str:
+    """Event-weighted mean with a patient-clustered bootstrap 95% CI."""
+    flat = [v for g in groups for v in g]
+    if not flat:
+        return "-"
+    mean = float(np.mean(flat))
+    if len(groups) < 2:
+        return f"{mean:+.1f}"
+    sums = np.array([float(np.sum(g)) for g in groups], dtype=float)
+    counts = np.array([len(g) for g in groups], dtype=float)
+    idx = rng.integers(0, len(groups), size=(n_boot, len(groups)))
+    boot = sums[idx].sum(axis=1) / counts[idx].sum(axis=1)
+    lo, hi = np.percentile(boot, [2.5, 97.5])
+    return f"{mean:+.1f} ({lo:+.1f} to {hi:+.1f})"
+
+
 def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
     rng = np.random.default_rng(settings["seed"])
     rows = data["rows"]
     lines = report_header("VitalDB continuous vasopressor infusions", settings) + [
-        "Single continuous Orchestra norepinephrine at 20 µg/mL or phenylephrine at 100 µg/mL with arterial catheter MAP and ECG HR in ASA 1-4 cases without RBC/FFP transfusion or EBL over 1500 mL. Replays pair recorded infusions with no-vasopressor counterfactuals because steady-state errors are confounded by indication. Errors are predicted minus measured with 500-resample patient bootstrap 95% CIs (event-level CIs across patients for step-ups).",
+        "Single continuous Orchestra norepinephrine at 20 µg/mL or phenylephrine at 100 µg/mL with arterial catheter MAP and ECG HR in ASA 1-4 cases without RBC/FFP transfusion or EBL over 1500 mL. Replays pair recorded infusions with no-vasopressor counterfactuals because steady-state errors are confounded by indication. Errors are predicted minus measured with 500-resample patient bootstrap 95% CIs (patient-clustered bootstrap CIs for step-ups).",
         "",
         f"Eligible candidates: {data['eligible']}. Retained: {len(rows)}.", "",
         "## Active infusion steady state (predicted minus measured)", "",
@@ -298,17 +326,22 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
     lines += ["", "## Acute infusion step-ups (+2 to +5 min vs preceding 3 min)", ""]
     any_steps = False
     for drug, label in (("nore", "Norepinephrine"), ("phenyl", "Phenylephrine")):
-        steps = [s for r in rows if r["drug"] == drug for s in r.get("steps", [])]
+        patient_rows = [r for r in rows if r["drug"] == drug and r.get("steps")]
+        steps = [s for r in patient_rows for s in r["steps"]]
         if not steps:
             continue
         any_steps = True
         med_d = float(np.median([s["delta_ug_kg_min"] for s in steps]))
+        obs_dmap_groups = [[s["obs_dmap"] for s in r["steps"]] for r in patient_rows]
+        mod_dmap_groups = [[s["mod_dmap"] for s in r["steps"]] for r in patient_rows]
+        obs_dhr_groups = [[s["obs_dhr"] for s in r["steps"]] for r in patient_rows]
+        mod_dhr_groups = [[s["mod_dhr"] for s in r["steps"]] for r in patient_rows]
         lines.append(
-            f"- **{label}** ({len(steps)} step-ups, median +{med_d:.3f} µg/kg/min): "
-            f"measured dMAP {mean_ci([s['obs_dmap'] for s in steps], rng, include_n=False)} vs "
-            f"predicted dMAP {mean_ci([s['mod_dmap'] for s in steps], rng, include_n=False)} mmHg; "
-            f"measured dHR {mean_ci([s['obs_dhr'] for s in steps], rng, include_n=False)} vs "
-            f"predicted dHR {mean_ci([s['mod_dhr'] for s in steps], rng, include_n=False)} bpm."
+            f"- **{label}** ({len(steps)} step-ups in {len(patient_rows)} patients, median +{med_d:.3f} µg/kg/min): "
+            f"measured dMAP {_clustered_mean_ci(obs_dmap_groups, rng)} vs "
+            f"predicted dMAP {_clustered_mean_ci(mod_dmap_groups, rng)} mmHg; "
+            f"measured dHR {_clustered_mean_ci(obs_dhr_groups, rng)} vs "
+            f"predicted dHR {_clustered_mean_ci(mod_dhr_groups, rng)} bpm."
         )
     if not any_steps:
         lines.append("No isolated step-ups met the 3-minute quiet-baseline criteria.")

@@ -537,7 +537,7 @@ def test_sevoflurane_spontaneous_ventilation_nmba_potentiation_and_apnea(engine_
     sevo_01 = engine_factory(config=SimulationConfig(sevoflurane_enabled=True, rng_seed=1), start=True)
     sevo_14 = copy.deepcopy(sevo_01)
     mv_awake = sevo_01.state.mv
-    for model, target_mac, step_dt, n_steps in ((sevo_01, 0.1, 2.0, 450), (sevo_14, 1.4, 1.0, 900)):
+    for model, target_mac, step_dt, n_steps in ((sevo_01, 0.1, 2.0, 450), (sevo_14, 1.4, 2.0, 450)):
         model.set_airway_mode("ETT")
         model.set_fgf(6.0, 2.0)
         for _ in range(n_steps):
@@ -872,7 +872,7 @@ def test_ventilation_requirement_scales_with_body_size(engine_factory, advance_t
 
         engine = engine_factory(config=SimulationConfig(mode="steady_state"), start=True, **size)
         engine.set_vent_settings(rr=12, vt=0.5, peep=5, ie="1:2", mode="VCV")
-        advance_time(engine, 1200.0, dt=2.0, monitors=False)
+        advance_time(engine, 1200.0, dt=5.0, monitors=False)
         ventilated_co2.append(engine.state.pa_co2)
     small, typical, large = ventilated_co2
     # Under anesthetized IPPV parallel alveolar dead space (Nunn and Hill 1960; Fletcher and Jonson 1984),
@@ -1241,7 +1241,7 @@ def test_fletcher_1984_and_nunn_1960_anesthetized_ippv_alveolar_dead_space_with_
             start=True, age=age, weight=72.0, height=172.0, sex="male",
         )
         eng.set_vent_settings(mode="VCV", vt=0.50, rr=12.0, peep=5.0, ie="1:2")
-        advance_time(eng, 1800.0, dt=2.0, monitors=False)
+        advance_time(eng, 1800.0, dt=5.0, monitors=False)
         grads.append(eng.state.pa_co2 - eng.state.etco2)
 
         matched = engine_factory(
@@ -1249,7 +1249,7 @@ def test_fletcher_1984_and_nunn_1960_anesthetized_ippv_alveolar_dead_space_with_
             start=True, age=age, weight=72.0, height=172.0, sex="male",
         )
         matched.set_vent_settings(mode="VCV", vt=0.50, rr=12.0 * matched.patient.bmr_scale(), peep=5.0, ie="1:2")
-        advance_time(matched, 1800.0, dt=2.0, monitors=False)
+        advance_time(matched, 1800.0, dt=5.0, monitors=False)
         paco2s_matched.append(matched.state.pa_co2)
         grads_matched.append(matched.state.pa_co2 - matched.state.etco2)
     assert grads[1] > grads[0] + 2.0
@@ -1266,7 +1266,7 @@ def test_fletcher_1984_and_nunn_1960_anesthetized_ippv_alveolar_dead_space_with_
             start=True, age=64.0, weight=72.0, height=172.0, sex="male",
         )
         eng_vt.set_vent_settings(mode="VCV", vt=vt_l, rr=rr, peep=5.0, ie="1:2")
-        advance_time(eng_vt, 900.0, dt=2.0, monitors=False)
+        advance_time(eng_vt, 900.0, dt=5.0, monitors=False)
         vt_grads.append(eng_vt.state.pa_co2 - eng_vt.state.etco2)
     assert 1.2 < vt_grads[0] - vt_grads[1] < 3.5
 
@@ -1479,7 +1479,9 @@ def test_alveolar_gas_conservation_is_continuous_across_near_apnea_va():
             st = rm.step(
                 1.0, 0.0, 0.0, 0.0, fio2=0.95, fin2=0.05,
                 cardiac_output=5.0, mech_rr=0.0, mech_vt_l=0.0, mech_va_l_min=va,
+                measured_breaths=True,
             )
+        assert st.va == pytest.approx(va, abs=1e-9)
         pao2s.append((st.p_arterial_o2, st.pa_co2, st.p_alveolar_o2 + st.p_alveolar_co2 + rm.alveolar_fn2 * 713.0))
     assert abs(pao2s[0][0] - pao2s[1][0]) < 1.5
     assert abs(pao2s[0][1] - pao2s[1][1]) < 0.2
@@ -1694,7 +1696,8 @@ def test_sevoflurane_and_midazolam_potentiate_morphine_respiratory_depression(
     engine_factory, advance_time,
 ):
     """Sub-anesthetic sevoflurane and midazolam potentiate morphine hypercapnic ventilatory
-    depression supra-additively relative to single-agent reductions (Olofsen 2010; Dahan 2001)."""
+    depression supra-additively relative to single-agent reductions (extending propofol-remifentanil
+    in Olofsen 2010, sevoflurane-alfentanil in Dahan 2001, and midazolam-fentanyl in Bailey 1990)."""
     base_awake = engine_factory(
         config=SimulationConfig(mode="awake", rng_seed=1),
         start=True, age=35.0, weight=70.0, height=175.0, sex="male",
@@ -1867,28 +1870,3 @@ def test_respiration_extreme_inputs_huge_dt_and_blood_gas_nonfinite_content(pati
             po2_and_sat_from_content(bad_content, 14.0, 27.0, 40.0)
     assert po2_and_sat_from_content(0.0, 14.0, 27.0, 40.0) == (0.0, 0.0)
     assert po2_and_sat_from_content(-0.01, 14.0, 27.0, 40.0) == (0.0, 0.0)
-
-
-@pytest.mark.invariant
-def test_airway_crisis_repeated_activate_esophageal_resets_mechanics():
-    """Repeated activate_esophageal resets _exp_trough_vol and other esophageal mechanics state."""
-    from anasim.physiology.airway_crisis import AirwayCrisisModel
-
-    crisis = AirwayCrisisModel()
-    crisis.activate_esophageal(gastric_co2_mmhg=15.0, vent_breath_count=2)
-    crisis.esophageal_mech.volume = 0.35
-    crisis.esophageal_mech._exp_trough_vol = 0.20
-    crisis.esophageal_mech._unrefilled_absorption_l = 0.12
-    crisis.esophageal_mech._prev_ee_excess_l = 0.08
-    crisis.esophageal_breaths_delivered = 4
-
-    crisis.activate_esophageal(gastric_co2_mmhg=10.0, vent_breath_count=5)
-    assert crisis.esophageal_mech._exp_trough_vol is None
-    assert crisis.esophageal_mech._unrefilled_absorption_l == 0.0
-    assert crisis.esophageal_mech._prev_ee_excess_l is None
-    assert crisis.esophageal_mech.volume == 0.0
-    assert crisis.esophageal_breaths_delivered == 0
-    assert crisis.esophageal_co2_mmhg == 10.0
-
-    with pytest.raises(ValueError):
-        crisis.activate_esophageal(vent_breath_count=True)

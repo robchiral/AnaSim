@@ -292,6 +292,24 @@ test("neuromuscular trends follow the stimulation mode, skip low-signal ratios, 
   trends.draw();
   const tof = elements.get("trend-table").querySelector("tbody").children.map((row) => row.children.at(-1).textContent);
   assert.deepEqual(tof, ["92%", "50%", "--"], "each row shows the TOF ratio taken within its interval");
+
+  // After a valid baseline, a newer low-signal or zero-twitch train in the same bucket blanks the table cell.
+  const onset = new Trends({
+    ...BASE_INFO,
+    trends: [{ time: 0, hr: 70 }, { time: 60, hr: 70 }, { time: 300, hr: 70 }],
+    nmb_history: [[5, "tof", 100, false], [22, "tof", 95, true], [42, "tof", null, false]],
+  });
+  dialog.open = true;
+  onset.setView("table");
+  onset.window.value = "900";
+  onset.draw();
+  const row1m = elements.get("trend-table").querySelector("tbody").children.find((r) => r.children[0].textContent === "1:00");
+  assert.equal(row1m.children.at(-1).textContent, "--", "1-min table row must not show stale 100% over newer 0-twitch train");
+  onset.window.value = "1800";
+  onset.draw();
+  const row5m = elements.get("trend-table").querySelector("tbody").children.find((r) => r.children[0].textContent === "5:00");
+  assert.equal(row5m.children.at(-1).textContent, "--", "5-min table row must not show stale 100% over newer 0-twitch train");
+  onset.destroy();
   trends.destroy();
 });
 
@@ -307,8 +325,19 @@ test("monitor rounds integer numerics to nearest whole number", (t) => {
   assert.equal(elements.get("v-spo2").textContent, "95");
   assert.equal(elements.get("v-art").textContent, "120/79");
   assert.equal(elements.get("v-art-map").textContent, "60");
+  assert.equal(elements.get("v-nibp").textContent, "120/81");
+  assert.equal(elements.get("v-nibp-map").textContent, "(65)");
   assert.equal(elements.get("v-etco2").textContent, "35");
+  assert.equal(elements.get("v-rr").textContent, "12");
   assert.equal(elements.get("v-bis").textContent, "80");
+  assert.equal(elements.get("v-ppeak").textContent, "19");
+  assert.equal(elements.get("v-pplat").textContent, "14");
+  assert.equal(elements.get("v-peep").textContent, "5");
+  assert.equal(elements.get("v-pmean").textContent, "9");
+  assert.equal(elements.get("v-vte").textContent, "500");
+  assert.equal(elements.get("v-cdyn").textContent, "50");
+  assert.equal(elements.get("v-fio2").textContent, "40");
+  assert.equal(elements.get("v-eto2").textContent, "36");
   monitor.destroy();
 });
 
@@ -330,9 +359,18 @@ test("ecg sweep autoscales large CPR artifact and clamps drawn points inside lan
   ecg.resize();
   drawnY.length = 0;
   ecg.write([-1.2, 2.4]);
-  assert.ok(ecg.range[0] <= -1.0 && ecg.range[1] >= 2.5);
+  assert.ok(ecg.range[0] <= -1.2 && ecg.range[1] >= 2.5);
   ecg.draw();
   assert.ok(drawnY.length >= 2 && drawnY.every((y) => y >= 22 && y <= 78));
+  // Out-of-range samples before a scale update clamp strictly to lane bounds [22, 78].
+  drawnY.length = 0;
+  ecg.range = [-0.5, 1.5];
+  ecg.data[0] = 5.0;
+  ecg.data[1] = -5.0;
+  ecg.fullRedraw = true;
+  ecg.draw();
+  assert.ok(drawnY.includes(22) && drawnY.includes(78));
+  assert.ok(drawnY.every((y) => y >= 22 && y <= 78));
   monitor.destroy();
 });
 
@@ -696,7 +734,7 @@ test("spirometry loop plot frame uses full canvas width and caps portrait height
   assert.ok(frame && frame.w >= 138, `expected near-full plot width, got ${frame?.w}`);
   assert.ok(frame.h <= Math.round(frame.w * 1.06), `expected portrait frame capped near 1:1, got ${frame.w}x${frame.h}`);
 
-  // Compact/narrow canvases avoid overflowing labels, negative y0 clears x=0 axis, and DPR changes resize backing store.
+  // Compact/narrow canvases omit labels instead of overflowing the plot area.
   fvLabels.length = 0;
   fvRect = null;
   fvCanvas.clientWidth = 80;

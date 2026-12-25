@@ -103,6 +103,28 @@ def volatile_membrane_conductance(
     return 0.090 * area * sweep_scale
 
 
+def _min_pco2_for_base(
+    chemistry: BloodChemistry,
+    low_p: float,
+    high_p: float,
+    sat: float,
+    base_in: float,
+) -> tuple[float, float]:
+    """Raise low_p (and high_p if needed) into BloodChemistry's valid pH solver range."""
+    if chemistry.buffer_base_at_ph995(low_p, sat) < base_in:
+        while high_p < 4000.0 and chemistry.buffer_base_at_ph995(high_p, sat) < base_in:
+            high_p = min(4000.0, high_p * 2.0)
+        lo_dom, hi_dom = low_p, high_p
+        for _ in range(28):
+            mid_dom = 0.5 * (lo_dom + hi_dom)
+            if chemistry.buffer_base_at_ph995(mid_dom, sat) < base_in:
+                lo_dom = mid_dom
+            else:
+                hi_dom = mid_dom
+        low_p = hi_dom
+    return low_p, high_p
+
+
 def _solve_oxygenator_blood(
     chemistry: BloodChemistry,
     pco2_mmhg: float,
@@ -294,17 +316,7 @@ class MembraneOxygenator:
             )
             # Keep [low_p, high_p] strictly inside BloodChemistry's valid pH solver range
             # (e.g. intense CO2 stripping at high recirculation with elevated base excess).
-            if chemistry.buffer_base_at_ph995(low_p, sat_out) < base_in:
-                while high_p < 4000.0 and chemistry.buffer_base_at_ph995(high_p, sat_out) < base_in:
-                    high_p = min(4000.0, high_p * 2.0)
-                lo_dom, hi_dom = low_p, high_p
-                for _ in range(28):
-                    mid_dom = 0.5 * (lo_dom + hi_dom)
-                    if chemistry.buffer_base_at_ph995(mid_dom, sat_out) < base_in:
-                        lo_dom = mid_dom
-                    else:
-                        hi_dom = mid_dom
-                low_p = hi_dom
+            low_p, high_p = _min_pco2_for_base(chemistry, low_p, high_p, sat_out, base_in)
             bracketed_hi = False
             p_curr = clamp(pco2_37, low_p, high_p)
             ph_curr = ph_37
@@ -349,6 +361,10 @@ class MembraneOxygenator:
             if not converged_co2 or blood is None:
                 blood = _solve_oxygenator_blood(chemistry, pco2_37, sat_out, base_in, ph_37)
             co2_out = blood.total_co2
+            if fco2 <= 0.0 and co2_out > co2_in:
+                # Prevent BloodChemistry's pH <= 9.95 domain floor from creating CO2 out of
+                # pure 0% CO2 sweep gas during extreme alkalosis (pre_pco2 < low_p).
+                co2_out = co2_in
             vco2_stage = qb_eff * (co2_in - co2_out) * _CO2_L_PER_MMOL
 
             # 2) Solve O2 transfer for exiting PO2 at updated (pH, PCO2).
@@ -463,11 +479,12 @@ class MembraneOxygenator:
             fio2 = clamp_finite(sweep_fio2, 0.0, 1.0, 0.21)
             fco2 = clamp_finite(sweep_fco2, 0.0, 0.2, 0.0)
             co2_in = clamp_finite(co2_in_mmol_l, 0.01, 500.0, 22.0)
-            o2_in = clamp_finite(o2_in_l_l, 0.0, 2.0, o2_default)
-            base_in = clamp_finite(base_in_meq_l, -200.0, 500.0, 48.0)
             methb = clamp_finite(methb_fraction, 0.0, 0.85, 0.0)
             frac_scale = 1.0 - methb
             hb_o2 = clamp_finite(hb_g_dl, 0.0, 30.0, 0.0) * frac_scale
+            o2_fallback = 0.0 if hb_o2 <= 0.0 else o2_default
+            o2_in = clamp_finite(o2_in_l_l, 0.0, 2.0, o2_fallback)
+            base_in = clamp_finite(base_in_meq_l, -200.0, 500.0, 48.0)
             temp = clamp_finite(temp_c, 10.0, 45.0, 37.0)
         area = (
             self.area_m2
@@ -685,20 +702,9 @@ class MembraneOxygenator:
             po2_eq = clamp(fio2_eq * _ATM_DRY_MMHG, 0.0, _ATM_DRY_MMHG)
             pco2_target_37 = max(0.05, (sweep_fco2_vv * _ATM_DRY_MMHG) / max(1e-6, pco2_scale_eq))
             sat_eq = clamp01(1.0 if po2_eq > 200.0 else po2_eq / 200.0)
-            low_p = pco2_target_37
-            if chemistry.buffer_base_at_ph995(low_p, sat_eq) < base_in_vv:
-                lo_d, hi_d = low_p, max(low_p * 2.0, 5.0)
-                while hi_d < 4000.0 and chemistry.buffer_base_at_ph995(hi_d, sat_eq) < base_in_vv:
-                    hi_d *= 2.0
-                for _ in range(28):
-                    mid_d = 0.5 * (lo_d + hi_d)
-                    if chemistry.buffer_base_at_ph995(mid_d, sat_eq) < base_in_vv:
-                        lo_d = mid_d
-                    else:
-                        hi_d = mid_d
-                pco2_eq_37 = hi_d
-            else:
-                pco2_eq_37 = pco2_target_37
+            pco2_eq_37, _ = _min_pco2_for_base(
+                chemistry, pco2_target_37, max(pco2_target_37 * 2.0, 5.0), sat_eq, base_in_vv,
+            )
             ph_guess_eq = clamp(float(ph_v_guess), 6.2, 8.2) if math.isfinite(ph_v_guess) else 7.36
             o2_eq = o2_sol_eq * po2_eq
             blood_eq = _solve_oxygenator_blood(chemistry, pco2_eq_37, sat_eq, base_in_vv, ph_guess_eq)

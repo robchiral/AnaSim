@@ -647,11 +647,12 @@ def test_anaphylaxis_and_epinephrine_rescue(anesthetized_engine, advance_time):
     assert engine.state.va > obstructed_va + 1.0
 
 
-def test_oxygen_analyzer_warns_before_desaturation_and_backup_recovers(anesthetized_engine, advance_time):
+def test_oxygen_analyzer_warns_before_desaturation_and_backup_recovers(engine_factory, advance_time):
     """Inspired oxygen should warn first on low-flow carrier gas, then recover on backup O2."""
-    engine = anesthetized_engine
+    engine = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="tiva"))
     scenario = create_oxygen_supply_failure()
     scenario.prepare(engine)
+    engine.start()
 
     assert engine.state.fio2 == pytest.approx(engine.circuit.composition.fio2)
     assert 0.34 <= engine.circuit.composition.fio2 <= 0.42
@@ -1037,3 +1038,94 @@ def test_tiva_induction_in_an_older_patient(engine_factory, advance_time):
     assert 16.0 <= _fall(awake[0], trace[280:480, 0].mean()) <= 34.0
     assert 30.0 <= max(_fall(awake[0], trace[k - 40:k, 0].mean()) for k in range(220, 781)) <= 46.0
     assert 27.0 <= _fall(awake[0], trace[440:1080, 0].mean()) <= 42.0
+
+
+@pytest.mark.clinical
+@pytest.mark.parametrize(
+    ("age", "weight", "n2o_l", "o2_l", "bolus_mg", "maint_sevo", "duration_s", "prop_bounds", "sevo_bounds"),
+    [
+        pytest.param(59.0, 73.0, 4.0, 2.0, 167.0, 2.0, 180, (0.16, 0.36), (0.04, 0.22), id="thwaites_1997"),
+        pytest.param(77.0, 70.0, 3.0, 3.0, 180.0, 1.5, 360, (0.24, 0.45), (0.10, 0.30), id="kirkbride_2001"),
+    ],
+)
+def test_propofol_vs_sevoflurane_induction_benchmarks(
+    engine_factory, advance_time, age, weight, n2o_l, o2_l, bolus_mg, maint_sevo, duration_s, prop_bounds, sevo_bounds,
+):
+    """Thwaites 1997 (n=102, age ~59, 66.7% N2O): 8% sevoflurane induction dropped MAP less than
+    propofol 167 mg (infused here over 60 s vs 57 s in the study) at the 3-min endpoint (-7.7% vs -21.8%).
+    Kirkbride 2001 (n=45 elderly >75 yr, 50% N2O): 6-min MAP drop was 34 +/- 7% (SD) with propofol
+    versus 21 +/- 6% with 8% sevoflurane."""
+    base = engine_factory(
+        config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
+        start=True, age=age, weight=weight, height=170.0, sex="female",
+        baseline_map=105.0, baseline_hr=76.0,
+    )
+    map0 = base.state.map
+    base.set_airway_mode("ETT")
+    base.set_vent_settings(rr=12, vt=0.5, peep=0.0, ie="1:2", mode="VCV")
+    base.set_vent_power(True)
+    base.set_fgf(o2_l, 0.0, n2o_l)
+
+    eng_p = copy.deepcopy(base)
+    eng_p.set_drug_rate("propofol", bolus_mg * 1000.0 / weight)
+    advance_time(eng_p, 60.0, dt=2.0, monitors=False)
+    eng_p.set_drug_rate("propofol", 0.0)
+    eng_p.set_vaporizer(maint_sevo)
+    advance_time(eng_p, float(duration_s - 60), dt=5.0, monitors=False)
+    prop_drop = (map0 - eng_p.state.map) / map0
+
+    eng_s = base
+    eng_s.set_vaporizer(8.0)
+    advance_time(eng_s, 120.0, dt=5.0, monitors=False)
+    eng_s.set_vaporizer(maint_sevo)
+    advance_time(eng_s, float(duration_s - 120), dt=5.0, monitors=False)
+    sevo_drop = (map0 - eng_s.state.map) / map0
+
+    assert prop_bounds[0] <= prop_drop <= prop_bounds[1]
+    assert sevo_bounds[0] <= sevo_drop <= sevo_bounds[1]
+    assert prop_drop - sevo_drop >= 0.08
+
+
+@pytest.mark.clinical
+def test_reich_2005_and_schonberger_2022_elderly_propofol_vs_etomidate(engine_factory, advance_time):
+    """Reich 2005 (n=4,096): severe post-induction hypotension rises with age >= 50 (OR 2.25)
+    and propofol vs etomidate (OR 3.94).
+    Schonberger 2022 (N=319,948 >= 65 yr, mean age 73): MAP fell 31.0 +/- 17.9 mmHg (NIBP) and
+    37.0 +/- 20.8 mmHg (IBP), deepened per +1 mg/kg propofol, and was attenuated by etomidate."""
+    def _prep(age: float):
+        eng = engine_factory(
+            config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
+            start=True, age=age, weight=75.0, height=170.0, sex="male",
+            baseline_map=95.0, baseline_hr=72.0,
+        )
+        eng.set_airway_mode("ETT")
+        eng.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
+        eng.set_vent_power(True)
+        eng.set_fgf(2.0, 2.0, 0.0)
+        return eng
+
+    def _run_from(base_eng, *, agent: str, dose_mg_kg: float) -> tuple[float, float]:
+        eng = copy.deepcopy(base_eng)
+        m0 = eng.state.map
+        eng.give_drug_bolus("fentanyl", 1.5 * 75.0)
+        eng.give_drug_bolus(agent, dose_mg_kg * 75.0)
+        min_0_5 = min_5_10 = m0
+        for step_idx in range(1, 121):
+            advance_time(eng, 5.0, dt=5.0, monitors=False)
+            if step_idx <= 60:
+                min_0_5 = min(min_0_5, eng.state.map)
+            else:
+                min_5_10 = min(min_5_10, eng.state.map)
+        return m0 - min_0_5, m0 - min_5_10
+
+    eld_base = _prep(73.0)
+    eld_17_early, eld_17_late = _run_from(eld_base, agent="propofol", dose_mg_kg=1.7)
+    _, eld_25_late = _run_from(eld_base, agent="propofol", dose_mg_kg=2.5)
+    _, eld_eto_late = _run_from(eld_base, agent="etomidate", dose_mg_kg=0.25)
+    _, yng_17_late = _run_from(_prep(35.0), agent="propofol", dose_mg_kg=1.7)
+
+    assert 20.0 <= eld_17_late <= 45.0
+    assert eld_17_late >= eld_17_early
+    assert eld_25_late > eld_17_late + 2.0
+    assert eld_17_late > yng_17_late + 4.0
+    assert eld_eto_late < 15.0 and eld_eto_late < 0.45 * eld_17_late

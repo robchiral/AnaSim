@@ -1093,8 +1093,8 @@ class CoagulationModel:
         # Combined fibrin + platelet elasticity (EXTEM/INTEM/HEPTEM; Whiting and DiNardo 2014):
         # E_tot = E_fib + E_plt; MCF = 100 * E_tot / (100 + E_tot).
         # Normal (Fib 3.2, Plt 250) -> EXTEM MCF ~64 mm, A10 ~60 mm (Schöchl 2010).
-        plt_eff = plt * (1.0 - 0.45 * dys)
-        e_plt = 260.0 * (plt_eff / (plt_eff + 75.0)) * (fib / (fib + 0.90)) * acid_clot
+        plt_eff = min(plt * (1.0 - 0.45 * dys), 1e6)
+        e_plt = 260.0 * (plt_eff / (plt_eff + 75.0)) * (fib_safe / (fib_safe + 0.90)) * acid_clot
         e_tot = e_fib + e_plt
         mcf_ex_raw = clamp(100.0 * e_tot / (100.0 + e_tot), 0.0, 85.0)
         mcf_ex = 0.0 if mcf_ex_raw < 2.0 else mcf_ex_raw
@@ -1330,6 +1330,7 @@ class CoagulationModel:
         capillary_leak_ml: float | None = None,
         thrombolysis_level: float = 0.0,
         txa_plasma_mg_l: float | None = None,
+        refresh_outputs: bool = True,
     ) -> CoagulationState:
         """Advance heparin PK, protamine PK, plasma neutralization, ACT, and protamine hemodynamics."""
         if not math.isfinite(dt) or dt <= 0.0:
@@ -1353,6 +1354,7 @@ class CoagulationModel:
             capillary_leak_ml=capillary_leak_ml,
             thrombolysis_level=thrombolysis_level,
             txa_plasma_mg_l=txa_plasma_mg_l,
+            refresh_outputs=refresh_outputs,
         )
 
     def _advance(
@@ -1376,6 +1378,7 @@ class CoagulationModel:
         capillary_leak_ml: float | None = None,
         thrombolysis_level: float = 0.0,
         txa_plasma_mg_l: float | None = None,
+        refresh_outputs: bool = True,
     ) -> CoagulationState:
         if not math.isfinite(dt) or dt < 0.0:
             return self.state
@@ -1402,12 +1405,14 @@ class CoagulationModel:
         prev_central_txa = self._last_central_txa_mg_l
         commit_circ = min(self._circulation, circ)
         if commit_circ > 0.0:
-            self._arterial_hep_u_ml = self._commit_arterial_value(
-                self._arterial_hep_u_ml, self._last_central_hep_u_ml, hep_pre, commit_circ,
-            )
-            self._arterial_prot_ug_ml = self._commit_arterial_value(
-                self._arterial_prot_ug_ml, self._last_central_prot_ug_ml, prot_pre, commit_circ,
-            )
+            if self._arterial_hep_u_ml != 0.0 or self._last_central_hep_u_ml != 0.0 or hep_pre != 0.0:
+                self._arterial_hep_u_ml = self._commit_arterial_value(
+                    self._arterial_hep_u_ml, self._last_central_hep_u_ml, hep_pre, commit_circ,
+                )
+            if self._arterial_prot_ug_ml != 0.0 or self._last_central_prot_ug_ml != 0.0 or prot_pre != 0.0:
+                self._arterial_prot_ug_ml = self._commit_arterial_value(
+                    self._arterial_prot_ug_ml, self._last_central_prot_ug_ml, prot_pre, commit_circ,
+                )
             # TXA PK is stepped externally before CoagulationModel.step(), so only
             # commit discrete step jumps on dt == 0.0 sync calls; dt > 0.0 applies
             # the single arterial lag update once below.
@@ -1444,14 +1449,15 @@ class CoagulationModel:
             raw_lysis = clamp_finite(thrombolysis_level, 0.0, 1.0, 0.0)
             txa_block = hill_function(st.txa_plasma_mg_l, 6.8, 4.0) if st.txa_plasma_mg_l > 0.0 else 0.0
             self._last_lysis = raw_lysis * (1.0 - 0.95 * txa_block)
-            st.act_s = self.compute_act(
-                st.heparin_u_ml,
-                st.protamine_ug_ml,
-                temp_c=temp_c,
-                hematocrit=hematocrit,
-                baseline_hct=baseline_hct,
-            )
-            self._update_hemostasis_outputs(st, temp_c, ph, ionized_calcium_mmol_l)
+            if refresh_outputs:
+                st.act_s = self.compute_act(
+                    st.heparin_u_ml,
+                    st.protamine_ug_ml,
+                    temp_c=temp_c,
+                    hematocrit=hematocrit,
+                    baseline_hct=baseline_hct,
+                )
+                self._update_hemostasis_outputs(st, temp_c, ph, ionized_calcium_mmol_l)
             return st
 
         if self._pending_transfusions and dt > 0.0:
@@ -1570,18 +1576,19 @@ class CoagulationModel:
             st = self.state
             st.heparin_u_ml = 0.0
             st.protamine_ug_ml = 0.0
-            st.act_s = self.compute_act(
-                0.0,
-                0.0,
-                temp_c=temp_c,
-                hematocrit=hematocrit,
-                baseline_hct=baseline_hct,
-            )
             st.protamine_svr_factor = 1.0
             st.protamine_venous_pool_frac = 0.0
             st.protamine_pvr_factor = 1.0
             st.protamine_reaction_active = False
-            self._update_hemostasis_outputs(st, temp_c, ph, ionized_calcium_mmol_l)
+            if refresh_outputs:
+                st.act_s = self.compute_act(
+                    0.0,
+                    0.0,
+                    temp_c=temp_c,
+                    hematocrit=hematocrit,
+                    baseline_hct=baseline_hct,
+                )
+                self._update_hemostasis_outputs(st, temp_c, ph, ionized_calcium_mmol_l)
             return st
 
         # Substep when heparin/protamine interact, arrest bolus flushes, or a protamine reaction can trigger/evolve
@@ -1713,13 +1720,6 @@ class CoagulationModel:
         self._last_central_prot_ug_ml = prot_ug_ml
         art_hep = self._arterial_hep_u_ml
         art_prot = self._arterial_prot_ug_ml
-        act_s = self.compute_act(
-            art_hep,
-            art_prot,
-            temp_c=temp_c,
-            hematocrit=hematocrit,
-            baseline_hct=baseline_hct,
-        )
 
         # Type I rate-dependent vasodilation (Horrow 1985):
         # Slow infusions (<=15 mg/min) produce minimal SVR loss, fast infusions drop
@@ -1741,12 +1741,19 @@ class CoagulationModel:
         st = self.state
         st.heparin_u_ml = art_hep
         st.protamine_ug_ml = art_prot
-        st.act_s = act_s
         st.protamine_svr_factor = clamp(svr_factor, 0.45, 1.0)
         st.protamine_venous_pool_frac = clamp(venous_pool_frac, 0.0, 0.18)
         st.protamine_pvr_factor = clamp(pvr_factor, 1.0, 4.8)
         st.protamine_reaction_active = self.reaction_active
-        self._update_hemostasis_outputs(st, temp_c, ph, ionized_calcium_mmol_l)
+        if refresh_outputs:
+            st.act_s = self.compute_act(
+                art_hep,
+                art_prot,
+                temp_c=temp_c,
+                hematocrit=hematocrit,
+                baseline_hct=baseline_hct,
+            )
+            self._update_hemostasis_outputs(st, temp_c, ph, ionized_calcium_mmol_l)
         return st
 
     def refresh_post_physiology(
@@ -1788,15 +1795,16 @@ class CoagulationModel:
                 )
             else:
                 k_dt = (dt * circ / 15.0) if (math.isfinite(dt) and dt > 0.0) else 0.0
-                ramp_gain = (1.0 - (-math.expm1(-k_dt)) / k_dt) if k_dt > 1e-9 else (0.5 * k_dt)
+                lag_ramp = (1.0 - (-math.expm1(-k_dt)) / k_dt) if k_dt > 1e-9 else (0.5 * k_dt)
+                ramp_gain = circ + (1.0 - circ) * lag_ramp
                 next_pv = (
                     max(500.0, clamp(pv_mix + (pv_eff - prev_t_pv) * ramp_gain, min(pv_mix, pv_eff), max(pv_mix, pv_eff)))
-                    if (k_dt > 0.0 and abs(pv_eff - prev_t_pv) > 1e-6)
+                    if abs(pv_eff - prev_t_pv) > 1e-6
                     else pv_mix
                 )
                 next_bv = (
                     max(1000.0, clamp(bv_mix + (bv_eff - prev_t_bv) * ramp_gain, min(bv_mix, bv_eff), max(bv_mix, bv_eff)))
-                    if (k_dt > 0.0 and abs(bv_eff - prev_t_bv) > 1e-6)
+                    if abs(bv_eff - prev_t_bv) > 1e-6
                     else bv_mix
                 )
             self._scale_mixing_volumes(next_pv, next_bv)

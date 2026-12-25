@@ -596,6 +596,15 @@ test("labs format site-tagged ABGs and apply rounded H/L flags for ABG, ACT, glu
   const coag = [0, 1, 2].map((index) => labRow("coag-results", index));
   assert.deepEqual(coag.map((row) => row[2].className), ["", "", ""]);
   assert.deepEqual(coag.map((row) => row[3].className), ["abg-high", "abg-low", "abg-low"]);
+
+  // Collapsed drawers show the draw time and flagged values of the newest result.
+  const headline = (name) => $(`${name}-latest`).children.map((node) => node.textContent);
+  assert.deepEqual(headline("abg"), ["1:00 (R rad)", "7.35", "45", "100", "24.0"]);
+  assert.deepEqual(headline("act"), ["1:00", "512 s"]);
+  assert.equal($("act-latest").children[1].className, "abg-high");
+  assert.deepEqual(headline("glucose"), ["1:50", "215 mg/dL"]);
+  assert.deepEqual(headline("coag"), ["1:00", "1.10", "2.50", "220"]);
+  assert.deepEqual(["abg", "rotem", "act", "coag", "glucose"].map((name) => $(`${name}-card`).open), [true, true, false, false, false]);
 });
 
 test("ROTEM streams progressively from preparing through CT, A5, A10, and APTEM completion", (t) => {
@@ -1549,11 +1558,11 @@ test("bedside exam in Exam & labs submits domains, and renders findings newest-f
   assert.equal($("c-exam-circulation").textContent, "Pulse & skin");
   assert.equal($("c-exam-cardiac").textContent, "Heart & echo");
   assert.equal($("c-exam-neuraxial").textContent, "Neuraxial");
-  assert.equal($("exam-results").hidden, true);
+  assert.equal($("exam-card").hidden, true);
 
   await $("c-exam-neuro").onclick();
   assert.deepEqual(sent[0], ["patient_exam", { domain: "neuro" }]);
-  assert.equal($("exam-results").hidden, false);
+  assert.equal($("exam-card").hidden, false);
   assert.equal($("exam-results").children.length, 1);
 
   await $("c-exam-chest").onclick();
@@ -1564,6 +1573,17 @@ test("bedside exam in Exam & labs submits domains, and renders findings newest-f
   assert.equal(firstRow.dataset.status, "critical");
   assert.equal(firstRow.querySelector(".exam-log-domain").textContent, "Chest:");
   assert.match(firstRow.querySelector(".exam-log-text").textContent, /Absent right breath sounds/);
+  assert.equal($("exam-earlier").hidden, true);
+
+  // Repeating an exam replaces its row, moves the old finding to the earlier list, and reopens the drawer.
+  $("exam-card").open = false;
+  await $("c-exam-neuro").onclick();
+  const domains = (id) => $(id).children.map((row) => row.querySelector(".exam-log-domain").textContent);
+  assert.equal($("exam-card").open, true);
+  assert.deepEqual(domains("exam-results"), ["Neuro:", "Chest:"]);
+  assert.deepEqual(domains("exam-earlier-results"), ["Neuro:"]);
+  assert.equal($("exam-earlier").hidden, false);
+  assert.equal($("exam-earlier-label").textContent, "Earlier findings (1)");
 });
 
 test("JS ROTEM C1-Hermite amplitude and ML match Python coagulation.py across lysis and prolonged-CT curves", () => {
@@ -1585,6 +1605,9 @@ test("patient observation banner distinguishes opioid chest-wall rigidity from g
   controls.sync(makeState({ muscle_rigidity: false, chest_wall_rigidity: true }), 0);
   assert.match($("patient-observation").textContent, /Chest-wall rigidity/);
   assert.doesNotMatch($("patient-observation").textContent, /Generalized muscle rigidity/);
+  controls.sync(makeState({ muscle_rigidity: true, chest_wall_rigidity: false }), 1);
+  assert.match($("patient-observation").textContent, /Generalized muscle rigidity/);
+  assert.doesNotMatch($("patient-observation").textContent, /Chest-wall rigidity/);
 });
 
 test("blocked lipid and defibrillator shock responses display clinical feedback without clearing UI", async (t) => {
@@ -1711,7 +1734,7 @@ test("focused select reverts on rejection, pace-route defers output cap, ASRA cl
   });
   controls.sync(makeState({
     bair_hugger: 0,
-    pacemaker: { mode: "off", route: "transcutaneous", rate_bpm: 70, output_ma: 60 },
+    pacemaker: { mode: "off", route: "transcutaneous", rate: 70, output_ma: 60 },
     neuraxial: { active: false, epidural_catheter: false, epidural_rate: 0 },
   }), 1, false, {});
 

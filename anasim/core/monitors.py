@@ -35,6 +35,7 @@ from .projection import (
     _effective_phase2_fade,
     arterial_ph_and_ica,
     arterial_static_pressure,
+    beating_heart_cpr_map,
     bis_effective_hypnotic_ce,
     build_seeded_arterial_sample,
     cached_st_analyzable_scale,
@@ -619,6 +620,10 @@ def step_cardiac_monitors(
         spo2_step_raw = spo2_mon.step_raw
         paced_wide_flag = bool(paced_wide)
         spikes_tuple = tuple(pacing_spikes) if pacing_spikes else ()
+        ecg_invariants_dirty = ecg_mon.step_invariants_changed(
+            rhythm, safe_cond, sodium_block, potassium, hyperk_block, magnesium_block,
+            paced_wide_flag, spikes_tuple, ionized_calcium, adeno_av_block,
+        )
         beat_started = False
         art_p = art_sbp = art_dbp = art_mean = 0.0
         spo2_val = fallback_sat
@@ -640,8 +645,9 @@ def step_cardiac_monitors(
                 safe_map, safe_sv, substep_dt, safe_static, safe_pp_factor,
             )
             filt_p = line_adv_raw(substep_dt, cc_org, beat_started, cc_rr, art_p, art_coeffs)
+            cc_rhythm = cardiac_cycle._rhythm_type
             ecg_voltage = ecg_step_raw(
-                substep_dt, cc_org, beat_started, cc_elapsed, cc_rr, cardiac_cycle._rhythm_type,
+                substep_dt, cc_org, beat_started, cc_elapsed, cc_rr, cc_rhythm,
                 safe_st, safe_cond, sodium_block, potassium, hyperk_block, magnesium_block,
                 paced_wide_flag, spikes_tuple,
                 None if batch_ecg_noise is None else batch_ecg_noise[index],
@@ -649,7 +655,10 @@ def step_cardiac_monitors(
                 ionized_calcium,
                 cardiac_cycle._previous_rr_s,
                 adeno_av_block,
+                invariants_dirty=ecg_invariants_dirty or cc_rhythm is not rhythm,
             )
+            if cc_org and cc_rhythm is rhythm:
+                ecg_invariants_dirty = False
             if perfusion_co > 0.0:
                 if art_sbp != last_sbp or art_dbp != last_dbp:
                     last_sbp = art_sbp
@@ -767,18 +776,7 @@ def step_cardiac_monitors(
                 and hemo_hr > 0.0
                 and rhythm not in PULSELESS_RHYTHMS
             ):
-                beat_map = (
-                    clamp(
-                        max(
-                            (hemo_state.intrinsic_co + hemo_state.pump_flow) * hemo_state.svr,
-                            hemo_state.nonpulsatile_map,
-                        ),
-                        0.0,
-                        300.0,
-                    )
-                    if hemo_state.pump_flow > 0.0
-                    else hemo_state.intrinsic_map
-                )
+                beat_map = beating_heart_cpr_map(hemo_state)
                 intrinsic_art = art_step(
                     cardiac_sample,
                     beat_map,

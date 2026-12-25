@@ -156,32 +156,49 @@ def _require_awakening(engine) -> tuple[bool, str]:
     return not msgs, join_messages(msgs)
 
 
-def _nmb_valid_since(engine) -> float:
-    """Earliest timestamp at which a TOF recovery reading remains valid."""
-    valid_since = 0.0
+def _nmb_validity_window(engine) -> tuple[float, float | None]:
+    """Return (case_start_time, last_nmb_dose_or_stop_time) for TOF recovery checks."""
+    case_start_time = 0.0
+    last_nmb_time: float | None = None
+    infusion_active = False
     for record in engine.actions.records:
         if record.action == ACTION_CASE_START:
-            valid_since = max(valid_since, record.time)
+            case_start_time = max(case_start_time, record.time)
+        elif record.action == ACTION_DRUG_BOLUS and record.label in ("roc", "succinylcholine"):
+            if record.amount > 0.0:
+                last_nmb_time = record.time if last_nmb_time is None else max(last_nmb_time, record.time)
         elif (
-            record.action in (ACTION_DRUG_BOLUS, ACTION_INFUSION_RATE, ACTION_TCI_TARGET)
+            record.action in (ACTION_INFUSION_RATE, ACTION_TCI_TARGET)
             and record.label in ("roc", "succinylcholine")
-            and record.amount > 0.0
         ):
-            valid_since = max(valid_since, record.time)
+            if record.amount > 0.0:
+                infusion_active = True
+                last_nmb_time = record.time if last_nmb_time is None else max(last_nmb_time, record.time)
+            elif infusion_active or record.time >= case_start_time - 1e-9:
+                infusion_active = False
+                last_nmb_time = record.time if last_nmb_time is None else max(last_nmb_time, record.time)
     if infusion_running(engine, "roc"):
-        return float("inf")
-    return valid_since
+        return case_start_time, float("inf")
+    return case_start_time, last_nmb_time
 
 
 def _check_block_recovery(engine, *, require_recent: bool) -> tuple[bool, str]:
     """Require quantitative recovery and a valid TOF measurement."""
     reading = engine.nmb.reading
+    case_start_time, last_nmb_time = _nmb_validity_window(engine)
+    train_start = (
+        reading.started_at
+        if (reading is not None and reading.started_at is not None)
+        else (reading.time if reading is not None else math.nan)
+    )
     if (
         reading is None
         or reading.mode != "tof"
         or not math.isfinite(reading.time)
+        or not math.isfinite(train_start)
         or not math.isfinite(engine.state.time)
-        or reading.time < _nmb_valid_since(engine)
+        or reading.time < case_start_time - 1e-9
+        or (last_nmb_time is not None and train_start <= last_nmb_time + 1e-9)
         or (require_recent and engine.state.time - reading.time > 60.0)
     ):
         return False, "Measure TOF and confirm a ratio of at least 90%"

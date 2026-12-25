@@ -620,21 +620,73 @@ class ThermalModel:
             # Cutaneous-to-core forced-air warming and surface cooling rely on convective
             # blood return; at zero flow only weak conductive coupling (~10%) reaches the core.
             skin_core_gain = 0.10 + 0.90 * circ
-            net_heat_w = (
-                production
-                + extracorporeal_heat_w
-                + warming * skin_core_gain
-                - heat_loss
-                - sweating_w
-                - redistribution_w
-                - cooling * skin_core_gain
-            )
             min_temp_1cpt = 18.0 if (extracorporeal_heat_w < 0.0 or temp_c < tuning.temp_min_c) else tuning.temp_min_c
-            t_1cpt = clamp(
-                temp_c + (net_heat_w * dt + iv_heat_j + ec_heat_j) * self._inv_heat_capacity,
-                min_temp_1cpt,
-                tuning.temp_max_c,
-            )
+            if n_sub == 1:
+                net_heat_w = (
+                    production
+                    + extracorporeal_heat_w
+                    + warming * skin_core_gain
+                    - heat_loss
+                    - sweating_w
+                    - redistribution_w
+                    - cooling * skin_core_gain
+                )
+                t_1cpt = clamp(
+                    temp_c + (net_heat_w * dt + iv_heat_j + ec_heat_j) * self._inv_heat_capacity,
+                    min_temp_1cpt,
+                    tuning.temp_max_c,
+                )
+            else:
+                iv_sub_j = iv_heat_j / n_sub
+                ec_sub_j = ec_heat_j / n_sub
+                sweat_slope = 140.0 * self._bsa_scale * (1.0 - 0.45 * ga_depth) * thermo_scale if thermo_scale > 0.0 else 0.0
+                sweat_thresh = (
+                    self._base_ref_temp + 1.8 * sepsis_severity + 0.25 + 1.2 * ga_depth
+                    + clamp_finite(neuraxial_sweat_shift_c, 0.0, 5.0, 0.0)
+                    if thermo_scale > 0.0
+                    else 0.0
+                )
+                t_cur = float(temp_c)
+                for _ in range(n_sub):
+                    cond_cur = self.awake_conductance + (self._anesthetized_conductance - self.awake_conductance) * redist_depth
+                    if thermo_scale > 0.0 and t_cur < vasoconst_threshold:
+                        vc_cur = (
+                            clamp01(vasoconst_threshold - t_cur)
+                            * cold_vasoparesis(t_cur)
+                            * viability
+                            * perf_w
+                            * (1.0 - nx_vc_block)
+                        )
+                        cond_cur += (self._plateau_conductance - cond_cur) * vc_cur
+                    cond_eff_cur = self._plateau_conductance + circ * (cond_cur - self._plateau_conductance)
+                    hl_cur = cond_eff_cur * exposed_fraction * (t_cur - tuning.ambient_temp_c)
+                    sw_cur = sweat_slope * (t_cur - sweat_thresh) if (sweat_slope > 0.0 and t_cur > sweat_thresh) else 0.0
+                    if warmer_active:
+                        w_dt = warmer_target_c - t_cur
+                        eff_w_dt = w_dt / (1.0 + abs(w_dt) / sat_dt) if sat_dt > 0.0 else w_dt
+                        warm_cur = tuning.bair_hugger_gain_w_per_c * self._bsa_scale * eff_w_dt
+                    else:
+                        warm_cur = 0.0
+                    cool_cur = (
+                        tuning.surface_cooling_w_per_c * self._bsa_scale * max(0.0, t_cur - tuning.temp_min_c)
+                        if surface_cooling
+                        else 0.0
+                    )
+                    net_cur = (
+                        production
+                        + extracorporeal_heat_w
+                        + warm_cur * skin_core_gain
+                        - hl_cur
+                        - sw_cur
+                        - redistribution_w
+                        - cool_cur * skin_core_gain
+                    )
+                    t_cur = clamp(
+                        t_cur + (net_cur * sub_dt + iv_sub_j + ec_sub_j) * self._inv_heat_capacity,
+                        min_temp_1cpt,
+                        tuning.temp_max_c,
+                    )
+                t_1cpt = t_cur
             # Advance peripheral temperature continuously under the same physical shell
             # balance so engaging extracorporeal support never teleports thermal energy.
             t_periph = float(self.peripheral_temp_c)

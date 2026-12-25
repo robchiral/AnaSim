@@ -363,7 +363,7 @@ class CardiacPacemaker:
         # when rate-dependent Na+-channel block (e.g., severe bupivacaine LAST) shifts with HR.
         if max_block >= SILENT_BLOCK:
             self._silent_latched = True
-        elif max_block < SILENT_BLOCK - 0.04:
+        elif max_block < SILENT_BLOCK - 0.03:
             self._silent_latched = False
         electrically_silent = cardioplegia_arrest or self._silent_latched
         if electrically_silent or intrinsic_rhythm in (RhythmType.ASYSTOLE, RhythmType.VFIB):

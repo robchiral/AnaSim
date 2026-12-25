@@ -635,7 +635,15 @@ def test_oxygen_supply_recovery_milestone_ignores_pre_failure_o2_and_persists(ad
     assert not ox.engine.circuit.oxygen_supply_connected and "oxygen" not in ox.case_run.achieved_at
     ox.engine.set_oxygen_supply_connected(True)
     ox.engine.circuit.composition.fio2, ox.engine.state.sao2 = 0.55, 98.0
+    # Toggling a milestone on and off at zero elapsed time does not latch credit.
     ox.case_run.observe(force=True)
+    assert "oxygen" in ox.case_run.achieved_at
+    ox.engine.circuit.composition.fio2 = 0.35
+    ox.case_run.observe(force=True)
+    assert "oxygen" not in ox.case_run.achieved_at
+    # Advancing positive time while met latches the milestone permanently.
+    ox.engine.circuit.composition.fio2, ox.engine.state.sao2 = 0.55, 98.0
+    ox.case_run.observe(1.0, force=True)
     assert "oxygen" in ox.case_run.achieved_at
     ox.engine.circuit.composition.fio2 = 0.35
     ox.case_run.observe(force=True)
@@ -850,7 +858,7 @@ def test_cardiac_arrest_pre_shock_epinephrine_does_not_earn_persistent_vf_credit
 
 
 def test_failed_laryngoscopy_independent_accepts_sugammadex_wakeup(advance_time):
-    """ASA 2022 independent pathway reverses block cleanly at 4 mg/kg sugammadex without safety flags and accepts 16 mg/kg reversal plus wake-up as a valid resolution."""
+    """Apfelbaum 2022 (ASA difficult airway guideline): independent pathway reverses block cleanly at 4 mg/kg sugammadex without safety flags and accepts 16 mg/kg reversal plus wake-up as a valid resolution."""
     base = WebSession({"scenario_id": "failed_laryngoscopy", "practice_mode": "independent"})
     assert base.case_run is not None
     base.engine.config.dt = 1.0
@@ -957,7 +965,7 @@ def test_independent_mh_case_supports_treatment_and_counts_weight_based_dantrole
 
 
 def test_untreated_mh_case_earns_no_treatment_credit(advance_time):
-    """Spontaneous hyperpnea raises minute ventilation without a ventilator change."""
+    """Spontaneous hyperpnea raises minute ventilation above 10 L/min without earning untreated MH treatment outcomes."""
     session = WebSession({"scenario_id": "malignant_hyperthermia", "practice_mode": "independent"})
     assert session.case_run is not None
     session.engine.config.dt = 1.0

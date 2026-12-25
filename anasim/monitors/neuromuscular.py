@@ -8,6 +8,8 @@ from anasim.core.utils import clamp01
 DETECTION_THRESHOLD = 0.05
 LOW_SIGNAL_THRESHOLD = 0.20
 MIN_REPEAT_S = 10.0
+TREND_WINDOW_S = 1800.0
+MAX_HISTORY = int(TREND_WINDOW_S / MIN_REPEAT_S) + 2  # Full 30-min window at 10 s repeat
 PULSE_INTERVAL_S = 0.5  # 2 Hz train
 DEFAULT_REPEAT_S = {"tof": 20.0, "single": 10.0, "ptc": 60.0}
 PTC_MAX_COUNT = 15
@@ -23,6 +25,7 @@ class TwitchReading:
     ratio: float | None
     t1: float | None
     low_signal: bool
+    started_at: float | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -45,7 +48,7 @@ class NeuromuscularMonitor:
         self.automatic = True
         self.baseline: float | None = None
         self.reading: TwitchReading | None = None
-        self.history: deque[TwitchReading] = deque(maxlen=90)
+        self.history: deque[TwitchReading] = deque(maxlen=MAX_HISTORY)
         self._last_start = -math.inf
         self._last_mode: str | None = None
         self._next_start = 0.0
@@ -169,6 +172,7 @@ class NeuromuscularMonitor:
                 ratio=None,
                 t1=None if self.baseline is None else 100.0 * self._train_t1 / self.baseline,
                 low_signal=False,
+                started_at=self._started,
             )
             self.history.append(self.reading)
             self._started = None
@@ -181,6 +185,7 @@ class NeuromuscularMonitor:
             ratio=100.0 * responses[3] / responses[0] if complete_train else None,
             t1=None if self.baseline is None else 100.0 * responses[0] / self.baseline,
             low_signal=complete_train and max(responses) < LOW_SIGNAL_THRESHOLD,
+            started_at=self._started,
         )
         self.history.append(self.reading)
         self._started = None

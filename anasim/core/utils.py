@@ -34,11 +34,13 @@ def clamp_finite(value: float, low: float, high: float, default: float) -> float
         return default
     if low > high:
         low, high = high, low
-    return low if value < low else high
+    return low if value < low else (high if value > high else value)
 
 
 def saturate_nonneg(value: float, high: float = 1e9) -> float:
     """Clamp values into [0, high], saturating +inf to high and mapping <=0, -inf, or NaN to 0."""
+    if high <= 0.0 or math.isnan(high):
+        return 0.0
     if 0.0 <= value <= high:
         return value
     if value > high:

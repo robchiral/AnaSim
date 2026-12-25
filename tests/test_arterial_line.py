@@ -540,6 +540,7 @@ def test_extreme_tachycardia_monitors_stay_finite():
         assert math.isfinite(pleth_v) and math.isfinite(spo2_v)
 
 
+@pytest.mark.invariant
 def test_arterial_monitor_rejects_monotonic_cpb_ramp_as_pulsatile_beat(engine_factory, advance_time):
     """Non-pulsatile CPB flow ramps do not trigger fake arterial beat detection or stall art_map."""
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.05, rng_seed=44), start=True)
@@ -561,11 +562,10 @@ def test_light_to_full_arterial_resync_preserves_beating_heart_cpr_envelope(engi
     eng.set_chest_compressions(True)
     advance_time(eng, 15.0, dt=0.5, monitors=False)
     assert eng.hemo.state.cpr_weight > 0.0 and eng.hemo.state.intrinsic_co > 0.0
-    art_before = eng.state.art_pressure
     eng.step(0.05)
     assert math.isfinite(eng.state.art_pressure)
-    assert eng.state.art_pressure >= min(eng.state.dbp, eng.hemo.state.cpr_dbp, art_before) - 10.0
-    assert eng.state.art_pressure <= max(eng.state.sbp, eng.hemo.state.cpr_sbp, art_before) + 15.0
+    assert eng.state.art_pressure >= min(eng.state.dbp, eng.hemo.state.cpr_dbp) - 10.0
+    assert eng.state.art_pressure <= max(eng.state.sbp, eng.hemo.state.cpr_sbp) + 15.0
 
 
 @pytest.mark.invariant
@@ -632,3 +632,30 @@ def test_arterial_monitor_mid_beat_seed_discards_partial_first_beat():
     assert read_t.systolic == pytest.approx(seed_t.systolic, abs=1e-9)
     assert n_f == 1
     assert read_f.mean > seed_f.mean + 0.5
+
+
+@pytest.mark.invariant
+def test_beating_heart_cpr_pressure_is_continuous_at_zero_weight(engine_factory):
+    """physical_compression_pressures is continuous at cpr_weight -> 0+ with or without pump flow."""
+    import copy
+
+    from anasim.core.projection import physical_compression_pressures
+
+    cpr = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=74), start=True)
+    hs = copy.copy(cpr.hemo.state)
+    hs.compressions = True
+    hs.map = 82.0
+    hs.venous_pressure = 8.0
+    hs.cpr_sbp = 65.0
+    hs.cpr_dbp = 20.0
+    for pump_flow in (0.0, 3.0):
+        hs.pump_flow = pump_flow
+        hs.cpr_weight = 0.0
+        p0 = physical_compression_pressures(cpr, hs)
+        hs.cpr_weight = 1e-6
+        p_eps = physical_compression_pressures(cpr, hs)
+        assert p0 is not None and p_eps is not None
+        assert p0[3] is True and p_eps[3] is True
+        assert p_eps[0] == pytest.approx(p0[0], abs=1e-3)
+        assert p_eps[1] == pytest.approx(p0[1], abs=1e-3)
+        assert p_eps[2] == pytest.approx(p0[2], abs=1e-3)

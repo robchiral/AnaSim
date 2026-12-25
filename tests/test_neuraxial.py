@@ -295,7 +295,13 @@ def test_epidural_concentration_caps_and_csht(engine_factory, advance_time):
     with pytest.raises(ValueError, match="epidural concentration"):
         eng.set_epidural_infusion(8.0, drug="ropivacaine", concentration_pct=0.75)
     with pytest.raises(ValueError, match="epidural concentration"):
+        eng.set_epidural_infusion(8.0, drug="bupivacaine", concentration_pct=0.75)
+    with pytest.raises(ValueError, match="epidural concentration"):
         eng.give_epidural_bolus(drug="lidocaine", volume_ml=10.0, concentration_pct=2.5)
+    eng.set_epidural_infusion(8.0, drug="ropivacaine", concentration_pct=0.5)
+    eng.set_epidural_infusion(8.0, drug="bupivacaine", concentration_pct=0.5)
+    assert eng.neuraxial.epidural_infusion_conc_pct == pytest.approx(0.5)
+    eng.set_epidural_infusion(0.0)
     eng.give_epidural_bolus(drug="ropivacaine", volume_ml=10.0, concentration_pct=0.75)
     eng.give_epidural_bolus(drug="bupivacaine", volume_ml=10.0, concentration_pct=0.5)
     advance_time(eng, 120.0, dt=2.0, monitors=False)
@@ -490,7 +496,7 @@ def test_matsukawa_1995b_and_ozaki_1994_epidural_thermal_and_shivering(engine_fa
         epi.neuraxial.step(10.0, circulation=1.0)
         epi.thermal.update_depth(t_cur, 0.0, 0.0)
         t_cur = float(epi.thermal.step_temperature(
-            10.0, t_cur, 0.0, 0.0,
+            10.0, t_cur, 0.0, False,
             neuraxial_redistribution_depth=epi.neuraxial.thermal_redistribution_depth,
             neuraxial_vc_shift_c=epi.neuraxial.vasoconst_threshold_shift_c,
             neuraxial_sweat_shift_c=epi.neuraxial.sweat_threshold_shift_c,
@@ -873,3 +879,21 @@ def test_epidural_validation_sub_epsilon_and_accidental_it_action_logging(engine
     eng.give_epidural_bolus(drug="bupivacaine", volume_ml=2.0, concentration_pct=0.5, accidental_intrathecal=True)
     added = eng.actions.records[before_n:]
     assert any(r.action == ACTION_NEURAXIAL and "bupivacaine_it" in r.label for r in added)
+
+
+@pytest.mark.invariant
+def test_epidural_surgical_topup_is_monotone_in_block_density():
+    """Topping up a dilute labor epidural with surgical-strength LA monotonically increases motor/surgical block."""
+    nm = NeuraxialModel(age=30.0, gestational_age_weeks=39.0, height_cm=165.0, weight_kg=75.0)
+    nm.place_epidural(True)
+    nm.give_epidural_bolus(drug="bupivacaine", volume_ml=12.0, concentration_pct=0.125)
+    for _ in range(90):
+        nm.step(10.0)
+    dens_before = nm.density
+    surg_before = nm.surgical_analgesia("lower_abdominal")
+    assert surg_before < 0.5
+    nm.give_epidural_bolus(drug="lidocaine", volume_ml=15.0, concentration_pct=2.0)
+    for _ in range(60):
+        nm.step(10.0)
+    assert nm.density > dens_before + 0.10
+    assert nm.surgical_analgesia("lower_abdominal") > 0.7

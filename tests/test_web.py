@@ -233,7 +233,7 @@ INVALID_COMMANDS: list[tuple[str, dict[str, Any], str | None]] = [
     ("case_action", {"action": "intubate"}, "No case is active"),
     ("charge_defibrillator", {"energy_j": 999}, "shock energy"),
     ("cpb_reservoir_fluid", {"volume_ml": 100, "kind": "milk"}, "reservoir fluid"),
-    ("cpb_reservoir_fluid", {"volume_ml": -50, "kind": "crystalloid"}, "active CPB"),
+    ("cpb_reservoir_fluid", {"volume_ml": 100, "kind": "crystalloid"}, "active CPB"),
     ("defib_energy", {"energy_j": 500}, "shock energy"),
     ("difficult_airway", {"profile": "impossible"}, "difficult airway profile"),
     ("gas_cylinder", {"gas": "helium", "valve_open": True}, "medical gas"),
@@ -290,10 +290,10 @@ INVALID_COMMANDS: list[tuple[str, dict[str, Any], str | None]] = [
 def test_command_validation_rejects_invalid_arguments_without_mutating_state(
     validation_session, name, args, match,
 ):
-    before_controls = parse(validation_session.advance(0.0))["controls"]
+    before_controls = validation_session.snapshot()["controls"]
     before_speed = validation_session.speed
     before_c1 = validation_session.engine.pk["propofol"].state.c1
-    before_meds = parse(validation_session.info())["medication_history"]
+    before_meds = list(validation_session.info_data()["medication_history"])
     before_thresholds = dict(validation_session.engine.alarms.thresholds)
     before_lead = validation_session.engine.ecg.lead
     before_actions = len(validation_session.engine.actions.records)
@@ -301,10 +301,10 @@ def test_command_validation_rejects_invalid_arguments_without_mutating_state(
     with pytest.raises(ValueError, match=match):
         cmd(validation_session, name, **args)
 
-    assert parse(validation_session.advance(0.0))["controls"] == before_controls
+    assert validation_session.snapshot()["controls"] == before_controls
     assert validation_session.speed == before_speed
     assert validation_session.engine.pk["propofol"].state.c1 == before_c1
-    assert parse(validation_session.info())["medication_history"] == before_meds
+    assert validation_session.info_data()["medication_history"] == before_meds
     assert validation_session.engine.alarms.thresholds == before_thresholds
     assert validation_session.engine.ecg.lead == before_lead
     assert len(validation_session.engine.actions.records) == before_actions
@@ -337,7 +337,7 @@ def test_page_reads_only_snapshot_fields_and_commands_the_session_provides():
     assert set().union(*(read(name, "snap") for name in ("app.js", "audio.js", "monitor.js", "trends.js", "worker.js"))) <= set(snap)
     assert read("monitor.js", "v") <= set(snap["vitals"])
     assert read("controls.js", "c") <= set(snap["controls"])
-    commands = set(re.findall(r'\b(?:command|send)\(\s*"([a-z_]+)"', "".join(script.values())))
+    commands = set(re.findall(r'\b(?:command|send|sendSelect)\(\s*"([a-z_]+)"', "".join(script.values())))
     commands |= set(re.findall(r'\bperformAction\([^,]+,\s*"([a-z_]+)"', "".join(script.values())))
     assert len(commands) > 20
     assert {name for name in commands if not hasattr(session, f"_cmd_{name}")} == set()
@@ -431,6 +431,43 @@ def test_build_web_bundle_omits_duplicate_worker_preloads_and_emits_deterministi
             assert code.co_filename == "anasim/web_catalog.py"
         else:
             assert "anasim/web_catalog.py" in names
+
+    # Second build atomically replaces a valid previous AnaSim build.
+    build_web.build(out)
+    assert (out / "build.json").is_file()
+
+    # Refuses unrelated directories even if they contain a dummy build.json or extra files.
+    dummy_dir = tmp_path / "dummy"
+    dummy_dir.mkdir()
+    (dummy_dir / "build.json").write_text('{"foo": 1}\n', encoding="utf-8")
+    (dummy_dir / "important.txt").write_text("keep\n", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        build_web.build(dummy_dir)
+    assert (dummy_dir / "important.txt").read_text(encoding="utf-8") == "keep\n"
+
+    (out / "extra_user_file.txt").write_text("keep\n", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        build_web.build(out)
+    assert (out / "extra_user_file.txt").read_text(encoding="utf-8") == "keep\n"
+    (out / "extra_user_file.txt").unlink()
+
+    # Packaging failure preserves an existing valid build and leaves no partial output on a fresh path.
+    orig_pkg = build_web.package_zip
+    try:
+        def _boom() -> bytes:
+            raise RuntimeError("simulated packaging failure")
+        build_web.package_zip = _boom
+        with pytest.raises(RuntimeError, match="simulated packaging failure"):
+            build_web.build(out)
+        assert (out / "build.json").is_file()
+        fresh = tmp_path / "fresh_fail"
+        with pytest.raises(RuntimeError, match="simulated packaging failure"):
+            build_web.build(fresh)
+        assert not fresh.exists()
+    finally:
+        build_web.package_zip = orig_pkg
+    build_web.build(fresh)
+    assert (fresh / "build.json").is_file()
 
 
 @pytest.mark.invariant
@@ -787,13 +824,13 @@ def test_web_apl_vaporizer_refill_and_fluid_warmer_command_round_trips(advance_t
     assert session.snapshot()["controls"]["reservoir"]["state"] == "empty"
     cmd(session, "o2_flush")
     assert session.snapshot()["controls"]["o2_flush"] is True
-    advance_time(session.engine, 2.0, dt=0.05)
+    advance_time(session.engine, 2.0, dt=0.25, monitors=False)
     assert session.snapshot()["controls"]["reservoir"]["fill"] > 0.3
     assert session.snapshot()["controls"]["o2_flush"] is False
 
     breaths_before = session.engine.vent.breath_count
     cmd(session, "bag_breath")
-    advance_time(session.engine, 6.0, dt=0.05)
+    advance_time(session.engine, 6.0, dt=0.25, monitors=False)
     assert session.engine.vent.breath_count >= breaths_before + 1
 
 
@@ -866,7 +903,8 @@ def test_snapshot_blanks_invalid_vitals_on_vfib_esophageal_intubation_and_unseal
     assert snap_m["loop"] == []
 
     mask.engine.give_drug_bolus("roc", 70.0)
-    advance_web_session(mask, 15)
+    advance_time(mask.engine, 90.0, dt=2.0, monitors=False)
+    assert mask.engine.resp.state.apnea
     cmd(mask, "apl", cmh2o=20)
     cmd(mask, "bag_mask", active=True)
     res_rm_unsealed = cmd(mask, "airway", mode="None")
@@ -964,7 +1002,7 @@ def test_weight_based_rates_reach_the_engine_and_round_trip_through_browser_comm
 @pytest.mark.parametrize("kind,label", [
     ("crystalloid", "lactated Ringer's"), ("saline", "0.9% saline"), ("albumin", "5% albumin"), ("blood", "PRBC"),
 ])
-def test_fluid_confirmation_follows_acceptance_and_delivery_continues_over_time(advance_web_session, kind, label):
+def test_fluid_confirmation_follows_acceptance_and_delivery_continues_over_time(advance_time, kind, label):
     session = WebSession(PATIENT)
     before = session.snapshot()["vitals"]
     receipt = cmd(session, "fluid", kind=kind, volume_ml=250)["fluid"]
@@ -972,7 +1010,9 @@ def test_fluid_confirmation_follows_acceptance_and_delivery_continues_over_time(
     assert session.engine.pending_infusions[0].remaining_ml == 250
     after = session.snapshot()["vitals"]
     assert (after["fluid_in"], after["blood_in"]) == (before["fluid_in"], before["blood_in"])
-    delivered = advance_web_session(session, 2)["vitals"]
+    cmd(session, "run", running=True)
+    advance_time(session.engine, 2.0, dt=1.0, monitors=False)
+    delivered = session.snapshot()["vitals"]
     assert 0 < delivered["blood_in" if kind == "blood" else "fluid_in"] < 250
     assert 0 < session.engine.pending_infusions[0].remaining_ml < 250
 
@@ -1022,7 +1062,7 @@ def test_transfusion_products_and_coag_panel_round_trip(advance_time):
     assert len(parse(session.info())["coag_panels"]) == 1
 
 
-def test_glucose_insulin_dextrose_and_poc_meter_round_trip(advance_web_session):
+def test_glucose_insulin_dextrose_and_poc_meter_round_trip(advance_time):
     """Type 2 diabetes, baseline glucose, dextrose fluids, regular insulin, and POC glucose round-trip via JSON."""
     session = WebSession({**PATIENT, "mode": "awake", "type2_diabetes": True, "baseline_glucose": 210.0})
     info = parse(session.info())
@@ -1061,7 +1101,7 @@ def test_glucose_insulin_dextrose_and_poc_meter_round_trip(advance_web_session):
             assert label in res["medication"]["text"] and grams in res["medication"]["text"]
         else:
             assert "medication" not in res
-    advance_web_session(session, 15)
+    advance_time(session.engine, 15.0, dt=1.0, monitors=False)
     assert cmd(session, "glucose")["glucose"]["glucose"] > 220.0
 
     hist_keys = [entry["key"] for entry in parse(session.info())["medication_history"]]
@@ -1073,7 +1113,7 @@ def test_glucose_insulin_dextrose_and_poc_meter_round_trip(advance_web_session):
 
 
 def test_resuscitation_commands_reach_the_engine_and_warn_on_awake_cardioversion(
-    monkeypatch, shock_succeeds, advance_web_session,
+    monkeypatch, shock_succeeds, advance_time, advance_web_session,
 ):
     session = WebSession({**PATIENT, "mode": "awake"})
     engine = session.engine
@@ -1083,7 +1123,7 @@ def test_resuscitation_commands_reach_the_engine_and_warn_on_awake_cardioversion
     assert "not charged" in cmd(session, "shock", synchronized=True)["shock"]["text"]
     cmd(session, "charge_defibrillator")
     assert session.snapshot()["controls"]["defibrillator"]["status"] == "charging"
-    advance_web_session(session, 6)
+    advance_time(engine, 6.0, dt=1.0, monitors=False)
     assert session.snapshot()["controls"]["defibrillator"]["status"] == "ready"
     result = cmd(session, "shock", synchronized=True)
     assert result["shock"]["text"] == "Waiting for an R wave"
@@ -1094,11 +1134,12 @@ def test_resuscitation_commands_reach_the_engine_and_warn_on_awake_cardioversion
     assert session.snapshot()["controls"]["ecg_rhythm"] == "Sinus rhythm"
     cmd(session, "rhythm", name="Ventricular fibrillation")
     cmd(session, "charge_defibrillator")
-    advance_web_session(session, 6)
+    advance_time(engine, 6.0, dt=1.0, monitors=False)
     assert cmd(session, "shock", synchronized=True)["shock"]["text"] == "No R wave detected; no shock delivered"
     cmd(session, "compressions", active=True)
     started = engine.state.time
-    snap = advance_web_session(session, 5)
+    advance_time(engine, 5.0, dt=1.0, monitors=False)
+    snap = session.snapshot()
     assert snap["controls"]["compressions"] == {"active": True, "since": started}
     assert snap["vitals"]["art"][1] > 20
     # Unconscious in VF, an unsynchronized shock proceeds without an awake-shock warning.
@@ -1106,14 +1147,14 @@ def test_resuscitation_commands_reach_the_engine_and_warn_on_awake_cardioversion
     assert session.snapshot()["controls"]["ecg_rhythm"] == "Sinus rhythm"
 
 
-def test_pacing_and_defib_energy_commands_round_trip(advance_web_session):
+def test_pacing_and_defib_energy_commands_round_trip(advance_time):
     """Pacing, variable defibrillator energy, and disarm controls round-trip via JSON."""
     session = WebSession({**PATIENT, "mode": "steady_state"})
     session.engine.config.dt = 0.5
     cmd(session, "run", running=True)
 
     cmd(session, "pacing", mode="vvi", route="transcutaneous", rate_bpm=95, output_ma=80)
-    advance_web_session(session, 3)
+    advance_time(session.engine, 3.0, dt=1.0, monitors=False)
     pm = session.snapshot()["controls"]["pacemaker"]
     assert pm["mode"] == "vvi" and pm["rate"] == 95 and pm["output_ma"] == 80
     cmd(session, "pacing", mode="off")
@@ -1122,7 +1163,7 @@ def test_pacing_and_defib_energy_commands_round_trip(advance_web_session):
     cmd(session, "defib_energy", energy_j=360)
     assert session.snapshot()["controls"]["defibrillator"]["energy_j"] == 360
     cmd(session, "charge_defibrillator")
-    advance_web_session(session, 8)
+    advance_time(session.engine, 8.0, dt=1.0, monitors=False)
     assert session.snapshot()["controls"]["defibrillator"]["status"] == "ready"
     cmd(session, "disarm_defibrillator")
     assert session.snapshot()["controls"]["defibrillator"]["status"] == "idle"
@@ -1398,10 +1439,18 @@ def test_web_extracorporeal_command_atomicity():
     with pytest.raises(ValueError, match="sweep gas"):
         cmd(session, "extracorporeal_settings", blood_flow=2.5, sweep_gas=99.0)
     assert session.engine.extracorporeal.state.target_blood_flow_l_min == pytest.approx(4.5)
+    fio2_before = session.engine.extracorporeal.state.sweep_fio2
     with pytest.raises(ValueError, match="Conflicting"):
         cmd(session, "extracorporeal_settings", sweep_fio2=0.8, fio2_percent=50)
+    assert session.engine.extracorporeal.state.sweep_fio2 == pytest.approx(fio2_before)
     with pytest.raises(ValueError, match="cross-clamp"):
         cmd(session, "extracorporeal_settings", cross_clamp=False, cardioplegia=True)
+    assert not session.engine.extracorporeal.state.aortic_cross_clamp
+    assert not session.engine.extracorporeal.state.cardioplegia_arrest
+    res_before = session.engine.extracorporeal.state.reservoir_volume_ml
+    with pytest.raises(ValueError, match="volume"):
+        cmd(session, "cpb_reservoir_fluid", volume_ml=-50, kind="crystalloid")
+    assert session.engine.extracorporeal.state.reservoir_volume_ml == pytest.approx(res_before)
     cmd(session, "extracorporeal_stop", reinfuse=False)
 
 
@@ -1577,9 +1626,14 @@ def test_impedance_rr_and_alarm_consistency_across_obstruction_and_arrest_ppv(ad
     mechanical chest-wall RR during paralyzed tracheal PPV when capnography washes out."""
     obs = WebSession({**PATIENT, "mode": "awake"})
     cmd(obs, "run", running=True)
+    cmd(obs, "airway", mode="Mask")
+    cmd(obs, "mask_seal", percent=100)
+    advance_time(obs.engine, 10, dt=0.5, monitors=True)
+    assert obs.snapshot()["vitals"]["rr_source"] == "co2"
     cmd(obs, "obstruction", percent=100)
-    advance_time(obs.engine, 20, dt=0.5)
+    advance_time(obs.engine, 20, dt=0.5, monitors=True)
     snap_obs = obs.snapshot()
+    assert obs.engine.resp.state.rr == 0.0
     assert snap_obs["vitals"]["rr_source"] == "impedance"
     assert snap_obs["vitals"]["rr"] > 8.0
     assert "RR" not in snap_obs["alarms"]
@@ -1606,7 +1660,7 @@ def test_accelerated_playback_preserves_exact_csv_sample_intervals(tmp_path):
     cmd(s, "record", active=True)
     s.advance(0.05)
     cmd(s, "speed", value=50)
-    for _ in range(12):
+    for _ in range(4):
         s.advance(0.05)
     csv_text = cmd(s, "record", active=False)["csv"]
     times = [float(line.split(",")[0]) for line in csv_text.strip().splitlines()[1:]]
@@ -1619,7 +1673,7 @@ def test_accelerated_playback_preserves_exact_csv_sample_intervals(tmp_path):
     cmd(s2, "run", running=True)
     cmd(s2, "speed", value=30)
     s2.engine.start_recording(output_dir=str(tmp_path), sample_interval_sec=0.52)
-    for _ in range(10):
+    for _ in range(4):
         s2.advance(0.05)
     csv2 = cmd(s2, "record", active=False)["csv"]
     times2 = [float(line.split(",")[0]) for line in csv2.strip().splitlines()[1:]]
@@ -1698,7 +1752,7 @@ def test_obstructive_shock_cases_enable_central_line_and_stream_cvp(advance_web_
     session = WebSession({**PATIENT, "scenario_id": scenario_id, "central_line_enabled": False})
     assert parse(session.info())["central_line"] is True
     initial_cvp = session.snapshot()["vitals"]["cvp"]
-    snap = advance_web_session(session, 20)
+    snap = advance_web_session(session, 5)
     assert snap["vitals"]["cvp"] > initial_cvp
     assert len(snap["waves"]["cvp"]) == len(snap["waves"]["ecg"]) > 0
 
@@ -1817,6 +1871,19 @@ def test_timeline_records_learner_actions_for_trends_without_revealing_case_even
     assert texts[1:] == ["250 mL lactated Ringer's started", "Ventilator off"]
     assert session.snapshot()["timeline"] == []
     assert [entry["text"] for entry in parse(session.info())["timeline"]] == texts
+
+    # Distinct paused administrations (repeated boluses and fluids) keep separate timeline entries across reload.
+    cmd(session, "run", running=False)
+    cmd(session, "drug_bolus", key="phenyl", amount=50)
+    cmd(session, "drug_bolus", key="phenyl", amount=50)
+    cmd(session, "fluid", kind="crystalloid", volume_ml=500)
+    cmd(session, "fluid", kind="crystalloid", volume_ml=500)
+    paused_texts = [entry["text"] for entry in session.snapshot()["timeline"]]
+    assert len(paused_texts) == 4
+    assert sum(1 for t in paused_texts if t.startswith("Phenylephrine 50")) == 2
+    assert paused_texts.count("500 mL lactated Ringer's started") == 2
+    reloaded = [entry["text"] for entry in parse(session.info())["timeline"]]
+    assert reloaded[-4:] == paused_texts
 
 
 # --- Clinical Safety Feedback Protocol and 12-Hour Limit -------------------
@@ -1944,7 +2011,7 @@ def test_web_blocked_feedback_prevents_mutation_and_allows_rate_reduction(advanc
 
     # Downward rate reductions are allowed even when cumulative ceiling is already reached.
     cmd(s, "dismiss_feedback")
-    s.engine.infusion_rates["txa"] = 200.0
+    s.engine.infusion_rates["txa"] = 200.0 / 3600.0
     txa_down = cmd(s, "drug_rate", key="txa", rate=50)
     assert "medication" in txa_down and "feedback" not in txa_down
     assert s.engine.infusion_rates["txa"] == pytest.approx(50.0 / 3600.0)

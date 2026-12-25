@@ -147,8 +147,8 @@ class PneumoperitoneumModel:
     def chest_wall_elastance_add_for_peep(self, peep_cmh2o: float = 7.0) -> float:
         """PEEP-unloaded additive chest-wall elastance (cmH2O/L at 60 kg PBW).
 
-        Anchored to +10.8 cmH2O/L at 15 mmHg IAP / ZEEP with ~21% unloading by PEEP 5
-        (Loring 2014; Valenza 2007; Mazzinari 2020; Fahy 1995; Sprung 2002).
+        Anchored to +10.8 cmH2O/L at 15 mmHg IAP / ZEEP with ~17% unloading by PEEP 5
+        (~22% by PEEP 7; Loring 2014; Valenza 2007; Mazzinari 2020; Fahy 1995; Sprung 2002).
         """
         if self.iap_mmhg <= 1e-6:
             return 0.0

@@ -1,7 +1,7 @@
 """Case definitions and the requirement helpers for guided steps."""
 
 import math
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
@@ -11,6 +11,7 @@ from anasim.core import runtime as runtime_core
 from anasim.core.action_log import (
     ACTION_AIRWAY,
     ACTION_BAG_MASK,
+    ACTION_BLOOD_GAS,
     ACTION_DRUG_BOLUS,
     ACTION_EVENT_START,
     ACTION_EVENT_STOP,
@@ -20,6 +21,7 @@ from anasim.core.action_log import (
     ACTION_TCI_TARGET,
     ACTION_VAPORIZER,
     ActionLog,
+    ActionRecord,
 )
 from anasim.core.constants import MIN_DT_S
 from anasim.core.drug_registry import get_drug_spec
@@ -933,6 +935,37 @@ def anesthetics_stopped(engine, *, agent_threshold: float = 1e-6) -> bool:
     return not running_iv and not volatile_on and not n2o_on and not ecmo_volatile
 
 
+def infusion_delivered(
+    rates: tuple[ActionRecord, ...],
+    now: float,
+    minimum_rate: float = 1e-9,
+) -> bool:
+    """Return True if any infusion rate >= minimum_rate ran for positive simulation time."""
+    by_label: dict[str, list[ActionRecord]] = {}
+    for record in rates:
+        by_label.setdefault(record.label, []).append(record)
+    for label_records in by_label.values():
+        end = now
+        for record in reversed(label_records):
+            if record.amount >= minimum_rate and record.time < end:
+                return True
+            end = record.time
+    return False
+
+
+def ordered_action_samples[T](
+    engine,
+    action: str,
+    samples: Iterable[T],
+) -> list[tuple[int, T]]:
+    """Pair lab samples with their ordered ActionLog indices (oldest to newest)."""
+    indices = [idx for idx, rec in enumerate(engine.actions.records) if rec.action == action]
+    sample_list = list(samples)
+    if len(indices) == len(sample_list):
+        return list(zip(indices, sample_list, strict=True))
+    return [(-1, sample) for sample in sample_list]
+
+
 def drug_given_since_event(
     engine,
     event_name: str,
@@ -940,11 +973,14 @@ def drug_given_since_event(
     bolus_labels: tuple[str, ...],
     infusion_labels: tuple[str, ...],
 ) -> bool:
-    """Return whether any matching bolus, manual infusion, or TCI target was started since event_name."""
+    """Return whether a bolus was given or an infusion ran for positive time since event_name."""
     boluses = engine.actions.since_event(event_name, ACTION_DRUG_BOLUS, labels=bolus_labels)
-    infusions = engine.actions.since_event(event_name, ACTION_INFUSION_RATE, labels=infusion_labels)
-    tci_targets = engine.actions.since_event(event_name, ACTION_TCI_TARGET, labels=infusion_labels)
-    return any(r.amount > 0 for r in (*boluses, *infusions, *tci_targets))
+    if any(r.amount > 0.0 for r in boluses):
+        return True
+    infusions = engine.actions.since_event(
+        event_name, ACTION_INFUSION_RATE, ACTION_TCI_TARGET, labels=infusion_labels,
+    )
+    return infusion_delivered(infusions, engine.state.time)
 
 
 def has_arterial_ecmo_support(engine) -> bool:
@@ -1002,15 +1038,22 @@ def require_ecmo_upper_oxygenation(
     event_name: str | None = None,
 ) -> tuple[bool, str]:
     """Require upper-body oxygenation >= min_sao2 via arterial/right-radial ABG when nonpulsatile."""
+    since_idx = -1
+    since = 0.0
     if event_name is not None:
-        starts = engine.actions.since_case(ACTION_EVENT_START, labels=(event_name,))
-        since = starts[-1].time if starts else 0.0
-    else:
-        since = 0.0
+        records = engine.actions.records
+        case_start = engine.actions._case_start_index
+        for idx in range(len(records) - 1, case_start - 1, -1):
+            rec = records[idx]
+            if rec.action == ACTION_EVENT_START and rec.label == event_name:
+                since_idx = idx
+                since = rec.time
+                break
+    paired = ordered_action_samples(engine, ACTION_BLOOD_GAS, engine.blood_gases)
     ready_abgs = [
-        g for g in engine.blood_gases
+        g for idx, g in paired
         if g.site in ("arterial", "right_radial")
-        and g.drawn_at >= since - 1e-6
+        and ((idx > since_idx) if (idx >= 0 and since_idx >= 0) else (g.drawn_at >= since - 1e-6))
         and g.ready_at <= engine.state.time + 1e-6
     ]
     if not ready_abgs:

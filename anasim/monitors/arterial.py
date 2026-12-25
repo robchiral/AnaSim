@@ -241,6 +241,7 @@ class ArterialWaveformRenderer:
         # The drawn beat, latched at its pressure upstroke.
         self._shape = self._next_shape
         self._beat_rr_s = 60.0 / 70.0
+        self._inv_beat_rr_s = 70.0 / 60.0
         self._pulse_pressure = 0.0
         self._foot_pressure = 0.0
         self._end_pressure = 0.0
@@ -434,6 +435,7 @@ class ArterialWaveformRenderer:
         then run off for this beat's R-R with the Windkessel time constant."""
         self._shape = self._next_shape
         self._beat_rr_s = rr_interval_s
+        self._inv_beat_rr_s = 1.0 / rr_interval_s
         if self._mean_pressure <= 0.0:
             self._pulse_pressure = self._foot_pressure = self._end_pressure = self._windkessel_offset = 0.0
             return
@@ -465,10 +467,13 @@ class ArterialWaveformRenderer:
 
     def _waveform_pressure_at(self, elapsed_s: float) -> float:
         delay_s = self._em_delay_s
+        beat_rr = self._beat_rr_s
+        inv_rr = self._inv_beat_rr_s
         if self._beat_pending:
-            phase = (self._beat_rr_s - delay_s + elapsed_s) / self._beat_rr_s
+            phase = (beat_rr - delay_s + elapsed_s) * inv_rr
         else:
-            phase = ((elapsed_s - delay_s) / self._beat_rr_s) % 1.0
+            diff = elapsed_s - delay_s
+            phase = diff * inv_rr if 0.0 <= diff < beat_rr else (diff * inv_rr) % 1.0
         if phase >= 1.0 - 1e-9:
             phase = 1.0 - 1e-9
         shape = self._shape
@@ -584,7 +589,7 @@ class ArterialWaveformRenderer:
             self._pressure = pressure
             return pressure, pressure, pressure, pressure
 
-        delay_s = self.config.electromechanical_delay_s
+        delay_s = self._em_delay_s
         if not self._initialized or beat_started:
             self._update_reference_raw(
                 map_value, stroke_volume_ml, True, rr_interval_s, mean_rr_s, measured_hr,
@@ -597,7 +602,7 @@ class ArterialWaveformRenderer:
         self._initialized = True
 
         if self._recovering_from_no_flow:
-            decay = math.exp(-dt / NO_FLOW_TAU_S) if dt > 0.0 else 1.0
+            decay = _EXP(-dt / NO_FLOW_TAU_S) if dt > 0.0 else 1.0
             pressure = static_pressure + (self._pressure - static_pressure) * decay
             if pressure < 0.0:
                 pressure = 0.0
@@ -605,7 +610,44 @@ class ArterialWaveformRenderer:
                 self._pressure = pressure
                 return pressure, pressure, pressure, pressure
         else:
-            pressure = self._waveform_pressure_at(elapsed_s)
+            beat_rr = self._beat_rr_s
+            inv_rr = self._inv_beat_rr_s
+            if self._beat_pending:
+                phase = (beat_rr - delay_s + elapsed_s) * inv_rr
+            else:
+                diff = elapsed_s - delay_s
+                phase = diff * inv_rr if 0.0 <= diff < beat_rr else (diff * inv_rr) % 1.0
+            if phase >= 1.0 - 1e-9:
+                phase = 1.0 - 1e-9
+            shape = self._shape
+            if phase <= shape.dicrotic_phase:
+                if phase <= shape.peak_phase:
+                    u = phase * shape.inv_peak
+                    s_val = u * u * u * (u * (6.0 * u - 15.0) + 10.0)
+                elif phase <= shape.notch_phase:
+                    u = (phase - shape.peak_phase) * shape.inv_notch_span
+                    s_val = 1.0 + (shape.notch_height - 1.0) * (u * u * u * (u * (6.0 * u - 15.0) + 10.0))
+                else:
+                    u = (phase - shape.notch_phase) * shape.inv_dicrotic_span
+                    s_val = shape.notch_height + (shape.dicrotic_height - shape.notch_height) * (
+                        u * u * u * (u * (6.0 * u - 15.0) + 10.0)
+                    )
+                pressure = self._foot_pressure + self._pulse_pressure * s_val
+            else:
+                u = (phase - shape.dicrotic_phase) * shape.inv_diastolic_span
+                raw = self._w_fast * _EXP(self._neg_k_fast * u) + self._w_slow * _EXP(self._neg_k_slow * u)
+                decay = (raw - self._diastolic_end) * self._inv_diastolic_norm
+                if decay <= 0.0:
+                    decay = 0.0
+                elif decay >= 1.0:
+                    decay = 1.0
+                pressure = (
+                    self._foot_pressure
+                    + self._pulse_pressure * (shape.dicrotic_height * decay)
+                    + (self._end_pressure - self._foot_pressure) * (1.0 - decay)
+                )
+            if pressure < 0.0:
+                pressure = 0.0
 
         self._pressure = pressure
         return pressure, self._systolic, self._diastolic, self._mean_pressure
@@ -717,6 +759,7 @@ class ArterialLineMonitor:
         self._latest_sbp = math.nan
         self._latest_dbp = math.nan
         self._latest_map = 0.0
+        self._nonpulsatile_map_dirty = False
 
     def _coefficients(self, dt: float) -> tuple[float, ...]:
         if (
@@ -797,6 +840,7 @@ class ArterialLineMonitor:
             self._latest_map = max(0.0, mean)
             self._since_last_pulse_s = MAX_PULSE_TIMEOUT_S
         self._awaiting_first_beat = bool(mid_beat) and pulsatile
+        self._nonpulsatile_map_dirty = False
         self._initialized = True
         return self.reading
 
@@ -998,7 +1042,9 @@ class ArterialLineMonitor:
             self._latest_dbp = math.nan
 
         if self._latest_sbp != self._latest_sbp:
-            self._latest_map = self._continuous_map(pressure)
+            self._nonpulsatile_map_dirty = True
+        else:
+            self._nonpulsatile_map_dirty = False
 
         self._previous_pressure = pressure
         return pressure
@@ -1033,6 +1079,9 @@ class ArterialLineMonitor:
     @property
     def reading(self) -> ArterialPressureSample:
         """Latest filtered pressure and completed-beat numerics."""
+        if self._nonpulsatile_map_dirty:
+            self._latest_map = self._continuous_map(self._previous_pressure)
+            self._nonpulsatile_map_dirty = False
         return ArterialPressureSample(
             pressure=self.pressure,
             systolic=float(self._latest_sbp),

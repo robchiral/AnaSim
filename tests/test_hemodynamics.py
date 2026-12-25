@@ -1,16 +1,20 @@
 import copy
 import math
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pytest
 
 from anasim.core.enums import RhythmType
+from anasim.core.projection import stimulus_tolerance
+from anasim.core.runtime import step_disturbances
 from anasim.core.state import SimulationConfig
 from anasim.monitors.arterial import ArterialWaveformRenderer
 from anasim.monitors.cardiac_cycle import CardiacCycle
 from anasim.patient.patient import Patient
+from anasim.patient.pd.anesthesia import opioid_equivalent
 from anasim.patient.pk_models import (
     AmiodaronePK,
     NorepinephrinePK,
@@ -22,10 +26,14 @@ from anasim.physiology.hemo_config import HemodynamicConfig
 from anasim.physiology.hemodynamics import HemodynamicModel
 from anasim.physiology.thermal import ThermalModel
 from tests.intubation_replays import (
+    BILLARD_CASES,
     POTERMAN_ARMS,
+    SAWANO_CASES,
     SJOEN_2023_ARMS,
     SJOEN_ARMS,
+    replay_billard,
     replay_poterman,
+    replay_sawano,
     replay_sjoen,
 )
 
@@ -71,7 +79,7 @@ def test_age_blunts_intubation_tachycardia_with_a_retained_pressor_response():
     """
     younger, older = _intubation_peaks(30), _intubation_peaks(65)
     assert 0.0 < older[0] < younger[0]
-    assert younger[1] > 0.0 and older[1] > 0.0
+    assert younger[1] > 10.0 and older[1] > 10.0
 
 
 @pytest.mark.clinical
@@ -851,7 +859,8 @@ class TestReflexesAndHypoxia:
         vf.rhythm_type = RhythmType.VFIB
         for _ in range(60):
             s_vf = vf.step(1.0, 0, 0, 0, -2, 40, 95)
-        assert s_vf.svr <= vf.base_tpr * 16.67 * 1.15
+        assert s_vf.co == 0.0 and s_vf.svr == 0.0
+        assert vf.state.tpr <= vf.base_tpr * 1.15
 
     @pytest.mark.invariant
     def test_afib_baroreflex_bounds_under_hemorrhage_and_hypertension(self, engine_factory, advance_time):
@@ -875,11 +884,19 @@ class TestReflexesAndHypoxia:
     @pytest.mark.invariant
     def test_severe_hypothermia_blunts_hemorrhage_tachycardia(self):
         """Severe hypothermia blunts compensatory tachycardia during acute hemorrhage."""
-        hypo = _model()
-        hypo.add_volume(-1200.0)
+        hypo_ctrl, hypo_bleed = _model(), _model()
+        normo_ctrl, normo_bleed = _model(), _model()
+        hypo_bleed.add_volume(-1200.0)
+        normo_bleed.add_volume(-1200.0)
         for _ in range(60):
-            s_hypo = hypo.step(1.0, 0, 0, 0, -2, 40, 95, temp_c=26.0)
-        assert s_hypo.hr < 55.0
+            sh_c = hypo_ctrl.step(1.0, 0, 0, 0, -2, 40, 95, temp_c=26.0)
+            sh_b = hypo_bleed.step(1.0, 0, 0, 0, -2, 40, 95, temp_c=26.0)
+            sn_c = normo_ctrl.step(1.0, 0, 0, 0, -2, 40, 95, temp_c=37.0)
+            sn_b = normo_bleed.step(1.0, 0, 0, 0, -2, 40, 95, temp_c=37.0)
+        normo_delta = sn_b.hr - sn_c.hr
+        hypo_delta = sh_b.hr - sh_c.hr
+        assert normo_delta > 10.0
+        assert hypo_delta < normo_delta * 0.55 and sh_b.hr < 55.0
 
     def test_atropine_preserves_ppv_sv_oscillation_bounds(self, engine_factory, advance_time):
         """Atropine preserves positive-pressure ventilation SV oscillation bounds."""
@@ -906,10 +923,11 @@ class TestReflexesAndHypoxia:
         hfref.set_airway_mode("Mask")
         hfref.set_fgf(8.0, 0.0)
         advance_time(hfref, 60, monitors=False)
-        hf_sv0 = hfref.state.sv
+        hf_hr0, hf_sv0 = hfref.state.hr, hfref.state.sv
         hfref.give_drug_bolus("atropine", 1.0)
         advance_time(hfref, 120, monitors=False)
-        assert hfref.state.sv < hf_sv0
+        assert hfref.state.hr > hf_hr0 + 8.0
+        assert hfref.state.sv < hf_sv0 - 2.0
 
     @pytest.mark.invariant
     def test_temporary_high_rate_pacing_recovers_baseline_sv(self, monkeypatch):
@@ -959,13 +977,16 @@ def test_high_peep_and_intrathoracic_pressure_preload_limits(engine_factory, adv
 def test_beta_blockade_suppresses_shock_contractility_compensation(engine_factory, advance_time):
     """Beta blockade suppresses catecholamine SV compensation during hemorrhagic shock."""
     unblocked = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
+    tone0 = unblocked.hemo.sv_tone
     blocked = copy.deepcopy(unblocked)
     blocked.give_drug_bolus("esmolol", 150.0)
     blocked.set_drug_rate("esmolol", 300.0)
     for model in (unblocked, blocked):
         model.hemo.add_volume(-1500.0)
         advance_time(model, 180.0, dt=1.0, monitors=False)
-    assert blocked.hemo.sv_tone < unblocked.hemo.sv_tone
+    assert unblocked.hemo.sv_tone > tone0 + 0.05
+    assert blocked.hemo.sv_tone < unblocked.hemo.sv_tone - 0.05
+    assert blocked.state.sv < unblocked.state.sv - 1.0
 
 
 @pytest.mark.invariant
@@ -2326,11 +2347,12 @@ def test_low_va_ecmo_flow_map_continuity_and_arrhythmia_pacing_symmetry():
 
 @pytest.mark.clinical
 def test_trendelenburg_hemodynamics_respiratory_stacking_pregnancy_vae_and_symmetry(engine_factory, advance_time):
-    """Terai 1995 / Geerts 2012 / Sibbald 1979 / Lestar 2011 / Cinnella 2013:
-    Trendelenburg gives a transient CO bump that fades over ~10 min, raises intracavitary CVP/LAP
-    while preserving transmural filling, stacks with pneumoperitoneum to raise airway pressure
-    (partially relieved by PEEP), preserves late-pregnancy aortocaval compression vs left_lateral,
-    reduces VAE entrainment, and maintains startup parity and teardown symmetry."""
+    """Trendelenburg gives a transient CO bump that fades over ~10 min and raises intracavitary
+    CVP/LAP while preserving transmural filling (Terai 1995; Geerts 2012; Sibbald 1979), stacks
+    with pneumoperitoneum to raise airway pressure with partial PEEP relief (Lestar 2011;
+    Cinnella 2013), preserves late-pregnancy aortocaval compression vs left_lateral, reduces VAE
+    entrainment, maintains startup parity and teardown symmetry, produces no CO during
+    zero-volume arrest, and updates _last_lv_emptying under nicardipine and nitroglycerin."""
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
     advance_time(eng, 60.0, dt=1.0, monitors=False)
     co0, cvp0, paw0 = eng.state.co, eng.state.cvp, eng.state.paw_peak
@@ -2410,3 +2432,256 @@ def test_trendelenburg_hemodynamics_respiratory_stacking_pregnancy_vae_and_symme
     advance_time(vae_sup, 180.0, dt=2.0, monitors=False)
     advance_time(vae_tr, 180.0, dt=2.0, monitors=False)
     assert vae_tr.embolism.vae_air_ml < vae_sup.embolism.vae_air_ml - 10.0
+
+    # Zero-volume / zero-mcfp arrest produces no phantom CO from Trendelenburg or pneumoperitoneum,
+    # and _last_lv_emptying responds to nicardipine and nitroglycerin SVR reduction.
+    hm_zero = HemodynamicModel(Patient(position="trendelenburg"))
+    hm_zero.blood_volume = 1000.0
+    hm_zero.add_volume(-999.0)
+    for _ in range(120):
+        st_zero = hm_zero.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, pneumo_mcfp_add=6.0)
+    assert hm_zero._effective_mcfp(hm_zero._last_mcfp) == 0.0
+    assert st_zero.co < 0.01 and st_zero.sv < 0.1
+
+    hm_base, hm_nic, hm_ntg = (
+        HemodynamicModel(Patient(heart_failure="hfref")),
+        HemodynamicModel(Patient(heart_failure="hfref")),
+        HemodynamicModel(Patient(heart_failure="hfref")),
+    )
+    for _ in range(60):
+        st_base = hm_base.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
+        st_nic = hm_nic.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, ce_nicardipine=80.0)
+        st_ntg = hm_ntg.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, ce_ntg=40.0)
+    assert hm_nic._last_lv_emptying > hm_base._last_lv_emptying
+    assert hm_ntg._last_lv_emptying > hm_base._last_lv_emptying
+    assert st_nic.lap < st_base.lap - 0.5 and st_ntg.lap < st_base.lap - 1.0
+
+
+@pytest.mark.clinical
+def test_kazama_fentanyl_cardiovascular_calibration(engine_factory):
+    """Kazama 1997 Tables 2-3: absolute SBP rises at the motor Cp50 and Cp95,
+    relative to the no-fentanyl rise. Infusions were held to equilibrium, so
+    plasma concentrations stand for effect sites. SBP and HR have separate fits.
+    """
+    engine = engine_factory(start=True)
+    engine.start_disturbance("stim_intubation_pulse")
+    engine.state.time += 40.0
+    for fentanyl, propofol, baseline_sbp, increase, reference, hr, hr_percent, hr_reference in (
+        (1.2, 16.4, 92.8, 19.5, 92.3 * 0.245, 70.3, 8.5, 83.7 * 0.203),
+        (1.2, 32.6, 79.6, 20.2, 70.3 * 0.287, 60.4, 13.2, 65.2 * 0.199),
+        (2.6, 10.6, 95.5, 15.0, 92.3 * 0.245, 64.9, 7.7, 83.7 * 0.203),
+        (2.6, 21.2, 86.4, 11.9, 70.3 * 0.287, 60.8, 4.8, 65.2 * 0.199),
+        (4.1, 9.8, 90.6, 12.0, 92.3 * 0.245, 62.1, 4.8, 83.7 * 0.203),
+        (4.1, 19.6, 78.0, 7.8, 70.3 * 0.287, 61.4, 3.3, 65.2 * 0.199),
+        (5.5, 7.9, 88.7, 7.2, 92.3 * 0.245, 60.9, 3.3, 83.7 * 0.203),
+        (5.5, 15.7, 74.8, 2.0, 70.3 * 0.287, 56.5, 1.8, 65.2 * 0.199),
+    ):
+        engine.state.hypnotic_response_ce = engine.state.hypnotic_ce = propofol
+        engine.state.fentanyl_ce = 0.0
+        engine.state.opioid_ce = 0.0
+        engine._tol_current = stimulus_tolerance(engine)
+        control = step_disturbances(engine, 0.1)
+        engine.state.fentanyl_ce = fentanyl
+        engine.state.opioid_ce = opioid_equivalent(0.0, fentanyl)
+        engine._tol_current = stimulus_tolerance(engine)
+        treated = step_disturbances(engine, 0.1)
+        expected_fraction = baseline_sbp * increase / 100.0 / reference
+        assert treated.svr / control.svr == pytest.approx(expected_fraction, abs=0.11)
+        assert treated.sv / control.sv == pytest.approx(treated.svr / control.svr)
+        expected_hr_fraction = hr * hr_percent / 100.0 / hr_reference
+        assert treated.hr / control.hr == pytest.approx(expected_hr_fraction, abs=0.14)
+
+
+@pytest.mark.clinical
+def test_billard_bolus_pressure_and_hr_calibration():
+    """Billard 1994 Tables 1-3: bolus transfer of the Kazama 1997 fentanyl fit, before
+    and 1 min after intubation averaged over 10 s, for all four propofol doses."""
+    pressure_rises, hr_rises = [], []
+    errors = []
+    for dose in (0.0, 2.0, 4.0):
+        cohorts = [case for case in BILLARD_CASES if case.fentanyl == dose]
+        readings = [replay_billard(case, dt=0.5) for case in cohorts]
+        pressure_rises.append(float(np.mean([after.sbp - before.sbp for before, after in readings])))
+        for case, (before, after) in zip(cohorts, readings, strict=True):
+            errors.append((before.sbp - case.pre_sbp,
+                           (after.sbp - before.sbp) - (case.post_sbp - case.pre_sbp),
+                           (after.hr - before.hr) - (case.post_hr - case.pre_hr)))
+        hr_rises.append(float(np.mean([after.hr - before.hr for before, after in readings])))
+    assert 0.0 < pressure_rises[2] < pressure_rises[1] < pressure_rises[0]
+    assert 0.0 < hr_rises[2] < hr_rises[1] < hr_rises[0]
+    pre_sbp_rmse, sbp_rise_rmse, hr_rise_rmse = np.sqrt(np.mean(np.square(errors), axis=0))
+    assert pre_sbp_rmse < 15.0
+    assert sbp_rise_rmse < 25.0
+    assert hr_rise_rmse < 8.0
+
+
+@pytest.mark.clinical
+@pytest.mark.parametrize("case,ci_sd,svi_sd", [
+    (SAWANO_CASES[0], 1.4, 16.0),
+    (SAWANO_CASES[1], 1.1, 7.0),
+    (SAWANO_CASES[2], 0.9, 11.0),
+], ids=["no_fentanyl", "fentanyl_2", "fentanyl_4"])
+def test_sawano_normotensive_pressure_and_flow_calibration(case, ci_sd, svi_sd):
+    """Sawano 2013 Table 2a: MAP before and 1-10 min after intubation, HR at 1 and 3-10 min,
+    and CI/SVI at 1 min within reported SD bands."""
+    predicted = replay_sawano(case, dt=1.0)
+    map_sd = float(np.median(case.map_sd))
+    for model, observed, pt_sd in zip(predicted[1:], case.observed[1:], case.map_sd[1:], strict=True):
+        assert model.map == pytest.approx(observed.map, abs=2 * max(map_sd, float(pt_sd)))
+    for index in (2, 4, 5, 6, 7):
+        assert predicted[index].hr == pytest.approx(case.observed[index].hr, abs=case.hr_sd[index])
+    assert predicted[2].ci == pytest.approx(case.observed[2].ci, abs=ci_sd)
+    assert predicted[2].svi == pytest.approx(case.observed[2].svi, abs=svi_sd)
+    assert predicted[2].ci > predicted[1].ci
+    assert predicted[2].svi > predicted[1].svi
+    assert max(point.hr for point in predicted[5:]) <= predicted[4].hr + 1.0
+
+
+@pytest.mark.clinical
+def test_hayakawa_propofol_fentanyl_pressure_hr_and_flow(engine_factory, advance_time):
+    """Hayakawa-Fujii 2001 Table 1: SBP/DBP, HR, and CO at 3 min post-induction and 1/3 min post-intubation."""
+    base = engine_factory(
+        config=SimulationConfig(mode="awake", rng_seed=4), start=True,
+        age=52.5, weight=60, height=165, sex="male", baseline_hr=71,
+        baseline_map=77.0 + (134.0 - 77.0) / 3.0,
+    )
+    base.set_airway_mode("ETT")
+    base.set_vent_settings(rr=12, vt=0.6, peep=0.0, ie="1:2", mode="VCV")
+    base.set_vent_power(True)
+    base.set_fgf(6.0, 0.0)
+    base.set_continuous_fluid_rate(10.0 * base.patient.weight)
+    base.give_drug_bolus("fentanyl", 3.0 * base.patient.weight)
+
+    def reading(eng):
+        s = eng.state
+        return SimpleNamespace(sbp=s.sbp, map=s.map, hr=s.hr, co=s.co)
+
+    advance_time(base, 60.0, dt=1.0, monitors=False)
+    base.give_drug_bolus("propofol", 2.0 * base.patient.weight)
+    advance_time(base, 180.0, dt=1.0, monitors=False)
+    induction = reading(base)
+    advance_time(base, 60.0, dt=1.0, monitors=False)
+    assert induction.sbp == pytest.approx(102.0, abs=13.0)
+    assert induction.map == pytest.approx((102.0 + 2.0 * 57.0) / 3.0, abs=11.0)
+    assert induction.hr == pytest.approx(67.0, abs=11.0)
+    assert induction.co == pytest.approx(4.4, abs=1.2)
+
+    for intubation_minutes in (4.0, 5.0):
+        engine = copy.deepcopy(base) if intubation_minutes == 4.0 else base
+        if intubation_minutes == 5.0:
+            advance_time(engine, 60.0, dt=1.0, monitors=False)
+        engine.start_disturbance("stim_intubation_pulse")
+        engine.set_drug_rate("propofol", 100.0)
+        engine.set_fgf(3.0, 0.0, n2o_l_min=3.0)
+        advance_time(engine, 60.0, dt=1.0, monitors=False)
+        intubation = reading(engine)
+        advance_time(engine, 120.0, dt=1.0, monitors=False)
+        after = reading(engine)
+        assert intubation.map == pytest.approx(94.0, abs=20.0)
+        assert intubation.hr == pytest.approx(72.0, abs=11.0)
+        assert after.sbp == pytest.approx(110.0, abs=20.0)
+        assert after.map == pytest.approx((110.0 + 2.0 * 61.0) / 3.0, abs=16.0)
+        assert after.hr == pytest.approx(70.0, abs=11.0)
+        assert after.co == pytest.approx(5.2, abs=1.3)
+
+
+@pytest.mark.clinical
+def test_lone_fentanyl_vagal_bradycardia_and_propofol_synergy_vettorello_stanley_van_aken(
+    engine_factory, advance_time,
+):
+    """Vettorello 2008 / Stanley and Webster 1978: lone fentanyl slows HR dose-dependently via
+    antimuscarinic-reversible vagal tone. Van Aken 1988: fentanyl deepens propofol MAP, HR, and CO drops."""
+    base_fent = engine_factory(
+        config=SimulationConfig(mode="awake", maintenance_fluid_ml_hr=0.0, rng_seed=1),
+        start=True, age=42, weight=70.0, height=172.0, sex="male", baseline_map=89.0, baseline_hr=72.0,
+    )
+    base_fent.set_airway_mode("ETT")
+    base_fent.set_vent_settings(rr=12.0, vt=0.5, peep=0.0, ie="1:2", mode="VCV")
+    base_fent.set_vent_power(True)
+    advance_time(base_fent, 60.0, dt=2.0, monitors=False)
+    hr_drops = {}
+    for dose in (1.0, 4.0):
+        eng = copy.deepcopy(base_fent)
+        h0, m0 = eng.state.hr, eng.state.map
+        eng.give_drug_bolus("fentanyl", dose * 70.0)
+        advance_time(eng, 300.0, dt=5.0, monitors=False)
+        hr_drops[dose] = eng.state.hr - h0
+        assert -12.0 < eng.state.map - m0 < 1.0
+        if dose == 4.0:
+            hr_pre_atr = eng.state.hr
+            eng.give_drug_bolus("atropine", 0.6)
+            advance_time(eng, 120.0, dt=2.0, monitors=False)
+            assert eng.state.hr > hr_pre_atr + 5.0
+    assert hr_drops[4.0] < hr_drops[1.0] < -0.8
+
+    arms = {}
+    for fent_dose in (0.0, 3.0):
+        eng = engine_factory(
+            config=SimulationConfig(
+                mode="awake", concomitant_opioids=fent_dose > 0.0,
+                maintenance_fluid_ml_hr=700.0, rng_seed=1,
+            ),
+            start=True, age=58, weight=70.0, height=170.0, sex="male", baseline_map=102.0, baseline_hr=82.0,
+        )
+        eng.set_airway_mode("ETT")
+        eng.set_vent_settings(rr=12.0, vt=0.55, peep=0.0, ie="1:2", mode="VCV")
+        eng.set_vent_power(True)
+        advance_time(eng, 60.0, dt=2.0, monitors=False)
+        bh, bc, br = eng.state.hr, eng.state.co, eng.state.svr
+        if fent_dose > 0.0:
+            eng.give_drug_bolus("fentanyl", fent_dose * 70.0)
+        eng.set_fgf(1.8, 0.0, n2o_l_min=4.2)
+        eng.infusion_rates["propofol"] = 2.4 * 70.0 / 60.0
+        advance_time(eng, 60.0, dt=2.0, monitors=False)
+        eng.infusion_rates["propofol"] = 0.0
+        advance_time(eng, 120.0, dt=2.0, monitors=False)
+        arms[fent_dose] = (
+            eng.state.map, eng.state.hr - bh,
+            100.0 * (eng.state.co / bc - 1.0), 100.0 * (eng.state.svr / br - 1.0),
+        )
+    assert arms[3.0][0] < arms[0.0][0] - 5.0
+    assert arms[3.0][1] < arms[0.0][1] - 8.0
+    assert arms[3.0][2] < arms[0.0][2] - 6.0
+    assert arms[3.0][3] < 0.0
+
+
+@pytest.mark.clinical
+def test_fentanyl_hr_propofol_depth_scaling_and_surgical_stimulation_partition(engine_factory):
+    """Fentanyl HR attenuation scales with propofol depth (Kazama 1997), and sustained surgery
+    partitions opioid-sensitive HR surges (Inada 1997; Jung 2012) from tonic SVR."""
+    eng = engine_factory(start=True)
+    resp = eng.response
+
+    _, hr_light = resp.cardiovascular_response_fractions(2.5, 0.0, ce_fentanyl=2.0, intensity=1.64)
+    _, hr_deep = resp.cardiovascular_response_fractions(10.0, 0.0, ce_fentanyl=2.0, intensity=1.64)
+    _, hr_deep_hi = resp.cardiovascular_response_fractions(10.0, 0.0, ce_fentanyl=5.0, intensity=1.64)
+    assert hr_light > hr_deep > hr_deep_hi > 0.0
+
+    p_ket, _ = resp.cardiovascular_response_fractions(
+        0.0, 0.0, ce_ketamine=1.5, intensity=1.0, ce_fentanyl=0.0,
+    )
+    p_kf, _ = resp.cardiovascular_response_fractions(
+        0.0, 0.0, ce_ketamine=1.5, intensity=1.0, ce_fentanyl=6.7,
+    )
+    assert p_kf < 0.65 * p_ket
+
+    eng.start_disturbance("stim_sustained_surgery")
+    eng.state.time += 1200.0
+    eng.hemo.ce_sevo = 1.0
+    eng.pk_sevo.state.mac = 1.0
+    eng.state.mac_sevo = 1.0
+    eng.pk["remi"].state.ce = 0.0
+    eng.state.opioid_ce = 0.0
+    eng.state.fentanyl_ce = 0.0
+    eng._tol_current = stimulus_tolerance(eng)
+    light_surg = step_disturbances(eng, 0.1)
+
+    eng.pk["remi"].state.ce = 6.0
+    eng.state.opioid_ce = 6.0
+    eng._tol_current = stimulus_tolerance(eng)
+    opioid_surg = step_disturbances(eng, 0.1)
+
+    assert light_surg.hr > 2.5
+    assert opioid_surg.hr < 0.5
+    assert opioid_surg.svr > 1.5
+    assert light_surg.svr > opioid_surg.svr

@@ -467,7 +467,8 @@ class SpO2Monitor:
 
         if organized and not cpr_artifact:
             # Cap effective peripheral delay at half the R-R interval so extreme
-            # tachyarrhythmias (>333 bpm) still latch pulses within every beat.
+            # tachyarrhythmias (where R-R approaches or falls below peripheral_delay_s)
+            # still latch pulses within every beat.
             p_delay = self.peripheral_delay_s
             if rr_interval_s > 0.0:
                 half_rr = 0.5 * rr_interval_s

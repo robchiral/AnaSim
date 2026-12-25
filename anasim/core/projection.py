@@ -9,6 +9,7 @@ from anasim.machine.ventilator import (
     MIN_DELIVERABLE_RR,
     MIN_DELIVERABLE_TV_ML,
 )
+from anasim.monitors.arterial import ArterialPressureSample
 from anasim.monitors.ecg import st_analyzable_scale
 from anasim.monitors.spo2 import pulse_ox_methemoglobin_spo2
 from anasim.patient.pd import hypnotic_equivalent, opioid_equivalent
@@ -51,7 +52,6 @@ from .utils import clamp, clamp01, clamp_finite, hill_function
 _COMP_MEAN_FRAC = 2.0 * COMPRESSION_DUTY / math.pi
 
 if TYPE_CHECKING:
-    from anasim.monitors.arterial import ArterialPressureSample
     from anasim.patient.volatile_pk import VolatilePK, _IntegrationResult
     from anasim.physiology.hemo_types import HemoState
     from anasim.physiology.respiration import PassiveExchangeTerms, RespState
@@ -1225,7 +1225,6 @@ def cardiovascular_response_fractions(engine: SimulationEngine, intensity: float
     return p, h
 
 
-# Built-in floats keep public state JSON-serializable.
 def sync_pk_state(
     engine: SimulationEngine,
     *,
@@ -1518,8 +1517,7 @@ def project_arterial(
     state.sbp = float(arterial_sample.systolic)
     state.dbp = float(arterial_sample.diastolic)
     if state.co > 0.0 and state.rhythm_type not in PULSELESS_RHYTHMS and not (state.pump_flow > 0.0 and state.sbp == state.dbp):
-        # Preserve live hemodynamic MAP during rapid hypotensive bradycardia
-        # rather than overwriting it upward with a stale previous-beat mean.
+        # Clamp ideal pulse landmarks around live hemodynamic MAP on pulsatile beats.
         state.sbp = max(state.sbp, state.map)
         state.dbp = min(state.dbp, state.map)
     elif not state.chest_compressions and state.sbp == state.dbp and (state.pump_flow > 0.0 or state.co <= 0.0):
@@ -1543,6 +1541,8 @@ def cached_st_analyzable_scale(
     """Return cached st_analyzable_scale for the current conduction/rhythm state."""
     hemo = engine.hemo
     sb = engine.toxicity.conduction_block if sodium_block is None else sodium_block
+    adeno_paused = hemo.adenosine_av_block >= hemo.config.adenosine_pause_threshold
+    zero_hr = hemo_state.hr <= 0.0
     st_key = (
         hemo_state.rhythm_type,
         hemo.coronary.energy_failure,
@@ -1550,12 +1550,17 @@ def cached_st_analyzable_scale(
         hemo.hyperkalemia_block,
         hemo.magnesium_block,
         hemo_state.paced_capture and hemo_state.paced_mode != "aai",
+        adeno_paused,
+        zero_hr,
     )
     cached = engine._st_scale_cache
     if cached is not None and cached[0] == st_key:
         return cached[1]
     st_scale = st_analyzable_scale(
-        st_key[0], st_key[1], st_key[2], st_key[3], st_key[4], paced_wide_qrs=st_key[5],
+        st_key[0], st_key[1], st_key[2], st_key[3], st_key[4],
+        paced_wide_qrs=st_key[5],
+        adenosine_av_block=hemo.adenosine_av_block,
+        hr=hemo_state.hr,
     )
     engine._st_scale_cache = (st_key, st_scale)
     return st_scale
@@ -1573,6 +1578,8 @@ def _projected_st_depression(hemo, hemo_state: HemoState, engine: SimulationEngi
             hemo.hyperkalemia_block,
             hemo.magnesium_block,
             paced_wide_qrs=paced_wide,
+            adenosine_av_block=hemo.adenosine_av_block,
+            hr=hemo_state.hr,
         )
     return hemo.coronary.st_depression_mv * st_scale
 
@@ -2422,6 +2429,20 @@ def physical_compression_pressures(
     return mech_sbp, mech_dbp, max(max(0.0, mech_sbp - mech_dbp), cvp_floor), True
 
 
+def beating_heart_cpr_map(hemo_state: HemoState, fallback_map: float | None = None) -> float:
+    """Effective native-beat MAP during beating-heart CPR (including arterial pump flow)."""
+    if hemo_state.pump_flow > 0.0:
+        return clamp(
+            max(
+                (hemo_state.intrinsic_co + hemo_state.pump_flow) * hemo_state.svr,
+                hemo_state.nonpulsatile_map,
+            ),
+            0.0,
+            300.0,
+        )
+    return hemo_state.intrinsic_map if fallback_map is None else fallback_map
+
+
 def combine_beating_heart_compression_sample(
     intrinsic_art: ArterialPressureSample,
     comp_p: float,
@@ -2432,8 +2453,6 @@ def combine_beating_heart_compression_sample(
     venous_pressure: float,
 ) -> ArterialPressureSample:
     """Combine native arterial beat and thoracic compression pressure smoothly across cpr_weight."""
-    from anasim.monitors.arterial import ArterialPressureSample
-
     cpr_w = clamp01(cpr_weight)
     vp = clamp_finite(venous_pressure, 0.0, 300.0, 0.0)
     i_sbp = compression_sbp if not math.isfinite(intrinsic_art.systolic) else intrinsic_art.systolic
@@ -2461,18 +2480,7 @@ def reference_arterial_pressures(engine: SimulationEngine, hemo_state: HemoState
             and hemo_state.hr > 0.0
             and hemo_state.rhythm_type not in PULSELESS_RHYTHMS
         ):
-            beat_map = (
-                clamp(
-                    max(
-                        (hemo_state.intrinsic_co + hemo_state.pump_flow) * hemo_state.svr,
-                        hemo_state.nonpulsatile_map,
-                    ),
-                    0.0,
-                    300.0,
-                )
-                if hemo_state.pump_flow > 0.0
-                else hemo_state.intrinsic_map
-            )
+            beat_map = beating_heart_cpr_map(hemo_state)
             i_sbp, i_dbp = engine.arterial_waveform.reference_pressures(
                 beat_map,
                 hemo_state.sv,
@@ -2523,18 +2531,7 @@ def build_seeded_arterial_sample(
             and hemo_state.hr > 0.0
             and hemo_state.rhythm_type not in PULSELESS_RHYTHMS
         ):
-            beat_map = (
-                clamp(
-                    max(
-                        (hemo_state.intrinsic_co + hemo_state.pump_flow) * hemo_state.svr,
-                        hemo_state.nonpulsatile_map,
-                    ),
-                    0.0,
-                    300.0,
-                )
-                if hemo_state.pump_flow > 0.0
-                else (hemo_state.intrinsic_map if map_mmhg is None else map_mmhg)
-            )
+            beat_map = beating_heart_cpr_map(hemo_state, map_mmhg)
             intrinsic_art = engine.arterial_waveform.seed(
                 cardiac_sample,
                 beat_map,
@@ -2660,18 +2657,7 @@ def step_coronary_from_state(
     if int_gate <= 0.0:
         intrinsic_sbp = 0.0
     elif cpr_driving:
-        beat_map = (
-            clamp(
-                max(
-                    (hemo_state.intrinsic_co + hemo_state.pump_flow) * hemo_state.svr,
-                    hemo_state.nonpulsatile_map,
-                ),
-                0.0,
-                300.0,
-            )
-            if hemo_state.pump_flow > 0.0
-            else hemo_state.intrinsic_map
-        )
+        beat_map = beating_heart_cpr_map(hemo_state)
         beat_static = (
             max(hemo_state.nonpulsatile_map, hemo_state.venous_pressure)
             if hemo_state.pump_flow > 0.0
@@ -2751,8 +2737,6 @@ def step_coronary_from_state(
 
 def sync_monitor_baselines(engine: SimulationEngine) -> None:
     """Derive monitor baselines from the current physiologic snapshot."""
-    from anasim.monitors.arterial import MIN_PULSE_PRESSURE_MMHG
-
     from . import monitors as monitor_core
     from . import runtime as runtime_core
 
@@ -2799,19 +2783,8 @@ def sync_monitor_baselines(engine: SimulationEngine) -> None:
     if not engine.etco2_readout.gas_valid or not capno_ok:
         state.et_o2 = state.et_sevo = state.et_n2o = state.et_mac = 0.0
     state.display_etco2 = float(state.etco2) if capno_ok else 0.0
-    base_co = engine.hemo.base_co_l_min
-    base_svr = max(1.0, engine.hemo.base_tpr * 1000.0)
-    temp_factor = clamp(1.0 - 0.14 * max(0.0, 36.0 - state.temp_c), 0.12, 1.0)
-    perf_init, _ = monitor_core._peripheral_perfusion(hemo_state, base_co, base_svr, temp_factor)
-    pp_init = state.sbp - state.dbp
-    pp_gate = clamp01((clamp_finite(pp_init, 0.0, 1e4, 0.0) - MIN_PULSE_PRESSURE_MMHG) / 4.0)
     eff_compressions = bool(hemo_state.compressions)
-    co_gate = clamp01((hemo_state.intrinsic_co - 0.05) / 0.35)
-    spo2_perf = (
-        0.0
-        if eff_compressions or co_gate <= 0.0 or pp_gate <= 0.0
-        else perf_init * pp_gate * co_gate
-    )
+    spo2_perf = monitor_core.spo2_perfusion_for_state(engine, hemo_state, state.sbp - state.dbp)
     spo2_usable = cardiac_sample.organized and spo2_perf >= 0.08 and not eff_compressions
     engine.spo2_mon.signal_valid = spo2_usable
     state.spo2_signal_valid = spo2_usable

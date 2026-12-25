@@ -556,6 +556,13 @@ def test_asystole_to_rosc_blood_o2_conservation_and_zero_flow_pneumoperitoneum_c
     advance_time(pneumo_ctrl, 30.0, dt=1.0, monitors=False)
     advance_time(pneumo, 30.0, dt=1.0, monitors=False)
     assert abs((pneumo.resp.gas_transport.produced_l - prod0) - (pneumo_ctrl.resp.gas_transport.produced_l - prod_ctrl0)) < 1e-6
+    for m in (pneumo_ctrl, pneumo):
+        m.set_rhythm(RhythmType.SINUS)
+    prod_ctrl1 = pneumo_ctrl.resp.gas_transport.produced_l
+    prod1 = pneumo.resp.gas_transport.produced_l
+    advance_time(pneumo_ctrl, 30.0, dt=1.0, monitors=False)
+    advance_time(pneumo, 30.0, dt=1.0, monitors=False)
+    assert (pneumo.resp.gas_transport.produced_l - prod1) > (pneumo_ctrl.resp.gas_transport.produced_l - prod_ctrl1) + 0.001
 
 
 def test_blood_gas_warming_monotonicity_methb_bound_and_37c_continuity(engine_factory, advance_time):
@@ -1048,18 +1055,20 @@ def test_closed_circuit_o2_n2_conservation_and_fast_transient_dt_invariance(engi
     contraction, and fast transients (LAST, volatile wash-in, hyperosmolar, pneumo)
     converge across fine vs coarse dt."""
     if case == "obstruction_release":
-        res_vols = []
+        res_vols, res_start = [], 0.0
         for dt in (0.05, 1.0):
             eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=dt, rng_seed=81), start=True)
+            res_start = eng.circuit.reservoir_volume
             eng.set_fgf(0.0, 0.0, 0.0)
             eng.set_airway_obstruction(1.0)
             advance_time(eng, 120.0, dt=dt, monitors=False)
             eng.set_airway_obstruction(0.0)
             advance_time(eng, 30.0, dt=dt, monitors=False)
             res_vols.append(eng.circuit.reservoir_volume)
+        assert res_vols[0] < res_start - 0.1
         assert abs(res_vols[0] - res_vols[1]) < 0.02
     elif case == "empty_reservoir":
-        empty_res, empty_o2 = [], []
+        empty_res, empty_o2, consumed = [], [], []
         for dt in (0.05, 2.0):
             empty = engine_factory(config=SimulationConfig(mode="steady_state", dt=dt, rng_seed=82), start=True)
             empty.set_fgf(0.0, 0.0, 0.0)
@@ -1067,6 +1076,8 @@ def test_closed_circuit_o2_n2_conservation_and_fast_transient_dt_invariance(engi
             advance_time(empty, 30.0, dt=dt, monitors=False)
             empty_res.append(empty.circuit.reservoir_volume)
             empty_o2.append(empty.resp.gas_transport.oxygen_l)
+            consumed.append(empty.resp.gas_transport.consumed_o2_l)
+        assert consumed[0] > 0.05
         assert abs(empty_res[0] - empty_res[1]) < 0.01
         assert abs(empty_o2[0] - empty_o2[1]) < 0.002
     elif case == "volatile_washin":
@@ -1078,17 +1089,20 @@ def test_closed_circuit_o2_n2_conservation_and_fast_transient_dt_invariance(engi
             advance_time(e, 40.0, dt=dt, monitors=False)
             sevos.append(e.state.mac_sevo)
             n2os.append(e.state.mac_n2o)
+        assert sevos[0] > 0.05 and n2os[0] > 0.01
         assert abs(sevos[0] - sevos[1]) / max(1e-6, sevos[0]) < 0.03
         assert abs(n2os[0] - n2os[1]) / max(1e-6, n2os[0]) < 0.03
     elif case == "last_collapse":
-        maps = []
+        maps, base_map = [], 0.0
         for dt in (0.05, 2.0):
             el = engine_factory(config=SimulationConfig(mode="steady_state", dt=dt, rng_seed=84), start=True)
+            base_map = el.state.map
             el.trigger_last_crisis("bupivacaine", 150.0)
             el.give_lipid_emulsion(150.0)
             el.give_drug_bolus("epi", 100.0)
             advance_time(el, 40.0, dt=dt, monitors=False)
             maps.append(el.state.map)
+        assert maps[0] < base_map - 10.0
         assert abs(maps[0] - maps[1]) / max(10.0, maps[0]) < 0.04
     elif case == "hyperosmolar":
         osm_vals = []
@@ -1109,6 +1123,7 @@ def test_closed_circuit_o2_n2_conservation_and_fast_transient_dt_invariance(engi
             for _ in range(round(10.0 / dt)):
                 pm.step(dt, circulation=1.0)
             pneumo_co2.append(pm.co2_absorption_ml_min(200.0))
+        assert pneumo_co2[0] > 0.3
         assert abs(pneumo_co2[0] - pneumo_co2[1]) / max(1.0, pneumo_co2[0]) < 0.03
 
 

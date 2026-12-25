@@ -511,84 +511,17 @@ def test_spo2_step_light_matches_step_delay_scale_fallback_and_rejects_bool_dt()
 
 
 @pytest.mark.invariant
-def test_psv_bradypnea_rr_alarm_cos_patency_apnea_backup_parity_cpr_continuity_and_vaporizer_snap(
-    engine_factory, advance_time,
-):
-    """Non-apneic PSV bradypnea raises RR LOW, COS vanishes at patency=0, light/full monitors agree on
-    ApneaBackup during disconnect, beating-heart CPR pressure is continuous at cpr_weight -> 0+, and
-    set_vaporizer(5e-7) snaps to 0.0."""
-    from anasim.core.monitors import _has_deliverable_mandatory_backup
-    from anasim.core.projection import physical_compression_pressures
+def test_nmb_monitor_retains_full_30_min_window_at_10s_interval_across_modes():
+    """Neuromuscular monitor retains all 180 single-twitch points over 30 min across mode changes."""
+    from anasim.monitors.neuromuscular import NeuromuscularMonitor
 
-    # 1. Non-apneic PSV bradypnea (vent._backup == False) raises RR LOW instead of suppressing it.
-    psv = engine_factory(
-        config=SimulationConfig(mode="awake", dt=0.2, rng_seed=71), start=True, baseline_rr=7.0,
-    )
-    psv.set_airway_mode("ETT")
-    psv.set_vent_settings(rr=12.0, vt=0.5, peep=5.0, ie="1:2", mode="PSV", p_insp=10.0)
-    psv.set_vent_power(True)
-    psv.alarms.set_limits({"RR_min": 10.0})
-    advance_time(psv, 18.0, dt=0.2, monitors=True)
-    assert psv.vent._backup is False
-    assert _has_deliverable_mandatory_backup(psv) is False
-    assert psv.state.rr < 10.0
-    assert psv.state.alarms.get("RR", {}).get("low") is True
-
-    # 2. Cardiogenic oscillations vanish when airway_status.patency == 0.0.
-    cos_open = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.05, rng_seed=72), start=True)
-    cos_open.set_airway_mode("Mask")
-    cos_open.set_vent_power(False)
-    cos_open.set_apl_valve(5.0)
-    cos_occ = copy.deepcopy(cos_open)
-    cos_occ.set_airway_obstruction(1.0)
-    advance_time(cos_open, 3.0, dt=0.05, monitors=True)
-    advance_time(cos_occ, 3.0, dt=0.05, monitors=True)
-    assert cos_open.airway_status.patency > 0.5
-    assert cos_occ.airway_status.patency == 0.0
-    open_flows = [s.flow for s in list(cos_open.output_buffer)[-100:]]
-    occ_flows = [s.flow for s in list(cos_occ.output_buffer)[-100:]]
-    assert max(open_flows) - min(open_flows) > 0.2
-    assert max(occ_flows) - min(occ_flows) < 1e-6
-
-    # 3. update_monitors=False matches update_monitors=True for ApneaBackup on airway disconnect.
-    ab_full = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=73), start=True)
-    ab_full.set_vent_settings(rr=12.0, vt=0.5, peep=5.0, ie="1:2", mode="PSV", p_insp=14.0)
-    advance_time(ab_full, 25.0, dt=0.5, monitors=True)
-    assert ab_full.vent._backup is True
-    ab_light = copy.deepcopy(ab_full)
-    ab_full.set_airway_mode("None")
-    ab_light.set_airway_mode("None")
-    advance_time(ab_full, 0.5, dt=0.5, monitors=True)
-    advance_time(ab_light, 0.5, dt=0.5, monitors=False)
-    assert ("ApneaBackup" in ab_light.state.alarms) == ("ApneaBackup" in ab_full.state.alarms)
-    assert "ApneaBackup" in ab_light.state.alarms
-
-    # 4. physical_compression_pressures is continuous at cpr_weight -> 0+ during beating-heart CPR.
-    cpr = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=74), start=True)
-    hs = copy.copy(cpr.hemo.state)
-    hs.compressions = True
-    hs.map = 82.0
-    hs.venous_pressure = 8.0
-    hs.cpr_sbp = 65.0
-    hs.cpr_dbp = 20.0
-    for pump_flow in (0.0, 3.0):
-        hs.pump_flow = pump_flow
-        hs.cpr_weight = 0.0
-        p0 = physical_compression_pressures(cpr, hs)
-        hs.cpr_weight = 1e-6
-        p_eps = physical_compression_pressures(cpr, hs)
-        assert p0 is not None and p_eps is not None
-        assert p0[3] is True and p_eps[3] is True
-        assert p_eps[0] == pytest.approx(p0[0], abs=1e-3)
-        assert p_eps[1] == pytest.approx(p0[1], abs=1e-3)
-        assert p_eps[2] == pytest.approx(p0[2], abs=1e-3)
-
-    # 5. set_vaporizer(5e-7) snaps to 0.0, eliminating the [1e-9, 1e-6] volatile dead zone.
-    vap = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=75), start=True)
-    vap.set_vaporizer(5e-7)
-    assert vap.vaporizer.state.setting == 0.0
-    assert vap.circuit.vaporizer_setting == 0.0
-    assert vap.circuit.vaporizer_on is False
-    vap.set_vaporizer(2.0)
-    assert vap.vaporizer.state.setting == pytest.approx(2.0)
-    assert vap.circuit.vaporizer_on is True
+    nmb = NeuromuscularMonitor()
+    nmb.set_mode("single", 0.0)
+    nmb.set_repeat(10.0, 0.0)
+    for idx in range(180):
+        nmb.step(float(idx * 10), 1.0, 1.0)
+    assert len(nmb.history) == 180
+    assert len(nmb.trend_history()) == 180
+    assert nmb.history[0].time == 0.0 and nmb.history[-1].time == 1790.0
+    nmb.set_mode("tof", 1800.0)
+    assert len(nmb.history) == 180

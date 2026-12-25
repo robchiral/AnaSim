@@ -33,12 +33,13 @@ In Windows Command Prompt, use `python` in place of `python3` and activate with
 
 - **Patient physiology and comorbidities:** Adults aged 18 to 85 years with
   configurable body size, renal and hepatic impairment, coronary disease, heart
-  failure, COPD, obesity, type 2 diabetes, pregnancy with maternal positioning,
-  and optional individual variation in drug kinetics and response.
+  failure, COPD, obesity, type 2 diabetes, pregnancy, supine/left-lateral/Trendelenburg
+  positioning, and optional individual variation in drug kinetics and response.
 - **Pharmacology and delivery:** Intravenous hypnotics, opioids, neuromuscular
   blockers and reversal agents, sevoflurane, nitrous oxide, local anesthetics,
-  vasopressors, inotropes, beta-blockers, anticholinergics, and antiarrhythmics,
-  given as boluses, manual infusions, or plasma and effect-site TCI.
+  vasopressors, inotropes, vasodilators, diuretics, beta-blockers,
+  anticholinergics, antiarrhythmics, and inhaled albuterol, given as boluses,
+  manual infusions, or plasma and effect-site TCI.
 - **Anesthesia machine, airway, and ventilation:** Medical-gas pipelines with
   backup E-cylinders, fresh gas flow, vaporizer, APL valve, facemask, SGA, ETT,
   difficult-airway escalation, emergency front-of-neck access, and eight
@@ -49,19 +50,19 @@ In Windows Command Prompt, use `python` in place of `python3` and activate with
   venous pressure, capnography, ventilation waveforms and loops, gas
   concentrations, BIS, neuromuscular monitoring (`TOF`, `PTC`, single twitch),
   temperature, blood gases, ACT, coagulation panels, live ROTEM, blood glucose,
-  fluid balance, trends, and alarms.
+  bedside exam and focused ultrasound, fluid balance, trends, and alarms.
 - **Fluids, resuscitation, neuraxial, and extracorporeal support:**
-  Crystalloids, variable-age blood products, insulin and dextrose, heparin,
-  protamine, and tranexamic acid, spinal and epidural anesthesia, VV and VA
-  ECMO, cardiopulmonary bypass with cardioplegia, variable-quality CPR,
-  defibrillation and cardioversion, temporary pacing, crisis antidotes
-  (dantrolene, lipid emulsion, methylene blue), and thermal management.
+  Crystalloids, packed red cells and plasma blood products, insulin and
+  dextrose, heparin, protamine, and tranexamic acid, spinal and epidural
+  anesthesia, VV and VA ECMO, cardiopulmonary bypass with cardioplegia, chest
+  compressions, defibrillation and cardioversion, temporary pacing, crisis
+  antidotes (dantrolene, lipid emulsion, methylene blue), and thermal
+  management.
 - **Events and cases (21 scenarios):** Routine TIVA and balanced induction and
   emergence alongside airway, thoracic, circulatory, metabolic, and
-  extracorporeal crises (including difficult airway, anaphylaxis, hemorrhage,
-  sepsis, pulmonary and air embolism, high spinal, LAST, malignant hyperthermia,
-  cardiac arrest, ECMO, and CPB weaning), each in guided or independent mode
-  with a debrief.
+  extracorporeal crises (such as difficult airway, hemorrhage, anaphylaxis,
+  malignant hyperthermia, cardiac arrest, and CPB weaning), each in guided or
+  independent mode with a debrief.
 
 ## Headless use
 

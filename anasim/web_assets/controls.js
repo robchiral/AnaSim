@@ -110,6 +110,25 @@ const coagRows = [
   ["Platelets", "×10⁹/L", "platelets_10e9_l", (value) => value.toFixed(0), "150–400", 150, 400],
 ];
 const glucoseRows = [["Glucose", "mg/dL", "glucose", (value) => value.toFixed(0), "70–180", 70, 180]];
+const labGroupStarts = new Set(["sodium", "sao2"]);
+// Latest result beside a collapsed lab title: field, prefix, suffix.
+const labHeadlines = {
+  abg: [["ph"], ["pa_co2", " / "], ["pao2", " / "], ["hco3", " / "]],
+  act: [["act_s", "", " s"]],
+  coag: [["inr", "INR "], ["fibrinogen_g_l", " · Fib "], ["platelets_10e9_l", " · Plt "]],
+  glucose: [["glucose", "", " mg/dL"]],
+};
+
+function labValue([, , key, format, refLabel, low, high], result, unflagged) {
+  const raw = result[key];
+  if (raw === null || raw === undefined) return ["—", ""];
+  const shown = format(raw);
+  const value = Number(shown);
+  if (unflagged(result, key)) return [shown, ""];
+  if (low !== null && value < low) return [shown, "L"];
+  const above = refLabel.startsWith("<") ? value >= high : value > high;
+  return [shown, high !== null && above ? "H" : ""];
+}
 
 // ISO 26825:2020 syringe-label drug color categories (with AnaSim rescue accent).
 const ISO_DRUG_CLASS = {
@@ -2017,6 +2036,8 @@ export class Controls {
     for (const button of document.querySelectorAll("#panel-labs [data-exam]")) {
       button.onclick = () => this.performExam(button, button.dataset.exam);
     }
+    this.el("exam-card").open = true;
+    this.el("exam-earlier").open = false;
     this.showExamFindings();
   }
 
@@ -2025,6 +2046,7 @@ export class Controls {
     if (this.destroyed || !result?.exam) return;
     this.examFindings.push(result.exam);
     this.examFindings = this.examFindings.slice(-24);
+    this.el("exam-card").open = true;
     this.showExamFindings();
     if (domain === "neuraxial") this.showNeuraxialFinding();
   }
@@ -2040,36 +2062,39 @@ export class Controls {
   }
 
   showExamFindings() {
-    const container = this.el("exam-results");
-    if (!container) return;
-    const items = this.examFindings ?? [];
-    setHidden(container, items.length === 0);
-    if (items.length === 0) {
-      container.replaceChildren();
-      return;
+    const latest = [], earlier = [];
+    const seen = new Set();
+    for (const finding of [...this.examFindings].reverse()) {
+      (seen.has(finding.domain) ? earlier : latest).push(finding);
+      seen.add(finding.domain);
     }
-    const newest = items.slice(-8).reverse();
-    container.replaceChildren(...newest.map((finding) => {
-      const li = document.createElement("li");
-      if (finding.status && finding.status !== "normal") {
-        li.dataset.status = finding.status;
-      }
-      const time = document.createElement("time");
-      time.textContent = minutesSeconds(finding.time);
-      const body = document.createElement("span");
-      const domain = document.createElement("span");
-      domain.className = "exam-log-domain";
-      domain.textContent = `${finding.title}:`;
-      const text = document.createElement("span");
-      text.className = "exam-log-text";
-      text.textContent = finding.summary;
-      body.append(domain, " ", text);
-      li.append(time, body);
-      return li;
-    }));
+    setHidden(this.el("exam-card"), latest.length === 0);
+    setHidden(this.el("exam-earlier"), earlier.length === 0);
+    setText(this.el("exam-earlier-label"), `Earlier findings (${earlier.length})`);
+    this.el("exam-results").replaceChildren(...latest.map((finding) => this.makeExamRow(finding)));
+    this.el("exam-earlier-results").replaceChildren(...earlier.map((finding) => this.makeExamRow(finding)));
+  }
+
+  makeExamRow(finding) {
+    const li = document.createElement("li");
+    if (finding.status && finding.status !== "normal") li.dataset.status = finding.status;
+    const time = document.createElement("time");
+    time.textContent = minutesSeconds(finding.time);
+    const body = document.createElement("span");
+    const domain = document.createElement("span");
+    domain.className = "exam-log-domain";
+    domain.textContent = `${finding.title}:`;
+    const text = document.createElement("span");
+    text.className = "exam-log-text";
+    text.textContent = finding.summary;
+    body.append(domain, " ", text);
+    li.append(time, body);
+    return li;
   }
 
   bindLabs() {
+    for (const key of ["act", "coag", "glucose"]) this.el(`${key}-card`).open = false;
+    for (const key of ["abg", "rotem"]) this.el(`${key}-card`).open = true;
     this.rotemTraceViews = null;
     this.rotemTableKey = null;
     const abgSite = this.el("c-abg-site");
@@ -2135,7 +2160,12 @@ export class Controls {
     }
   }
 
-  renderLabTable(table, rows, newest, { columnTag = () => "", unflagged = () => false } = {}) {
+  renderLabResults(name, rows, newest, { columnTag = () => "", unflagged = () => false } = {}) {
+    const container = this.el(`${name}-results`);
+    setHidden(container, newest.length === 0);
+    const columnTitle = (result) => `${minutesSeconds(result.drawn_at)}${columnTag(result)}`;
+    this.renderLabHeadline(this.el(`${name}-latest`), rows, labHeadlines[name], newest[0], columnTitle, unflagged);
+    const table = container.querySelector("table");
     const cell = (tag, text, scope) => {
       const element = document.createElement(tag);
       if (scope) element.scope = scope;
@@ -2146,36 +2176,46 @@ export class Controls {
     header.append(
       cell("th", "Analyte", "col"),
       cell("th", "Ref", "col"),
-      ...newest.map((result) => cell("th", `${minutesSeconds(result.drawn_at)}${columnTag(result)}`, "col")),
+      ...newest.map((result) => cell("th", columnTitle(result), "col")),
     );
     table.tHead.replaceChildren(header);
-    table.tBodies[0].replaceChildren(...rows.map(([label, unit, key, format, refLabel, low, high]) => {
+    table.tBodies[0].replaceChildren(...rows.map((spec) => {
+      const [label, unit, key, , refLabel] = spec;
       const row = document.createElement("tr");
-      const name = cell("th", label, "row");
+      if (labGroupStarts.has(key)) row.className = "lab-group-start";
+      const analyte = cell("th", label, "row");
       if (unit) {
         const span = cell("span", unit);
         span.className = "unit";
-        name.append(span);
+        analyte.append(span);
       }
       const refCell = cell("td", refLabel);
       refCell.className = "abg-ref";
-      const strictHigh = refLabel.startsWith("<");
-      row.append(name, refCell, ...newest.map((result) => {
-        const raw = result[key];
-        if (raw === null || raw === undefined) return cell("td", "—");
-        const shown = format(raw);
-        const value = Number(shown);
-        const flag = unflagged(result, key) ? ""
-          : low !== null && value < low ? "L"
-          : high !== null && (strictHigh ? value >= high : value > high) ? "H" : "";
-        return this.makeFlaggedCell(shown, flag);
-      }));
+      row.append(analyte, refCell, ...newest.map((result) => this.makeFlaggedCell(...labValue(spec, result, unflagged))));
       return row;
     }));
   }
 
-  makeFlaggedCell(text, flag = "", pending = false) {
-    const td = document.createElement("td");
+  renderLabHeadline(output, rows, parts, result, columnTitle, unflagged) {
+    if (!result) {
+      output.replaceChildren();
+      return;
+    }
+    const values = new Map(rows.map((spec) => [spec[2], labValue(spec, result, unflagged)]));
+    const nodes = parts.flatMap(([key, prefix = "", suffix = ""]) => {
+      const [text, flag] = values.get(key);
+      values.delete(key);
+      return [prefix, this.makeFlaggedCell(text + suffix, flag, false, "span")];
+    });
+    const more = [...values.values()].filter(([, flag]) => flag).length;
+    if (more > 0) nodes.push(` · ${more} more flagged`);
+    const drawn = document.createElement("time");
+    drawn.textContent = columnTitle(result);
+    output.replaceChildren(drawn, " ", ...nodes);
+  }
+
+  makeFlaggedCell(text, flag = "", pending = false, tag = "td") {
+    const td = document.createElement(tag);
     td.textContent = text;
     if (pending) td.className = "rotem-pending-val";
     if (flag) {
@@ -2188,30 +2228,24 @@ export class Controls {
     return td;
   }
 
-  showLabSeries(listKey, shownKey, pendingId, resultsId, rows, syncVisibility = true) {
+  showLabSeries(listKey, shownKey, name, rows, syncVisibility = true) {
     const items = this[listKey];
     if (!items) return;
     if (syncVisibility) this.syncLabsVisibility();
     if (items.length === 0 && this[shownKey] === 0) return;
-    const status = this.el(pendingId);
-    const container = this.el(resultsId);
-    if (!status || !container) return;
     let readyCount = 0;
     for (let i = 0; i < items.length; i++) {
       if (items[i].ready_at <= this.time) readyCount += 1;
     }
-    this.syncPendingLabStatus(status, items, readyCount);
+    this.syncPendingLabStatus(this.el(`${name}-pending`), items, readyCount);
     if (readyCount === this[shownKey]) return;
     this[shownKey] = readyCount;
-    setHidden(container, readyCount === 0);
-    const table = container.querySelector?.("table");
-    if (!table) return;
     const ready = items.filter((result) => result.ready_at <= this.time);
-    this.renderLabTable(table, rows, ready.reverse());
+    this.renderLabResults(name, rows, ready.reverse());
   }
 
   showCoagPanels(syncVisibility = true) {
-    this.showLabSeries("coagPanels", "shownCoagPanels", "coag-pending", "coag-results", coagRows, syncVisibility);
+    this.showLabSeries("coagPanels", "shownCoagPanels", "coag", coagRows, syncVisibility);
   }
 
   showRotems(syncVisibility = true) {
@@ -2433,11 +2467,11 @@ export class Controls {
   }
 
   showGlucoses(syncVisibility = true) {
-    this.showLabSeries("glucoses", "shownGlucoses", "glucose-pending", "glucose-results", glucoseRows, syncVisibility);
+    this.showLabSeries("glucoses", "shownGlucoses", "glucose", glucoseRows, syncVisibility);
   }
 
   showActs(syncVisibility = true) {
-    this.showLabSeries("acts", "shownActs", "act-pending", "act-results", actRows, syncVisibility);
+    this.showLabSeries("acts", "shownActs", "act", actRows, syncVisibility);
   }
 
   // Results post at their ready time on the simulation clock.
@@ -2451,11 +2485,8 @@ export class Controls {
     this.syncPendingLabStatus(this.el("abg-pending"), this.bloodGases, readyCount);
     if (readyCount === this.shownBloodGases) return;
     this.shownBloodGases = readyCount;
-    const abgResults = this.el("abg-results");
-    setHidden(abgResults, readyCount === 0);
     const ready = this.bloodGases.filter((result) => result.ready_at <= this.time);
     const newest = ready.reverse();
-    const table = $("abg-results").querySelector("table");
     const hasNonArterial = newest.some((r) => r.site === "pre_oxy" || r.site === "post_oxy");
     const hasVenous = newest.some((r) => r.site === "pre_oxy");
     const abgTitle = $("abg-title");
@@ -2484,7 +2515,7 @@ export class Controls {
     const rows = bloodGasRows.map(([label, unit, key, format, ...ref]) => (
       [venousLabels?.[key] ?? label, unit, key, format, ...(pregOverrides?.[key] ?? ref)]
     ));
-    this.renderLabTable(table, rows, newest, {
+    this.renderLabResults("abg", rows, newest, {
       columnTag: (result) => {
         const site = siteTags[result.site] ? ` (${siteTags[result.site]})` : "";
         const temp = result.report_temp_c != null && Math.abs(result.report_temp_c - 37) >= 0.2

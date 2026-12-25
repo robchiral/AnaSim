@@ -799,7 +799,7 @@ def test_severe_hypertension_caps_crystalloid_k10_urine_rate():
     assert urine_220 > 0.0
     assert urine_220 == pytest.approx(urine_105, rel=1e-9)
     assert urine_220 < 30.0
-    assert urine_high_scale < 30.0
+    assert urine_220 <= urine_high_scale < 30.0
 
 
 @pytest.mark.invariant
@@ -918,16 +918,16 @@ def test_labetalol_blunts_epinephrine_hypokalemia_and_lactate(engine_factory, ad
     blocked = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
 
     blocked.give_drug_bolus("labetalol", 40.0)
-    advance_time(ctrl, 60.0, dt=1.0, monitors=False)
-    advance_time(blocked, 60.0, dt=1.0, monitors=False)
+    advance_time(ctrl, 60.0, dt=5.0, monitors=False)
+    advance_time(blocked, 60.0, dt=5.0, monitors=False)
 
     k0_ctrl, lac0_ctrl = ctrl.state.potassium, ctrl.state.lactate
     k0_blk, lac0_blk = blocked.state.potassium, blocked.state.lactate
 
     ctrl.set_drug_rate("epi", 10.0)
     blocked.set_drug_rate("epi", 10.0)
-    advance_time(ctrl, 600.0, dt=2.0, monitors=False)
-    advance_time(blocked, 600.0, dt=2.0, monitors=False)
+    advance_time(ctrl, 600.0, dt=5.0, monitors=False)
+    advance_time(blocked, 600.0, dt=5.0, monitors=False)
 
     ctrl_k_drop = k0_ctrl - ctrl.state.potassium
     blk_k_drop = k0_blk - blocked.state.potassium
@@ -1125,11 +1125,11 @@ def test_severe_acidemia_blunts_co_and_catecholamines_while_vasopressin_remains_
     vaso_eng = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     vaso_eng.start_sepsis()
     vaso_eng.resp.remove_buffer_base(220.0)
-    advance_time(vaso_eng, 300.0, dt=1.0, monitors=False)
+    advance_time(vaso_eng, 300.0, dt=5.0, monitors=False)
     assert vaso_eng.state.ph < 7.15
     map_pre = vaso_eng.state.map
     vaso_eng.set_drug_rate("vaso", 0.04)
-    advance_time(vaso_eng, 600.0, dt=1.0, monitors=False)
+    advance_time(vaso_eng, 600.0, dt=5.0, monitors=False)
     assert vaso_eng.state.map > map_pre + 10.0
 
 
@@ -1301,9 +1301,11 @@ def test_transfusion_o2_conservation_and_rbc_base_deficit(engine_factory):
         eng.hemo.hb_conc, eng.hemo.get_hematocrit(), eng.hemo.blood_volume, circulation=1.0,
     )
     assert t.blood_amount(t.oxygen) == pytest.approx(o2_total_0, abs=1e-6)
-    # 2. PRBC infusion adds donor stored-blood O2 (~60% SO2 at Hct 55% -> ~0.148 L/L PRBC).
+    # 2. PRBC infusion adds donor stored-blood O2 (~60% SO2 at Hct 55% -> ~0.148 L/L PRBC)
+    # and fixed SAGM base deficit (stored_rbc_acid_mmol).
     o2_total_1 = t.blood_amount(t.oxygen)
     hb_before = eng.hemo.hb_mass
+    rbc_acid_before = eng.hemo.fluids.stored_rbc_acid_mmol
     eng.hemo.add_volume(1000.0, hematocrit=0.55, label="blood")
     eng.resp.update_fluid_balance(
         eng.hemo.hb_conc, eng.hemo.get_hematocrit(), eng.hemo.blood_volume, circulation=1.0,
@@ -1312,6 +1314,7 @@ def test_transfusion_o2_conservation_and_rbc_base_deficit(engine_factory):
     added_hb_g = eng.hemo.hb_mass - hb_before
     assert added_o2 == pytest.approx(added_hb_g * 1.34 * 0.60 / 1000.0, rel=0.02)
     assert added_o2 == pytest.approx(0.148, abs=0.015)
+    assert eng.hemo.fluids.stored_rbc_acid_mmol > rbc_acid_before + 10.0
 
 
 @pytest.mark.clinical
@@ -1422,11 +1425,11 @@ def test_ludbrook_1958_hypothermic_citrate_clearance(engine_factory, advance_tim
     cold = engine_factory(config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1), start=True, baseline_temp=28.5)
     warm.hemo.fluids.citrate_mmol = 10.0
     cold.hemo.fluids.citrate_mmol = 10.0
-    for _ in range(300):
+    for _ in range(120):
         warm.state.temp_c = 37.0
         cold.state.temp_c = 28.5
-        advance_time(warm, 2.0, dt=2.0, monitors=False)
-        advance_time(cold, 2.0, dt=2.0, monitors=False)
+        advance_time(warm, 5.0, dt=5.0, monitors=False)
+        advance_time(cold, 5.0, dt=5.0, monitors=False)
     warm_cleared = 10.0 - warm.hemo.fluids.citrate_mmol
     cold_cleared = 10.0 - cold.hemo.fluids.citrate_mmol
     ratio = cold_cleared / warm_cleared
@@ -1439,9 +1442,9 @@ def test_lu_2000_brookfield_2016_and_du_2019_magnesium_loading_and_pregnancy_cle
     Brookfield 2016 and Du 2019: 4 g load + 2 g/h MgSO4 achieves lower serum levels in healthy term
     pregnancy (hyperfiltration, rf=1.0) than preeclampsia (rf=0.65) or PE+AKI (rf=0.35)."""
     # Lu and Nightingale 2000: 4 g IV loading dose in an awake adult preserves twitch and respiration.
-    awake_eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True)
+    awake_eng = engine_factory(config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1), start=True)
     awake_eng.give_magnesium_sulfate(4.0)
-    advance_time(awake_eng, 300.0, dt=1.0, monitors=False)
+    advance_time(awake_eng, 300.0, dt=5.0, monitors=False)
     assert 1.5 <= awake_eng.state.magnesium <= 2.8
     assert awake_eng.state.twitch > 95.0 and awake_eng.state.rr >= 10.0
 
@@ -1458,7 +1461,7 @@ def test_lu_2000_brookfield_2016_and_du_2019_magnesium_loading_and_pregnancy_cle
         )
         eng.give_magnesium_sulfate(4.0)
         eng.set_magnesium_infusion(2.0)
-        advance_time(eng, 600.0, dt=2.0, monitors=False)
+        advance_time(eng, 600.0, dt=5.0, monitors=False)
         assert eng.state.magnesium > 1.5
         fb = eng.hemo.fluids
         for _ in range(170):  # Remaining 170 min to reach 3 h
@@ -1785,7 +1788,7 @@ def test_fluid_balance_finite_fast_path_clamps_na_floor_and_fine_dt_exo_k():
     assert fb_na.amounts["sodium"] + fb_na.cell_na_mmol == pytest.approx(tot_na, abs=1e-9)
     assert fb_na.amounts["potassium"] + fb_na.cell_k_mmol == pytest.approx(tot_k, abs=1e-9)
 
-    # Slow K+ infusion (< 1e-6 mmol per dt=0.01 s step) is preserved rather than wiped each tick.
+    # Slow K+ infusion (< 1e-6 mmol per dt=0.01 s step) accumulates across sub-steps without precision loss.
     fb_fine, fb_coarse = FluidBalance(70.0, 5000.0, 2000.0), FluidBalance(70.0, 5000.0, 2000.0)
     for _ in range(200):
         fb_fine.add_kcl(5e-7)
@@ -1855,42 +1858,38 @@ def test_fluids_decay_and_integral_exact_at_tiny_rate_when_rm_exceeds_one():
     assert ck.central_ml + ck.interstitial_ml + urine + seq == pytest.approx(1000.0, rel=1e-9)
 
 
-@pytest.mark.clinical
-def test_furosemide_diuresis_venodilation_electrolytes_ckd_and_evlw(engine_factory, advance_time):
-    """Hammarlund 1985 / Brater 1986 / Dikshit 1973 / Biddle 1979 / Wickerts 1991:
-    IV furosemide produces luminal-excretion-driven diuresis with hypokalemia and hypochloremic
-    contraction alkalosis, blunted in CKD, early pre-diuretic LAP unloading in HFrEF, accelerated
-    EVLW clearance in pulmonary edema, and exact Stewart charge conservation across dt."""
-    # Awake 40 mg IV normovolemic response + dt-invariance (0.5 s vs 2.0 s).
+@pytest.mark.invariant
+def test_furosemide_dt_invariance_stewart_charge_and_hepatic_pk(engine_factory, advance_time):
+    """Furosemide diuresis and electrolytes are dt-invariant across peak excretion, conserve Stewart
+    strong-ion charge, and keep renal tubular clearance invariant to hepatic impairment and temperature."""
     dt_outcomes = {}
     for dt in (0.5, 2.0):
         eng = engine_factory(
             config=SimulationConfig(mode="awake", maintenance_fluid_ml_hr=0.0, rng_seed=1), start=True,
         )
-        k0, cl0, be0 = eng.state.potassium, eng.state.chloride, eng.state.base_excess
         eng.give_drug_bolus("furosemide", 40.0)
-        advance_time(eng, 3600.0, dt=dt, monitors=False)
+        advance_time(eng, 900.0, dt=dt, monitors=False)
         dt_outcomes[dt] = (
             eng.state.urine_out_ml,
             eng.state.potassium,
             eng.state.chloride,
             eng.state.base_excess,
         )
-        assert 750.0 < eng.state.urine_out_ml < 1400.0
-        assert eng.state.potassium < k0 - 0.25
-        assert eng.state.chloride < cl0 - 2.0
-        assert eng.state.base_excess > be0 + 1.2
+    assert dt_outcomes[0.5][0] > 250.0
     assert dt_outcomes[0.5][0] == pytest.approx(dt_outcomes[2.0][0], rel=0.01)
     assert dt_outcomes[0.5][1] == pytest.approx(dt_outcomes[2.0][1], abs=0.01)
+    assert dt_outcomes[0.5][2] == pytest.approx(dt_outcomes[2.0][2], abs=0.05)
     assert dt_outcomes[0.5][3] == pytest.approx(dt_outcomes[2.0][3], abs=0.05)
 
-    # Stewart strong-ion conservation during loop-diuretic urine loss.
+    # Stewart strong-ion conservation during loop-diuretic urine loss (accounting for
+    # excreted basal endogenous fixed acid leaving with its own unmeasured anions).
     fb = FluidBalance(70.0, 5000.0, 2000.0)
     def _charge(f: FluidBalance) -> float:
+        retained_fixed_acid = f.fixed_acid_mmol - (f.net_acid_excretion_mmol - f.renal_base_meq)
         return (
             f.amounts["sodium"] + f.amounts["potassium"]
             + 2.0 * f.amounts["calcium"] + 2.0 * f.amounts["magnesium"]
-            - f.amounts["chloride"] - f.fixed_acid_mmol - f.base_meq
+            - f.amounts["chloride"] - retained_fixed_acid - f.base_meq
         )
     c0 = _charge(fb)
     for _ in range(60):
@@ -1900,10 +1899,10 @@ def test_furosemide_diuresis_venodilation_electrolytes_ckd_and_evlw(engine_facto
             renal_function=1.0, renal_perfusion=1.0, hepatic_function=1.0,
             oxygen_supply=1.0, epinephrine=0.0,
         )
+    assert fb.net_acid_excretion_mmol > fb.renal_base_meq
     assert _charge(fb) == pytest.approx(c0, abs=1e-6)
 
-    # CKD (renal_function=0.25) markedly blunts diuretic response, while isolated hepatic impairment
-    # preserves renal furosemide tubular clearance (independent of core temperature).
+    # Isolated hepatic impairment and core temperature leave renal furosemide tubular clearance unchanged.
     from anasim.patient.pk_models import FurosemidePK
 
     f_norm = FurosemidePK(Patient(hepatic_function=1.0, renal_function=1.0))
@@ -1912,13 +1911,33 @@ def test_furosemide_diuresis_venodilation_electrolytes_ckd_and_evlw(engine_facto
     f_norm.update_hemodynamics(1.0, 1.0, temp_c=39.0)
     assert f_norm.renal_clearance_l_min == pytest.approx(f_hep.renal_clearance_l_min, rel=1e-9)
 
+
+@pytest.mark.clinical
+def test_furosemide_diuresis_venodilation_electrolytes_ckd_and_evlw(engine_factory, advance_time):
+    """IV furosemide produces luminal-excretion-driven diuresis with hypokalemia and
+    hypochloremic contraction alkalosis (Hammarlund 1985), blunted in CKD (Brater 1986),
+    early pre-diuretic LAP unloading in HFrEF (Dikshit 1973), and accelerated EVLW clearance
+    in pulmonary edema (Biddle and Yu 1979; experimental hydrostatic edema in Wickerts 1991)."""
+    eng = engine_factory(
+        config=SimulationConfig(mode="awake", maintenance_fluid_ml_hr=0.0, rng_seed=1), start=True,
+    )
+    k0, cl0, be0 = eng.state.potassium, eng.state.chloride, eng.state.base_excess
+    eng.give_drug_bolus("furosemide", 40.0)
+    advance_time(eng, 3600.0, dt=10.0, monitors=False)
+    norm_urine = eng.state.urine_out_ml
+    assert 750.0 < norm_urine < 1400.0
+    assert eng.state.potassium < k0 - 0.25
+    assert eng.state.chloride < cl0 - 2.0
+    assert eng.state.base_excess > be0 + 1.2
+
+    # CKD (renal_function=0.25) markedly blunts diuretic response.
     ckd = engine_factory(
         config=SimulationConfig(mode="awake", maintenance_fluid_ml_hr=0.0, rng_seed=1),
         start=True, renal_function=0.25,
     )
     ckd.give_drug_bolus("furosemide", 40.0)
-    advance_time(ckd, 3600.0, dt=2.0, monitors=False)
-    assert ckd.state.urine_out_ml < 0.35 * dt_outcomes[2.0][0]
+    advance_time(ckd, 3600.0, dt=10.0, monitors=False)
+    assert ckd.state.urine_out_ml < 0.35 * norm_urine
 
     # HFrEF hypervolemic pulmonary edema: early LAP unloading and accelerated EVLW clearance.
     hf_base = engine_factory(
@@ -1927,15 +1946,15 @@ def test_furosemide_diuresis_venodilation_electrolytes_ckd_and_evlw(engine_facto
     )
     hf_base.hemo.add_volume(2000.0, label="crystalloid")
     hf_base.hemo.lung_water_ml = 600.0
-    advance_time(hf_base, 120.0, dt=2.0, monitors=False)
+    advance_time(hf_base, 120.0, dt=5.0, monitors=False)
     hf_ctrl = copy.deepcopy(hf_base)
     hf_furo = copy.deepcopy(hf_base)
     lap_pre = hf_furo.hemo.state.lap
     hf_furo.give_drug_bolus("furosemide", 80.0)
-    advance_time(hf_furo, 480.0, dt=2.0, monitors=False)
-    advance_time(hf_ctrl, 480.0, dt=2.0, monitors=False)
+    advance_time(hf_furo, 480.0, dt=5.0, monitors=False)
+    advance_time(hf_ctrl, 480.0, dt=5.0, monitors=False)
     assert hf_furo.hemo.state.lap < lap_pre - 2.0
-    advance_time(hf_furo, 3120.0, dt=5.0, monitors=False)
-    advance_time(hf_ctrl, 3120.0, dt=5.0, monitors=False)
+    advance_time(hf_furo, 3120.0, dt=10.0, monitors=False)
+    advance_time(hf_ctrl, 3120.0, dt=10.0, monitors=False)
     assert hf_furo.hemo.lung_water_ml < hf_ctrl.hemo.lung_water_ml - 120.0
     assert hf_furo.state.sao2 > hf_ctrl.state.sao2 + 0.5

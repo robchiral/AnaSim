@@ -648,7 +648,7 @@ def test_gordon_1975_and_eckmann_2000_hemodilution_and_hypothermic_viscosity(eng
     visc_warm = cryst.hemo._hct_viscosity_tpr
     svr_warm = cryst.state.svr
     cryst.set_ecmo_heater_cooler(True, 18.0)
-    advance_time(cryst, 1200.0, dt=1.0, monitors=False)
+    advance_time(cryst, 1200.0, dt=5.0, monitors=False)
     assert cryst.state.temp_c < 26.0
     assert cryst.hemo._hct_viscosity_tpr > visc_warm * 1.25
     assert cryst.state.svr > svr_warm * 1.15
@@ -726,8 +726,10 @@ def test_murkin_1987_alpha_stat_vs_ph_stat_cerebral_blood_flow(engine_factory, a
     """Murkin 1987: at ~26-27 °C hypothermic CPB, alpha-stat preserves low CMRO2-coupled,
     pressure-autoregulated CBF, whereas pH-stat raises CBF (~1.5-2.2x) and makes CBF pressure-passive.
     """
+    base_cpb = _cpb_engine(engine_factory, dt=2.0)
+
     def _run_strategy(strategy: str, sweep_fco2: float) -> tuple[float, float]:
-        eng = _cpb_engine(engine_factory, dt=0.5)
+        eng = copy.deepcopy(base_cpb)
         eng.start_cpb(
             blood_flow_l_min=4.2, sweep_gas_l_min=2.5, sweep_fio2=0.80,
             sweep_fco2=sweep_fco2, blood_gas_strategy=strategy,
@@ -737,12 +739,12 @@ def test_murkin_1987_alpha_stat_vs_ph_stat_cerebral_blood_flow(engine_factory, a
         eng.set_vent_power(False)
         eng.state.temp_c = 27.0
         eng.thermal.peripheral_temp_c = 27.0
-        advance_time(eng, 180.0, dt=0.5, monitors=False)
+        advance_time(eng, 180.0, dt=2.0, monitors=False)
         eng.set_ecmo_flow(3.5)
-        advance_time(eng, 30.0, dt=0.5, monitors=False)
+        advance_time(eng, 30.0, dt=2.0, monitors=False)
         cbf_low_map = eng.cerebral.last_cbf_ratio
         eng.set_ecmo_flow(5.5)
-        advance_time(eng, 30.0, dt=0.5, monitors=False)
+        advance_time(eng, 30.0, dt=2.0, monitors=False)
         return cbf_low_map, eng.cerebral.last_cbf_ratio
 
     cbf_alpha_low, cbf_alpha_high = _run_strategy("alpha_stat", sweep_fco2=0.0)
@@ -753,7 +755,7 @@ def test_murkin_1987_alpha_stat_vs_ph_stat_cerebral_blood_flow(engine_factory, a
 
 
 @pytest.mark.clinical
-def test_cpb_pk_pd_and_sweep_sevoflurane(engine_factory, advance_time):
+def test_cpb_pk_pd_and_albumin_restoration(engine_factory, advance_time):
     """Hiraoka 2004 / Dawson 1997 (propofol unbound fraction and post-CPB albumin restoration),
     Michelsen 2001 (remifentanil hypothermia), and Mathew 2001 (hypothermic BIS drop).
     """
@@ -957,11 +959,13 @@ def test_cpb_prime_hemodilution_syncs_act_while_paused(engine_factory, advance_t
     )
     cpb.give_drug_bolus("heparin", 25000.0)
     advance_time(cpb, 10.0, dt=1.0, monitors=False)
+    cpb.stop()
     act_pre = cpb.state.act_s
     cpb.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, water_target_c=28.0, blood_gas_strategy="ph_stat")
     assert cpb.state.act_s < act_pre
 
 
+@pytest.mark.invariant
 def test_cpb_cardioplegia_ph_stat_abg_and_zero_flow_unclamp_washout(engine_factory, advance_time):
     """Protected cardioplegia limits ischemia, reports pH-stat temperature-corrected ABG,
     preserves protection on zero-flow unclamp, and washes out to sinus when pump flow resumes."""
@@ -1138,6 +1142,7 @@ def test_extracorporeal_mode_guards_and_vv_arrest_alarms(engine_factory, advance
     assert "VFIB" in eng.state.alarms
 
 
+@pytest.mark.invariant
 def test_extracorporeal_abg_sites_and_temperature_parity(engine_factory, advance_time):
     """Pre/post-oxygenator ABGs require active support, fresh starts seed real patient gases,
     and hypothermic warming shifts both PaO2 and SaO2 consistently."""
@@ -1263,7 +1268,7 @@ def test_oxygenator_volatile_permeability_and_va_ecmo_watershed(engine_factory, 
     vv.start_vv_ecmo(blood_flow_l_min=4.5, sweep_gas_l_min=5.0, sweep_fio2=1.0, prime_volume_ml=0.0)
     vv.set_fgf(4.0, 0.0, 0.0)
     vv.set_vaporizer(2.5)
-    advance_time(vv, 900.0, dt=1.0, monitors=False)
+    advance_time(vv, 900.0, dt=5.0, monitors=False)
     assert vv.state.mac_sevo > 0.50
 
     # 3. Peripheral VA-ECMO volatile Harlequin watershed: lungs ventilating 0% sevo while femoral
@@ -1278,7 +1283,7 @@ def test_oxygenator_volatile_permeability_and_va_ecmo_watershed(engine_factory, 
         blood_flow_l_min=3.0, sweep_gas_l_min=4.0, prime_volume_ml=0.0,
         cannulation="peripheral_fem", membrane_type=MembraneType.MICROPOROUS, sweep_sevo_percent=2.5,
     )
-    advance_time(va_ws, 600.0, dt=1.0, monitors=False)
+    advance_time(va_ws, 600.0, dt=5.0, monitors=False)
     assert va_ws.pk_sevo.state.p_art_lower > va_ws.pk_sevo.state.p_art_upper + 0.004
     assert va_ws.pk_sevo.state.p_brain < va_ws.pk_sevo.state.p_art_lower - 0.003
 
@@ -1385,6 +1390,7 @@ def test_paused_cpb_empty_reservoir_and_retrograde_cs_pressure_sync(engine_facto
     cpb.give_cardioplegia("buckberg", route="retrograde", phase="induction", flow_ml_min=250.0)
     advance_time(cpb, 5.0, dt=0.5, monitors=False)
     assert cpb.extracorporeal.state.coronary_sinus_pressure_mmhg > 15.0
+    cpb.stop()
     cpb.extracorporeal.state.reservoir_volume_ml = 0.0
     cpb.set_cpb_venous_clamp(0.0)
     cpb.set_ecmo_flow(0.0)
@@ -1485,7 +1491,7 @@ def test_vv_ecmo_high_flow_recirculation_and_alkalemia_cpr_convergence(engine_fa
 
     vv_alk = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=9), start=True)
     vv_alk.give_sodium_bicarbonate(500.0)
-    advance_time(vv_alk, 360.0, dt=1.0, monitors=False)
+    advance_time(vv_alk, 360.0, dt=5.0, monitors=False)
     vv_alk.start_vv_ecmo(blood_flow_l_min=6.0, sweep_gas_l_min=15.0, prime_volume_ml=0.0)
     vv_alk.set_rhythm("VFIB")
     vv_alk.set_chest_compressions(True)
@@ -3172,7 +3178,7 @@ def test_va_ecmo_draw_blood_gas_watershed_unpacking_and_ecpr_pulmonary_flow(
 
 @pytest.mark.invariant
 def test_cpb_epsilon_snapping_same_mode_start_and_atomic_heater_cooler_validation(engine_factory):
-    """Sub-epsilon clamp and sevo values snap to 0.0, same-mode start_cpb avoids spurious logs and
+    """Sub-epsilon clamp and sevo values snap to 0.0, same-mode start_cpb avoids duplicate logs and
     preserves cross-clamp accounting, and _begin_session validates heater_cooler_on atomically."""
     from anasim.core.action_log import ACTION_EXTRACORPOREAL
     from anasim.core.projection import is_cpb_isolated
@@ -3279,3 +3285,93 @@ def test_buckberg_100ml_redose_dt_accumulation_and_oxygenator_nonfinite_inputs()
     assert res_inf.pre_po2 == pytest.approx(res_cap.pre_po2, abs=1e-6)
     assert res_inf.post_po2 == pytest.approx(res_cap.post_po2, abs=1e-6)
     assert res_inf.pre_po2 > res_pass.pre_po2 + 5.0
+
+
+@pytest.mark.invariant
+def test_cardioplegia_keeps_existing_protection_window_until_new_dose_delivered():
+    """Canceled, stalled, or partial del Nido doses do not extend an existing Buckberg redose window."""
+    base = CardioplegiaController()
+    base.start_dose("buckberg", route="antegrade", phase="induction", volume_ml=1000.0, flow_ml_min=250.0)
+    base.step(240.0, cross_clamped=True, core_temp_c=32.0)
+    assert base.protection_window_s == pytest.approx(1200.0)
+    base_due = base.redose_due_s
+
+    canceled = copy.deepcopy(base)
+    canceled.start_dose("del_nido", route="antegrade", phase="induction")
+    canceled.stop_infusion()
+    assert canceled.protection_window_s == pytest.approx(1200.0)
+    assert canceled.redose_due_s == pytest.approx(base_due, abs=1e-9)
+
+    stalled = copy.deepcopy(base)
+    stalled.start_dose("del_nido", route="antegrade", phase="induction", can_infuse=False)
+    stalled.step(60.0, cross_clamped=True, core_temp_c=32.0, blood_supply_available=False)
+    stalled.stop_infusion()
+    assert stalled.protection_window_s == pytest.approx(1200.0)
+
+    partial = copy.deepcopy(base)
+    partial.start_dose("del_nido", route="antegrade", phase="induction", volume_ml=1000.0, flow_ml_min=250.0)
+    partial.step(12.0, cross_clamped=True, core_temp_c=32.0)  # 50 mL < 100 mL adequate threshold
+    partial.stop_infusion()
+    assert partial.protection_window_s == pytest.approx(1200.0)
+
+    # Canceled and stalled controls follow the unchanged Buckberg curve through breakthrough.
+    for _ in range(150):
+        base.step(15.0, cross_clamped=True, core_temp_c=32.0)
+        canceled.step(15.0, cross_clamped=True, core_temp_c=32.0)
+        stalled.step(15.0, cross_clamped=True, core_temp_c=32.0)
+        partial.step(15.0, cross_clamped=True, core_temp_c=32.0)
+    assert base.breakthrough is True
+    assert canceled.breakthrough is True and canceled.protection == pytest.approx(base.protection, abs=1e-9)
+    assert stalled.breakthrough is True
+    assert partial.breakthrough is True
+
+
+@pytest.mark.invariant
+def test_cardioplegia_hot_shot_no_redose_surge_low_flow_blend_and_high_ph_oxy():
+    """Warm hot-shot does not surge redose_due_s, sub-100 mL initial del Nido arrest retains its
+    4500 s protection window, low-flow pass blend preserves base excess and PO2/SO2 consistency,
+    and oxygenator CO2 removal stays >= 0 at high pH with 0% FCO2."""
+    # 1. Warm hot-shot after Buckberg induction does not extend redose_due_s, and partial hot-shot
+    # window blending stays dt-invariant across dt = 12.0 vs 0.1 s.
+    cpg = CardioplegiaController()
+    cpg.start_dose("buckberg", route="antegrade", phase="induction", volume_ml=1000.0, flow_ml_min=250.0)
+    cpg.step(240.0, cross_clamped=True, core_temp_c=32.0)
+    cpg.step(600.0, cross_clamped=True, core_temp_c=32.0)
+    due_before = cpg.redose_due_s
+    cpg.start_dose("buckberg", route="antegrade", phase="hot_shot", volume_ml=300.0, flow_ml_min=250.0)
+    cpg.step(36.0, cross_clamped=True, core_temp_c=36.0)
+    assert cpg.redose_due_s <= due_before + 1.0
+
+    hs_wins = []
+    for dt in (12.0, 0.1):
+        c_hs = CardioplegiaController()
+        c_hs.start_dose("del_nido", route="antegrade", phase="induction")
+        c_hs.step(240.0, cross_clamped=True, core_temp_c=32.0)
+        c_hs.start_dose("buckberg", route="antegrade", phase="hot_shot", volume_ml=50.0, flow_ml_min=250.0)
+        for _ in range(round(12.0 / dt)):
+            c_hs.step(dt, cross_clamped=True, core_temp_c=32.0)
+        hs_wins.append(c_hs.protection_window_s)
+    assert hs_wins[0] == pytest.approx(hs_wins[1], abs=1e-6)
+
+    # 2. Sub-100 mL initial del Nido dose achieving arrest does not leak Buckberg 1200 s window.
+    dn = CardioplegiaController()
+    dn.start_dose("del_nido", route="antegrade", phase="induction", volume_ml=1000.0, flow_ml_min=250.0)
+    dn.step(18.0, cross_clamped=True, core_temp_c=32.0)  # 75 mL < 100 mL, protection >= 0.25
+    assert dn.protection_window_s == pytest.approx(4500.0)
+
+    # 3. Conserved-content low-flow pass blend keeps post_po2/post_so2 and base excess consistent.
+    from anasim.extracorporeal.system import ExtracorporealSystem
+
+    chem = BloodChemistry(13.5 / 1.6114, 0.405)
+    ec = ExtracorporealSystem()
+    raw = ec.oxygenator.solve_pass(4.0, 4.0, 1.0, 23.0, 0.12, 48.0, 13.5, 37.0, chem)
+    ec._last_pass = raw
+    ec.blend_last_pass_for_low_flow(0.10, 23.0, 0.12, 48.0, 13.5, 37.0, chem)
+    blended = ec._last_pass
+    assert blended is not None
+    assert abs(blended.ph_out_37 - raw.pre_ph_37) < 0.20
+    assert raw.pre_so2 <= blended.post_so2 <= raw.post_so2 + 1e-6
+
+    # 4. Oxygenator with 0% FCO2 never reports negative co2_removal_l_min even at alkaline pH > 10.
+    r_alk = ec.oxygenator.solve_pass(4.0, 4.0, 1.0, 10.0, 0.14, 80.0, 13.5, 37.0, chem)
+    assert r_alk.co2_removal_l_min >= 0.0

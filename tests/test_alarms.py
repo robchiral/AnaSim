@@ -1,3 +1,5 @@
+import copy
+
 import pytest
 
 from anasim.core.enums import RhythmType
@@ -387,13 +389,16 @@ def test_empty_dialed_vaporizer_keeps_bis_high_alarm_active(engine_factory):
 
 
 def test_st_depression_alarm_requires_sustained_violation():
-    """ST depression alarms only after 60 s sustained >0.10 mV, clears when resolved, and ignores None."""
+    """ST depression alarms only after 60 s sustained >0.10 mV, clears when resolved, and resets on None."""
     alarms = AlarmSystem()
     assert "ST" not in alarms.update({"ST": 0.09}, dt=65.0)
     assert "ST" not in alarms.update({"ST": 0.15}, dt=55.0)
+    assert "ST" not in alarms.update({"ST": None}, dt=1.0)
+    assert "ST" not in alarms.update({"ST": 0.15}, dt=55.0)
     assert alarms.update({"ST": 0.15}, dt=5.0)["ST"]["high"] is True
+    assert "ST" not in alarms.update({"ST": None}, dt=1.0)
+    assert alarms.update({"ST": 0.15}, dt=60.0)["ST"]["high"] is True
     assert "ST" not in alarms.update({"ST": 0.05}, dt=1.0)
-    assert "ST" not in alarms.update({"ST": None}, dt=65.0)
 
 
 def test_awake_mask_fio2_arming_and_hypoxic_alarm(engine_factory, advance_time):
@@ -524,3 +529,31 @@ def test_display_int_and_display_tenths_match_js_half_up_rounding():
     assert display_tenths(36.05) == 36.1
     assert display_tenths(35.94) == 35.9
     assert display_tenths(38.05) == pytest.approx(38.1, abs=1e-9)
+
+
+@pytest.mark.invariant
+def test_psv_bradypnea_raises_rr_low_and_apnea_backup_matches_light_monitors(engine_factory, advance_time):
+    """Non-apneic PSV bradypnea raises RR LOW, and light/full monitors agree on ApneaBackup on disconnect."""
+    psv = engine_factory(
+        config=SimulationConfig(mode="awake", dt=0.5, rng_seed=71), start=True, baseline_rr=7.0,
+    )
+    psv.set_airway_mode("ETT")
+    psv.set_vent_settings(rr=12.0, vt=0.5, peep=5.0, ie="1:2", mode="PSV", p_insp=10.0)
+    psv.set_vent_power(True)
+    psv.alarms.set_limits({"RR_min": 10.0})
+    advance_time(psv, 18.0, dt=0.5, monitors=True)
+    assert psv.vent._backup is False
+    assert psv.state.rr < 10.0
+    assert psv.state.alarms["RR"]["low"] is True
+
+    ab_full = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=73), start=True)
+    ab_full.set_vent_settings(rr=12.0, vt=0.5, peep=5.0, ie="1:2", mode="PSV", p_insp=14.0)
+    advance_time(ab_full, 25.0, dt=0.5, monitors=True)
+    assert ab_full.vent._backup is True
+    ab_light = copy.deepcopy(ab_full)
+    ab_full.set_airway_mode("None")
+    ab_light.set_airway_mode("None")
+    advance_time(ab_full, 0.5, dt=0.5, monitors=True)
+    advance_time(ab_light, 0.5, dt=0.5, monitors=False)
+    assert ("ApneaBackup" in ab_light.state.alarms) == ("ApneaBackup" in ab_full.state.alarms)
+    assert "ApneaBackup" in ab_light.state.alarms

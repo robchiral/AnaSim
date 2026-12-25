@@ -19,6 +19,7 @@ import marshal
 import re
 import shutil
 import struct
+import tempfile
 import tokenize
 import zipfile
 from pathlib import Path
@@ -164,13 +165,87 @@ def package_zip() -> bytes:
     return buffer.getvalue()
 
 
-def check_output_dir(out: Path) -> None:
-    """Refuse outputs whose replacement would delete sources or unrelated files."""
+_PACKAGE_NAME_RE = re.compile(r"^anasim-[0-9a-f]{12}\.zip$")
+_BUILD_MANIFEST_KEYS = frozenset({"app", "version", "package", "pyodide", "files"})
+
+
+def _expected_build_patterns(package_name: str) -> tuple[set[str], list[re.Pattern[str]]]:
+    exact = {"build.json", ".nojekyll", "LICENSE", "index.html", package_name}
+    patterns: list[re.Pattern[str]] = []
     source = ROOT / "anasim" / "web_assets"
-    if out == source or source in out.parents:
-        raise SystemExit(f"Refusing to build into {out}: it is inside the browser sources.")
-    if out.exists() and any(out.iterdir()) and not (out / "build.json").is_file():
-        raise SystemExit(f"Refusing to replace {out}: it is not empty and is not a previous build.")
+    for path in source.iterdir():
+        if not path.is_file() or path.name == "runtime.json":
+            continue
+        exact.add(path.name)
+        if path.suffix in {".js", ".css"}:
+            patterns.append(
+                re.compile(rf"^{re.escape(path.stem)}-[0-9a-f]{{12}}{re.escape(path.suffix)}$")
+            )
+    return exact, patterns
+
+
+def _validate_existing_build(out: Path) -> None:
+    """Confirm that a non-empty output directory is an unmodified previous AnaSim build."""
+    manifest_path = out / "build.json"
+    if not manifest_path.is_file() or manifest_path.is_symlink():
+        raise SystemExit(f"Refusing to replace {out}: it is not empty and is not a previous AnaSim build.")
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise SystemExit(f"Refusing to replace {out}: build.json is unreadable ({exc}).") from exc
+    if not isinstance(manifest, dict) or not set(manifest).issubset(_BUILD_MANIFEST_KEYS):
+        raise SystemExit(f"Refusing to replace {out}: build.json is not an AnaSim build manifest.")
+    if "app" in manifest and manifest["app"] != "anasim":
+        raise SystemExit(f"Refusing to replace {out}: build.json belongs to another app.")
+    version = manifest.get("version")
+    package = manifest.get("package")
+    pyodide = manifest.get("pyodide")
+    if (
+        not isinstance(version, str) or not version.strip()
+        or not isinstance(package, str) or not _PACKAGE_NAME_RE.fullmatch(package)
+        or not isinstance(pyodide, str) or not pyodide.startswith("https://cdn.jsdelivr.net/pyodide/")
+    ):
+        raise SystemExit(f"Refusing to replace {out}: build.json does not match AnaSim manifest fields.")
+    for required in (package, "index.html", "LICENSE"):
+        req_path = out / required
+        if not req_path.is_file() or req_path.is_symlink():
+            raise SystemExit(f"Refusing to replace {out}: missing expected AnaSim build file {required!r}.")
+    exact_allowed, regex_allowed = _expected_build_patterns(package)
+    manifest_files = manifest.get("files")
+    recorded_files: set[str] | None = None
+    if manifest_files is not None:
+        if not isinstance(manifest_files, list) or not all(
+            isinstance(name, str) and name and "/" not in name and "\\" not in name and name not in {".", ".."}
+            for name in manifest_files
+        ):
+            raise SystemExit(f"Refusing to replace {out}: invalid file list in build.json.")
+        recorded_files = set(manifest_files) | {"build.json", ".nojekyll"}
+    for entry in out.iterdir():
+        if entry.is_symlink() or not entry.is_file():
+            raise SystemExit(f"Refusing to replace {out}: unexpected non-file entry {entry.name!r}.")
+        name = entry.name
+        matches_known = name in exact_allowed or any(pat.fullmatch(name) for pat in regex_allowed)
+        if not matches_known or (recorded_files is not None and name not in recorded_files):
+            raise SystemExit(f"Refusing to replace {out}: unexpected file {name!r} in output directory.")
+
+
+def check_output_dir(out: Path) -> Path:
+    """Refuse outputs whose replacement would delete sources or unrelated files."""
+    if out.is_symlink() or (out.exists() and not out.is_dir()):
+        raise SystemExit(f"Refusing to replace {out}: target is not a directory.")
+    resolved = out.resolve()
+    source = (ROOT / "anasim" / "web_assets").resolve()
+    root_resolved = ROOT.resolve()
+    if (
+        resolved == source
+        or source in resolved.parents
+        or resolved == root_resolved
+        or resolved in root_resolved.parents
+    ):
+        raise SystemExit(f"Refusing to build into {out}: it overlaps the repository or browser sources.")
+    if resolved.exists() and any(resolved.iterdir()):
+        _validate_existing_build(resolved)
+    return resolved
 
 
 def fingerprint_assets(out: Path) -> None:
@@ -191,27 +266,24 @@ def fingerprint_assets(out: Path) -> None:
         path.rename(out / names[path.name])
 
 
-def build(
-    out: Path,
-    source_url: str | None = None,
+def _populate_build_dir(
+    target: Path,
     *,
+    source_url: str | None = None,
     ga_measurement_id: str | None = None,
-) -> None:
-    if ga_measurement_id is not None and not re.fullmatch(r"G-[A-Z0-9]+", ga_measurement_id):
-        raise SystemExit("Expected a GA4 measurement ID such as G-XXXXXXXXXX.")
-    check_output_dir(out)
-    if out.exists():
-        shutil.rmtree(out)
+) -> bytes:
+    """Write a complete fingerprinted AnaSim web bundle into an empty target directory."""
     shutil.copytree(
         ROOT / "anasim" / "web_assets",
-        out,
+        target,
         ignore=shutil.ignore_patterns("runtime.json"),
+        dirs_exist_ok=True,
     )
     data = package_zip()
     name = f"anasim-{hashlib.sha256(data).hexdigest()[:12]}.zip"
-    (out / name).write_bytes(data)
+    (target / name).write_bytes(data)
     pyodide_url = f"https://cdn.jsdelivr.net/pyodide/v{PYODIDE_VERSION}/full/"
-    worker_path = out / "worker.js"
+    worker_path = target / "worker.js"
     worker_src = worker_path.read_text(encoding="utf-8")
     inlined_build = json.dumps({"package": name, "pyodide": pyodide_url}, separators=(",", ":"))
     assert "const INLINED_BUILD = null;" in worker_src
@@ -219,7 +291,7 @@ def build(
         worker_src.replace("const INLINED_BUILD = null;", f"const INLINED_BUILD = {inlined_build};", 1),
         encoding="utf-8",
     )
-    index = out / "index.html"
+    index = target / "index.html"
     document = index.read_text()
     preload_tags = (
         '  <meta name="anasim-backend" content="pyodide">\n'
@@ -254,17 +326,57 @@ def build(
   </script>"""
             document = document.replace("<head>", tag, 1)
     index.write_text(document)
-    fingerprint_assets(out)
-    shutil.copyfile(ROOT / "LICENSE", out / "LICENSE")
+    fingerprint_assets(target)
+    shutil.copyfile(ROOT / "LICENSE", target / "LICENSE")
+    # GitHub Pages would otherwise run Jekyll over the site.
+    (target / ".nojekyll").touch()
     version = re.search(r'^__version__ = "([^"]+)"$', (ROOT / "anasim" / "__init__.py").read_text(), re.M)
     assert version is not None
-    (out / "build.json").write_text(json.dumps({
+    files = sorted({*(p.name for p in target.iterdir()), "build.json"})
+    (target / "build.json").write_text(json.dumps({
+        "app": "anasim",
         "version": version.group(1),
         "package": name,
         "pyodide": pyodide_url,
+        "files": files,
     }, indent=2) + "\n")
-    # GitHub Pages would otherwise run Jekyll over the site.
-    (out / ".nojekyll").touch()
+    return data
+
+
+def build(
+    out: Path,
+    source_url: str | None = None,
+    *,
+    ga_measurement_id: str | None = None,
+) -> None:
+    if ga_measurement_id is not None and not re.fullmatch(r"G-[A-Z0-9]+", ga_measurement_id):
+        raise SystemExit("Expected a GA4 measurement ID such as G-XXXXXXXXXX.")
+    out = check_output_dir(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=f".{out.name}.tmp-", dir=out.parent))
+    try:
+        data = _populate_build_dir(
+            staging,
+            source_url=source_url,
+            ga_measurement_id=ga_measurement_id,
+        )
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    backup: Path | None = None
+    try:
+        if out.exists():
+            backup = Path(tempfile.mkdtemp(prefix=f".{out.name}.bak-", dir=out.parent))
+            backup.rmdir()
+            out.rename(backup)
+        staging.rename(out)
+    except BaseException:
+        if backup is not None and backup.exists() and not out.exists():
+            backup.rename(out)
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    if backup is not None and backup.exists():
+        shutil.rmtree(backup)
     print(f"Built {out.relative_to(ROOT) if out.is_relative_to(ROOT) else out} ({len(data) // 1024} KB package)")
 
 
@@ -290,7 +402,7 @@ def main() -> None:
     if args.pyodide_version:
         print(PYODIDE_VERSION)
         return
-    build(args.out.resolve(), source_url=args.source_url, ga_measurement_id=args.ga_measurement_id)
+    build(args.out, source_url=args.source_url, ga_measurement_id=args.ga_measurement_id)
     if args.serve:
         serve(args.out.resolve(), args.port)
 

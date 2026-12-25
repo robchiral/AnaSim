@@ -140,7 +140,7 @@ class ArrhythmiaModel:
         if electrically_silent:
             self._post_shock_asystole = False
             return rhythm
-        stress = clamp01(max(ischemia, hypoxia))
+        stress = max(clamp01(ischemia), clamp01(hypoxia))
         if rhythm == RhythmType.SINUS_BRADY and self._recovering_brady:
             self._brady_s += dt
             rate_recovered = hr is not None and hr >= 65.0

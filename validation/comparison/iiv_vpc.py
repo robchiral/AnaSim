@@ -263,17 +263,6 @@ def _run_vitaldb_rep_shard(
     return case_idx, rep_start, rep_wins
 
 
-def _eval_vitaldb_vpc_case(args: tuple[tuple[dict[str, Any], dict[str, str]], int]) -> dict[str, Any] | None:
-    candidate, n_reps = args
-    prep = _prepare_vitaldb_vpc_case(candidate)
-    if prep is None:
-        return None
-    if prep["empty"]:
-        return {"caseid": prep["caseid"], "obs": {}, "typ": {}, "reps": [{} for _ in range(n_reps)]}
-    _, _, rep_wins = _run_vitaldb_rep_shard((0, prep, 0, n_reps))
-    return {"caseid": prep["caseid"], "obs": prep["obs"], "typ": prep["typ"], "reps": rep_wins}
-
-
 def _mover_wins(t_eval: np.ndarray, m_eval: np.ndarray, baseline_map: float) -> dict[str, float]:
     pct = 100.0 * (m_eval / baseline_map - 1.0)
     out: dict[str, float] = {}
