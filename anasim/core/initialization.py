@@ -121,11 +121,20 @@ def _initialize_awake(engine: SimulationEngine) -> None:
     runtime_core.update_pk_covariates(engine, engine.hemo.base_co_l_min)
     engine.pk_nore.equilibrate_endogenous()
     awake_pit = engine.hemo.config.pit_0 + engine.hemo.trend_pit_add_mmhg
-    if engine.hemo.trendelenburg_level > 0.0:
+    pos_active = (
+        engine.hemo.trendelenburg_level > 0.0
+        or engine.hemo.reverse_trend_level > 0.0
+        or engine.hemo.prone_level > 0.0
+        or engine.hemo.sitting_level > 0.0
+    )
+    if pos_active:
+        engine.aeration.chest_wall_stiffness = engine.hemo.position_chest_wall_stiffness_scale()
         engine.aeration.chest_wall_elastance_add = engine._combined_chest_wall_elastance_add()
         engine.aeration.lung_elastance_add = engine._trend_lung_elastance_add()
         engine.aeration.closing_pressure_add = engine._combined_closing_pressure_add()
         engine.aeration.airway_opening_pressure_add = engine._trend_airway_opening_pressure_add()
+        engine.aeration.position_frc_scale = engine.hemo.position_frc_scale
+        engine.aeration.prone_vq_homogenization = engine.hemo.prone_level
         engine._sync_resp_mech_after_aeration_jump()
         engine.resp.frc = engine.aeration.frc
     engine.hemo.initialize_steady_state(
@@ -137,7 +146,7 @@ def _initialize_awake(engine: SimulationEngine) -> None:
     )
     if awake_unconscious > 0.0:
         engine.state.loc = float(projection_core.loss_of_response(engine))
-    if awake_unconscious > 0.0 or engine.hemo.trendelenburg_level > 0.0:
+    if awake_unconscious > 0.0 or pos_active:
         runtime_core.update_airway_complications(engine, 0.0)
     met_factor = max(0.12, engine.thermal.metabolic_factor)
     if base_temp != 37.0 or engine.thermal.shiver_level > 0.0:
@@ -202,6 +211,10 @@ def _initialize_awake(engine: SimulationEngine) -> None:
         anesthetic_depth=clamp01(engine.thermal.depth_index),
         glucose_mg_dl=engine.glucose.arterial_glucose_mg_dl,
         trendelenburg_level=engine.hemo.trendelenburg_level,
+        reverse_trend_level=engine.hemo.reverse_trend_level,
+        prone_level=engine.hemo.prone_level,
+        sitting_level=engine.hemo.sitting_level,
+        head_hydrostatic_offset_mmhg=engine.hemo.head_hydrostatic_offset_mmhg,
     )
     runtime_core.update_pk_covariates(engine, hs_awake.co)
 
@@ -424,11 +437,19 @@ def _seed_steady_state_subsystems(
     engine.pk_nore.update_propofol(prop_cp)
     engine.pk_nore.equilibrate_endogenous()
     peep_init = engine.vent.settings.peep
-    if engine.hemo.trendelenburg_level > 0.0:
+    if (
+        engine.hemo.trendelenburg_level > 0.0
+        or engine.hemo.reverse_trend_level > 0.0
+        or engine.hemo.prone_level > 0.0
+        or engine.hemo.sitting_level > 0.0
+    ):
+        engine.aeration.chest_wall_stiffness = engine.hemo.position_chest_wall_stiffness_scale()
         engine.aeration.chest_wall_elastance_add = engine._combined_chest_wall_elastance_add(peep=peep_init)
         engine.aeration.lung_elastance_add = engine._trend_lung_elastance_add(peep=peep_init)
         engine.aeration.closing_pressure_add = engine._combined_closing_pressure_add()
         engine.aeration.airway_opening_pressure_add = engine._trend_airway_opening_pressure_add()
+        engine.aeration.position_frc_scale = engine.hemo.position_frc_scale
+        engine.aeration.prone_vq_homogenization = engine.hemo.prone_level
         engine._sync_resp_mech_after_aeration_jump()
     pit_init = (
         engine.hemo.config.pit_0
@@ -754,6 +775,10 @@ def _run_hidden_settle(
             volatile_luxury=clamp01(engine.state.mac_sevo + 0.5 * engine.state.mac_n2o),
             glucose_mg_dl=engine.glucose.arterial_glucose_mg_dl,
             trendelenburg_level=engine.hemo.trendelenburg_level,
+            reverse_trend_level=engine.hemo.reverse_trend_level,
+            prone_level=engine.hemo.prone_level,
+            sitting_level=engine.hemo.sitting_level,
+            head_hydrostatic_offset_mmhg=engine.hemo.head_hydrostatic_offset_mmhg,
         )
         if collect_capno:
             engine.state.capno_co2 = float(
@@ -822,12 +847,17 @@ def _run_hidden_settle(
         volatile_luxury=clamp01(engine.state.mac_sevo + 0.5 * engine.state.mac_n2o),
         glucose_mg_dl=engine.glucose.arterial_glucose_mg_dl,
         trendelenburg_level=engine.hemo.trendelenburg_level,
+        reverse_trend_level=engine.hemo.reverse_trend_level,
+        prone_level=engine.hemo.prone_level,
+        sitting_level=engine.hemo.sitting_level,
+        head_hydrostatic_offset_mmhg=engine.hemo.head_hydrostatic_offset_mmhg,
     )
-    prop_bis, adj_bis, eto_bis, midaz_bis = projection_core.bis_hypnotic_inputs(engine)
+    prop_bis, adj_bis, eto_bis, midaz_bis, remim_bis = projection_core.bis_hypnotic_inputs(engine)
     drug_bis = engine.bis.compute_bis(
         engine.bis._effective_hypnotic_ce(
             prop_bis, adj_bis, eto_bis, midaz_bis, mac_sevo=engine.state.mac_sevo,
             ce_dex=engine.state.dexmedetomidine_ce, ce_opioid=engine.state.opioid_ce,
+            ce_remimazolam=remim_bis,
         ),
         engine.state.mac_sevo,
         engine.state.ketamine_ce,
@@ -843,6 +873,7 @@ def _run_hidden_settle(
         ce_adjunct=adj_bis,
         ce_etomidate=eto_bis,
         ce_midazolam=midaz_bis,
+        ce_remimazolam=remim_bis,
         mac_sevo=engine.state.mac_sevo,
         ce_ketamine=engine.state.ketamine_ce,
         ce_opioid=engine.state.opioid_ce,

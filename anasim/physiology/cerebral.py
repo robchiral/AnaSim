@@ -109,11 +109,15 @@ class CerebralModel:
         volatile_luxury: float = 0.0,
         glucose_mg_dl: float = 90.0,
         trendelenburg_level: float = 0.0,
+        reverse_trend_level: float = 0.0,
+        prone_level: float = 0.0,
+        sitting_level: float = 0.0,
+        head_hydrostatic_offset_mmhg: float | None = None,
     ) -> None:
         """Seed baseline CBF ratio and adapted CSF PaCO2 without advancing anoxic timers."""
         pa_co2 = clamp_finite(float(pa_co2), 15.0, 200.0, self.csf_paco2)
         map_mmhg = clamp_finite(float(map_mmhg), 0.0, 300.0, self.baseline_map)
-        venous_pressure = clamp_finite(float(venous_pressure), 0.0, 100.0, 10.0)
+        venous_pressure = clamp_finite(float(venous_pressure), -5.0, 100.0, 10.0)
         hb = clamp_finite(float(hb), 0.0, 30.0, self.baseline_hb)
         saturation = clamp_finite(float(saturation), 0.0, 100.0, 98.0)
         ph = clamp_finite(float(ph), 6.2, 8.0, 7.4)
@@ -123,17 +127,41 @@ class CerebralModel:
         self.csf_paco2 = pa_co2
         self._trend_congestion = 0.0
         trend_l = clamp01(float(trendelenburg_level)) if math.isfinite(trendelenburg_level) else 0.0
+        rt_l = clamp01(float(reverse_trend_level)) if math.isfinite(reverse_trend_level) else 0.0
+        prone_l = clamp01(float(prone_level)) if math.isfinite(prone_level) else 0.0
+        sit_l = clamp01(float(sitting_level)) if math.isfinite(sitting_level) else 0.0
         venous_trend_icp = 0.55 * max(0.0, venous_pressure - 9.0) * trend_l if trend_l > 0.0 else 0.0
         trend_icp = (
             (4.5 * trend_l + venous_trend_icp) * (1.0 + 0.8 * clamp01(self.cortical_injury))
             if trend_l > 0.0
             else 0.0
         )
-        self.icp_mmhg = clamp(10.0 + 14.0 * clamp01(self.cortical_injury) + trend_icp, 6.0, 45.0)
+        # Prone raises ICP ~3-6 mmHg (Roth 2014; Nekludov 2006); reverse Trendelenburg
+        # and sitting lower ICP ~4.5-5.5 mmHg (Tankisi and Cold 2007; Feldman 1992; Ramos 2024).
+        prone_icp = (
+            (4.5 * prone_l + 0.35 * max(0.0, venous_pressure - 9.0) * prone_l)
+            * (1.0 + 0.7 * clamp01(self.cortical_injury))
+            if prone_l > 0.0
+            else 0.0
+        )
+        head_up_icp = -4.8 * rt_l - 5.5 * sit_l
+        icp_floor = 4.0 if (rt_l > 0.0 or sit_l > 0.0) else 6.0
+        self.icp_mmhg = clamp(
+            10.0 + 14.0 * clamp01(self.cortical_injury) + trend_icp + prone_icp + head_up_icp,
+            icp_floor,
+            45.0,
+        )
         outflow_pressure = max(self.icp_mmhg, venous_pressure)
-        # Head-below-heart hydrostatic gravity raises cerebral arterial and passive
-        # venous/ICP pressures together, preserving baseline CPP (Kalmar 2010, 2012).
-        cpp = map_mmhg + 4.5 * trend_l - outflow_pressure
+        # Hydrostatic arterial column: head-below-heart Trendelenburg raises brain arterial
+        # pressure alongside ICP (Kalmar 2010), while head-above-heart sitting/reverse-T
+        # subtracts the hydrostatic column without a venous-siphon offset because the IJV
+        # collapses as a Starling resistor (Valdueza 2000; Gisolf 2004; Drummond 2019).
+        hydro_offset = (
+            (-4.5 * trend_l + 8.5 * rt_l + 21.8 * sit_l)
+            if head_hydrostatic_offset_mmhg is None
+            else clamp_finite(float(head_hydrostatic_offset_mmhg), -20.0, 45.0, 0.0)
+        )
+        cpp = max(0.0, map_mmhg - hydro_offset) - outflow_pressure
         pressure = clamp01((cpp - self._ccp_shift) / self._cpp_span)
         upper_breakthrough = 1.0 + 0.55 * clamp01((cpp - self._upper_cpp) / 40.0)
         oxygen = max(0.0, hb * saturation) * self._inv_ref_o2
@@ -204,6 +232,10 @@ class CerebralModel:
         glucose_mg_dl: float = 90.0,
         vasodilator_icp_add: float = 0.0,
         trendelenburg_level: float = 0.0,
+        reverse_trend_level: float = 0.0,
+        prone_level: float = 0.0,
+        sitting_level: float = 0.0,
+        head_hydrostatic_offset_mmhg: float | None = None,
     ) -> None:
         if not math.isfinite(dt) or dt <= 0.0:
             return
@@ -211,7 +243,7 @@ class CerebralModel:
         if math.isfinite(pa_co2 + map_mmhg + venous_pressure + hb + saturation + ph + temp_c + glucose_mg_dl):
             pa_co2 = 15.0 if pa_co2 < 15.0 else (200.0 if pa_co2 > 200.0 else float(pa_co2))
             map_mmhg = 0.0 if map_mmhg < 0.0 else (300.0 if map_mmhg > 300.0 else float(map_mmhg))
-            venous_pressure = 0.0 if venous_pressure < 0.0 else (100.0 if venous_pressure > 100.0 else float(venous_pressure))
+            venous_pressure = -5.0 if venous_pressure < -5.0 else (100.0 if venous_pressure > 100.0 else float(venous_pressure))
             hb = 0.0 if hb < 0.0 else (30.0 if hb > 30.0 else float(hb))
             saturation = 0.0 if saturation < 0.0 else (100.0 if saturation > 100.0 else float(saturation))
             ph = 6.2 if ph < 6.2 else (8.0 if ph > 8.0 else float(ph))
@@ -220,7 +252,7 @@ class CerebralModel:
         else:
             pa_co2 = clamp_finite(float(pa_co2), 15.0, 200.0, self.csf_paco2)
             map_mmhg = clamp_finite(float(map_mmhg), 0.0, 300.0, 0.0)
-            venous_pressure = clamp_finite(float(venous_pressure), 0.0, 100.0, 10.0)
+            venous_pressure = clamp_finite(float(venous_pressure), -5.0, 100.0, 10.0)
             hb = clamp_finite(float(hb), 0.0, 30.0, 0.0)
             saturation = clamp_finite(float(saturation), 0.0, 100.0, 0.0)
             ph = clamp_finite(float(ph), 6.2, 8.0, 7.4)
@@ -246,6 +278,9 @@ class CerebralModel:
         # Robba 2016) and gradually adds venous congestion / autoregulatory drift over >2-3 h
         # (Schramm 2014).
         trend_l = clamp01(float(trendelenburg_level)) if math.isfinite(trendelenburg_level) else 0.0
+        rt_l = clamp01(float(reverse_trend_level)) if math.isfinite(reverse_trend_level) else 0.0
+        prone_l = clamp01(float(prone_level)) if math.isfinite(prone_level) else 0.0
+        sit_l = clamp01(float(sitting_level)) if math.isfinite(sitting_level) else 0.0
         if trend_l > 0.0 or self._trend_congestion > 0.0:
             cong_tau = 3.0 * 3600.0 if trend_l > self._trend_congestion else 1800.0
             self._trend_congestion += (trend_l - self._trend_congestion) * -math.expm1(-dt / cong_tau)
@@ -258,15 +293,29 @@ class CerebralModel:
             if (trend_l > 0.0 or self._trend_congestion > 0.0)
             else 0.0
         )
-        target_icp = clamp(10.0 + co2_icp + edema_icp + vaso_icp + trend_icp, 6.0, 45.0)
+        prone_icp = (
+            (4.5 * prone_l + 0.35 * max(0.0, venous_pressure - 9.0) * prone_l)
+            * (1.0 + 0.7 * clamp01(self.cortical_injury))
+            if prone_l > 0.0
+            else 0.0
+        )
+        head_up_icp = -4.8 * rt_l - 5.5 * sit_l
+        icp_floor = 4.0 if (rt_l > 0.0 or sit_l > 0.0) else 6.0
+        target_icp = clamp(10.0 + co2_icp + edema_icp + vaso_icp + trend_icp + prone_icp + head_up_icp, icp_floor, 45.0)
         if target_icp != self.icp_mmhg:
             icp_tau = 45.0 if target_icp > self.icp_mmhg else 120.0
             self.icp_mmhg += (target_icp - self.icp_mmhg) * -math.expm1(-dt / icp_tau)
         outflow_pressure = max(self.icp_mmhg, venous_pressure)
-        # Matched hydrostatic arterial/venous column preserves CPP during passive head-down
-        # tilt (Kalmar 2010, 2012), while excess non-hydrostatic ICP (pneumoperitoneum,
-        # hypercapnia, NTG, prolonged >3 h edema) still reduces CPP and autoregulatory reserve.
-        cpp = map_mmhg + 4.5 * trend_l - outflow_pressure
+        # Starling-resistor cerebral perfusion (Drummond 2019; Valdueza 2000; Gisolf 2004):
+        # head-up sitting/reverse-T subtracts the arterial hydrostatic column while collapsed
+        # IJVs prevent a matching negative venous siphon, whereas head-down Trendelenburg
+        # raises arterial and passive venous/ICP pressures together (Kalmar 2010, 2012).
+        hydro_offset = (
+            (-4.5 * trend_l + 8.5 * rt_l + 21.8 * sit_l)
+            if head_hydrostatic_offset_mmhg is None
+            else clamp_finite(float(head_hydrostatic_offset_mmhg), -20.0, 45.0, 0.0)
+        )
+        cpp = max(0.0, map_mmhg - hydro_offset) - outflow_pressure
         eff_ccp_shift = self._ccp_shift + 5.0 * self._trend_congestion
         # Normal supply holds above CPP 40 mmHg (MAP 50 at ICP 10 mmHg), shifted
         # rightward in chronic hypertension.

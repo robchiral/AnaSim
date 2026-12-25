@@ -291,11 +291,22 @@ class PulmonaryEmbolismModel:
         if self._last_position == "trendelenburg":
             # Head-down tilt reduces the surgical-site-to-RA hydrostatic air entrainment gradient.
             pos_head_mmhg = 8.5
+            max_scale = 1.25
         elif self._last_position == "left_lateral":
             pos_head_mmhg = 11.0
+            max_scale = 1.25
+        elif self._last_position == "reverse_trendelenburg":
+            pos_head_mmhg = 15.5
+            max_scale = 1.45
+        elif self._last_position == "sitting":
+            # Sitting / beach-chair places cranial venous sinuses ~25-30 cm above RA,
+            # creating subatmospheric venous pressure and high VAE entrainment (Black 1988; Mirski 2007).
+            pos_head_mmhg = 24.0
+            max_scale = 1.85
         else:
             pos_head_mmhg = 13.0
-        entrainment_gradient_scale = clamp((pos_head_mmhg - eff_venous) / 8.0, 0.0, 1.25)
+            max_scale = 1.25
+        entrainment_gradient_scale = clamp((pos_head_mmhg - eff_venous) / 8.0, 0.0, max_scale)
         if not self._pending_thrombolysis:
             self._step_once(
                 dt,

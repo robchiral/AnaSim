@@ -77,6 +77,7 @@ from .projection import (
     airway_reflex_tolerance,
     arterial_perfusion_thresholds,
     arterial_ph_and_ica,
+    arterial_transducer_offset_mmhg,
     assisted_positive_pressure,
     blood_viscosity_ratio,
     build_snapshot_from_models,
@@ -90,6 +91,7 @@ from .projection import (
     effective_mask_seal,
     effective_midazolam_ce,
     effective_myocardial_temp_c,
+    effective_remimazolam_ce,
     extubation_tolerance,
     has_active_cardiac_crisis,
     is_arterial_mechanical_perfusing,
@@ -188,7 +190,7 @@ def _step_monitors_light(
     state = engine.state
     state.respiratory_fatigue = float(engine.resp_mech.effort.muscle.fatigue)
     mac_sevo = engine.pk_sevo.state.mac
-    (prop_bis, adjunct_bis, eto_bis, midaz_bis), loc_val, tol_val = depth_monitor_inputs(engine, mac_sevo)
+    (prop_bis, adjunct_bis, eto_bis, midaz_bis, remim_bis), loc_val, tol_val = depth_monitor_inputs(engine, mac_sevo)
     bis_val = engine.bis.step(
         dt,
         prop_bis,
@@ -201,6 +203,7 @@ def _step_monitors_light(
         ce_adjunct=adjunct_bis,
         ce_etomidate=eto_bis,
         ce_midazolam=midaz_bis,
+        ce_remimazolam=remim_bis,
         ce_dex=state.dexmedetomidine_ce,
     )
     _step_bis_display(engine, dt, bis_val)
@@ -285,8 +288,10 @@ def _step_monitors_light(
             dbp_val = map_val
     state.sbp = sbp_val
     state.dbp = dbp_val
-    state.art_map = map_val
-    state.art_pressure = map_val
+    art_zero = arterial_transducer_offset_mmhg(engine)
+    state.arterial_transducer_level = engine.config.arterial_transducer_level
+    state.art_map = max(0.0, map_val - art_zero)
+    state.art_pressure = max(0.0, map_val - art_zero)
     pp_light = sbp_val - dbp_val
     art_pulsatile = (
         math.isfinite(pp_light)
@@ -296,8 +301,8 @@ def _step_monitors_light(
             or (comp_press is not None and comp_press[3])
         )
     )
-    state.art_sbp = sbp_val if art_pulsatile else math.nan
-    state.art_dbp = dbp_val if art_pulsatile else math.nan
+    state.art_sbp = max(0.0, sbp_val - art_zero) if art_pulsatile else math.nan
+    state.art_dbp = max(0.0, dbp_val - art_zero) if art_pulsatile else math.nan
     venous_mean = float(hemo_state.venous_pressure) if math.isfinite(hemo_state.venous_pressure) else 0.0
     average_cvp(state, venous_mean, dt)
     connected = circuit_connected(engine)
@@ -348,6 +353,7 @@ def _commit_pk_interaction_pools(engine: SimulationEngine, circulation: float) -
     """Commit unstepped PK drug-drug interaction pool deltas under the given circulation."""
     prop_c1 = engine._pk_propofol.state.c1
     midaz_c1 = engine._pk_midazolam.state.c1
+    remi_c1 = engine._pk_remi.state.c1
     neo_c1 = engine._pk_neostigmine.state.c1
     neo_ce_nmj = engine._pk_neostigmine.state.ce_nmj
     sux_c1 = engine._pk_succinylcholine.state.c1
@@ -358,6 +364,10 @@ def _commit_pk_interaction_pools(engine: SimulationEngine, circulation: float) -
     if midaz_c1 or engine._inter_midaz_cp or engine._last_inter_midaz_cp:
         engine._inter_midaz_cp = max(
             0.0, commit_arterial_step(engine._inter_midaz_cp, engine._last_inter_midaz_cp, midaz_c1, circulation),
+        )
+    if remi_c1 or engine._inter_remi_c1 or engine._last_inter_remi_c1:
+        engine._inter_remi_c1 = max(
+            0.0, commit_arterial_step(engine._inter_remi_c1, engine._last_inter_remi_c1, remi_c1, circulation),
         )
     if neo_c1 or engine._inter_neo_c1 or engine._last_inter_neo_c1:
         engine._inter_neo_c1 = max(
@@ -373,6 +383,7 @@ def _commit_pk_interaction_pools(engine: SimulationEngine, circulation: float) -
         )
     engine._last_inter_prop_cp = prop_c1
     engine._last_inter_midaz_cp = midaz_c1
+    engine._last_inter_remi_c1 = remi_c1
     engine._last_inter_neo_c1 = neo_c1
     engine._last_inter_neo_ce_nmj = neo_ce_nmj
     engine._last_inter_sux_c1 = sux_c1
@@ -431,6 +442,15 @@ def sync_all_circulation(
                     0.0, commit_arterial_step(engine._inter_midaz_cp, engine._last_inter_midaz_cp, midaz_c1, 1.0),
                 )
             engine._last_inter_midaz_cp = midaz_c1
+        remi_c1 = engine._pk_remi.state.c1
+        if remi_c1 != engine._last_inter_remi_c1:
+            if engine._inter_remi_c1 == engine._last_inter_remi_c1:
+                engine._inter_remi_c1 = remi_c1 if remi_c1 > 0.0 else 0.0
+            else:
+                engine._inter_remi_c1 = max(
+                    0.0, commit_arterial_step(engine._inter_remi_c1, engine._last_inter_remi_c1, remi_c1, 1.0),
+                )
+            engine._last_inter_remi_c1 = remi_c1
         neo_c1 = engine._pk_neostigmine.state.c1
         if neo_c1 != engine._last_inter_neo_c1:
             if engine._inter_neo_c1 == engine._last_inter_neo_c1:
@@ -644,7 +664,13 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
         or nx.unconsciousness > 0.0
         or nx.absorbed_epi_ng_ml > 0.0
     ):
-        nx.step(dt, circulation=pre_circ, trendelenburg_level=hemo.trendelenburg_level)
+        nx.step(
+            dt,
+            circulation=pre_circ,
+            trendelenburg_level=hemo.trendelenburg_level,
+            reverse_trend_level=hemo.reverse_trend_level,
+            sitting_level=hemo.sitting_level,
+        )
     if nx.epidural_catheter and nx.epidural_infusion_ml_hr > 0.0:
         epi_pk = engine.pk.get(nx.epidural_infusion_drug)
         if isinstance(epi_pk, _EpiduralAbsorptionPK):
@@ -784,6 +810,7 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
     if tox_has_input:
         tox_ph = engine._tox_ph
         midaz_eff = effective_midazolam_ce(engine)
+        remim_eff = effective_remimazolam_ce(engine)
         tox_sao2 = (
             regional_arterial_gases(engine, "coronary")[0]
             if (ecmo.is_arterial_support or engine.resp.has_regional_arterial_pools)
@@ -793,6 +820,7 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
             dt, neural_ce=lidocaine.state.ce_neuro, cardiac_ce=lidocaine.state.ce_cv,
             ph=tox_ph,
             propofol_ce=state.propofol_ce, midazolam_ce=midaz_eff,
+            remimazolam_ce=remim_eff,
             mac_sevo=state.mac_sevo, motor_strength=state.twitch / 100.0,
             cortical_function=engine.cerebral.cortical_function,
             mac_n2o=state.mac_n2o,
@@ -888,6 +916,7 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
             muscle_strength=central_muscle_strength(engine),
             propofol_ce=state.propofol_ce,
             midazolam_ce=effective_midazolam_ce(engine),
+            remimazolam_ce=effective_remimazolam_ce(engine),
             mac_sevo=state.mac_sevo,
             surgical_stress=1.0 if engine.disturbance_active else 0.0,
             paco2=opioid_paco2,
@@ -1092,14 +1121,19 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
         pp_symp *= 1.0 - engine.neuraxial.surgical_analgesia(pneumo_site)
         pp.step(dt, circulation=circ, brainstem_viability=brainstem_viability, sympathetic_keep=pp_symp)
     engine.aeration.chest_wall_stiffness = (
-        mh.chest_wall_stiffness
-        + engine.pneumothorax.chest_wall_stiffness_add
-        + engine.opioid_toxicity.chest_wall_stiffness_add
+        (
+            mh.chest_wall_stiffness
+            + engine.pneumothorax.chest_wall_stiffness_add
+            + engine.opioid_toxicity.chest_wall_stiffness_add
+        )
+        * engine.hemo.position_chest_wall_stiffness_scale()
     )
     engine.aeration.chest_wall_elastance_add = engine._combined_chest_wall_elastance_add()
     engine.aeration.lung_elastance_add = engine._trend_lung_elastance_add()
     engine.aeration.closing_pressure_add = engine._combined_closing_pressure_add()
     engine.aeration.airway_opening_pressure_add = engine._trend_airway_opening_pressure_add()
+    engine.aeration.position_frc_scale = engine.hemo.position_frc_scale
+    engine.aeration.prone_vq_homogenization = engine.hemo.prone_level
     engine.aeration.pleural_collapse = engine.pneumothorax.lung_collapse_fraction
     engine.aeration.crisis_shunt = 1.0 - (
         (1.0 - engine.pneumothorax.shunt_fraction) * (1.0 - engine.embolism.extra_shunt)
@@ -1227,6 +1261,10 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
         glucose_mg_dl=engine.glucose.arterial_glucose_mg_dl,
         vasodilator_icp_add=engine.hemo.vasodilator_icp_add,
         trendelenburg_level=engine.hemo.trendelenburg_level,
+        reverse_trend_level=engine.hemo.reverse_trend_level,
+        prone_level=engine.hemo.prone_level,
+        sitting_level=engine.hemo.sitting_level,
+        head_hydrostatic_offset_mmhg=engine.hemo.head_hydrostatic_offset_mmhg,
     )
     if update_monitors:
         step_monitors(
@@ -2999,10 +3037,12 @@ def update_pk_covariates(engine: SimulationEngine, co_curr: float, *, dt: float 
     # Drug-drug PK interactions follow arterial-lagged concentrations so zero-flow arrest
     # neither resets existing interactions nor leaps discontinuously at infinitesimal flow.
     midazolam = engine._pk_midazolam
+    remimazolam = engine._pk_remimazolam
     neostigmine = engine._pk_neostigmine
     succinylcholine = engine._pk_succinylcholine
     prop_c1 = propofol.state.c1
     midaz_c1 = midazolam.state.c1
+    remi_c1 = engine._pk_remi.state.c1
     neo_c1 = neostigmine.state.c1
     neo_ce_nmj = neostigmine.state.ce_nmj
     sux_c1 = succinylcholine.state.c1
@@ -3014,6 +3054,10 @@ def update_pk_covariates(engine: SimulationEngine, co_curr: float, *, dt: float 
         if midaz_c1 or engine._inter_midaz_cp or engine._last_inter_midaz_cp:
             engine._inter_midaz_cp = max(
                 0.0, advance_arterial_lag(engine._inter_midaz_cp, engine._last_inter_midaz_cp, midaz_c1, dt, circulation, 8.0),
+            )
+        if remi_c1 or engine._inter_remi_c1 or engine._last_inter_remi_c1:
+            engine._inter_remi_c1 = max(
+                0.0, advance_arterial_lag(engine._inter_remi_c1, engine._last_inter_remi_c1, remi_c1, dt, circulation, 8.0),
             )
         if neo_c1 or engine._inter_neo_c1 or engine._last_inter_neo_c1:
             engine._inter_neo_c1 = max(
@@ -3033,6 +3077,7 @@ def update_pk_covariates(engine: SimulationEngine, co_curr: float, *, dt: float 
     if dt > 0.0:
         engine._last_inter_prop_cp = prop_c1
         engine._last_inter_midaz_cp = midaz_c1
+        engine._last_inter_remi_c1 = remi_c1
         engine._last_inter_neo_c1 = neo_c1
         engine._last_inter_neo_ce_nmj = neo_ce_nmj
         engine._last_inter_sux_c1 = sux_c1
@@ -3048,6 +3093,10 @@ def update_pk_covariates(engine: SimulationEngine, co_curr: float, *, dt: float 
         if midaz_inter != engine._applied_inter_midaz_cp:
             propofol.update_midazolam(midaz_inter)
             engine._applied_inter_midaz_cp = midaz_inter
+        remi_inter = engine._inter_remi_c1
+        if engine._remim_all_idx in engine._active_pk_all and remi_inter != engine._applied_remim_remi_c1:
+            remimazolam.update_remifentanil(remi_inter)
+            engine._applied_remim_remi_c1 = remi_inter
         neo_c1_inter = engine._inter_neo_c1
         neo_ce_inter = engine._inter_neo_ce_nmj
         if neo_c1_inter != engine._applied_inter_neo_c1 or neo_ce_inter != engine._applied_inter_neo_ce_nmj:
@@ -3077,6 +3126,7 @@ def update_pk_covariates(engine: SimulationEngine, co_curr: float, *, dt: float 
                 model.state.c1 > 0.0
                 or getattr(model, "_m6g_actual", 0.0) > 0.0
                 or getattr(model, "_m6g_normal", 0.0) > 0.0
+                or getattr(model, "_cns7054_c1", 0.0) > 0.0
                 or (model is engine._pk_adenosine and model.has_mass())
             ):
                 model.remove_blood(lost_l, base_bv_l)
@@ -3097,10 +3147,12 @@ def update_pk_covariates(engine: SimulationEngine, co_curr: float, *, dt: float 
     renal_perf = engine.hemo.renal_perfusion
     temp_c = engine.state.temp_c
 
-    # Unbound propofol fraction rises inversely with plasma albumin dilution
-    # (CPB PK in Hiraoka 2004, extended via circulation-lagged arterial albumin).
+    # Unbound propofol and remimazolam (~92% HSA-bound; Inoue 2026, Ohno 2026)
+    # fractions rise inversely with plasma albumin dilution (CPB PK in Hiraoka 2004,
+    # extended via circulation-lagged arterial albumin).
     alb_g_l = max(12.0, engine.hemo.fluids.arterial_plasma_albumin_g_l)
     propofol.effect_input_fraction = clamp(40.0 / alb_g_l, 1.0, 2.0)
+    remimazolam.effect_input_fraction = clamp(40.0 / alb_g_l, 1.0, 2.8)
 
     last_scale = engine._pk_hemo_scale_cache
     # Changes below 0.1% leave concentrations unchanged at display precision.
@@ -3170,7 +3222,7 @@ def _beta2_dose_ratio(engine: SimulationEngine) -> float:
     cfg = engine.hemo.config
     labetalol_ce = engine.state.labetalol_ce
     esmolol_ce = engine.state.esmolol_ce
-    dr = 1.0
+    dr = 1.35 if engine.patient.chronic_beta_blocker else 1.0
     if labetalol_ce > 0.0:
         dr += labetalol_ce / cfg.labetalol_kb_beta
     if esmolol_ce > 0.0:
@@ -3362,7 +3414,7 @@ def update_airway_complications(engine: SimulationEngine, dt: float) -> None:
                 pos_mult = (
                     airway_tuning.lateral_collapse_multiplier
                     if engine.hemo.position == "left_lateral"
-                    else 1.0
+                    else (0.60 if engine.hemo.position in ("prone", "sitting") else 1.0)
                 )
                 collapse = (
                     max(sedated_collapse * adjunct_mult, awake_nmba_collapse * adjunct_mult)
@@ -3745,10 +3797,12 @@ def step_hemodynamics_from_engine(
         epi_ce, phenyl_ce, vaso_ce = raw_get(pk, "epi").state.ce, raw_get(pk, "phenyl").state.ce, raw_get(pk, "vaso").state.ce
         dobu_ce, mil_ce, esmolol_ce = raw_get(pk, "dobu").state.ce, raw_get(pk, "milri").state.ce, raw_get(pk, "esmolol").state.ce
         ntg_ce, nicardipine_ce = raw_get(pk, "nitroglycerin").state.ce, raw_get(pk, "nicardipine").state.ce
+        clevidipine_ce = engine._pk_clevidipine.state.ce
         adeno_ce = engine._pk_adenosine.state.ce
         labetalol_ce, glyco_ce, atropine_ce = raw_get(pk, "labetalol").state.ce, raw_get(pk, "glyco").state.ce, engine._pk_atropine.state.ce
         ephedrine_ce, neostigmine_ce = raw_get(pk, "ephedrine").state.ce, engine._pk_neostigmine.state.ce
         amiodarone_ce, midazolam_ce = amiodarone_state.ce, engine._pk_midazolam.state.ce
+        remimazolam_ce = engine._pk_remimazolam.state.ce
         etomidate_ce, mb_ce = engine._pk_etomidate.state.ce, raw_get(pk, "methylene_blue").state.ce
     else:
         state = engine.state
@@ -3756,10 +3810,12 @@ def step_hemodynamics_from_engine(
         epi_ce, phenyl_ce, vaso_ce = state.epi_ce, state.phenyl_ce, state.vaso_ce
         dobu_ce, mil_ce, esmolol_ce = state.dobu_ce, state.mil_ce, state.esmolol_ce
         ntg_ce, nicardipine_ce = state.nitroglycerin_ce, state.nicardipine_ce
+        clevidipine_ce = state.clevidipine_ce
         adeno_ce = state.adenosine_ce
         labetalol_ce, glyco_ce, atropine_ce = state.labetalol_ce, state.glyco_ce, state.atropine_ce
         ephedrine_ce, neostigmine_ce = state.ephedrine_ce, state.neostigmine_ce
         amiodarone_ce, midazolam_ce = state.amiodarone_ce, state.midazolam_ce
+        remimazolam_ce = state.remimazolam_ce
         etomidate_ce, mb_ce = state.etomidate_ce, state.methylene_blue_ce
     furo_pk = engine._pk_furosemide
     furo_veno_ce = furo_pk.state.ce_cv
@@ -3794,6 +3850,7 @@ def step_hemodynamics_from_engine(
         ce_mil=mil_ce,
         ce_ntg=ntg_ce,
         ce_nicardipine=nicardipine_ce,
+        ce_clevidipine=clevidipine_ce,
         ce_furosemide_veno=furo_veno_ce,
         furosemide_er_mcg_min=furo_er,
         ce_adenosine=adeno_ce,
@@ -3825,6 +3882,7 @@ def step_hemodynamics_from_engine(
         ph=hemo_ph,
         ph_37=hemo_ph_37,
         ce_midazolam=effective_midazolam_ce(engine, midazolam_ce),
+        ce_remimazolam=effective_remimazolam_ce(engine, remimazolam_ce, include_tolerance=False),
         ce_etomidate=etomidate_ce,
         mac_n2o=mac_n2o,
         shivering=shivering,

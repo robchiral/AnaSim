@@ -899,3 +899,77 @@ def test_nicardipine_terminal_pk_and_coronary_vasodilator_cfr_ceiling(engine_fac
     assert svt_nic.hemo.coronary.st_depression_mv > svt.hemo.coronary.st_depression_mv + 0.015
     assert svt_ntg.hemo.coronary.supply_demand_ratio > svt.hemo.coronary.supply_demand_ratio + 0.03
     assert svt_ntg.hemo.coronary.st_depression_mv < svt.hemo.coronary.st_depression_mv - 0.01
+
+
+@pytest.mark.clinical
+def test_clevidipine_arterial_selectivity_rapid_washout_hypothermia_hpv_and_guardrails(
+    engine_factory, advance_time,
+):
+    """Bailey 2002 / Kieler-Jensen 2000 / Ericsson 1999a, 1999b, 2000 / Vuylsteke 2000:
+    clevidipine produces dose-dependent arterial SVR/MAP fall with preserved CVP/ICP and PVR
+    reduction, ultrashort esterase washout (CSHT <2.5 min), hypothermia-slowed clearance (~1.8x
+    at 30 C), renal/hepatic independence, HPV attenuation, and CCB safety advisories in LAST/MH."""
+    from anasim.core.clinical_actions import check_drug_administration
+    from anasim.patient.pk_models import ClevidipinePK
+
+    # 1. Kieler-Jensen 2000 arterial selectivity, PVR lowering, and neutral CVP/ICP.
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
+    advance_time(eng, 60.0, dt=1.0, monitors=False)
+    map0, svr0, cvp0, icp0, sv0 = (
+        eng.state.map, eng.state.svr, eng.state.cvp, eng.cerebral.icp_mmhg, eng.state.sv,
+    )
+    eng.set_drug_rate("clevidipine", 12.0)
+    advance_time(eng, 300.0, dt=2.0, monitors=False)
+    assert eng.state.svr < svr0 * 0.85
+    assert eng.state.map < map0 - 7.0
+    assert eng.state.sv >= sv0 * 0.99
+    assert abs(eng.state.cvp - cvp0) < 0.6
+    assert abs(eng.cerebral.icp_mmhg - icp0) < 0.25
+
+    # Ultrashort washout after stopping infusion (CSHT <2.5 min; Ericsson 2000).
+    ce_end = eng.state.clevidipine_ce
+    eng.set_drug_rate("clevidipine", 0.0)
+    advance_time(eng, 150.0, dt=1.0, monitors=False)
+    assert eng.state.clevidipine_ce < 0.50 * ce_end
+    advance_time(eng, 210.0, dt=2.0, monitors=False)
+    assert eng.state.clevidipine_ce < 0.22 * ce_end
+    assert eng.state.map > map0 - 3.0
+
+    # 2. Ericsson 1999a: hypothermia 30 C vs 37 C raises steady-state Ce ~1.8x; renal/hepatic independent.
+    pk_37 = ClevidipinePK(Patient())
+    pk_30 = ClevidipinePK(Patient())
+    pk_organ = ClevidipinePK(Patient(renal_function=0.1, hepatic_function=0.5))
+    pk_37.update_hemodynamics(1.0, 1.0, temp_c=37.0)
+    pk_30.update_hemodynamics(1.0, 1.0, temp_c=30.0)
+    pk_organ.update_hemodynamics(1.0, 1.0, temp_c=37.0)
+    rate_ug_s = 6.0 * 1000.0 / 3600.0
+    for _ in range(180):
+        pk_37.step(5.0, rate_ug_s)
+        pk_30.step(5.0, rate_ug_s)
+        pk_organ.step(5.0, rate_ug_s)
+    assert 1.65 <= pk_30.state.ce / pk_37.state.ce <= 2.00
+    assert pk_organ.state.ce == pytest.approx(pk_37.state.ce, rel=1e-6)
+
+    # 3. HPV inhibition lowers PaO2 in obese lung.
+    ob = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1),
+        start=True, weight=130.0, height=170.0,
+    )
+    advance_time(ob, 120.0, dt=5.0, monitors=False)
+    pao2_0 = ob.resp.state.p_arterial_o2
+    ob.set_drug_rate("clevidipine", 16.0)
+    advance_time(ob, 420.0, dt=5.0, monitors=False)
+    assert ob.resp.state.p_arterial_o2 < pao2_0 - 6.0
+
+    # 4. Clinical CCB guardrails during LAST and MH.
+    last_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
+    last_eng.trigger_last_crisis("bupivacaine", 150.0)
+    advance_time(last_eng, 30.0, dt=1.0, monitors=False)
+    fb_last = check_drug_administration(last_eng, "clevidipine")
+    assert fb_last is not None and fb_last.code == "ccb_in_last"
+
+    mh_eng = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=1), start=True)
+    mh_eng.start_malignant_hyperthermia()
+    advance_time(mh_eng, 30.0, dt=1.0, monitors=False)
+    fb_mh = check_drug_administration(mh_eng, "clevidipine")
+    assert fb_mh is not None and fb_mh.code == "ccb_in_mh"

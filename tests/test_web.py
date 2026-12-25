@@ -108,6 +108,11 @@ def validation_session():
 
 INVALID_COMMANDS: list[tuple[str, dict[str, Any], str | None]] = [
     ("position", {"position": "upright"}, "position"),
+    ("arterial_transducer_level", {"level": "ankle"}, "arterial_transducer_level"),
+    ("drug_bolus", {"key": "clevidipine", "amount": 2.0}, "bolus"),
+    ("drug_rate", {"key": "clevidipine", "rate": 40.0}, None),
+    ("drug_rate", {"key": "remimazolam", "rate": 30.0}, None),
+    ("drug_target", {"key": "remimazolam", "target": 10.0}, None),
     # Ventilator settings
     ("vent", {"mode": "SIMV"}, None),
     ("vent", {"p_max": 8}, None),
@@ -1693,7 +1698,7 @@ def test_maintenance_starts_on_low_flow_air_o2_with_ui_tci_subset(maint_type):
     assert snap["vitals"]["rhythm"] == snap["controls"]["ecg_rhythm"]
     assert snap["vitals"]["st_depression_mv"] == pytest.approx(0.0)
     ui_tci_keys = {d["key"] for d in parse(maint.info())["drugs"] if d["tci_unit"] is not None}
-    assert ui_tci_keys == {"propofol", "remi", "fentanyl", "dexmedetomidine"}
+    assert ui_tci_keys == {"propofol", "remimazolam", "remi", "fentanyl", "dexmedetomidine"}
 
 
 def test_extubation_to_mask_stops_ventilator_while_disconnect_keeps_it_running():
@@ -1760,7 +1765,7 @@ def test_obstructive_shock_cases_enable_central_line_and_stream_cvp(advance_web_
 def test_lines_placed_mid_session_take_over_and_hand_back_the_blood_pressure_source(advance_web_session):
     session = WebSession({**PATIENT, "mode": "steady_state", "arterial_line_enabled": False})
     before = advance_web_session(session, 60)
-    assert before["controls"]["lines"] == {"arterial": False, "central": False}
+    assert before["controls"]["lines"] == {"arterial": False, "central": False, "arterial_zero": "heart"}
     assert before["trends"][-1]["map_time"] < before["trends"][-1]["time"]
 
     cmd(session, "arterial_line", placed=True)
@@ -1772,7 +1777,7 @@ def test_lines_placed_mid_session_take_over_and_hand_back_the_blood_pressure_sou
     info = parse(session.info())
     texts = [entry["text"] for entry in info["timeline"]]
     assert texts.count("Arterial line placed") == 1 and texts.count("Central line placed") == 1
-    assert last["controls"]["lines"] == {"arterial": True, "central": True}
+    assert last["controls"]["lines"] == {"arterial": True, "central": True, "arterial_zero": "heart"}
     assert last["trends"][-1]["map"] == last["vitals"]["art"][2] < 40
     assert last["alarms"]["MAP"] == "low" and "MAPExtreme" in last["alarms"]
     assert info["arterial_line"] is True
@@ -2203,3 +2208,92 @@ def test_web_vasodilators_furosemide_adenosine_and_trendelenburg_round_trip(adva
             saw_pause = True
             break
     assert saw_pause
+
+
+def test_web_remimazolam_clevidipine_positions_zeroing_and_phenotypes(advance_web_session):
+    """WebSession exposes remimazolam (manual + TCI + Ringer's advisory), clevidipine, all 6
+    positions, arterial transducer zeroing, and all 4 cardiovascular phenotype booleans."""
+    s = WebSession({
+        **PATIENT,
+        "mode": "steady_state",
+        "tci_enabled": True,
+        "arterial_line_enabled": True,
+        "position": "sitting",
+        "arterial_transducer_level": "brain",
+        "aortic_stenosis": True,
+        "pulmonary_hypertension": True,
+        "chronic_acei_arb": True,
+        "chronic_beta_blocker": True,
+    })
+    info = parse(s.info())
+    drugs = {d["key"]: d for d in info["drugs"]}
+    assert {"remimazolam", "clevidipine"} <= drugs.keys()
+    assert drugs["remimazolam"]["tci_unit"] == "mcg/mL"
+    assert drugs["clevidipine"]["rate_unit"] == "mg/hr" and drugs["clevidipine"]["allow_bolus"] is False
+    assert info["patient"]["aortic_stenosis"] is True
+    assert info["patient"]["pulmonary_hypertension"] is True
+    assert info["patient"]["chronic_acei_arb"] is True
+    assert info["patient"]["chronic_beta_blocker"] is True
+
+    snap = advance_web_session(s, 5)
+    assert snap["controls"]["position"] == "sitting"
+    assert snap["controls"]["allowed_positions"] == [
+        "sitting", "reverse_trendelenburg", "supine", "trendelenburg", "left_lateral",
+    ]
+    assert snap["controls"]["lines"]["arterial_zero"] == "brain"
+    assert snap["vitals"]["art"][2] < snap["vitals"]["nibp"][2] - 12.0 if snap["vitals"]["nibp"] else True
+
+    # Sitting (beach-chair) allows lowering flat/tilted and returning to sitting, but not prone.
+    for pos in ("reverse_trendelenburg", "supine", "trendelenburg", "left_lateral", "sitting"):
+        cmd(s, "position", position=pos)
+        assert s.snapshot()["controls"]["position"] == pos
+    with pytest.raises(ValueError, match="Cannot change position"):
+        cmd(s, "position", position="prone")
+    assert s.snapshot()["controls"]["position"] == "sitting"
+
+    # Supine session allows table tilts and left lateral, but rejects prone and sitting.
+    s_sup = WebSession({**PATIENT, "mode": "awake", "position": "supine"})
+    assert s_sup.snapshot()["controls"]["allowed_positions"] == [
+        "supine", "left_lateral", "trendelenburg", "reverse_trendelenburg",
+    ]
+    for pos in ("trendelenburg", "reverse_trendelenburg", "left_lateral", "supine"):
+        cmd(s_sup, "position", position=pos)
+        assert s_sup.snapshot()["controls"]["position"] == pos
+    for forbidden in ("prone", "sitting"):
+        with pytest.raises(ValueError, match="Cannot change position"):
+            cmd(s_sup, "position", position=forbidden)
+    assert s_sup.snapshot()["controls"]["position"] == "supine"
+
+    # Prone session allows emergency flip to supine (then horizontal tilts), but never sitting.
+    s_prone = WebSession({**PATIENT, "mode": "awake", "position": "prone"})
+    assert s_prone.snapshot()["controls"]["allowed_positions"] == ["prone", "supine"]
+    for forbidden in ("sitting", "trendelenburg", "reverse_trendelenburg"):
+        with pytest.raises(ValueError, match="Cannot change position"):
+            cmd(s_prone, "position", position=forbidden)
+    cmd(s_prone, "position", position="supine")
+    assert s_prone.snapshot()["controls"]["allowed_positions"] == [
+        "supine", "left_lateral", "trendelenburg", "reverse_trendelenburg", "prone",
+    ]
+    cmd(s_prone, "position", position="trendelenburg")
+    assert s_prone.snapshot()["controls"]["position"] == "trendelenburg"
+    with pytest.raises(ValueError, match="Cannot change position"):
+        cmd(s_prone, "position", position="sitting")
+
+    cmd(s, "arterial_transducer_level", level="heart")
+    assert s.snapshot()["controls"]["lines"]["arterial_zero"] == "heart"
+    with pytest.raises(ValueError, match="arterial_transducer_level"):
+        cmd(s, "arterial_transducer_level", level="ankle")
+
+    # Remimazolam TCI + manual infusion + Ringer's precipitation advisory; clevidipine infusion.
+    cmd(s, "run", running=True)
+    cmd(s, "drug_target", key="remimazolam", target=1.2)
+    assert s.engine.get_drug_state("remimazolam")["is_tci"] is True
+    cmd(s, "drug_rate", key="remimazolam", rate=1.0)
+    fl_res = cmd(s, "fluid", kind="plasmalyte", volume_ml=250)
+    assert fl_res["feedback"]["code"] == "remimazolam_ringers_precipitation"
+    assert cmd(s, "drug_rate", key="clevidipine", rate=4.0)["medication"]["key"] == "clevidipine"
+
+    # Non-bool phenotype values are rejected atomically.
+    for field in ("aortic_stenosis", "pulmonary_hypertension", "chronic_acei_arb", "chronic_beta_blocker"):
+        with pytest.raises(ValueError, match=field):
+            WebSession({**PATIENT, field: "yes"})

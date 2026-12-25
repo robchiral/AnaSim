@@ -23,6 +23,43 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Sherry et al. (1995). *J Cardiothorac Vasc Anesth*. [Propofol infusion in normal and low cardiac output states](https://pubmed.ncbi.nlm.nih.gov/7579104/).
 - Fowler et al. (1986). *Circulation*. [Beta-adrenergic receptor down-regulation and subsensitivity in heart failure](https://pubmed.ncbi.nlm.nih.gov/3022962/).
 - Steen et al. (1978). *Circulation*. [Dopamine, dobutamine, and epinephrine after cardiopulmonary bypass](https://pubmed.ncbi.nlm.nih.gov/618630/).
+- Marcus et al. (1982). *N Engl J Med*. [Decreased coronary flow reserve in aortic stenosis with normal coronary arteries](https://pubmed.ncbi.nlm.nih.gov/6215582/).
+- Rajappan et al. (2002). *Circulation*. [Coronary microcirculatory dysfunction in aortic stenosis](https://pubmed.ncbi.nlm.nih.gov/11815430/).
+- Lumley et al. (2016). *J Am Coll Cardiol*. [Coronary physiology during exercise and vasodilation in severe aortic stenosis](https://pubmed.ncbi.nlm.nih.gov/27515327/).
+- Bendel et al. (2007). *Acta Anaesthesiol Scand*. [Propofol versus etomidate induction hypotension in severe aortic stenosis](https://pubmed.ncbi.nlm.nih.gov/17390417/).
+- Burup Kristensen et al. (2012). *Cardiovasc Ultrasound*. [Atrial fibrillation in aortic stenosis](https://pubmed.ncbi.nlm.nih.gov/23006976/).
+- Goertz et al. (1993). *Anesthesiology*. [Phenylephrine bolus effects on left ventricular function in coronary disease and aortic stenosis](https://pubmed.ncbi.nlm.nih.gov/8489054/).
+- Goertz et al. (1994). *Anesthesiology*. [Phenylephrine bolus effects on left ventricular filling in coronary disease and aortic stenosis](https://pubmed.ncbi.nlm.nih.gov/8042810/).
+- Tashiro et al. (2014). *Eur Heart J*. [Perioperative risk of noncardiac surgery in severe aortic stenosis](https://pubmed.ncbi.nlm.nih.gov/24553722/).
+- Trip et al. (2015). *Eur Respir J*. [Right ventricular diastolic stiffness in pulmonary hypertension](https://pubmed.ncbi.nlm.nih.gov/25882798/).
+- Oakland et al. (2021). *J Appl Physiol*. [Arterial load and right ventricular-vascular coupling in pulmonary hypertension](https://pubmed.ncbi.nlm.nih.gov/34043473/).
+- Pilkington et al. (2015). *Anaesthesia*. [Pulmonary hypertension management in noncardiac surgery](https://pubmed.ncbi.nlm.nih.gov/25267493/).
+- McGlothlin et al. (2022). *J Heart Lung Transplant*. [ISHLT consensus statement on perioperative pulmonary hypertension and right heart failure](https://pubmed.ncbi.nlm.nih.gov/36123001/).
+- Tello et al. (2019). *Circ Cardiovasc Imaging*. [Right ventricular-arterial coupling in severe pulmonary hypertension](https://pubmed.ncbi.nlm.nih.gov/31500448/).
+- Missant et al. (2011). *Eur J Anaesthesiol*. [Thoracic epidural cardiac sympathetic blockade and right ventricular homeometric autoregulation in pigs](https://pubmed.ncbi.nlm.nih.gov/21505344/).
+- Arrigo et al. (2024). *Eur Heart J Acute Cardiovasc Care*. [Diagnosis and treatment of right ventricular failure from acute afterload increase](https://pubmed.ncbi.nlm.nih.gov/38135288/).
+- Kerbaul et al. (2006). *J Cardiothorac Vasc Anesth*. [Sevoflurane effects on right ventricular performance and pulmonary vascular resistance in pigs](https://pubmed.ncbi.nlm.nih.gov/16616661/).
+- Kwak et al. (2002). *Anaesthesia*. [Phenylephrine versus norepinephrine in chronic pulmonary hypertension](https://pubmed.ncbi.nlm.nih.gov/11843735/).
+- Tayama et al. (2007). *Interact Cardiovasc Thorac Surg*. [Arginine vasopressin for vasodilatory hypotension with pulmonary hypertension after cardiac surgery](https://pubmed.ncbi.nlm.nih.gov/17704123/).
+- Colson et al. (1992). *Anesth Analg*. [Hemodynamic effects of anesthesia during chronic ACE inhibitor therapy](https://pubmed.ncbi.nlm.nih.gov/1595911/).
+- Coriat et al. (1994). *Anesthesiology*. [Chronic ACE inhibition and hemodynamic responses to anesthetic induction](https://pubmed.ncbi.nlm.nih.gov/8053578/).
+- Brabant et al. (1999). *Anesth Analg*. [Anesthetic induction hemodynamics during chronic angiotensin II receptor antagonist therapy](https://pubmed.ncbi.nlm.nih.gov/10589613/).
+- Bertrand et al. (2001). *Anesth Analg*. [Preoperative continuation versus discontinuation of angiotensin II receptor antagonists](https://pubmed.ncbi.nlm.nih.gov/11133595/).
+- Licker et al. (1996). *Anesthesiology*. [Chronic ACE inhibitor attenuation of adrenergic pressor responsiveness in cardiac surgery](https://pubmed.ncbi.nlm.nih.gov/8638832/).
+- Boccara et al. (2003). *Anesthesiology*. [Terlipressin versus norepinephrine for refractory hypotension during renin-angiotensin system blockade](https://pubmed.ncbi.nlm.nih.gov/12766641/).
+- Tuman et al. (1995). *Anesth Analg*. [ACE inhibitors and vasoconstrictor requirements after cardiopulmonary bypass](https://pubmed.ncbi.nlm.nih.gov/7864410/).
+- Mekontso-Dessap et al. (2001). *Ann Thorac Surg*. [Risk factors for post-cardiopulmonary bypass vasoplegia](https://pubmed.ncbi.nlm.nih.gov/11383777/).
+- Morales et al. (2003). *Ann Thorac Surg*. [Prophylactic vasopressin for post-cardiopulmonary bypass hypotension](https://pubmed.ncbi.nlm.nih.gov/12645718/).
+- Roshanov et al. (2017). *Anesthesiology*. [Withholding versus continuing ACE inhibitors or ARBs before noncardiac surgery (VISION)](https://pubmed.ncbi.nlm.nih.gov/27775997/).
+- Marcucci et al. (2023). *Ann Intern Med*. [Hypotension-avoidance versus hypertension-avoidance strategies in noncardiac surgery (POISE-3)](https://pubmed.ncbi.nlm.nih.gov/37094336/).
+- Legrand et al. (2024). *JAMA*. [Continuation versus discontinuation of renin-angiotensin system inhibitors before noncardiac surgery (STOP-or-NOT)](https://pubmed.ncbi.nlm.nih.gov/39212270/).
+- Nassiri et al. (2015). *J Allergy Clin Immunol*. [Ramipril and metoprolol mast-cell priming in human and murine anaphylaxis](https://pubmed.ncbi.nlm.nih.gov/25441633/).
+- Pontén et al. (1983). *Anesth Analg*. [Maintenance versus withdrawal of long-term metoprolol therapy in coronary surgery](https://pubmed.ncbi.nlm.nih.gov/6338760/).
+- Stone et al. (1988). *Anesthesiology*. [Preoperative beta-adrenergic blockade and perioperative myocardial ischemia](https://pubmed.ncbi.nlm.nih.gov/2895596/).
+- Sear et al. (1994). *Br J Anaesth*. [Antihypertensive therapy and hemodynamic responses to induction and intubation](https://pubmed.ncbi.nlm.nih.gov/7946853/).
+- Carpenter et al. (1992). *Anesthesiology*. [Incidence and risk factors for bradycardia and hypotension during spinal anesthesia](https://pubmed.ncbi.nlm.nih.gov/1599111/).
+- Lowes et al. (2001). *Int J Cardiol*. [Milrinone versus dobutamine in heart failure during chronic carvedilol therapy](https://pubmed.ncbi.nlm.nih.gov/11744130/).
+- Metra et al. (2002). *J Am Coll Cardiol*. [Dobutamine versus enoximone in heart failure during chronic metoprolol or carvedilol therapy](https://pubmed.ncbi.nlm.nih.gov/12383572/).
 - Wagner et al. (1977). *J Clin Invest*. [Ventilation-perfusion inequality in COPD](https://pubmed.ncbi.nlm.nih.gov/833271/).
 - DeGaute et al. (1981). *Am Rev Respir Dis*. [Controlled oxygen therapy in acute exacerbation of COPD](https://pubmed.ncbi.nlm.nih.gov/6789729/).
 - Robinson et al. (2000). *Am J Respir Crit Care Med*. [Hypoventilation and V/Q redistribution in oxygen-induced hypercapnia in COPD](https://pubmed.ncbi.nlm.nih.gov/10806149/).
@@ -86,9 +123,26 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Benthuysen et al. (1986). *Anesthesiology*. [Physiology of alfentanil-induced rigidity in surgical patients](https://pubmed.ncbi.nlm.nih.gov/3008595/).
 - Bennett et al. (1997). *Anesthesiology*. [Vocal cord closure as the primary cause of difficult mask ventilation after sufentanil](https://pubmed.ncbi.nlm.nih.gov/9366458/).
 
-### Midazolam and etomidate
+### Midazolam, remimazolam, and etomidate
 
 - Albrecht et al. (1999). *Clin Pharmacol Ther*. [Midazolam PK/PD and age](https://pubmed.ncbi.nlm.nih.gov/10391668/).
+- Eleveld et al. (2025). *Br J Anaesth*. [Remimazolam PK/PD model and dosing for anesthesia and sedation](https://pubmed.ncbi.nlm.nih.gov/40312166/).
+- Schüttler et al. (2020). *Anesthesiology*. [Remimazolam and CNS7054 PK and clinical PD during continuous infusion](https://pubmed.ncbi.nlm.nih.gov/31972655/).
+- Stöhr et al. (2021). *Br J Anaesth*. [Remimazolam PK in hepatic and renal impairment](https://pubmed.ncbi.nlm.nih.gov/34246461/).
+- Doi et al. (2020). *J Anesth*. [Remimazolam versus propofol randomized trial for general anesthesia](https://pubmed.ncbi.nlm.nih.gov/32417976/).
+- Chae et al. (2022). *Br J Anaesth*. [Intravenous bolus remimazolam PD for loss of consciousness](https://pubmed.ncbi.nlm.nih.gov/35562226/).
+- Shirozu et al. (2022). *J Anesth*. [Processed EEG and BIS indicators during remimazolam general anesthesia](https://pubmed.ncbi.nlm.nih.gov/34999964/).
+- Zhou et al. (2024). *Anesth Analg*. [Remimazolam-propofol hypnotic interaction dose-response study](https://pubmed.ncbi.nlm.nih.gov/38412109/).
+- Vellinga et al. (2025). *Anesthesiology*. [Remifentanil influence on remimazolam PK and PD in healthy volunteers](https://pubmed.ncbi.nlm.nih.gov/40067039/).
+- Masui (2023). *J Anesth*. [Reappearance of remimazolam sedation after flumazenil reversal](https://pubmed.ncbi.nlm.nih.gov/36114320/).
+- Oh et al. (2023). *J Clin Anesth*. [Remimazolam with flumazenil versus propofol emergence profiles](https://pubmed.ncbi.nlm.nih.gov/37506483/).
+- Li et al. (2026). *Br J Anaesth*. [Remimazolam resedation risk after flumazenil reversal in older adults](https://pubmed.ncbi.nlm.nih.gov/43167176/).
+- Qiu et al. (2022). *Front Med (Lausanne)*. [Hemodynamic stability of remimazolam versus propofol](https://pubmed.ncbi.nlm.nih.gov/36004376/).
+- Fechner et al. (2024). *Anaesthesia*. [SURE-TIVA randomized trial of remimazolam versus propofol post-induction hypotension](https://pubmed.ncbi.nlm.nih.gov/38221513/).
+- Min et al. (2025). *Korean J Anesthesiol*. [Remimazolam versus etomidate post-induction hypotension in coronary bypass surgery](https://pubmed.ncbi.nlm.nih.gov/39748752/).
+- Kleiman et al. (2020). *Br J Clin Pharmacol*. [Heart-rate and electrocardiographic assessment of intravenous remimazolam](https://pubmed.ncbi.nlm.nih.gov/32144789/).
+- Itaya et al. (2026). *Br J Anaesth*. [Asymmetric autonomic cardiovascular regulation under remimazolam](https://pubmed.ncbi.nlm.nih.gov/42995051/).
+- Sasaki et al. (2021). *Br J Anaesth*. [Ringer's acetate solution precipitation of remimazolam](https://pubmed.ncbi.nlm.nih.gov/33358048/).
 - Vuyk et al. (2009). *Anesth Analg*. [Midazolam reduces propofol clearance](https://pubmed.ncbi.nlm.nih.gov/19372331/).
 - Lichtenbelt et al. (2010). *Anesth Analg*. [Propofol reduces midazolam distribution and clearance](https://pubmed.ncbi.nlm.nih.gov/20435936/).
 - Short et al. (1992). *Br J Anaesth*. [Midazolam-propofol hypnotic synergy](https://pubmed.ncbi.nlm.nih.gov/1389820/).
@@ -578,7 +632,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Kosinski et al. (1984). *J Am Coll Cardiol*. [Hemodynamic effects of IV amiodarone](https://pubmed.ncbi.nlm.nih.gov/6470338/).
 - Munoz et al. (1988). *Eur Heart J*. [IV amiodarone with and without Tween 80](https://pubmed.ncbi.nlm.nih.gov/3280316/).
 
-### Direct vasodilators (nitroglycerin and nicardipine)
+### Direct vasodilators (nitroglycerin, nicardipine, and clevidipine)
 
 - McNiff et al. (1981). *J Pharm Sci*. [Nitroglycerin pharmacokinetics after intravenous infusion in normal subjects](https://pubmed.ncbi.nlm.nih.gov/6101155/).
 - Noonan et al. (1985). *J Pharmacokinet Biopharm*. [Dose dependent pharmacokinetics of nitroglycerin after multiple intravenous infusions in healthy volunteers](https://pubmed.ncbi.nlm.nih.gov/3932639/).
@@ -618,6 +672,15 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Vincent et al. (1997). *J Cardiothorac Vasc Anesth*. [Intravenous nicardipine for postoperative arterial hypertension](https://pubmed.ncbi.nlm.nih.gov/9105985/).
 - Nishiyama et al. (2000). *Can J Anaesth*. [Continuous nicardipine infusion after evacuation of acute cerebral hemorrhage](https://pubmed.ncbi.nlm.nih.gov/11132741/).
 - Suard et al. (2025). *Clin Pharmacol Ther*. [Oxygenation effects of nicardipine versus urapidil in intensive care](https://pubmed.ncbi.nlm.nih.gov/39604146/).
+- Ericsson et al. (1999a). *Eur J Pharm Sci*. [In vitro whole-blood esterase hydrolysis and protein binding of clevidipine](https://pubmed.ncbi.nlm.nih.gov/10072476/).
+- Ericsson et al. (1999b). *Eur J Clin Pharmacol*. [Clevidipine PK and PD in healthy volunteers](https://pubmed.ncbi.nlm.nih.gov/10206087/).
+- Ericsson et al. (2000). *Anesthesiology*. [Short- and long-term infusion clevidipine PK and arteriovenous differences](https://pubmed.ncbi.nlm.nih.gov/10754618/).
+- Bailey et al. (2002). *Anesthesiology*. [Clevidipine dose-finding PK/PD study in adult cardiac surgical patients](https://pubmed.ncbi.nlm.nih.gov/11981147/).
+- Vuylsteke et al. (2000). *Br J Anaesth*. [Clevidipine PK and pulmonary extraction during hypothermic cardiopulmonary bypass](https://pubmed.ncbi.nlm.nih.gov/11094580/).
+- Kieler-Jensen et al. (2000). *Acta Anaesthesiol Scand*. [Coronary and systemic hemodynamics of clevidipine after coronary artery surgery](https://pubmed.ncbi.nlm.nih.gov/10695913/).
+- Powroznyk et al. (2003). *Eur J Anaesthesiol*. [Clevidipine versus sodium nitroprusside after coronary artery surgery](https://pubmed.ncbi.nlm.nih.gov/12974590/).
+- Aronson et al. (2008). *Anesth Analg*. [ECLIPSE randomized trials comparing clevidipine to nitroglycerin, nitroprusside, and nicardipine](https://pubmed.ncbi.nlm.nih.gov/18806012/).
+- Lemkuil et al. (2016). *J Neurosurg Anesthesiol*. [Clevidipine effects on cerebral blood flow velocity and CO₂ reactivity in healthy volunteers](https://pubmed.ncbi.nlm.nih.gov/26447497/).
 
 ### Adenosine
 
@@ -1071,6 +1134,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Frank et al. (1997). *JAMA*. [Perioperative thermoregulation](https://pubmed.ncbi.nlm.nih.gov/9087467/).
 - Kurz et al. (1995a). *Anesth Analg*. [Morphometric influences on intraoperative core temperature](https://pubmed.ncbi.nlm.nih.gov/7864426/).
 - Kurz et al. (1995b). *Anesth Analg*. [Midazolam and thermoregulatory control](https://pubmed.ncbi.nlm.nih.gov/7618734/).
+- Lee et al. (2022b). *Medicina (Kaunas)*. [Core body temperature under remimazolam versus propofol anesthesia](https://pubmed.ncbi.nlm.nih.gov/35630107/).
+- Choi et al. (2025). *Clin Interv Aging*. [Core body temperature under remimazolam versus sevoflurane in older adults](https://pubmed.ncbi.nlm.nih.gov/41170298/).
 - Kurz et al. (1995c). *Anesthesiology*. [Alfentanil effects on sweating, vasoconstriction, and shivering thresholds](https://pubmed.ncbi.nlm.nih.gov/7631951/).
 - Ozaki et al. (1997). *Anesth Analg*. [Age and vasoconstriction threshold during sevoflurane anesthesia](https://pubmed.ncbi.nlm.nih.gov/9141926/).
 - Ikeda et al. (2001). *Anesth Analg*. [Ketamine induction reduces redistribution hypothermia](https://pubmed.ncbi.nlm.nih.gov/11574360/).
@@ -1102,7 +1167,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 ## Ventilator waveforms
 
 - GE Healthcare. [Avance Carestation 8.X participant guide](https://www.gehealthcare.com/-/jssmedia/60148736cbc34131bbebbec747b696af.pdf).
-- Lee et al. (2022). *Sci Data*. [VitalDB waveforms and numerics](https://pubmed.ncbi.nlm.nih.gov/35676300/).
+- Lee et al. (2022a). *Sci Data*. [VitalDB waveforms and numerics](https://pubmed.ncbi.nlm.nih.gov/35676300/).
 - Jonson et al. (1993). *J Appl Physiol*. [Human tissue viscoelasticity](https://pubmed.ncbi.nlm.nih.gov/8376259/).
 - D'Angelo et al. (1991). *J Appl Physiol*. [Pulmonary and chest-wall mechanics in anesthetized paralyzed humans](https://pubmed.ncbi.nlm.nih.gov/1885455/).
 - Eissa et al. (1991). *J Appl Physiol*. [Viscoelastic behavior of the respiratory system in adult respiratory distress syndrome](https://pubmed.ncbi.nlm.nih.gov/1885468/).
@@ -1198,6 +1263,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Morales Castro et al. (2025). *Ann Am Thorac Soc*. [Propofol and fentanyl PK/PD during venovenous ECMO](https://pubmed.ncbi.nlm.nih.gov/39383576/).
 - Heith et al. (2019). *J Pediatr Pharmacol Ther*. [Hydromorphone versus fentanyl sequestration in an ex vivo pediatric ECMO circuit](https://pubmed.ncbi.nlm.nih.gov/31337991/).
 - Gao et al. (2026). *Clin Transl Sci*. [Population pharmacokinetics of intravenous hydromorphone during adult ECMO](https://pubmed.ncbi.nlm.nih.gov/42438343/).
+- Nørholt et al. (2026). *ASAIO J*. [Ex vivo ECMO circuit sequestration of remimazolam versus midazolam](https://pubmed.ncbi.nlm.nih.gov/40554619/).
+- Inoue et al. (2026). *J Cardiothorac Vasc Anesth*. [Total and unbound remimazolam concentrations during cardiopulmonary bypass](https://pubmed.ncbi.nlm.nih.gov/41708364/).
 - Dasta et al. (1983). *Crit Care Med*. [Nitroglycerin loss to polyurethane bubble-oxygenator cardiopulmonary bypass circuits](https://pubmed.ncbi.nlm.nih.gov/6401237/).
 - Dasta et al. (1986). *J Clin Pharmacol*. [Cardiopulmonary bypass effects on nitroglycerin clearance with bubble oxygenators](https://pubmed.ncbi.nlm.nih.gov/3082941/).
 - Booth et al. (1991). *Anesth Analg*. [Nitroglycerin sequestration across bubble versus polypropylene membrane oxygenators](https://pubmed.ncbi.nlm.nih.gov/1900982/).
@@ -1310,11 +1377,48 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Schramm et al. (2014). *Anaesthesia*. [Time course of cerebrovascular autoregulation during extreme Trendelenburg positioning](https://pubmed.ncbi.nlm.nih.gov/24256501/).
 - Robba et al. (2016). *Br J Anaesth*. [Non-invasive intracranial pressure assessment during pneumoperitoneum and Trendelenburg positioning](https://pubmed.ncbi.nlm.nih.gov/27956677/).
 - Mavrocordatos et al. (2000). *J Neurosurg Anesthesiol*. [Neck position and head elevation effects on intracranial pressure in anesthetized patients](https://pubmed.ncbi.nlm.nih.gov/10636614/).
+- Feldman et al. (1992). *J Neurosurg*. [Head elevation effects on intracranial pressure, cerebral perfusion pressure, and cerebral blood flow](https://pubmed.ncbi.nlm.nih.gov/1730949/).
+- Tankisi and Cold (2007). *J Neurosurg*. [Reverse Trendelenburg position and intracranial pressure during craniotomy](https://pubmed.ncbi.nlm.nih.gov/17410706/).
+- Ramos et al. (2024). *Neurocrit Care*. [Head elevation effects on intracranial pressure and cerebral perfusion pressure meta-analysis](https://pubmed.ncbi.nlm.nih.gov/38886326/).
+- Perilli et al. (2000). *Anesth Analg*. [Reverse Trendelenburg respiratory mechanics and gas exchange in morbid obesity](https://pubmed.ncbi.nlm.nih.gov/11094011/).
+- Boyce et al. (2003). *Obes Surg*. [Reverse Trendelenburg positioning and safe apnea time in morbid obesity](https://pubmed.ncbi.nlm.nih.gov/12630606/).
+- Pelosi et al. (1995). *Anesth Analg*. [Prone positioning respiratory mechanics, FRC, and oxygenation during general anesthesia](https://pubmed.ncbi.nlm.nih.gov/7726438/).
+- Pelosi et al. (1996). *Anesth Analg*. [Prone positioning pulmonary mechanics and oxygenation in obese surgical patients](https://pubmed.ncbi.nlm.nih.gov/8780285/).
+- Palmon et al. (1998). *Anesth Analg*. [Frame dependence of pulmonary mechanics in the prone position](https://pubmed.ncbi.nlm.nih.gov/9806704/).
+- Kumaresan et al. (2018). *Anesthesiology*. [Prone positioning effects on transpulmonary pressures and end-expiratory lung volume](https://pubmed.ncbi.nlm.nih.gov/29521672/).
+- Nyrén et al. (2010). *Anesthesiology*. [Regional lung ventilation and perfusion in prone versus supine ventilated humans](https://pubmed.ncbi.nlm.nih.gov/20179506/).
+- Henderson et al. (2013). *J Appl Physiol*. [Gravitational ventilation-perfusion uniformity in prone versus supine human lungs](https://pubmed.ncbi.nlm.nih.gov/23620488/).
+- Guérin et al. (2013). *N Engl J Med*. [Prone positioning in severe ARDS (PROSEVA)](https://pubmed.ncbi.nlm.nih.gov/23688302/).
+- Vieillard-Baron et al. (2007). *Chest*. [Prone positioning unloading of the right ventricle in severe ARDS](https://pubmed.ncbi.nlm.nih.gov/17925425/).
+- McNulty et al. (1992). *J Clin Anesth*. [Prone positioning effects on inferior vena cava pressure and surgical bleeding](https://pubmed.ncbi.nlm.nih.gov/1610579/).
+- Toyota and Amaki (1998). *J Clin Anesth*. [Transesophageal echocardiographic hemodynamics of the prone position](https://pubmed.ncbi.nlm.nih.gov/9526935/).
+- Sudheer et al. (2006). *Anaesthesia*. [Prone hemodynamic responses under propofol TIVA versus inhalation anesthesia](https://pubmed.ncbi.nlm.nih.gov/16430566/).
+- Xia et al. (2016). *J Clin Anesth*. [Enhanced ephedrine pressor response in the prone versus supine position](https://pubmed.ncbi.nlm.nih.gov/27185685/).
+- Nekludov et al. (2006). *Acta Anaesthesiol Scand*. [Prone positioning effects on oxygenation and intracranial pressure](https://pubmed.ncbi.nlm.nih.gov/16923086/).
+- Roth et al. (2014). *Neurocrit Care*. [Intracranial pressure during prone positioning in acute brain injury](https://pubmed.ncbi.nlm.nih.gov/24985500/).
+- Mazer et al. (2003). *Resuscitation*. [Pilot study of reverse cardiopulmonary resuscitation in the prone position](https://pubmed.ncbi.nlm.nih.gov/12804805/).
+- Douma et al. (2020). *Resuscitation*. [Prone cardiopulmonary resuscitation scoping review](https://pubmed.ncbi.nlm.nih.gov/32707142/).
+- Ibañez and Raurich (1982). *Intensive Care Med*. [Normal functional residual capacity in sitting versus supine adults](https://pubmed.ncbi.nlm.nih.gov/7119270/).
+- Dalrymple et al. (1979). *Br J Anaesth*. [Cardiorespiratory effects of the sitting position in neurosurgery](https://pubmed.ncbi.nlm.nih.gov/518805/).
+- Buhre et al. (2000). *Br J Anaesth*. [Intrathoracic blood volume redistribution in the sitting position](https://pubmed.ncbi.nlm.nih.gov/10793596/).
+- Larsen et al. (2014). *Front Physiol*. [Cardiovascular responses to beach-chair versus supine induction of anesthesia](https://pubmed.ncbi.nlm.nih.gov/24904427/).
+- Drummond (2019). *Anesth Analg*. [Hydrostatic arterial pressure gradient and cerebral perfusion pressure in upright postures](https://pubmed.ncbi.nlm.nih.gov/30883421/).
+- Valdueza et al. (2000). *Lancet*. [Postural collapse of internal jugular venous outflow](https://pubmed.ncbi.nlm.nih.gov/10675123/).
+- Gisolf et al. (2004). *J Physiol*. [Cerebral venous outflow partitioning across posture and central venous pressure](https://pubmed.ncbi.nlm.nih.gov/15284348/).
+- Pohl and Cullen (2005). *J Clin Anesth*. [Cerebral ischemia during upright beach-chair shoulder surgery](https://pubmed.ncbi.nlm.nih.gov/16171668/).
+- McCulloch et al. (2010). *Anaesth Intensive Care*. [Beach-chair relative hypotension and middle cerebral artery blood velocity](https://pubmed.ncbi.nlm.nih.gov/20514957/).
+- Murphy et al. (2010). *Anesth Analg*. [Cerebral desaturation events in beach-chair versus lateral decubitus shoulder surgery](https://pubmed.ncbi.nlm.nih.gov/20508134/).
+- Murphy et al. (2014). *Br J Anaesth*. [Ventilation and cerebral oxygenation during beach-chair positioning](https://pubmed.ncbi.nlm.nih.gov/24860157/).
+- Liguori et al. (1998). *Anesth Analg*. [Hypotensive-bradycardic events during sitting shoulder arthroscopy](https://pubmed.ncbi.nlm.nih.gov/9842820/).
+- Sia et al. (2003). *Anesth Analg*. [Exogenous epinephrine and hypotensive-bradycardic events in the sitting position](https://pubmed.ncbi.nlm.nih.gov/12873958/).
+- Tantry et al. (2020). *Indian J Anaesth*. [Systematic review of adverse heart-rate responses in the beach-chair position](https://pubmed.ncbi.nlm.nih.gov/32934399/).
+- Black et al. (1988). *Anesthesiology*. [Venous air embolism and outcome in sitting versus horizontal posterior fossa craniectomy](https://pubmed.ncbi.nlm.nih.gov/3389566/).
 
 ## Neuraxial anesthesia
 
 - Veering et al. (1988). *Br J Anaesth*. [Age and spinal spread of hyperbaric bupivacaine](https://pubmed.ncbi.nlm.nih.gov/3345280/).
 - Sinclair et al. (1982). *Br J Anaesth*. [Trendelenburg position effects on hyperbaric bupivacaine spinal anesthesia](https://pubmed.ncbi.nlm.nih.gov/7073918/).
+- Loke et al. (2002). *Anaesthesia*. [Head-up tilt effects on hyperbaric bupivacaine subarachnoid spread](https://pubmed.ncbi.nlm.nih.gov/11871954/).
 - Kim et al. (2007). *Br J Anaesth*. [Early Trendelenburg rescue tilt for hyperbaric bupivacaine spinal spread](https://pubmed.ncbi.nlm.nih.gov/17283005/).
 - Ariyama et al. (2009). *J Clin Anesth*. [Time-dependent gravitational spread and fixation of spinal bupivacaine](https://pubmed.ncbi.nlm.nih.gov/19833273/).
 - Norris (1990). *Anesthesiology*. [Height, weight, and vertebral length in hyperbaric bupivacaine spinal anesthesia](https://pubmed.ncbi.nlm.nih.gov/2310028/).

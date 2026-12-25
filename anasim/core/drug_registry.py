@@ -13,6 +13,7 @@ from anasim.patient.pk_models import (
     AmiodaronePK,
     AtropinePK,
     BupivacainePK,
+    ClevidipinePK,
     DantrolenePK,
     DexmedetomidinePK,
     DobutaminePK,
@@ -44,6 +45,7 @@ from anasim.patient.pk_models import (
     PropofolPKEleveld,
     ProtaminePK,
     RemifentanilPKEleveld,
+    RemimazolamPK,
     RocuroniumPK,
     RopivacainePK,
     SuccinylcholinePK,
@@ -62,6 +64,10 @@ def _from_patient(model: Callable[[Patient], MammillaryPK]) -> PKFactory:
 
 def _propofol(patient: Patient, config: SimulationConfig) -> MammillaryPK:
     return PropofolPKEleveld(patient, concomitant_opioids=config.concomitant_opioids)
+
+
+def _remimazolam(patient: Patient, config: SimulationConfig) -> MammillaryPK:
+    return RemimazolamPK(patient, concomitant_opioids=config.concomitant_opioids)
 
 
 class TCIMode(StrEnum):
@@ -277,6 +283,25 @@ DRUG_REGISTRY = (
         max_c1=8000.0,
     ),
     DrugSpec(
+        key="remimazolam",
+        name="Remimazolam 2.5 mg/mL",
+        rate_unit="mg/kg/hr",
+        internal_rate_unit="mg/sec",
+        bolus_unit="mg",
+        default_bolus=5.0,
+        bolus_model_scale=1.0,
+        pk_model=_remimazolam,
+        ce_field="remimazolam_ce",
+        cp_field="remimazolam_cp",
+        generic_name="Remimazolam",
+        tci_unit="mcg/mL",
+        tci_range=(0.0, 4.0),
+        # Labeled maximum GA induction rate: 12 mg/kg/h (Doi 2020; Eleveld 2025).
+        max_rate=MaxRatePolicy(MaxRateBasis.PER_KG_HOUR, 12.0),
+        max_bolus=50.0,
+        max_c1=40.0,
+    ),
+    DrugSpec(
         key="etomidate",
         name="Etomidate 2 mg/mL",
         bolus_unit="mg",
@@ -488,6 +513,21 @@ DRUG_REGISTRY = (
         generic_name="Nicardipine",
         max_bolus=10.0,
         max_c1=2000.0,
+    ),
+    DrugSpec(
+        key="clevidipine",
+        name="Clevidipine 0.5 mg/mL",
+        rate_unit="mg/hr",
+        internal_rate_unit="ug/sec",
+        bolus_unit="mg",
+        default_bolus=0.0,
+        allow_bolus=False,
+        bolus_model_scale=1000.0,
+        pk_model=_from_patient(ClevidipinePK),
+        ce_field="clevidipine_ce",
+        generic_name="Clevidipine",
+        max_bolus=10.0,
+        max_c1=1000.0,
     ),
     DrugSpec(
         key="furosemide",

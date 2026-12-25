@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 # Clinical TCI pumps use a population model from age, weight, height, and sex
 # alone, without variability, organ function, blood loss, cardiac output,
 # interactions, or hand boluses.
-POPULATION_TCI_DRUGS = ("propofol", "remi", "fentanyl", "dexmedetomidine")
+POPULATION_TCI_DRUGS = ("propofol", "remimazolam", "remi", "fentanyl", "dexmedetomidine")
 # Hannivoort 2015 dexmedetomidine PK was fitted in awake volunteers (CO = 1.0);
 # the other population TCI models were fitted during anesthesia (ANESTHETIZED_OUTPUT).
 AWAKE_POPULATION_TCI_DRUGS = frozenset({"dexmedetomidine"})

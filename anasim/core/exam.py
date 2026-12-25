@@ -531,6 +531,8 @@ def _exam_circulation(engine: SimulationEngine) -> ExamFinding:
             if irregular
             else "strong, regular pulses"
         )
+    if engine.patient.aortic_stenosis and not state.cardiac_arrest and engine.spontaneous_circulation and not nonpulsatile_support:
+        parts.append("delayed, diminished carotid upstroke (pulsus parvus et tardus)")
 
     bv_ratio = _patient_bv_ratio(engine)
     cold_hypoperfused = (
@@ -624,6 +626,8 @@ def _exam_circulation(engine: SimulationEngine) -> ExamFinding:
     if state.cvp >= 14.0:
         status = _elevate(status, "caution")
         parts.append("distended neck veins")
+    elif engine.patient.pulmonary_hypertension and state.cvp >= 9.0:
+        parts.append("elevated JVP")
 
     return ExamFinding(
         time=float(state.time),
@@ -805,8 +809,27 @@ def _exam_cardiac(engine: SimulationEngine) -> ExamFinding:
                     parts.append(f"{rhythm_note}; preserved EF with concentric LVH (HFpEF)")
             elif rhythm == RhythmType.SVT or state.hr >= 145.0:
                 parts.append(rhythm_note)
+            elif engine.patient.aortic_stenosis or engine.patient.pulmonary_hypertension:
+                parts.append(rhythm_note)
             else:
                 parts.append(f"{rhythm_note}; normal biventricular function")
+        if engine.patient.aortic_stenosis:
+            parts.append(
+                f"harsh crescendo-decrescendo systolic ejection murmur at RUSB; calcified restricted aortic valve, concentric LVH ({echo_tag})"
+            )
+            if state.map < 65.0 or state.myocardial_ischemia >= 0.15 or rhythm == RhythmType.AFIB:
+                status = _elevate(status, "critical" if state.map < 58.0 or state.myocardial_ischemia >= 0.35 else "caution")
+        if engine.patient.pulmonary_hypertension:
+            rv_failing = hemo.rv_ischemia >= 0.20 or hemo._last_rap_tm >= 12.5 or state.map - hemo.estimated_mpap_mmhg < 20.0
+            if rv_failing:
+                status = _elevate(status, "critical" if hemo.rv_ischemia >= 0.45 or state.map < 58.0 else "caution")
+                parts.append(
+                    f"loud P2; RV dilation/hypokinesis, D-shaped LV, estimated mPAP {hemo.estimated_mpap_mmhg:.0f} mmHg ({echo_tag})"
+                )
+            else:
+                parts.append(
+                    f"loud P2; RV hypertrophy with mild D-shaped septum, estimated mPAP {hemo.estimated_mpap_mmhg:.0f} mmHg ({echo_tag})"
+                )
 
     return ExamFinding(
         time=float(state.time),

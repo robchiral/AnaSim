@@ -12,6 +12,7 @@ from .enums import RhythmType
 CONFIG_CHOICES = {
     "mode": {"awake", "steady_state"},
     "maint_type": {"tiva", "balanced"},
+    "arterial_transducer_level": {"heart", "brain"},
 }
 
 
@@ -31,6 +32,8 @@ class SimulationConfig:
     maintenance_fluid_ml_hr: float | None = None
 
     arterial_line_enabled: bool = True
+    # Arterial transducer reference level: "heart" (phlebostatic axis) or "brain" (EAM/tragus).
+    arterial_transducer_level: str = "heart"
     # Central venous catheter: adds the CVP waveform; the CVP numeric is always recorded.
     central_line_enabled: bool = False
     fluid_warmer_enabled: bool = False
@@ -128,7 +131,7 @@ class SimulationState:
     pacing_capture: bool = False
     pacing_threshold_ma: float = 55.0  # mA
 
-    # Effect-site (ce) and plasma (cp) concentrations: propofol, etomidate,
+    # Effect-site (ce) and plasma (cp) concentrations: propofol, remimazolam, etomidate,
     # ketamine, lidocaine, bupivacaine, ropivacaine, methylene_blue, amiodarone,
     # dantrolene, succinylcholine, esmolol, furosemide, and adenosine mcg/mL,
     # vasopressin mU/L, others ng/mL.
@@ -148,6 +151,8 @@ class SimulationState:
     ephedrine_ce: float = 0.0
     succinylcholine_ce: float = 0.0
     midazolam_ce: float = 0.0
+    remimazolam_ce: float = 0.0
+    remimazolam_cp: float = 0.0
     etomidate_ce: float = 0.0
     ketamine_ce: float = 0.0
     dexmedetomidine_ce: float = 0.0
@@ -173,6 +178,7 @@ class SimulationState:
     mil_ce: float = 0.0
     nitroglycerin_ce: float = 0.0
     nicardipine_ce: float = 0.0
+    clevidipine_ce: float = 0.0
     furosemide_ce: float = 0.0
     adenosine_ce: float = 0.0
     esmolol_ce: float = 0.0
@@ -296,6 +302,7 @@ class SimulationState:
     art_sbp: float = 120.0
     art_dbp: float = 80.0
     art_map: float = 93.3
+    arterial_transducer_level: str = "heart"
     blood_volume: float = 5000.0  # mL
     hb_g_dl: float = 13.5
     hct: float = 0.42

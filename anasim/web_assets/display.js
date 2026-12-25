@@ -36,6 +36,10 @@ export function formatPatientConditions(p, { compact = false } = {}) {
   }
   if (p.coronary_flow_reserve < 5) parts.push(compact ? "CAD" : "Coronary disease");
   if (p.heart_failure !== "none") parts.push(p.heart_failure === "hfref" ? "HFrEF" : "HFpEF");
+  if (p.aortic_stenosis) parts.push(compact ? "AS" : "Severe AS");
+  if (p.pulmonary_hypertension) parts.push(compact ? "PH" : "Chronic PH");
+  if (p.chronic_acei_arb) parts.push(compact ? "ACEi/ARB" : "Chronic ACEi/ARB");
+  if (p.chronic_beta_blocker) parts.push(compact ? "BB" : "Chronic beta-blocker");
   if (p.copd_severity > 0) parts.push("COPD");
   if (p.type2_diabetes) parts.push(compact ? "T2D" : "Type 2 diabetes");
   const defaultBg = p.type2_diabetes ? 150 : 90;

@@ -56,6 +56,17 @@ MIDAZOLAM_BIS_C50_RATIO = 0.75
 MIDAZOLAM_BIS_GAMMA = 2.0
 MIDAZOLAM_BIS_PLATEAU = 48.0
 
+# Remimazolam BIS follows Eleveld 2025 Table 1 (Ce50 = 0.982 * exp(-0.0164*(age-35))
+# mcg/mL, >2x steeper age slope than MOAA/S) with a benzodiazepine EEG plateau above
+# burst suppression (Shirozu 2022; Choi 2023; Chen 2026: BIS ~55-61 at 0.2-0.6 mg/kg;
+# Doi 2020: BIS 53-56 post-intubation) and modest opioid EEG deepening (Vellinga 2025:
+# remifentanil C50 = 7.96 ng/mL).
+REMIMAZOLAM_BIS_C50_REF = 0.982  # mcg/mL at age 35 (Eleveld 2025)
+REMIMAZOLAM_BIS_AGE_SLOPE = -0.0164  # yr^-1 (Eleveld 2025)
+REMIMAZOLAM_BIS_GAMMA = 1.65
+REMIMAZOLAM_BIS_PLATEAU = 46.0
+REMIMAZOLAM_BIS_OP_C50 = 7.96  # ng/mL remifentanil-equivalent (Vellinga 2025)
+
 # Ketamine raises processed BIS during GABAergic anesthesia via cortical
 # beta/gamma activation without shifting awake baseline or deep flatline EEG
 # (Suzuki 1998: 0.1-0.5 mg/kg solo flat BIS; Faraoni 2009 and Sengupta 2011:
@@ -192,6 +203,19 @@ MIDAZOLAM_RESPIRATORY_MAX_PROPOFOL_EQUIVALENT = 1.25
 MIDAZOLAM_PROPOFOL_SYNERGY = 1.364
 MIDAZOLAM_PROPOFOL_BIS_SYNERGY = 0.25
 
+# Remimazolam (mcg/mL) acts at the same GABA-A benzodiazepine site with strong
+# propofol/sevoflurane/opioid hypnosis synergy (Lyu 2023; Zhou 2024; Huang 2024;
+# Vellinga 2025; Zhou 2021) but poor solo noxious/upper-airway reflex suppression
+# without opioids or neuromuscular block (Vellinga 2025; Arime 2023; Nishimoto 2024;
+# Cho 2024) and mild solo respiratory depression with strong opioid apnea synergy
+# (Schüttler 2020; Doi 2020).
+REMIMAZOLAM_MAX_PROPOFOL_EQUIVALENT = 2.0 * PROPOFOL_LOSS_OF_RESPONSE
+REMIMAZOLAM_NOXIOUS_MAX_PROPOFOL_EQUIVALENT = 0.80 * PROPOFOL_LOSS_OF_RESPONSE
+REMIMAZOLAM_AIRWAY_MAX_PROPOFOL_EQUIVALENT = 0.55 * PROPOFOL_LOSS_OF_RESPONSE
+REMIMAZOLAM_RESPIRATORY_MAX_PROPOFOL_EQUIVALENT = 1.40
+REMIMAZOLAM_PROPOFOL_SYNERGY = 1.45
+REMIMAZOLAM_PROPOFOL_BIS_SYNERGY = 0.25
+
 # Etomidate (mcg/mL whole blood) converts to propofol at equal
 # loss-of-response concentrations: the plasma OAA/S Ce50 is 0.554 mcg/mL
 # (Kaneda 2011), about 0.50 in whole blood (Arden 1986 plasma:blood ratio).
@@ -254,6 +278,18 @@ def midazolam_loss_of_response(age: float) -> float:
     return 499.0 * (210.0 / 499.0) ** ((safe_age - 26.0) / 45.0)
 
 
+def remimazolam_loss_of_response(age: float) -> float:
+    """Remimazolam Ce (mcg/mL) for loss of response (MOAA/S <= 1), log-linear in age.
+
+    Anchored to Eleveld 2025 Table 1 MOAA/S age slope (-0.00763/yr around age 35,
+    sedation Ce50 = 0.182 mcg/mL, GA target 5.25x = 0.96 mcg/mL) and calibrated to
+    Chae 2022 bolus LoC ED50 (0.14 / 0.11 / 0.082 mg/kg at ages 40 / 60 / 80) and
+    Doi 2020 6 and 12 mg/kg/h induction times (102 and 89 s).
+    """
+    safe_age = clamp(float(age), 18.0, 110.0) if math.isfinite(age) else 40.0
+    return 0.38 * math.exp(-0.00763 * (safe_age - 35.0))
+
+
 _LN2 = math.log(2.0)
 
 
@@ -275,17 +311,20 @@ def hypnotic_equivalent(
     mac_sevo: float = 0.0,
     noxious: bool = False,
     airway_reflex: bool = False,
+    ce_remimazolam: float = 0.0,
+    remimazolam_c50: float = 0.38,
 ) -> float:
-    """Propofol-equivalent Ce (mcg/mL) of propofol, etomidate, and midazolam (ng/mL).
+    """Propofol-equivalent Ce (mcg/mL) of propofol, etomidate, midazolam (ng/mL), and remimazolam (mcg/mL).
 
-    Etomidate and midazolam convert at the patient's propofol potency for the
-    endpoint (`age_factor`), so they keep only their own age effects (Arden
-    1986; Albrecht 1999). With `ventilation`, etomidate and midazolam use their
-    separate respiratory conversions. With `noxious`, midazolam caps direct
-    immobility below 1 MAC while retaining saturable volatile/propofol synergy
-    (Inagaki 1993; Hendrickx 2008). With `airway_reflex`, etomidate also caps
-    at a low upper-airway ceiling reflecting preserved laryngeal reflexes
-    (Erhan 2003; Uzun 2007).
+    Etomidate, midazolam, and remimazolam convert at the patient's propofol potency
+    for the endpoint (`age_factor`), so they keep only their own age effects (Arden
+    1986; Albrecht 1999; Eleveld 2025). Midazolam and remimazolam share the GABA-A
+    benzodiazepine receptor site via normalized potency additivity. With `ventilation`,
+    etomidate and benzodiazepines use their separate respiratory conversions. With
+    `noxious`, benzodiazepines cap direct immobility below 1 MAC while retaining
+    saturable volatile/propofol synergy (Inagaki 1993; Hendrickx 2008; Vellinga 2025).
+    With `airway_reflex`, etomidate and remimazolam also cap at low upper-airway
+    ceilings reflecting preserved laryngeal reflexes (Erhan 2003; Uzun 2007; Arime 2023).
     """
     age_f = (
         clamp_finite(float(age_factor), 1e-3, 100.0, 1.0)
@@ -306,26 +345,42 @@ def hypnotic_equivalent(
         etomidate = 0.0
     ce_prop = _nonneg_drug_value(ce_prop) + etomidate
     ce_midaz_v = _nonneg_drug_value(ce_midazolam)
-    if ce_midaz_v <= 0.0:
+    ce_remim_v = _nonneg_drug_value(ce_remimazolam)
+    if ce_midaz_v <= 0.0 and ce_remim_v <= 0.0:
         return ce_prop
-    if ventilation:
-        midaz_max = MIDAZOLAM_RESPIRATORY_MAX_PROPOFOL_EQUIVALENT
-    elif noxious or airway_reflex:
-        midaz_max = MIDAZOLAM_NOXIOUS_MAX_PROPOFOL_EQUIVALENT
-    else:
-        midaz_max = MIDAZOLAM_MAX_PROPOFOL_EQUIVALENT
-    c50 = (
+    c50_m = (
         clamp_finite(float(midazolam_c50), 1e-6, 1e9, 1.0)
         if (not math.isnan(midazolam_c50) and midazolam_c50 > 0.0)
         else 1.0
     )
-    midaz_frac = ce_midaz_v / (ce_midaz_v + c50)
-    midazolam = midaz_max * age_f * midaz_frac
+    c50_r = (
+        clamp_finite(float(remimazolam_c50), 1e-6, 1e9, 0.38)
+        if (not math.isnan(remimazolam_c50) and remimazolam_c50 > 0.0)
+        else 0.38
+    )
+    u_m = ce_midaz_v / c50_m if ce_midaz_v > 0.0 else 0.0
+    u_r = ce_remim_v / c50_r if ce_remim_v > 0.0 else 0.0
+    u_bdz = u_m + u_r
+    if u_bdz <= 0.0:
+        return ce_prop
+    w_r = u_r / u_bdz
+    w_m = 1.0 - w_r
+    if ventilation:
+        bdz_max = w_m * MIDAZOLAM_RESPIRATORY_MAX_PROPOFOL_EQUIVALENT + w_r * REMIMAZOLAM_RESPIRATORY_MAX_PROPOFOL_EQUIVALENT
+    elif airway_reflex:
+        bdz_max = w_m * MIDAZOLAM_NOXIOUS_MAX_PROPOFOL_EQUIVALENT + w_r * REMIMAZOLAM_AIRWAY_MAX_PROPOFOL_EQUIVALENT
+    elif noxious:
+        bdz_max = w_m * MIDAZOLAM_NOXIOUS_MAX_PROPOFOL_EQUIVALENT + w_r * REMIMAZOLAM_NOXIOUS_MAX_PROPOFOL_EQUIVALENT
+    else:
+        bdz_max = w_m * MIDAZOLAM_MAX_PROPOFOL_EQUIVALENT + w_r * REMIMAZOLAM_MAX_PROPOFOL_EQUIVALENT
+    bdz_syn = w_m * MIDAZOLAM_PROPOFOL_SYNERGY + w_r * REMIMAZOLAM_PROPOFOL_SYNERGY
+    bdz_frac = u_bdz / (u_bdz + 1.0)
+    bdz_eq = bdz_max * age_f * bdz_frac
     propofol_share = min(ce_prop / loss_of_response, 1.0)
     sevo_val = _nonneg_drug_value(mac_sevo)
     sevo_share = sevo_val / (sevo_val + MIDAZOLAM_SEVO_SYNERGY_MAC50) if sevo_val > 0.0 else 0.0
     gaba_share = 1.0 - (1.0 - propofol_share) * (1.0 - sevo_share)
-    return ce_prop + midazolam * (1.0 + MIDAZOLAM_PROPOFOL_SYNERGY * gaba_share)
+    return ce_prop + bdz_eq * (1.0 + bdz_syn * gaba_share)
 
 
 def opioid_equivalent(remi: float, fentanyl: float, morphine: float = 0.0, hydromorphone: float = 0.0) -> float:
@@ -447,6 +502,11 @@ class BISModel:
         self._etomidate_bs_c50 = ETOMIDATE_BIS_BS_C50 * hyp_sens
         self._midazolam_c50 = midazolam_loss_of_response(patient.age)
         self._midazolam_bis_c50 = self._midazolam_c50 * MIDAZOLAM_BIS_C50_RATIO * hyp_sens
+        self._remimazolam_bis_c50 = (
+            REMIMAZOLAM_BIS_C50_REF
+            * math.exp(REMIMAZOLAM_BIS_AGE_SLOPE * (patient.age - 35.0))
+            * hyp_sens
+        )
         self._dex_bis_c50 = DEX_BIS_C50 * hyp_sens
         self._dex_relax = 1.0
         self.initialize(self.baseline)
@@ -482,6 +542,21 @@ class BISModel:
             1.0 + ratio**MIDAZOLAM_BIS_GAMMA
         )
 
+    def _remimazolam_bis(self, ce_remimazolam: float, ce_opioid: float = 0.0) -> float:
+        """Remimazolam BIS with Eleveld 2025 age-dependent Ce50 and benzodiazepine plateau."""
+        rmz = _nonneg_drug_value(ce_remimazolam)
+        if rmz <= 0.0 or self._remimazolam_bis_c50 <= 0.0:
+            return self.baseline
+        op = _nonneg_drug_value(ce_opioid)
+        # Vellinga 2025: modest additive opioid BIS deepening (remifentanil C50 = 7.96 ng/mL).
+        op_mult = 1.0 + min(0.8, op / REMIMAZOLAM_BIS_OP_C50) if op > 0.0 else 1.0
+        ratio = (rmz * op_mult) / self._remimazolam_bis_c50
+        if ratio > CONCENTRATION_RATIO_SATURATION * 1e6:
+            return REMIMAZOLAM_BIS_PLATEAU
+        return REMIMAZOLAM_BIS_PLATEAU + (self.baseline - REMIMAZOLAM_BIS_PLATEAU) / (
+            1.0 + ratio**REMIMAZOLAM_BIS_GAMMA
+        )
+
     def _dexmedetomidine_bis(
         self, ce_dex: float, ce_opioid: float = 0.0, dex_relax: float = 1.0,
     ) -> float:
@@ -511,12 +586,14 @@ class BISModel:
         ce_dex: float = 0.0,
         ce_opioid: float = 0.0,
         dex_relax: float = 1.0,
+        ce_remimazolam: float = 0.0,
     ) -> float:
         if (
             0.0 <= ce_prop < 1e9
             and 0.0 <= ce_adjunct < 1e9
             and ce_etomidate == 0.0
             and ce_midazolam == 0.0
+            and ce_remimazolam == 0.0
             and ce_dex == 0.0
         ):
             return ce_prop + ce_adjunct
@@ -524,18 +601,39 @@ class BISModel:
         adj = _nonneg_drug_value(ce_adjunct)
         eto = _nonneg_drug_value(ce_etomidate)
         midaz = _nonneg_drug_value(ce_midazolam)
+        remim = _nonneg_drug_value(ce_remimazolam)
         dex = _nonneg_drug_value(ce_dex)
-        if eto <= 0.0 and midaz <= 0.0 and dex <= 0.0:
+        if eto <= 0.0 and midaz <= 0.0 and remim <= 0.0 and dex <= 0.0:
             return prop + adj
         eto_peq = self._propofol_ce_for_bis(self._etomidate_bis(eto)) if eto > 0.0 else 0.0
         base_iv = prop + eto_peq
         sevo = _nonneg_drug_value(mac_sevo)
-        if midaz > 0.0:
-            midaz_peq = self._propofol_ce_for_bis(self._midazolam_bis(midaz))
+        if midaz > 0.0 or remim > 0.0:
             iv_share = min(base_iv / self.c50, 1.0) if self.c50 > 0.0 else 0.0
             sevo_share = sevo / (sevo + MIDAZOLAM_SEVO_SYNERGY_MAC50) if sevo > 0.0 else 0.0
             gaba_share = 1.0 - (1.0 - iv_share) * (1.0 - sevo_share)
-            base_iv += midaz_peq * (1.0 + MIDAZOLAM_PROPOFOL_BIS_SYNERGY * gaba_share)
+            if midaz > 0.0 and remim > 0.0:
+                u_m = midaz / self._midazolam_bis_c50 if self._midazolam_bis_c50 > 0.0 else 0.0
+                op = _nonneg_drug_value(ce_opioid)
+                op_mult = 1.0 + min(0.8, op / REMIMAZOLAM_BIS_OP_C50) if op > 0.0 else 1.0
+                u_r = (remim * op_mult) / self._remimazolam_bis_c50 if self._remimazolam_bis_c50 > 0.0 else 0.0
+                u_tot = u_m + u_r
+                w_r = u_r / u_tot if u_tot > 0.0 else 0.0
+                plat = (1.0 - w_r) * MIDAZOLAM_BIS_PLATEAU + w_r * REMIMAZOLAM_BIS_PLATEAU
+                gam = (1.0 - w_r) * MIDAZOLAM_BIS_GAMMA + w_r * REMIMAZOLAM_BIS_GAMMA
+                bdz_bis = (
+                    plat
+                    if u_tot > CONCENTRATION_RATIO_SATURATION * 1e6
+                    else plat + (self.baseline - plat) / (1.0 + u_tot**gam)
+                )
+                bdz_peq = self._propofol_ce_for_bis(bdz_bis)
+                base_iv += bdz_peq * (1.0 + MIDAZOLAM_PROPOFOL_BIS_SYNERGY * gaba_share)
+            elif midaz > 0.0:
+                midaz_peq = self._propofol_ce_for_bis(self._midazolam_bis(midaz))
+                base_iv += midaz_peq * (1.0 + MIDAZOLAM_PROPOFOL_BIS_SYNERGY * gaba_share)
+            else:
+                remim_peq = self._propofol_ce_for_bis(self._remimazolam_bis(remim, ce_opioid=ce_opioid))
+                base_iv += remim_peq * (1.0 + REMIMAZOLAM_PROPOFOL_BIS_SYNERGY * gaba_share)
         if dex > 0.0:
             # Combine dexmedetomidine symmetrically across IV hypnotics and sevoflurane
             # (Ohtani 2008: ~27-30% BIS-45 sparing for both; Le Guen 2014: -29% propofol
@@ -577,6 +675,7 @@ class BISModel:
         ce_adjunct: float = 0.0,
         ce_etomidate: float = 0.0,
         ce_midazolam: float = 0.0,
+        ce_remimazolam: float = 0.0,
         mac_sevo: float = 0.0,
         ce_ketamine: float = 0.0,
         ce_opioid: float = 0.0,
@@ -593,6 +692,7 @@ class BISModel:
         adj = _nonneg_drug_value(ce_adjunct)
         eto = _nonneg_drug_value(ce_etomidate)
         midaz = _nonneg_drug_value(ce_midazolam)
+        remim = _nonneg_drug_value(ce_remimazolam)
         dex = _nonneg_drug_value(ce_dex)
         sevo = _nonneg_drug_value(mac_sevo)
         ket = _nonneg_drug_value(ce_ketamine)
@@ -603,13 +703,14 @@ class BISModel:
         self._sevo_eeg_mac = sevo
         eff_hyp = self._effective_hypnotic_ce(
             prop, adj, eto, midaz, sevo, ce_dex=dex, ce_opioid=opioid, dex_relax=relax,
+            ce_remimazolam=remim,
         )
         init_base = self.compute_bis(eff_hyp, sevo, ket, opioid, temp_c=safe_temp)
         safe_arousal = clamp_finite(float(disturbance_bis), -100.0, 100.0, 0.0)
         # Shared queue for all signals delayed by monitor_delay:
-        # (clock, ce_adjunct, ce_etomidate, ce_midazolam, mac_sevo, ce_ketamine, ce_opioid, temp_c, arousal, init_offset, ce_dex, dex_relax).
-        self._monitor_history: deque[tuple[float, float, float, float, float, float, float, float, float, float, float, float]] = deque(
-            [(0.0, adj, eto, midaz, sevo, ket, opioid, safe_temp, safe_arousal, safe_bis - init_base, dex, relax)]
+        # (clock, ce_adjunct, ce_etomidate, ce_midazolam, mac_sevo, ce_ketamine, ce_opioid, temp_c, arousal, init_offset, ce_dex, dex_relax, ce_remimazolam).
+        self._monitor_history: deque[tuple[float, float, float, float, float, float, float, float, float, float, float, float, float]] = deque(
+            [(0.0, adj, eto, midaz, sevo, ket, opioid, safe_temp, safe_arousal, safe_bis - init_base, dex, relax, remim)]
         )
         cortical = clamp01(cortical_function)
         self._cortical_history: deque[tuple[float, float]] = deque([(0.0, cortical)])
@@ -763,11 +864,11 @@ class BISModel:
 
     def _read_monitor_history(
         self, target: float,
-    ) -> tuple[float, float, float, float, float, float, float, float, float, float, float]:
+    ) -> tuple[float, float, float, float, float, float, float, float, float, float, float, float]:
         hist = self._monitor_history
         r0 = hist[0]
         if target <= r0[0] or len(hist) == 1:
-            return r0[1], r0[2], r0[3], r0[4], r0[5], r0[6], r0[7], r0[8], r0[9], r0[10], r0[11]
+            return r0[1], r0[2], r0[3], r0[4], r0[5], r0[6], r0[7], r0[8], r0[9], r0[10], r0[11], r0[12]
         r1 = hist[1]
         if (
             r0[1] == r1[1]
@@ -781,8 +882,9 @@ class BISModel:
             and r0[9] == r1[9]
             and r0[10] == r1[10]
             and r0[11] == r1[11]
+            and r0[12] == r1[12]
         ):
-            return r0[1], r0[2], r0[3], r0[4], r0[5], r0[6], r0[7], r0[8], r0[9], r0[10], r0[11]
+            return r0[1], r0[2], r0[3], r0[4], r0[5], r0[6], r0[7], r0[8], r0[9], r0[10], r0[11], r0[12]
         t0, t1 = r0[0], r1[0]
         w = (target - t0) / (t1 - t0) if t1 > t0 else 0.0
         return (
@@ -797,6 +899,7 @@ class BISModel:
             r0[9] + (r1[9] - r0[9]) * w,
             r0[10] + (r1[10] - r0[10]) * w,
             r0[11] + (r1[11] - r0[11]) * w,
+            r0[12] + (r1[12] - r0[12]) * w,
         )
 
     def step(
@@ -804,13 +907,14 @@ class BISModel:
         ce_ketamine: float = 0.0, ce_opioid: float = 0.0, temp_c: float = 37.0,
         disturbance_bis: float = 0.0, *, ce_adjunct: float = 0.0,
         ce_etomidate: float = 0.0, ce_midazolam: float = 0.0,
+        ce_remimazolam: float = 0.0,
         ce_dex: float = 0.0,
     ) -> float:
         """Return the delayed BIS after dt seconds; cortical_function (0-1) scales it.
 
         Propofol uses Eleveld's age-dependent delay; non-propofol IV hypnotics,
         volatile, adjunct, temperature, and noxious-arousal effects use the
-        age-independent monitor processing delay (Pilge 2006). Propofol-midazolam
+        age-independent monitor processing delay (Pilge 2006). Propofol-benzodiazepine
         synergy is evaluated after each drug exits its own delay queue. The delayed
         cortical function is kept in self.cortical_function.
         """
@@ -824,12 +928,13 @@ class BISModel:
                 p1 = p_hist[1]
                 pw = (p_target - p0[0]) / (p1[0] - p0[0]) if p1[0] > p0[0] else 0.0
                 d_prop = p0[1] + (p1[1] - p0[1]) * pw
-            d_adjunct, d_eto, d_midaz, d_sevo, d_ket, d_opioid, d_temp, d_arousal, d_init_offset, d_dex, d_relax = (
+            d_adjunct, d_eto, d_midaz, d_sevo, d_ket, d_opioid, d_temp, d_arousal, d_init_offset, d_dex, d_relax, d_remim = (
                 self._read_monitor_history(self._clock - self.monitor_delay)
             )
             eff_hyp = self._effective_hypnotic_ce(
                 d_prop, d_adjunct, d_eto, d_midaz, d_sevo,
                 ce_dex=d_dex, ce_opioid=d_opioid, dex_relax=d_relax,
+                ce_remimazolam=d_remim,
             )
             bis = self.compute_bis(eff_hyp, d_sevo, d_ket, d_opioid, temp_c=d_temp) + d_init_offset
             arousal = d_arousal * self._hypothermia_eeg_keep(d_temp) if d_arousal > 0.0 else d_arousal
@@ -840,7 +945,7 @@ class BISModel:
         self._clock = clock
         prev_clock = self._prev_clock
         if math.isfinite(
-            ce_prop + mac_sevo + ce_adjunct + ce_etomidate + ce_midazolam + ce_dex
+            ce_prop + mac_sevo + ce_adjunct + ce_etomidate + ce_midazolam + ce_remimazolam + ce_dex
             + ce_ketamine + ce_opioid + temp_c + disturbance_bis + cortical_function
         ):
             prop_in = 0.0 if ce_prop <= 0.0 else (1e9 if ce_prop >= 1e9 else float(ce_prop))
@@ -848,6 +953,7 @@ class BISModel:
             adj_in = 0.0 if ce_adjunct <= 0.0 else (1e9 if ce_adjunct >= 1e9 else float(ce_adjunct))
             eto_in = 0.0 if ce_etomidate <= 0.0 else (1e9 if ce_etomidate >= 1e9 else float(ce_etomidate))
             midaz_in = 0.0 if ce_midazolam <= 0.0 else (1e9 if ce_midazolam >= 1e9 else float(ce_midazolam))
+            remim_in = 0.0 if ce_remimazolam <= 0.0 else (1e9 if ce_remimazolam >= 1e9 else float(ce_remimazolam))
             dex_in = 0.0 if ce_dex <= 0.0 else (1e9 if ce_dex >= 1e9 else float(ce_dex))
             ket_in = 0.0 if ce_ketamine <= 0.0 else (1e9 if ce_ketamine >= 1e9 else float(ce_ketamine))
             opioid_in = 0.0 if ce_opioid <= 0.0 else (1e9 if ce_opioid >= 1e9 else float(ce_opioid))
@@ -864,6 +970,7 @@ class BISModel:
             adj_in = _nonneg_drug_value(ce_adjunct)
             eto_in = _nonneg_drug_value(ce_etomidate)
             midaz_in = _nonneg_drug_value(ce_midazolam)
+            remim_in = _nonneg_drug_value(ce_remimazolam)
             dex_in = _nonneg_drug_value(ce_dex)
             ket_in = _nonneg_drug_value(ce_ketamine)
             opioid_in = _nonneg_drug_value(ce_opioid)
@@ -883,7 +990,8 @@ class BISModel:
             if dex_in > 0.0 and dist_in > 0.0:
                 eto_peq = self._propofol_ce_for_bis(self._etomidate_bis(eto_in)) if eto_in > 0.0 else 0.0
                 midaz_peq = self._propofol_ce_for_bis(self._midazolam_bis(midaz_in)) if midaz_in > 0.0 else 0.0
-                ga_suppress = clamp01((prop_in + eto_peq + midaz_peq + 3.0 * self._sevo_eeg_mac) / 2.5)
+                remim_peq = self._propofol_ce_for_bis(self._remimazolam_bis(remim_in, ce_opioid=opioid_in)) if remim_in > 0.0 else 0.0
+                ga_suppress = clamp01((prop_in + eto_peq + midaz_peq + remim_peq + 3.0 * self._sevo_eeg_mac) / 2.5)
                 arousal_reset = clamp01(dist_in / 8.0) * (1.0 - ga_suppress)
                 if arousal_reset > 0.0:
                     self._dex_relax = min(self._dex_relax, 1.0 - arousal_reset)
@@ -906,12 +1014,13 @@ class BISModel:
                     or last[8] != dist_in
                     or last[10] != dex_in
                     or last[11] != relax_in
+                    or last[12] != remim_in
                 )
             ):
-                hist[-1] = (prev_clock, last[1], last[2], last[3], last[4], last[5], last[6], last[7], last[8], last[9], last[10], last[11])
-                hist.append((clock, adj_in, eto_in, midaz_in, sevo_eeg, ket_in, opioid_in, temp_in, dist_in, last[9], dex_in, relax_in))
+                hist[-1] = (prev_clock, last[1], last[2], last[3], last[4], last[5], last[6], last[7], last[8], last[9], last[10], last[11], last[12])
+                hist.append((clock, adj_in, eto_in, midaz_in, sevo_eeg, ket_in, opioid_in, temp_in, dist_in, last[9], dex_in, relax_in, remim_in))
             else:
-                hist[-1] = (clock, adj_in, eto_in, midaz_in, sevo_eeg, ket_in, opioid_in, temp_in, dist_in, last[9], dex_in, relax_in)
+                hist[-1] = (clock, adj_in, eto_in, midaz_in, sevo_eeg, ket_in, opioid_in, temp_in, dist_in, last[9], dex_in, relax_in, remim_in)
         elif len(hist) >= 2:
             last = hist[-1]
             prev = hist[-2]
@@ -928,21 +1037,23 @@ class BISModel:
                 and last[8] == dist_in == prev[8]
                 and last[10] == dex_in == prev[10]
                 and last[11] == relax_in == prev[11]
+                and last[12] == remim_in == prev[12]
             ):
-                hist[-1] = (clock, adj_in, eto_in, midaz_in, sevo_eeg, ket_in, opioid_in, temp_in, dist_in, 0.0, dex_in, relax_in)
+                hist[-1] = (clock, adj_in, eto_in, midaz_in, sevo_eeg, ket_in, opioid_in, temp_in, dist_in, 0.0, dex_in, relax_in, remim_in)
             else:
-                hist.append((clock, adj_in, eto_in, midaz_in, sevo_eeg, ket_in, opioid_in, temp_in, dist_in, 0.0, dex_in, relax_in))
+                hist.append((clock, adj_in, eto_in, midaz_in, sevo_eeg, ket_in, opioid_in, temp_in, dist_in, 0.0, dex_in, relax_in, remim_in))
         else:
-            hist.append((clock, adj_in, eto_in, midaz_in, sevo_eeg, ket_in, opioid_in, temp_in, dist_in, 0.0, dex_in, relax_in))
+            hist.append((clock, adj_in, eto_in, midaz_in, sevo_eeg, ket_in, opioid_in, temp_in, dist_in, 0.0, dex_in, relax_in, remim_in))
         target = clock - self.monitor_delay
         while len(hist) > 1 and hist[1][0] <= target:
             hist.popleft()
-        d_adjunct, d_eto, d_midaz, d_sevo, d_ket, d_opioid, d_temp, d_arousal, d_init_offset, d_dex, d_relax = (
+        d_adjunct, d_eto, d_midaz, d_sevo, d_ket, d_opioid, d_temp, d_arousal, d_init_offset, d_dex, d_relax, d_remim = (
             self._read_monitor_history(target)
         )
         eff_hyp = self._effective_hypnotic_ce(
             d_prop, d_adjunct, d_eto, d_midaz, d_sevo,
             ce_dex=d_dex, ce_opioid=d_opioid, dex_relax=d_relax,
+            ce_remimazolam=d_remim,
         )
         bis = self.compute_bis(eff_hyp, d_sevo, d_ket, d_opioid, temp_c=d_temp) + d_init_offset
         self.cortical_function = self._advance_delay_queue(
@@ -955,7 +1066,7 @@ class BISModel:
         """Zero buffered arousal disturbance offsets across the monitor delay queue."""
         self._dex_relax = 1.0
         self._monitor_history = deque(
-            (row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], 0.0, row[9], row[10], 1.0)
+            (row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], 0.0, row[9], row[10], 1.0, row[12])
             for row in self._monitor_history
         )
 
@@ -1306,5 +1417,5 @@ class ClinicalResponseModel:
 __all__ = [
     "EXTUBATION_INTENSITY", "LARYNGOSCOPY_INTENSITY", "BISModel", "ClinicalResponseModel",
     "hypnotic_equivalent", "hypothermia_narcosis_fraction", "midazolam_loss_of_response",
-    "opioid_equivalent",
+    "opioid_equivalent", "remimazolam_loss_of_response",
 ]

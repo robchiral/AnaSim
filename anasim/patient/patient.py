@@ -47,6 +47,10 @@ class Patient:
     hepatic_function: float = 1.0
     coronary_flow_reserve: float = 5.0
     heart_failure: str = "none"
+    aortic_stenosis: bool = False
+    pulmonary_hypertension: bool = False
+    chronic_acei_arb: bool = False
+    chronic_beta_blocker: bool = False
     copd_severity: float = 0.0
     type2_diabetes: bool = False
     surgical_site: str = "other"
@@ -179,8 +183,15 @@ class Patient:
         self.copd_severity = bounded_number("copd_severity", self.copd_severity, *COPD_SEVERITY_RANGE)
         if not isinstance(self.heart_failure, str) or self.heart_failure not in HEART_FAILURE_PROFILES:
             raise ValueError("heart_failure must be 'none', 'hfref', or 'hfpef'")
-        if not isinstance(self.type2_diabetes, bool):
-            raise ValueError("type2_diabetes must be a boolean")
+        for flag_name in (
+            "aortic_stenosis",
+            "pulmonary_hypertension",
+            "chronic_acei_arb",
+            "chronic_beta_blocker",
+            "type2_diabetes",
+        ):
+            if not isinstance(getattr(self, flag_name), bool):
+                raise ValueError(f"{flag_name} must be a boolean")
         if self.baseline_glucose is None:
             self.baseline_glucose = 150.0 if self.type2_diabetes else 90.0
         else:
@@ -190,7 +201,8 @@ class Patient:
         if not isinstance(self.surgical_site, str) or self.surgical_site not in SURGICAL_SITE_CLOSURE:
             raise ValueError("surgical_site must be 'other', 'lower_abdominal', or 'upper_abdominal'")
         if not isinstance(self.position, str) or self.position not in POSITIONS:
-            raise ValueError("position must be 'supine', 'left_lateral', or 'trendelenburg'")
+            allowed = ", ".join(repr(p) for p in POSITIONS)
+            raise ValueError(f"position must be one of {allowed}")
         minimum, maximum = GESTATIONAL_AGE_RANGE_WEEKS
         weeks = bounded_number("gestational_age_weeks", self.gestational_age_weeks, 0.0, maximum, unit="weeks")
         if weeks and (self.sex != "female" or weeks < minimum or self.age > 55.0):

@@ -9,6 +9,8 @@ Parameterized against:
   clearance increases on ECMO initiation and plateaus after ~8 hours as binding
   sites saturate.
 - Dallefeld 2020: 24 h ex-vivo PMP ECMO recovery for dexmedetomidine (34%).
+- Nørholt 2026: 24 h ex-vivo whole-blood ECMO recovery for remimazolam (15 ± 2%
+  vs midazolam 52 ± 13%).
 """
 
 from __future__ import annotations
@@ -48,6 +50,9 @@ SEQUESTRATION_SPECS: dict[str, SequestrationSpec] = {
     "fentanyl": SequestrationSpec(adsorption_cl_l_min=0.48, capacity_mass=350.0, coat_tau_s=14400.0),
     # Shekar 2012: strong ex-vivo midazolam sequestration (13% recovery at 24 h).
     "midazolam": SequestrationSpec(adsorption_cl_l_min=0.28, capacity_mass=18000.0, coat_tau_s=14400.0),
+    # Nørholt 2026: 24 h ex-vivo whole-blood ECMO recovery 15 ± 2% for remimazolam
+    # (greater circuit adsorption than midazolam's 52 ± 13% in the same model; mg mass units).
+    "remimazolam": SequestrationSpec(adsorption_cl_l_min=0.36, capacity_mass=45.0, coat_tau_s=14400.0),
     # Dallefeld 2020: Maquet Quadrox iD 1.8 m^2 PMP circuit 34% recovery at 24 h (66% extraction),
     # non-saturating after a single 600 pg/mL bolus; scaled proportionally to Shekar 2012 benchmarks.
     "dexmedetomidine": SequestrationSpec(adsorption_cl_l_min=0.15, capacity_mass=250.0, coat_tau_s=14400.0),
@@ -60,10 +65,11 @@ SEQUESTRATION_SPECS: dict[str, SequestrationSpec] = {
     "ropivacaine": SequestrationSpec(adsorption_cl_l_min=0.10, capacity_mass=50.0, coat_tau_s=14400.0),
     # Morphine (Shekar 2012: 103% recovery), remifentanil (hydrophilic ester), NMBAs, pressors:
     # negligible circuit sequestration (omitted -> 0.0).
-    # Nitroglycerin and nicardipine are also omitted: large nitroglycerin losses occurred on
+    # Nitroglycerin, nicardipine, and clevidipine are omitted: large nitroglycerin losses occurred on
     # obsolete polyurethane bubble-oxygenator defoamers (Dasta 1983, 1986; Booth 1991), whereas
     # modern hollow-fiber polypropylene/PMP membranes show minimal binding relative to NTG's
-    # ~7 L/min arterial clearance; nicardipine lacks ex-vivo extraction or in-vivo circuit PK data.
+    # ~7 L/min arterial clearance; nicardipine lacks circuit extraction data; and clevidipine
+    # had zero measured CPB circuit extraction across oxygenator ports (Vuylsteke 2000).
 }
 
 

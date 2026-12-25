@@ -1173,3 +1173,76 @@ def test_zero_dt_sync_idempotency_and_zero_flow_baro_setpoint(engine_factory, ad
         vf.hemo.invalidate_state_cache()
         advance_time(vf, 2.0, dt=1.0, monitors=False)
     assert vf.hemo._baro_setpoint == pytest.approx(sp0, abs=1e-4)
+
+
+def test_new_drugs_positions_zeroing_and_phenotypes_invariants(engine_factory, advance_time):
+    """Default-inactive phenotypes match baseline, positions round-trip symmetrically back to
+    supine, steady_state starts stay settled across all 4 phenotypes, and dt-invariance holds
+    for remimazolam, clevidipine, sitting + brain zeroing, and phenotypes."""
+    # 1. Position round-trip symmetry (supine -> pos -> supine matches an undisturbed supine control).
+    base_pos = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=91), start=True)
+    advance_time(base_pos, 60.0, dt=2.0, monitors=False)
+    ctrl_pos = copy.deepcopy(base_pos)
+    advance_time(ctrl_pos, 720.0, dt=5.0, monitors=False)
+    for pos in ("reverse_trendelenburg", "prone", "sitting"):
+        eng = copy.deepcopy(base_pos)
+        eng.set_position(pos)
+        advance_time(eng, 120.0, dt=2.0, monitors=False)
+        eng.set_position("supine")
+        advance_time(eng, 600.0, dt=5.0, monitors=False)
+        assert eng.hemo._reverse_trend_level == 0.0
+        assert eng.hemo._prone_level == 0.0
+        assert eng.hemo._sitting_level == 0.0
+        assert eng.hemo._sitting_hbe_drive == 0.0
+        assert eng.state.map == pytest.approx(ctrl_pos.state.map, abs=2.0)
+        assert eng.state.co == pytest.approx(ctrl_pos.state.co, rel=0.04)
+        assert eng.resp.frc == pytest.approx(ctrl_pos.resp.frc, rel=0.02)
+        assert eng.cerebral.icp_mmhg == pytest.approx(ctrl_pos.cerebral.icp_mmhg, abs=1.0)
+
+    # 2. Steady-state startup parity for all 4 cardiovascular phenotypes.
+    for kw in (
+        {"aortic_stenosis": True},
+        {"pulmonary_hypertension": True},
+        {"chronic_acei_arb": True},
+        {"chronic_beta_blocker": True},
+    ):
+        ss = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=92), start=True, **kw)
+        m0, hr0, co0 = ss.state.map, ss.state.hr, ss.state.co
+        advance_time(ss, 120.0, dt=2.0, monitors=False)
+        assert ss.state.map == pytest.approx(m0, abs=1.5)
+        assert ss.state.hr == pytest.approx(hr0, abs=1.5)
+        assert ss.state.co == pytest.approx(co0, rel=0.04)
+
+    # 3. dt-invariance across fine (0.25 s) vs coarse (2.0 s) steps with remimazolam, clevidipine,
+    # sitting + brain zeroing, and arrest continuity.
+    snaps = []
+    for dt in (0.25, 2.0):
+        e = engine_factory(
+            config=SimulationConfig(mode="awake", dt=dt, rng_seed=93, arterial_line_enabled=True),
+            start=True, chronic_acei_arb=True,
+        )
+        e.set_airway_mode("ETT")
+        e.set_vent_settings(mode="VCV", vt=0.50, rr=12, peep=5.0, ie="1:2")
+        e.set_vent_power(True)
+        e.set_position("sitting")
+        e.set_arterial_transducer_level("brain")
+        e.set_drug_rate("remimazolam", 6.0)
+        e.set_drug_rate("clevidipine", 6.0)
+        advance_time(e, 90.0, dt=dt, monitors=False)
+        _assert_finite_state(e)
+        snaps.append((e.state.map, e.state.bis, e.state.remimazolam_ce, e.state.clevidipine_ce))
+    assert snaps[0][0] == pytest.approx(snaps[1][0], abs=1.5)
+    assert snaps[0][1] == pytest.approx(snaps[1][1], abs=1.5)
+    assert snaps[0][2] == pytest.approx(snaps[1][2], rel=0.03)
+    assert snaps[0][3] == pytest.approx(snaps[1][3], rel=0.03)
+
+    # Arrest continuity under sitting + brain zeroing keeps art_map non-negative and finite.
+    arr = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=94, arterial_line_enabled=True),
+        start=True, aortic_stenosis=True,
+    )
+    arr.set_position("sitting")
+    arr.set_arterial_transducer_level("brain")
+    arr.set_rhythm("VFIB")
+    advance_time(arr, 15.0, dt=0.5)
+    assert math.isfinite(arr.state.art_map) and arr.state.art_map >= 0.0

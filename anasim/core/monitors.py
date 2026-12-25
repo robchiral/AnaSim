@@ -35,6 +35,7 @@ from .projection import (
     _effective_phase2_fade,
     arterial_ph_and_ica,
     arterial_static_pressure,
+    arterial_transducer_offset_mmhg,
     beating_heart_cpr_map,
     bis_effective_hypnotic_ce,
     build_seeded_arterial_sample,
@@ -646,6 +647,7 @@ def step_cardiac_monitors(
             rhythm, safe_cond, sodium_block, potassium, hyperk_block, magnesium_block,
             paced_wide_flag, spikes_tuple, ionized_calcium, adeno_av_block,
         )
+        art_zero = arterial_transducer_offset_mmhg(engine)
         beat_started = False
         art_p = art_sbp = art_dbp = art_mean = 0.0
         spo2_val = fallback_sat
@@ -667,6 +669,7 @@ def step_cardiac_monitors(
                 safe_map, safe_sv, substep_dt, safe_static, safe_pp_factor,
             )
             filt_p = line_adv_raw(substep_dt, cc_org, beat_started, cc_rr, art_p, art_coeffs)
+            art_wave_p = max(0.0, filt_p - art_zero) if art_zero != 0.0 else filt_p
             cc_rhythm = cardiac_cycle._rhythm_type
             ecg_voltage = ecg_step_raw(
                 substep_dt, cc_org, beat_started, cc_elapsed, cc_rr, cc_rhythm,
@@ -701,7 +704,7 @@ def step_cardiac_monitors(
                 if central_line
                 else venous_mean
             )
-            waves_append((ecg_voltage, pleth, filt_p, cvp_val))
+            waves_append((ecg_voltage, pleth, art_wave_p, cvp_val))
             if phases_out is not None:
                 phases_out.append((cc_elapsed / cc_rr, cc_rr) if (cc_org and cc_rr > 1e-6) else (-1.0, 0.0))
         cardiac_sample = cardiac_cycle._sample(beat_started=beat_started)
@@ -710,11 +713,13 @@ def step_cardiac_monitors(
         state.spo2_signal_valid = spo2_mon.signal_valid
         state.ecg_voltage, state.pleth_voltage, _, _ = waves[-1]
         _project_pulse_oximetry(state, spo2_mon)
-        project_arterial(state, arterial_sample, art_line.reading)
+        state.arterial_transducer_level = engine.config.arterial_transducer_level
+        project_arterial(state, arterial_sample, art_line.reading, transducer_offset_mmhg=art_zero)
         average_cvp(state, venous_mean, dt)
         state.spo2 = float(spo2_val) if state.spo2_signal_valid else 0.0
         return cardiac_sample, waves
 
+    art_zero = arterial_transducer_offset_mmhg(engine)
     cycle_step = cardiac_cycle.step
     art_step = art_waveform.step
     line_advance = art_line.advance
@@ -898,7 +903,12 @@ def step_cardiac_monitors(
             )
         else:
             cvp_val = venous_mean
-        waves_append((ecg_voltage, pleth, art_line._previous_pressure, cvp_val))
+        art_wave_p = (
+            max(0.0, art_line._previous_pressure - art_zero)
+            if art_zero != 0.0
+            else art_line._previous_pressure
+        )
+        waves_append((ecg_voltage, pleth, art_wave_p, cvp_val))
         if phases_out is not None:
             phases_out.append(
                 (cardiac_sample.elapsed_s / cardiac_sample.rr_interval_s, cardiac_sample.rr_interval_s)
@@ -910,7 +920,8 @@ def step_cardiac_monitors(
     state.spo2_signal_valid = spo2_mon.signal_valid
     state.ecg_voltage, state.pleth_voltage, _, _ = waves[-1]
     _project_pulse_oximetry(state, spo2_mon)
-    project_arterial(state, arterial_sample, art_line.reading)
+    state.arterial_transducer_level = engine.config.arterial_transducer_level
+    project_arterial(state, arterial_sample, art_line.reading, transducer_offset_mmhg=art_zero)
     average_cvp(state, venous_mean, dt)
     state.spo2 = float(spo2_val) if state.spo2_signal_valid else 0.0
     return cardiac_sample, waves
@@ -973,6 +984,7 @@ def _resync_monitors_from_light(engine: SimulationEngine, hemo_state) -> None:
     """Re-synchronize stateful waveform monitors after lightweight monitor-free stepping."""
     cardiac_sample = engine.cardiac_cycle.current
     arterial_sample = build_seeded_arterial_sample(engine, hemo_state, cardiac_sample)
+    engine.state.arterial_transducer_level = engine.config.arterial_transducer_level
     project_arterial(
         engine.state,
         arterial_sample,
@@ -981,6 +993,7 @@ def _resync_monitors_from_light(engine: SimulationEngine, hemo_state) -> None:
             mid_beat=cardiac_sample.elapsed_s > 0.0,
             rr_interval_s=cardiac_sample.rr_interval_s,
         ),
+        transducer_offset_mmhg=arterial_transducer_offset_mmhg(engine),
     )
     pp = arterial_sample.systolic - arterial_sample.diastolic
     spo2_perf = spo2_perfusion_for_state(engine, hemo_state, pp)
@@ -1065,7 +1078,7 @@ def step_monitors(
     state = engine.state
     mac_sevo = engine.pk_sevo.state.mac
     state.respiratory_fatigue = float(engine.resp_mech.effort.muscle.fatigue)
-    (prop_bis, adjunct_bis, eto_bis, midaz_bis), loc_val, tol_val = depth_monitor_inputs(engine, mac_sevo)
+    (prop_bis, adjunct_bis, eto_bis, midaz_bis, remim_bis), loc_val, tol_val = depth_monitor_inputs(engine, mac_sevo)
     bis_val = engine.bis.step(
         dt,
         prop_bis,
@@ -1078,6 +1091,7 @@ def step_monitors(
         ce_adjunct=adjunct_bis,
         ce_etomidate=eto_bis,
         ce_midazolam=midaz_bis,
+        ce_remimazolam=remim_bis,
         ce_dex=state.dexmedetomidine_ce,
     )
     substeps = waveform_substeps(dt)
@@ -1336,6 +1350,7 @@ def _compute_alarm_values(
                 or engine._pk_propofol.state.ce > 0.3
                 or engine._pk_etomidate.state.ce > 0.05
                 or engine._pk_midazolam.state.ce > 40.0
+                or engine._pk_remimazolam.state.ce > 0.15
                 or state.ketamine_ce > 0.3
                 or loss_of_response(engine, dex_sedation=False) >= 0.20
             ):
@@ -1359,7 +1374,7 @@ def _compute_alarm_values(
             or engine.circuit.fgf_n2o > 1e-6
             or any(
                 engine.infusion_rates.get(k, 0.0) > 1e-6 or (k in engine.tci and engine.tci[k].target > 1e-6)
-                for k in ("propofol", "midazolam", "ketamine")
+                for k in ("propofol", "midazolam", "remimazolam", "ketamine")
             )
         )
         if maintaining:

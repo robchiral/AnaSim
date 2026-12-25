@@ -568,6 +568,9 @@ def compute_receptor_blockade(
     ce_neostigmine: float = 0.0,
     brainstem_viability: float = 1.0,
     ce_sevo: float = 0.0,
+    *,
+    chronic_beta_blocker: bool = False,
+    chronic_acei_arb: bool = False,
 ) -> ReceptorBlockade:
     """Compute competitive antagonist dose ratios, vagal block, and reflex shares."""
     if (
@@ -578,6 +581,8 @@ def compute_receptor_blockade(
         and ce_amiodarone <= 0.0
         and ce_amiodarone_hr <= 0.0
         and ce_neostigmine <= 0.0
+        and not chronic_beta_blocker
+        and not chronic_acei_arb
     ):
         age_c = clamp(float(age_chronotropy), 0.0, 2.0) if math.isfinite(age_chronotropy) else 1.0
         return _no_receptor_blockade(age_c)
@@ -619,19 +624,28 @@ def compute_receptor_blockade(
             and ce_amiodarone <= 0.0
             and ce_amiodarone_hr <= 0.0
             and ce_neostigmine <= 0.0
+            and not chronic_beta_blocker
+            and not chronic_acei_arb
         ):
             return _no_receptor_blockade(age_chronotropy)
-    if ce_esmolol > 0.0 or ce_labetalol > 0.0:
+    # Chronic perioperative beta-blocker (beta1-selective metoprolol/atenolol profile):
+    # competitive beta1 DR ~3.2 (~69% occupancy) and modest beta2 DR ~1.35 (Metra 2002;
+    # Lowes 2001; Pontén 1983; Stone 1988). Chronic unheld ACEi/ARB right-shifts alpha1
+    # pressor potency ~2.4x (Licker 1996; Ackland 2024) while sparing vasopressin V1.
+    chronic_b1_add = 2.2 if chronic_beta_blocker else 0.0
+    chronic_b2_add = 0.35 if chronic_beta_blocker else 0.0
+    if ce_esmolol > 0.0 or ce_labetalol > 0.0 or chronic_beta_blocker:
         esmolol_beta = ce_esmolol / cfg.esmolol_kb
         labetalol_beta = ce_labetalol / cfg.labetalol_kb_beta
-        beta1_dr = 1.0 + esmolol_beta + labetalol_beta
-        beta2_dr = 1.0 + cfg.esmolol_beta2_selectivity * esmolol_beta + labetalol_beta
-        alpha_dr = 1.0 + ce_labetalol / cfg.labetalol_kb_alpha
+        beta1_dr = 1.0 + chronic_b1_add + esmolol_beta + labetalol_beta
+        beta2_dr = 1.0 + chronic_b2_add + cfg.esmolol_beta2_selectivity * esmolol_beta + labetalol_beta
         beta_occ = 1.0 - 1.0 / beta1_dr
-        alpha_occ = 1.0 - 1.0 / alpha_dr
     else:
-        beta1_dr = beta2_dr = alpha_dr = 1.0
-        beta_occ = alpha_occ = 0.0
+        beta1_dr = beta2_dr = 1.0
+        beta_occ = 0.0
+    acute_alpha_dr = 1.0 + ce_labetalol / cfg.labetalol_kb_alpha if ce_labetalol > 0.0 else 1.0
+    alpha_occ = 1.0 - 1.0 / acute_alpha_dr
+    alpha_dr = acute_alpha_dr * (2.4 if chronic_acei_arb else 1.0)
 
     neo_m2 = (
         hill_function(ce_neostigmine, cfg.neostigmine_hr_c50, cfg.neostigmine_hr_gamma)
@@ -660,9 +674,11 @@ def compute_receptor_blockade(
             sevo_vagal_scale = 1.0
         anest_vagal_scale = prop_vagal_scale * sevo_vagal_scale
         # Resting efferent vagal tone requires intact medullary parasympathetic nuclei
-        # (Vaghadia 1986; Hüttemann 2000: atropine produces 0% HR rise in brain death).
-        atropine_hr = cfg.atropine_emax_hr * atropine * anest_vagal_scale * age_antimuscarinic * brainstem_viability
-        glyco_hr = cfg.glyco_emax_hr * glyco_chrono * anest_vagal_scale * age_antimuscarinic * brainstem_viability
+        # (Vaghadia 1986; Hüttemann 2000: atropine produces 0% HR rise in brain death);
+        # chronic beta-blockade attenuates unopposed antimuscarinic HR rise (Stone 1988; Prys-Roberts 1982).
+        bb_atropine_keep = 0.65 if chronic_beta_blocker else 1.0
+        atropine_hr = cfg.atropine_emax_hr * atropine * anest_vagal_scale * age_antimuscarinic * brainstem_viability * bb_atropine_keep
+        glyco_hr = cfg.glyco_emax_hr * glyco_chrono * anest_vagal_scale * age_antimuscarinic * brainstem_viability * bb_atropine_keep
         vagal_hr = max(glyco_hr, glyco_hr * (1.0 - atropine) + atropine_hr)
     else:
         vagal = vagal_hr = 0.0

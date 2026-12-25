@@ -428,6 +428,19 @@ def test_cardiac_exam_reflects_arrest_echo_rhythms_and_support(engine_factory, a
     assert "aortic valve closed" in va_card.summary.lower()
     assert "aortic valve opening" not in va_card.summary.lower()
 
+    # Severe AS and chronic PH bedside exam findings.
+    as_eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=31), start=True, aortic_stenosis=True)
+    as_card = as_eng.perform_exam("cardiac").summary.lower()
+    as_circ = as_eng.perform_exam("circulation").summary.lower()
+    assert "rusb" in as_card and "calcified restricted aortic valve" in as_card
+    assert "pulsus parvus et tardus" in as_circ
+
+    ph_eng = engine_factory(
+        config=SimulationConfig(mode="awake", dt=0.5, rng_seed=32), start=True, pulmonary_hypertension=True,
+    )
+    ph_card = ph_eng.perform_exam("cardiac").summary.lower()
+    assert "loud p2" in ph_card and "d-shaped" in ph_card and "mpap" in ph_card
+
 
 def test_neuraxial_exam_flags_ga_and_nmb_masking(engine_factory, advance_time):
     """Neuraxial exam reports untestable status under GA and flags awake NMB paralysis instead of Bromage 0."""

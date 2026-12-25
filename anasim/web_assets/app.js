@@ -199,28 +199,40 @@ const PATIENT_PRESETS = {
   healthy: {
     age: 40, sex: "male", weight: 70, height: 170, baseline_hb: 13.5,
     renal_function: "1.0", hepatic_function: "1.0",
-    coronary_flow_reserve: "5", heart_failure: "none", copd_severity: "0",
+    coronary_flow_reserve: "5", heart_failure: "none",
+    aortic_stenosis: false, pulmonary_hypertension: false,
+    chronic_acei_arb: false, chronic_beta_blocker: false,
+    copd_severity: "0",
     type2_diabetes: false,
     surgical_site: "other", pregnant: false, gestational_age_weeks: 28, position: "supine",
   },
   elderly_cad: {
     age: 76, sex: "male", weight: 74, height: 172, baseline_hb: 11.8,
     renal_function: "0.8", hepatic_function: "1.0",
-    coronary_flow_reserve: "2", heart_failure: "hfpef", copd_severity: "0",
+    coronary_flow_reserve: "2", heart_failure: "hfpef",
+    aortic_stenosis: false, pulmonary_hypertension: false,
+    chronic_acei_arb: false, chronic_beta_blocker: false,
+    copd_severity: "0",
     type2_diabetes: false,
     surgical_site: "upper_abdominal", pregnant: false, gestational_age_weeks: 28, position: "supine",
   },
   obese_copd: {
     age: 64, sex: "male", weight: 128, height: 174, baseline_hb: 14.8,
     renal_function: "1.0", hepatic_function: "1.0",
-    coronary_flow_reserve: "5", heart_failure: "none", copd_severity: "0.65",
+    coronary_flow_reserve: "5", heart_failure: "none",
+    aortic_stenosis: false, pulmonary_hypertension: false,
+    chronic_acei_arb: false, chronic_beta_blocker: false,
+    copd_severity: "0.65",
     type2_diabetes: false,
     surgical_site: "lower_abdominal", pregnant: false, gestational_age_weeks: 28, position: "supine",
   },
   obstetric: {
     age: 31, sex: "female", weight: 64, height: 165, baseline_hb: 11.2,
     renal_function: "1.0", hepatic_function: "1.0",
-    coronary_flow_reserve: "5", heart_failure: "none", copd_severity: "0",
+    coronary_flow_reserve: "5", heart_failure: "none",
+    aortic_stenosis: false, pulmonary_hypertension: false,
+    chronic_acei_arb: false, chronic_beta_blocker: false,
+    copd_severity: "0",
     type2_diabetes: false,
     surgical_site: "lower_abdominal", pregnant: true, gestational_age_weeks: 38, position: "supine",
   },
@@ -386,6 +398,10 @@ function buildSetup() {
     const conditions = [];
     if (Number(f.coronary_flow_reserve.value) < 5) conditions.push(`${severity(f.coronary_flow_reserve)} coronary disease`);
     if (f.heart_failure.value !== "none") conditions.push(f.heart_failure.value === "hfref" ? "HFrEF" : "HFpEF");
+    if (f.aortic_stenosis?.checked) conditions.push("severe AS");
+    if (f.pulmonary_hypertension?.checked) conditions.push("chronic PH");
+    if (f.chronic_acei_arb?.checked) conditions.push("ACEi/ARB");
+    if (f.chronic_beta_blocker?.checked) conditions.push("beta-blocker");
     if (Number(f.copd_severity.value) > 0) conditions.push(`${severity(f.copd_severity)} COPD`);
     if (f.type2_diabetes.checked) conditions.push("Type 2 diabetes");
     if (f.surgical_site.value !== "other") conditions.push(`${severity(f.surgical_site)} surgery`);
@@ -440,6 +456,10 @@ function readSetup(form) {
   params.hepatic_function = Number(f.hepatic_function.value);
   params.coronary_flow_reserve = Number(f.coronary_flow_reserve.value);
   params.heart_failure = f.heart_failure.value;
+  params.aortic_stenosis = Boolean(f.aortic_stenosis?.checked);
+  params.pulmonary_hypertension = Boolean(f.pulmonary_hypertension?.checked);
+  params.chronic_acei_arb = Boolean(f.chronic_acei_arb?.checked);
+  params.chronic_beta_blocker = Boolean(f.chronic_beta_blocker?.checked);
   params.copd_severity = Number(f.copd_severity.value);
   params.type2_diabetes = f.type2_diabetes.checked;
   params.surgical_site = f.surgical_site.value;

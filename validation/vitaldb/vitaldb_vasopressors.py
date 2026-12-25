@@ -52,7 +52,7 @@ from validation.vitaldb.vitaldb_replay import (  # noqa: E402
     unwrap_syringe_volume,
 )
 
-# VitalDB Orchestra standard syringe concentrations (Lee 2022).
+# VitalDB Orchestra standard syringe concentrations (Lee 2022a).
 PRESSOR_SPECS = {
     "nore": ("Orchestra/NEPI_RATE", "Orchestra/NEPI_VOL", 20.0),    # mcg/mL
     "phenyl": ("Orchestra/PHEN_RATE", "Orchestra/PHEN_VOL", 100.0),  # mcg/mL

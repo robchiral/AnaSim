@@ -32,6 +32,7 @@ from anasim.core.clinical_actions import (
     check_ecmo_volatile,
     check_extracorporeal_start,
     check_extracorporeal_stop,
+    check_fluid_administration,
     check_neuraxial_coagulation,
     check_ventilation_withdrawal,
     check_volatile_in_mh,
@@ -73,6 +74,7 @@ from anasim.monitors.bis_display import (
 from anasim.monitors.blood_gas import BloodGasResult
 from anasim.monitors.ecg import displayed_rhythm
 from anasim.patient import domain
+from anasim.patient.conditions import POSITIONS, allowed_intraop_positions
 from anasim.patient.patient import Patient
 from anasim.physiology.airway_crisis import INTUBATION_TECHNIQUES
 from anasim.physiology.coagulation import (
@@ -137,6 +139,10 @@ PATIENT_FIELDS = (
     "hepatic_function",
     "coronary_flow_reserve",
     "heart_failure",
+    "aortic_stenosis",
+    "pulmonary_hypertension",
+    "chronic_acei_arb",
+    "chronic_beta_blocker",
     "copd_severity",
     "type2_diabetes",
     "surgical_site",
@@ -149,6 +155,7 @@ CONFIG_FIELDS = (
     "maint_type",
     "tci_enabled",
     "arterial_line_enabled",
+    "arterial_transducer_level",
     "central_line_enabled",
     "fluid_warmer_enabled",
     "patient_variability",
@@ -184,6 +191,8 @@ _EXTRACORPOREAL_EVENTS = {
 _LINE_EVENTS = {
     "arterial_on": "Arterial line placed",
     "arterial_off": "Arterial line removed",
+    "arterial_zero_heart": "Arterial line zeroed at heart",
+    "arterial_zero_brain": "Arterial line zeroed at brain (EAM)",
     "central_on": "Central line placed",
     "central_off": "Central line removed",
 }
@@ -343,6 +352,7 @@ _DRUG_RATE_LIMITS: dict[str, float] = {
     "morphine": 100.0,
     "hydromorphone": 20.0,
     "midazolam": 50.0,
+    "remimazolam": 12.0,
     "dexmedetomidine": 3.0,
     "roc": 50.0,
     "nore": 100.0,
@@ -352,6 +362,7 @@ _DRUG_RATE_LIMITS: dict[str, float] = {
     "milri": 2.0,
     "nitroglycerin": 500.0,
     "nicardipine": 30.0,
+    "clevidipine": 32.0,
     "furosemide": 100.0,
     "esmolol": 500.0,
     "vaso": 0.2,
@@ -552,6 +563,10 @@ class WebSession:
                 "hepatic_status": patient.hepatic_status,
                 "coronary_flow_reserve": patient.coronary_flow_reserve,
                 "heart_failure": patient.heart_failure,
+                "aortic_stenosis": patient.aortic_stenosis,
+                "pulmonary_hypertension": patient.pulmonary_hypertension,
+                "chronic_acei_arb": patient.chronic_acei_arb,
+                "chronic_beta_blocker": patient.chronic_beta_blocker,
                 "copd_severity": patient.copd_severity,
                 "type2_diabetes": patient.type2_diabetes,
                 "baseline_glucose": patient.baseline_glucose,
@@ -559,6 +574,7 @@ class WebSession:
                 "gestational_age_weeks": patient.gestational_age_weeks,
             },
             "arterial_line": engine.config.arterial_line_enabled,
+            "arterial_transducer_level": engine.config.arterial_transducer_level,
             "central_line": engine.config.central_line_enabled,
             "ecg_lead": engine.ecg.lead,
             "clock_start": self._clock_start,
@@ -1349,6 +1365,7 @@ class WebSession:
             "mask_seal": engine.mask_seal * 100.0,
             "lines": {
                 "arterial": engine.config.arterial_line_enabled,
+                "arterial_zero": engine.config.arterial_transducer_level,
                 "central": engine.config.central_line_enabled,
             },
             "clinical_feedback": self._clinical_feedback,
@@ -1370,6 +1387,9 @@ class WebSession:
                 "serum_mmol_l": _num(engine.state.magnesium, 2),
             },
             "position": engine.hemo.position,
+            "allowed_positions": list(
+                allowed_intraop_positions(engine.patient.position, engine.hemo.position)
+            ),
             "fgf": {"o2": circuit.fgf_o2, "air": circuit.fgf_air, "n2o": circuit.fgf_n2o},
             "fgf_delivered": {
                 "o2": _num(circuit.delivered_o2_flow(), 2),
@@ -1782,6 +1802,9 @@ class WebSession:
 
     def _cmd_arterial_line(self, placed: bool):
         self.engine.set_arterial_line(_require_bool("placed", placed))
+
+    def _cmd_arterial_transducer_level(self, level: str):
+        self.engine.set_arterial_transducer_level(level)
 
     def _cmd_central_line(self, placed: bool):
         self.engine.set_central_line(_require_bool("placed", placed))
@@ -2241,6 +2264,11 @@ class WebSession:
         lipid_feedback = check_drug_administration(self.engine, "lipid", amount=volume) if kind == "lipid" else None
         if lipid_feedback is not None and lipid_feedback.blocked:
             return self._clinical_result(lipid_feedback)
+        fluid_feedback = (
+            lipid_feedback
+            if kind == "lipid"
+            else check_fluid_administration(self.engine, kind)
+        )
         method, label = FLUIDS[kind]
         getattr(self.engine, method)(volume)
         if kind == "d50w":
@@ -2251,9 +2279,9 @@ class WebSession:
             text = f"{volume:g} mL {label} started"
         receipt = {"time": self.engine.state.time, "text": text}
         if kind in ("lipid", "d50w", "d10w"):
-            return self._clinical_result(lipid_feedback, {"fluid": receipt, **self._medication_receipt(kind, text)})
+            return self._clinical_result(fluid_feedback, {"fluid": receipt, **self._medication_receipt(kind, text)})
         self._add_timeline(self.engine.state.time, text)
-        return self._clinical_result(None, {"fluid": receipt})
+        return self._clinical_result(fluid_feedback, {"fluid": receipt})
 
     def _cmd_lipid_rate(self, ml_min: float):
         rate = domain.bounded_number("lipid infusion", ml_min, 0.0, 200.0, unit="mL/min")
@@ -2667,7 +2695,20 @@ class WebSession:
         return {"fluid": {"time": self.engine.state.time, "text": text}}
 
     def _cmd_position(self, position: str):
-        self.engine.set_position(position)
+        if not isinstance(position, str):
+            raise ValueError("position must be a string")
+        pos = position.strip().lower()
+        if pos not in POSITIONS:
+            allowed_all = ", ".join(repr(p) for p in POSITIONS)
+            raise ValueError(f"position must be one of {allowed_all}")
+        allowed = allowed_intraop_positions(self.engine.patient.position, self.engine.hemo.position)
+        if pos not in allowed:
+            allowed_text = ", ".join(allowed)
+            raise ValueError(
+                f"Cannot change position to {pos!r} from {self.engine.hemo.position!r} "
+                f"during this case; allowed positions: {allowed_text}"
+            )
+        self.engine.set_position(pos)
 
     def _cmd_auto_laryngospasm(self, enabled: bool):
         self.engine.set_auto_laryngospasm(_require_bool("enabled", enabled))

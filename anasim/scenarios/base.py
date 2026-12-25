@@ -909,7 +909,7 @@ def full_cpb_bypass(engine) -> bool:
 
 
 _ANESTHETIC_INFUSIONS = (
-    "propofol", "remi", "fentanyl", "morphine", "hydromorphone",
+    "propofol", "remimazolam", "remi", "fentanyl", "morphine", "hydromorphone",
     "midazolam", "ketamine", "dexmedetomidine",
 )
 

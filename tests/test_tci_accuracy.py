@@ -16,6 +16,7 @@ from anasim.patient.pk_models import (
     NorepinephrinePK,
     PropofolPKEleveld,
     RemifentanilPKEleveld,
+    RemimazolamPK,
 )
 
 
@@ -44,6 +45,7 @@ def test_effect_site_tci_infuses_through_arrest(engine_factory, advance_time):
     [
         (PropofolPKEleveld, "effect_site", 50.0, 180, 1.0),
         (PropofolPKEleveld, "plasma", 50.0, 30, 1.0),
+        (RemimazolamPK, "effect_site", 30.0, 240, 1.0),
         (RemifentanilPKEleveld, "effect_site", 500.0, 90, 1.0),
         (EpinephrinePK, "plasma", 100.0, 30, 1.5),
     ],
@@ -219,6 +221,20 @@ class TestEngineTCI:
         assert engine.state.propofol_ce == pytest.approx(4.0, rel=0.03)
         assert engine.state.bis < 60.0
         assert engine.state.loc > 0.90
+
+    def test_remimazolam_effect_site_tci_reaches_target_without_overshoot(self, engine_factory, advance_time):
+        """Engine-level remimazolam effect-site TCI tracks 1.2 mcg/mL without overshoot."""
+        engine = engine_factory(config=SimulationConfig(mode="awake", tci_enabled=True, dt=1.0, rng_seed=123), start=True)
+        engine.set_airway_mode("ETT")
+        engine.set_vent_power(True)
+        engine.enable_tci("remimazolam", 1.2)
+        peak = 0.0
+        for _ in range(360):
+            advance_time(engine, 1.0, dt=1.0, monitors=False)
+            peak = max(peak, engine.state.remimazolam_ce)
+        assert peak < 1.2 * 1.04
+        assert engine.state.remimazolam_ce == pytest.approx(1.2, rel=0.04)
+        assert engine.state.loc > 0.75
 
     @pytest.mark.invariant
     def test_plasma_controller_does_not_bolus_after_resync(self, engine_factory, advance_time):

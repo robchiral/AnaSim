@@ -33,8 +33,11 @@ In Windows Command Prompt, use `python` in place of `python3` and activate with
 
 - **Patient physiology and comorbidities:** Adults aged 18 to 85 years with
   configurable body size, renal and hepatic impairment, coronary disease, heart
-  failure, COPD, obesity, type 2 diabetes, pregnancy, supine/left-lateral/Trendelenburg
-  positioning, and optional individual variation in drug kinetics and response.
+  failure, severe aortic stenosis, chronic pulmonary hypertension, chronic
+  ACEi/ARB or beta-blocker therapy, COPD, obesity, type 2 diabetes, pregnancy,
+  surgical positioning (supine, left lateral, Trendelenburg, reverse
+  Trendelenburg, prone, and sitting), and optional individual variation in drug
+  kinetics and response.
 - **Pharmacology and delivery:** Intravenous hypnotics, opioids, neuromuscular
   blockers and reversal agents, sevoflurane, nitrous oxide, local anesthetics,
   vasopressors, inotropes, vasodilators, diuretics, beta-blockers,

@@ -172,13 +172,17 @@
                     <option value="upper_abdominal">Upper abdominal</option>
                   </select>
                 </label>
+                <label class="choice"><input type="checkbox" name="aortic_stenosis"> Severe aortic stenosis</label>
+                <label class="choice"><input type="checkbox" name="pulmonary_hypertension"> Chronic pulmonary hypertension</label>
+                <label class="choice"><input type="checkbox" name="chronic_acei_arb"> Chronic ACEi / ARB (unheld)</label>
+                <label class="choice"><input type="checkbox" name="chronic_beta_blocker"> Chronic beta-blocker</label>
                 <label class="choice"><input type="checkbox" name="type2_diabetes"> Type 2 diabetes</label>
                 <label class="choice" id="pregnancy-choice"><input type="checkbox" name="pregnant"> Pregnant</label>
                 <label class="row" id="gestation-row" hidden>Gestational age
                   <span class="unit-input"><input name="gestational_age_weeks" type="number" value="28" step="1"><span>weeks</span></span>
                 </label>
                 <label class="row" id="position-row">Position
-                  <select name="position"><option value="supine">Supine</option><option value="left_lateral">Left lateral</option><option value="trendelenburg">Trendelenburg</option></select>
+                  <select name="position"><option value="supine">Supine</option><option value="left_lateral">Left lateral</option><option value="trendelenburg">Trendelenburg</option><option value="reverse_trendelenburg">Reverse Trendelenburg</option><option value="prone">Prone</option><option value="sitting">Sitting (beach chair)</option></select>
                 </label>
               </div>
             </details>
@@ -301,6 +305,7 @@
               <div class="numeric-head">
                 <span class="numeric-title">ART</span>
                 <span class="numeric-unit">mmHg</span>
+                <span class="numeric-aux" id="v-art-zero" title="Arterial transducer zeroed at brain (external auditory meatus)"></span>
               </div>
               <output id="v-art">--/--</output>
             </div>
@@ -603,7 +608,7 @@
             </div>
             <div class="control-setting" id="c-position-row">
               <div class="control-setting-head"><label for="c-position" id="c-position-label">Patient position</label></div>
-              <select id="c-position"><option value="supine">Supine</option><option value="left_lateral">Left lateral</option><option value="trendelenburg">Trendelenburg</option></select>
+              <select id="c-position"><option value="supine">Supine</option><option value="left_lateral">Left lateral</option><option value="trendelenburg">Trendelenburg</option><option value="reverse_trendelenburg">Reverse Trendelenburg</option><option value="prone">Prone</option><option value="sitting">Sitting (beach chair)</option></select>
             </div>
           </div>
           <details class="control-drawer airway-tools-drawer" id="airway-tools-module">
@@ -952,6 +957,13 @@
           <div class="toggle-grid">
             <button type="button" class="btn toggle" id="c-arterial-line" aria-pressed="false">Place arterial line</button>
             <button type="button" class="btn toggle" id="c-central-line" aria-pressed="false">Place central line</button>
+          </div>
+          <div class="control-setting" id="c-art-zero-row" hidden>
+            <div class="control-setting-head"><label for="c-art-zero">ART transducer zero</label></div>
+            <select id="c-art-zero">
+              <option value="heart">Heart (phlebostatic)</option>
+              <option value="brain">Brain (EAM / tragus)</option>
+            </select>
           </div>
         </fieldset>
 

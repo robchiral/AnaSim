@@ -67,7 +67,7 @@ SAFETY_REVIEW = {
     "epinephrine_after_rosc": "After circulation returns, reassess rhythm and perfusion and switch to post-arrest care.",
     "succinylcholine_in_mh": "Avoid succinylcholine in malignant hyperthermia.",
     "volatile_in_mh": "Stop volatile anesthetics immediately in malignant hyperthermia and switch to non-triggering TIVA.",
-    "ccb_in_mh": "Avoid calcium channel blockers (including nicardipine) during an active malignant hyperthermia crisis or dantrolene therapy; treat hypermetabolism with dantrolene and use esmolol, amiodarone, or magnesium for persistent tachyarrhythmias.",
+    "ccb_in_mh": "Avoid calcium channel blockers (including nicardipine and clevidipine) during an active malignant hyperthermia crisis or dantrolene therapy; treat hypermetabolism with dantrolene and use esmolol, amiodarone, or magnesium for persistent tachyarrhythmias.",
     "succinylcholine_in_hyperkalemia": "Avoid succinylcholine when serum potassium is elevated.",
     "protamine_on_bypass": "Avoid administering protamine while cardiopulmonary bypass or ECMO is actively running.",
     "lipid_on_extracorporeal": "When administering 20% lipid emulsion during ECMO or CPB, limit cumulative doses (>10 mL/kg increases circuit-fouling risk), prefer a separate IV line, and monitor circuit pressures, ACT, and triglycerides.",
@@ -90,6 +90,7 @@ SAFETY_REVIEW = {
     "vasopressin_in_last": "Avoid vasopressin in local anesthetic systemic toxicity; it worsens pulmonary edema and resuscitation outcomes.",
     "beta_blocker_in_last": "Avoid beta-blockers during local anesthetic systemic toxicity.",
     "ccb_in_last": "Avoid calcium channel blockers during local anesthetic systemic toxicity.",
+    "remimazolam_ringers_precipitation": "Flush balanced Ringer's solutions or give remimazolam through 0.9% NaCl or a dedicated IV line to avoid Y-site precipitation.",
     "lidocaine_in_last": "Avoid local anesthetics (including lidocaine, bupivacaine, or ropivacaine) during local anesthetic systemic toxicity.",
     "flumazenil_in_last": "Avoid flumazenil during local anesthetic systemic toxicity; it removes benzodiazepine seizure protection.",
     "high_dose_epi_in_last": "Use reduced epinephrine doses (≤ 1 mcg/kg) during LAST resuscitation.",
@@ -548,6 +549,8 @@ def _describe(record: ActionRecord) -> str | None:
         line_labels = {
             "arterial_on": "Arterial line placed",
             "arterial_off": "Arterial line removed",
+            "arterial_zero_heart": "Arterial line zeroed at heart",
+            "arterial_zero_brain": "Arterial line zeroed at brain (EAM)",
             "central_on": "Central line placed",
             "central_off": "Central line removed",
         }

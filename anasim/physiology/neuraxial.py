@@ -850,7 +850,15 @@ class NeuraxialModel:
         self._epidural_drug = ""
         self.last_check = None
 
-    def step(self, dt: float, *, circulation: float = 1.0, trendelenburg_level: float = 0.0) -> None:
+    def step(
+        self,
+        dt: float,
+        *,
+        circulation: float = 1.0,
+        trendelenburg_level: float = 0.0,
+        reverse_trend_level: float = 0.0,
+        sitting_level: float = 0.0,
+    ) -> None:
         """Advance spinal/epidural onset, regression, infusion maintenance, and epi absorption."""
         if (
             self._spinal_depot == 0.0
@@ -867,19 +875,27 @@ class NeuraxialModel:
             return
         circ = clamp01(circulation)
         # Early head-down Trendelenburg shifts unfixed hyperbaric spinal local anesthetic
-        # cephalad; gravitational sensitivity tapers as CSF fixation completes.
+        # cephalad, whereas head-up reverse Trendelenburg (Loke 2002: ~1-2 dermatomes lower)
+        # or sitting restricts cephalad spread as CSF fixation completes.
         trend = clamp01(trendelenburg_level) if math.isfinite(trendelenburg_level) else 0.0
+        rt = clamp01(reverse_trend_level) if math.isfinite(reverse_trend_level) else 0.0
+        sit = clamp01(sitting_level) if math.isfinite(sitting_level) else 0.0
         k_fix = 1.0 / _SPINAL_FIXATION_TAU_S
-        k_mig = trend / _SPINAL_TREND_MIGRATION_TAU_S
-        k_tot = k_fix + k_mig
+        k_mig_up = trend / _SPINAL_TREND_MIGRATION_TAU_S
+        k_mig_dn = (0.45 * rt + 0.70 * sit) / _SPINAL_TREND_MIGRATION_TAU_S
+        k_tot = k_fix + k_mig_up + k_mig_dn
         for d in NEURAXIAL_DRUGS:
             avail = self._spinal_hyperbaric_avail[d]
             if avail > 0.0:
                 da = avail * (-math.expm1(-k_tot * dt))
-                if k_mig > 0.0 and self._spinal_depots[d] > 0.05:
+                net_mig = k_mig_up - k_mig_dn
+                if net_mig > 0.0 and self._spinal_depots[d] > 0.05:
                     headroom = max(0.0, _SPINAL_DEPOT_CEILING - sum(self._spinal_depots.values()))
                     if headroom > 0.0:
-                        self._spinal_depots[d] += min(headroom, da * (k_mig / k_tot))
+                        self._spinal_depots[d] += min(headroom, da * (net_mig / k_tot))
+                elif net_mig < 0.0 and self._spinal_depots[d] > 2.0:
+                    caudad_shift = min(self._spinal_depots[d] - 2.0, da * (-net_mig / k_tot))
+                    self._spinal_depots[d] -= caudad_shift
                 rem = avail - da
                 self._spinal_hyperbaric_avail[d] = rem if rem > 1e-6 else 0.0
         # Spinal compartment: each drug evolves with its own onset and regression time constants.

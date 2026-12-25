@@ -51,6 +51,9 @@ NALOXONE_KB_NG_ML = 0.85
 # Flumazenil Kb calibrated to Klotz and Kanto 1988 (10-20 ng/mL plasma reverses
 # midazolam sedation; 0.2 mg IV wakes light-moderate sedation within 1-2 min).
 FLUMAZENIL_KB_NG_ML = 1.8
+# Flumazenil competitive antagonism against remimazolam (Masui 2023 population
+# PD model: C50_flum / gamma_ratio = 2.70 / 0.686 = 3.936 ng/mL; Oh 2023; Li 2026).
+FLUMAZENIL_REMIMAZOLAM_KB_NG_ML = 2.70 / 0.686
 
 # Comparative local anesthetic toxic potency relative to lidocaine (mcg/mL basis).
 # Lidocaine = 1.0 across all endpoints so lidocaine-only kinetics are unchanged.
@@ -426,6 +429,7 @@ class LocalAnestheticToxicity:
         cortical_function: float,
         mac_n2o: float = 0.0,
         etomidate_ce: float = 0.0,
+        remimazolam_ce: float = 0.0,
         sodium: float = 140.0,
         bupivacaine_neuro_ce: float = 0.0,
         bupivacaine_cv_ce: float = 0.0,
@@ -508,6 +512,7 @@ class LocalAnestheticToxicity:
             + epi_ce
             + vaso_ce
             + midazolam_ce
+            + remimazolam_ce
             + propofol_ce
             + etomidate_ce
             + mac_sevo
@@ -519,6 +524,7 @@ class LocalAnestheticToxicity:
             epi_ce = 0.0 if epi_ce <= 0.0 else (1e6 if epi_ce > 1e6 else epi_ce)
             vaso_ce = 0.0 if vaso_ce <= 0.0 else (1e6 if vaso_ce > 1e6 else vaso_ce)
             midazolam_ce = midazolam_ce if midazolam_ce > 0.0 else 0.0
+            remimazolam_ce = remimazolam_ce if remimazolam_ce > 0.0 else 0.0
             propofol_ce = propofol_ce if propofol_ce > 0.0 else 0.0
             etomidate_ce = etomidate_ce if etomidate_ce > 0.0 else 0.0
             mac_sevo = mac_sevo if mac_sevo > 0.0 else 0.0
@@ -530,6 +536,7 @@ class LocalAnestheticToxicity:
             epi_ce = saturate_nonneg(epi_ce, 1e6)
             vaso_ce = saturate_nonneg(vaso_ce, 1e6)
             midazolam_ce = saturate_nonneg(midazolam_ce, 1e6)
+            remimazolam_ce = saturate_nonneg(remimazolam_ce, 1e6)
             propofol_ce = saturate_nonneg(propofol_ce, 1e6)
             etomidate_ce = saturate_nonneg(etomidate_ce, 1e6)
             mac_sevo = saturate_nonneg(mac_sevo, 1e6)
@@ -612,6 +619,7 @@ class LocalAnestheticToxicity:
         inhaled_mac = max(0.0, mac_sevo) + 0.5 * max(0.0, mac_n2o)
         remaining_excitation = (
             (1.0 - hill_function(midazolam_ce, 30.0, 2.0))
+            * (1.0 - hill_function(remimazolam_ce, 0.18, 2.0))
             * (1.0 - hill_function(propofol_ce, 1.5, 2.0))
             * (1.0 - hill_function(etomidate_ce, 0.25, 2.0))
             * (1.0 - hill_function(inhaled_mac, 0.75, 2.0))
@@ -923,6 +931,7 @@ class OpioidToxicityModel:
         muscle_strength: float,
         propofol_ce: float = 0.0,
         midazolam_ce: float = 0.0,
+        remimazolam_ce: float = 0.0,
         mac_sevo: float = 0.0,
         surgical_stress: float = 0.0,
         paco2: float = 40.0,
@@ -960,13 +969,14 @@ class OpioidToxicityModel:
 
         if math.isfinite(
             circulation + cortical_function + brainstem_viability
-            + propofol_ce + midazolam_ce + mac_sevo + muscle_strength
+            + propofol_ce + midazolam_ce + remimazolam_ce + mac_sevo + muscle_strength
         ):
             circ = clamp01(circulation)
             cortical = clamp01(cortical_function)
             brainstem = clamp01(brainstem_viability)
             propofol_ce = propofol_ce if propofol_ce > 0.0 else 0.0
             midazolam_ce = midazolam_ce if midazolam_ce > 0.0 else 0.0
+            remimazolam_ce = remimazolam_ce if remimazolam_ce > 0.0 else 0.0
             mac_sevo = mac_sevo if mac_sevo > 0.0 else 0.0
         else:
             circ = clamp_finite(circulation, 0.0, 1.0, 0.0)
@@ -974,6 +984,7 @@ class OpioidToxicityModel:
             brainstem = clamp_finite(brainstem_viability, 0.0, 1.0, 0.0)
             propofol_ce = saturate_nonneg(propofol_ce, 1e6)
             midazolam_ce = saturate_nonneg(midazolam_ce, 1e6)
+            remimazolam_ce = saturate_nonneg(remimazolam_ce, 1e6)
             mac_sevo = saturate_nonneg(mac_sevo, 1e6)
             muscle_strength = clamp_finite(muscle_strength, 0.0, 1.0, 0.0)
 
@@ -1015,6 +1026,7 @@ class OpioidToxicityModel:
                     gaba_attenuation = (
                         (1.0 - 0.35 * hill_function(propofol_ce, 3.0, 2.0))
                         * (1.0 - 0.30 * hill_function(midazolam_ce, 80.0, 2.0))
+                        * (1.0 - 0.30 * hill_function(remimazolam_ce, 0.45, 2.0))
                         * (1.0 - 0.30 * hill_function(mac_sevo, 1.0, 2.0))
                     )
                 target_rigidity = _response(surge, 7.5, 16.0) * gaba_attenuation * cns_intact

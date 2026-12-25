@@ -825,7 +825,8 @@ export class Monitor {
     this.fields = {};
     for (const el of document.querySelectorAll(".monitor output")) this.fields[el.id] = el;
     // Fluid balance is shown in the Circulation tab, outside the monitor.
-    for (const id of ["v-spo2-unit", "v-rr-title", "v-io", "v-net", "v-st-title"]) this.fields[id] = document.getElementById(id);
+    for (const id of ["v-spo2-unit", "v-rr-title", "v-io", "v-net", "v-st-title", "v-art-zero"]) this.fields[id] = document.getElementById(id);
+    this.set("v-art-zero", "");
     this.bisBars = { sqi: document.getElementById("v-bis-sqi"), emg: document.getElementById("v-bis-emg") };
     this._bisFill = { sqi: "", emg: "" };
     this._lastNibpStatusKey = null;
@@ -935,7 +936,10 @@ export class Monitor {
     const waves = snap.waves;
     this.time = snap.time;
     const lines = snap.controls?.lines;
-    if (lines) this.setLines(lines.arterial, lines.central);
+    if (lines) {
+      this.setLines(lines.arterial, lines.central);
+      this.set("v-art-zero", lines.arterial && lines.arterial_zero === "brain" ? "Brain" : "");
+    }
     if (this.sweeps.ecg) this.sweeps.ecg.pacerDetect = (snap.controls?.pacemaker?.mode ?? "off") !== "off";
     if (waves.ecg.length) {
       for (const name of this.sweepNames) this.sweeps[name].write(waves[name] ?? []);

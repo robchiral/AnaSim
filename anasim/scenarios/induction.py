@@ -60,7 +60,7 @@ def _require_tiva_handover_depth(engine) -> tuple[bool, str]:
 
 
 def _maintained(engine) -> bool:
-    hypnotic_running = infusion_running(engine, "propofol", "ketamine", "midazolam")
+    hypnotic_running = infusion_running(engine, "propofol", "remimazolam", "ketamine", "midazolam")
     volatile_delivering = (
         engine.circuit.vaporizer_on
         and engine.circuit.vaporizer_setting > 1e-6

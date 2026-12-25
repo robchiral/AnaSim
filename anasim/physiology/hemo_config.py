@@ -240,6 +240,23 @@ class HemodynamicConfig:
     midazolam_baro_brady_depth: float = 0.60
     midazolam_baro_tachy_depth: float = 0.45
 
+    # Remimazolam cardiovascular PD (mcg/mL): milder arterial sympatholysis and venous
+    # pooling than propofol with preserved cardiac output (Qiu 2022; Doi 2020; Fechner 2024;
+    # Oh 2025; Min 2025), marked cardiac vagal withdrawal raising HR +12-18 bpm when unopposed
+    # by opioids (Itaya 2026: HFRRI -98.7%, Gain-HF -90.1%, Gain-LF -56.3%; Kleiman 2020:
+    # +15 bpm steady-state, QTc neutral), and moderate opioid-potentiated MAP reduction.
+    remimazolam_cv_c50: float = 0.35  # mcg/mL
+    remimazolam_cv_gamma: float = 1.4
+    remimazolam_symp_tpr: float = 0.24
+    remimazolam_direct_tpr: float = 0.04
+    remimazolam_venous_gain: float = 0.50
+    remimazolam_opioid_c50: float = 2.5  # ng/mL remifentanil equivalent
+    remimazolam_opioid_tpr: float = 0.10
+    remimazolam_opioid_venous: float = 0.20
+    remimazolam_vagal_hr: float = 15.0  # bpm unopposed cardiac vagolytic HR rise (Itaya 2026; Kleiman 2020)
+    remimazolam_baro_brady_depth: float = 0.75
+    remimazolam_baro_tachy_depth: float = 0.30
+
     # Dexmedetomidine biphasic alpha-2A (central sympatholysis) and alpha-2B
     # (peripheral vasoconstriction) hemodynamics: Ebert 2000, Bloor 1992,
     # Talke 2003, Talke and Stapelfeldt 2006, Snapir 2006, Colin 2017b,
@@ -525,6 +542,19 @@ class HemodynamicConfig:
     nicardipine_emax_sv: float = -0.14
     nicardipine_emax_pvr: float = -0.32
     nicardipine_hpv_max_inhib: float = 0.55
+
+    # Clevidipine (ng/mL arterial): ultra-short-acting pure arterial dihydropyridine
+    # vasodilator with zero venodilation and zero direct negative inotropy or SA/AV
+    # block at clinical concentrations (Kieler-Jensen 2000; Bailey 2002; Schwieler 1999;
+    # Powroznyk 2003; Segawa 1999; Nordlander 2004; Peacock 2014 PRONTO), strong direct
+    # HPV inhibition (Kieler-Jensen 2000 shunt 10.6 -> 19.8%; Bopp 2019 ~64%; Chrétien 2023),
+    # coronary vasodilation without steal (Kieler-Jensen 2000 +38% CSF), and neutral ICP/CBFV
+    # (Lemkuil 2016; Vadasz 2023).
+    clevidipine_c50: float = 24.0
+    clevidipine_gamma: float = 1.15
+    clevidipine_emax_svr: float = -0.48
+    clevidipine_emax_pvr: float = -0.32
+    clevidipine_hpv_max_inhib: float = 0.65
 
     # Furosemide: luminal urinary excretion rate (mcg/min) drives loop diuresis
     # (Hammarlund 1985; Brater 1981, 1986, 1998; Chawla 2013), while fast

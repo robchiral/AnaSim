@@ -224,8 +224,10 @@ class LungAeration:
         self.chest_wall_stiffness = 1.0
         self.chest_wall_elastance_add = 0.0  # Additive Ecw (cmH2O/L at 60 kg PBW), e.g. pneumoperitoneum
         self.lung_elastance_add = 0.0  # Additive EL (cmH2O/L at 60 kg PBW), e.g. Trendelenburg low FRC
-        self.closing_pressure_add = 0.0  # Additive dependent airway closing pressure (cmH2O), e.g. pneumoperitoneum
+        self.closing_pressure_add = 0.0  # Additive dependent airway closing pressure shift (cmH2O)
         self.airway_opening_pressure_add = 0.0  # Additive AOP (cmH2O) during head-down airway closure
+        self.position_frc_scale = 1.0  # Positional FRC multiplier (reverse-T obese, prone, sitting)
+        self.prone_vq_homogenization = 0.0  # Prone dorsal V/Q homogenization fraction (0-1; Nyrén 2010; Henderson 2013)
         self.hpv_keep_factor = 1.0  # Intact hypoxic pulmonary vasoconstriction fraction (0.25-1.0)
         self.vasodilator_hpv_inhib = 0.0  # Direct IV vasodilator HPV inhibition in atelectatic units (0-1)
         self.pressure_transmission = 1.0
@@ -252,7 +254,8 @@ class LungAeration:
 
     @property
     def relaxed_volume(self) -> float:
-        return self.reference_volume * self.aerated
+        scale = clamp_finite(self.position_frc_scale, 0.5, 2.5, 1.0)
+        return self.reference_volume * scale * self.aerated
 
     @property
     def shunt_fraction(self) -> float:
@@ -260,7 +263,8 @@ class LungAeration:
         # collapse adds shunt once gas volume falls past closing capacity (~55% of FRC).
         # Basal induction atelectasis already reflects two-lung volatile anesthesia (Gunnarsson 1991;
         # Beck 2001; Pruszkowski 2007); HPV inhibition acts on flooded, bronchospasm, and extra shunt
-        # (Lumb and Slinger 2015; Kellow 1995).
+        # (Lumb and Slinger 2015; Kellow 1995). Prone positioning homogenizes dorsal V/Q and
+        # cuts gravitational shunt (Pelosi 1995, 1996; Nyrén 2010; Henderson 2013; Guérin 2013).
         hpv_keep = (
             clamp(self.hpv_keep_factor, 0.25, 1.0)
             if not math.isnan(self.hpv_keep_factor)
@@ -273,9 +277,15 @@ class LungAeration:
             else 0.0
         )
         vaso_atel_mult = 1.0 + 0.85 * vaso_hpv if vaso_hpv > 0.0 else 1.0
+        prone_vq = (
+            clamp01(self.prone_vq_homogenization)
+            if not math.isnan(self.prone_vq_homogenization)
+            else 0.0
+        )
+        prone_shunt_keep = 1.0 - 0.36 * prone_vq
         base_shunt = (
-            self.atelectasis_shunt * self.atelectatic * vaso_atel_mult
-            + (1.0 - self.atelectatic) * self.flooded * hpv_shunt_mult
+            self.atelectasis_shunt * self.atelectatic * vaso_atel_mult * prone_shunt_keep
+            + (1.0 - self.atelectatic) * self.flooded * hpv_shunt_mult * prone_shunt_keep
         )
         if self.collapse_deficit > 0.36:
             eff_collapse = clamp01((clamp01(self.collapse_deficit) - 0.36) / 0.54)
@@ -284,7 +294,7 @@ class LungAeration:
         else:
             base_shunt = min(0.70, base_shunt)
         if self.closure_absorption_shunt > 0.0:
-            closure_shunt = clamp01(self.closure_absorption_shunt * vaso_atel_mult)
+            closure_shunt = clamp01(self.closure_absorption_shunt * vaso_atel_mult * prone_shunt_keep)
             base_shunt = min(0.75, base_shunt + (1.0 - base_shunt) * closure_shunt)
         if self.bronch_absorption_shunt > 0.0:
             bronch_shunt = clamp01(self.bronch_absorption_shunt * hpv_shunt_mult)
@@ -293,7 +303,7 @@ class LungAeration:
             crisis = min(0.80, max(0.0, self.crisis_shunt))
             base_shunt = min(0.90, base_shunt + (1.0 - base_shunt) * crisis)
         if self.extra_shunt > 0.0:
-            extra = min(0.95, max(0.0, self.extra_shunt * hpv_shunt_mult))
+            extra = min(0.95, max(0.0, self.extra_shunt * hpv_shunt_mult * prone_shunt_keep))
             return min(0.95, base_shunt + (1.0 - base_shunt) * extra)
         return base_shunt
 
@@ -417,8 +427,8 @@ class LungAeration:
         pc_raw = self.pulmonary_circulation
         pulm_circ = (pc_raw if pc_raw < 1.0 else 1.0) if pc_raw > 0.0 else 0.0
         c_add = self.closing_pressure_add
-        closing_add = float(c_add) if (0.0 < c_add < math.inf) else 0.0
-        eff_closing_p = self.closing_pressure + closing_add
+        closing_add = float(c_add) if (-20.0 < c_add < math.inf) else 0.0
+        eff_closing_p = max(1.5, self.closing_pressure + closing_add)
         inert_f = clamp_finite(self.inert_fraction, 0.0, 1.0, 0.0)
         deficit_frac = (
             min(1.0, (eff_closing_p - eep_pressure) / eff_closing_p)

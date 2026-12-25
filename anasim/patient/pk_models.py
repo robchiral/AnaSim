@@ -3,14 +3,15 @@
 Sources are cited on each model and in docs/REFERENCES.md.
 
 Units: volumes L, clearances L/min, ke0 1/min, inputs in model units per
-second. Concentrations are µg/mL (mg/L) for propofol, etomidate, ketamine,
-lidocaine, bupivacaine, ropivacaine, amiodarone, dantrolene, rocuronium,
-succinylcholine, esmolol, protamine, methylene blue, tranexamic acid,
-furosemide, and adenosine, ng/mL for opioids, midazolam, dexmedetomidine,
+second. Concentrations are µg/mL (mg/L) for propofol, remimazolam, etomidate,
+ketamine, lidocaine, bupivacaine, ropivacaine, amiodarone, dantrolene,
+rocuronium, succinylcholine, esmolol, protamine, methylene blue, tranexamic
+acid, furosemide, and adenosine, ng/mL for opioids, midazolam, dexmedetomidine,
 naloxone, flumazenil, vasoactive drugs other than vasopressin (including
-nitroglycerin and nicardipine), atropine, labetalol, glycopyrrolate,
-and neostigmine, mU/L for vasopressin and insulin, U/L for saturable
-HeparinPK, and effective delivered MDI puffs for airway-depot AlbuterolPK.
+nitroglycerin, nicardipine, and clevidipine), atropine, labetalol,
+glycopyrrolate, and neostigmine, mU/L for vasopressin and insulin, U/L for
+saturable HeparinPK, and effective delivered MDI puffs for airway-depot
+AlbuterolPK.
 """
 
 import math
@@ -40,6 +41,7 @@ class PKState:
     c2: float = 0.0  # Fast peripheral
     c3: float = 0.0  # Slow peripheral
     ce: float = 0.0  # Effect site
+    ce_bis: float = 0.0  # Separate BIS effect site (remimazolam)
     ce_response: float = 0.0  # Clinical response / sedation (propofol, dexmedetomidine)
     ce_resp: float = 0.0  # Respiratory depression
     ce_rr: float = 0.0  # Morphine/hydromorphone respiratory rate
@@ -1706,6 +1708,224 @@ class MidazolamPK(MammillaryPK):
         return changed
 
 
+class RemimazolamPK(MammillaryPK):
+    """Eleveld 2025 arterial three-compartment remimazolam PK (mcg/mL, input mg)
+    with CNS7054 metabolite accumulation for acute tolerance and dual effect sites.
+
+    Parent PK follows Eleveld 2025 Table 1 (n=933, 6-93 yr, 21-171 kg): linear weight
+    scaling for V1/V2/V3, allometric clearance with sex (+17.7% female) and opioid
+    (-13.0%) covariates, age and sex scaling on V3, renal independence for parent drug,
+    and severe hepatic impairment scaling (-38.1% CL in Stöhr 2021; V3 x 2.28 in
+    Eleveld 2025). Primary `ce` tracks MOAA/S clinical hypnosis and TCI targeting
+    (ke0 = 0.298 min^-1), while `ce_bis` tracks slower age-dependent BIS equilibration
+    (ke0 = 0.145 * exp(-0.0106 * (age - 35)) min^-1). CNS7054 tracks a depot plus
+    two-compartment metabolite (Eleveld 2025; renal clearance reduction -88.7% in
+    ESRD per Stöhr 2021; remifentanil inhibition C50 = 8.0 ng/mL per Vellinga 2025)
+    driving competitive acute tolerance (Ca50_BIS = 8.41, Ca50_MOAAS = 11.9 mcg/mL).
+    Low cardiac output (CI < 2.4 L/min/m^2) modestly lowers hepatic CES1 clearance
+    (Inoue 2026; Ohno 2026).
+    """
+
+    CNS7054_CA50_BIS = 8.41  # mcg/mL (Eleveld 2025 Table 1)
+    CNS7054_CA50_MOAAS = 11.9  # mcg/mL (Eleveld 2025 Table 1)
+    _CNS7054_K_DEPOT = 0.215  # 1/min (Eleveld 2025 Table 1)
+    _CNS7054_NONRENAL_SHARE = 0.113  # Stöhr 2021 / Eleveld 2025: ESRD -88.7% CL
+
+    def __init__(self, patient: Patient, concomitant_opioids: bool = True):
+        age = patient.age
+        w = patient.weight
+        is_female = 1.0 if patient.sex == "female" else 0.0
+        has_opioids = 1.0 if concomitant_opioids else 0.0
+        f_size = w / 70.0
+        sev_hep = clamp01((0.75 - patient.hepatic_function) / 0.35)
+        mild_mod_hep = clamp01((1.0 - patient.hepatic_function) / 0.25)
+        f_hep_cl = (1.0 - 0.08 * mild_mod_hep) * ((0.619 / 0.92) ** sev_hep)
+        f_hep_v3 = math.exp(0.824 * sev_hep)
+
+        v1 = _pregnancy_v1(patient, 4.30730 * f_size)
+        v2 = 12.2994 * f_size
+        v3 = 18.6411 * f_size * math.exp(0.00730817 * (age - 35.0) + 0.287037 * is_female) * f_hep_v3
+        cl1 = (
+            1.11977
+            * (f_size ** 0.75)
+            * math.exp(0.162802 * is_female - 0.139340 * has_opioids)
+            * f_hep_cl
+        )
+        cl2 = 1.45260 * ((v2 / 12.2994) ** 0.75)
+        cl3 = 0.297838 * ((v3 / 18.6411) ** 0.75)
+        ke0_bis = clamp(0.145 * math.exp(-0.0106 * (age - 35.0)), 0.04, 0.35)
+
+        f_size_m = f_size ** 0.518
+        self._m_v1 = 6.85 * f_size_m
+        self._m_v2 = 5.12 * f_size_m
+        self._m_cl_base = 0.0665 * (f_size_m ** 0.75)
+        self._m_q2_base = (
+            0.141
+            * ((self._m_v2 / 5.12) ** 0.75)
+            * math.exp(0.0157 * (age - 35.0) + 1.88 * sev_hep)
+        )
+        self._m_renal_capacity = clamp01(patient.renal_clearance_factor)
+        self._m_renal_perfusion = 1.0
+        self._m_remi_cp = 0.0
+        self._cns7054_depot = 0.0  # mg in metabolic transit depot
+        self._cns7054_c1 = 0.0  # mcg/mL (mg/L) central metabolite
+        self._cns7054_c2 = 0.0  # mcg/mL (mg/L) peripheral metabolite
+        super().__init__(
+            v1=v1,
+            cl1=cl1,
+            v2=v2,
+            cl2=cl2,
+            v3=v3,
+            cl3=cl3,
+            ke0=0.298,
+            additional_effect_sites=(("ce_bis", ke0_bis),),
+            cl1_co_exponent=0.45,
+            distribution_co_exponent=0.25,
+            renal_fraction=0.0,
+        )
+
+    @property
+    def cns7054_c1(self) -> float:
+        """Central CNS7054 metabolite concentration (mcg/mL)."""
+        return self._cns7054_c1
+
+    @property
+    def bis_tolerance_factor(self) -> float:
+        """Competitive CNS7054 BIS Ce50 multiplier (>= 1.0; Eleveld 2025)."""
+        return 1.0 + self._cns7054_c1 / self.CNS7054_CA50_BIS if self._cns7054_c1 > 0.0 else 1.0
+
+    @property
+    def moaas_tolerance_factor(self) -> float:
+        """Competitive CNS7054 MOAA/S Ce50 multiplier (>= 1.0; Eleveld 2025)."""
+        return 1.0 + self._cns7054_c1 / self.CNS7054_CA50_MOAAS if self._cns7054_c1 > 0.0 else 1.0
+
+    def reset(self) -> None:
+        super().reset()
+        self._m_renal_perfusion = 1.0
+        self._m_remi_cp = 0.0
+        self._cns7054_depot = 0.0
+        self._cns7054_c1 = 0.0
+        self._cns7054_c2 = 0.0
+
+    def has_mass(self) -> bool:
+        return (
+            super().has_mass()
+            or self._cns7054_depot > 1e-12
+            or self._cns7054_c1 > 1e-12
+            or self._cns7054_c2 > 1e-12
+        )
+
+    def remove_blood(self, volume_l: float, baseline_blood_volume_l: float) -> None:
+        super().remove_blood(volume_l, baseline_blood_volume_l)
+        if (
+            self._cns7054_c1 > 0.0
+            and math.isfinite(volume_l)
+            and volume_l > 0.0
+            and math.isfinite(baseline_blood_volume_l)
+            and baseline_blood_volume_l > 0.0
+        ):
+            m_vasc = min(self._m_v1, baseline_blood_volume_l) / baseline_blood_volume_l
+            self._cns7054_c1 *= clamp01(1.0 - volume_l * m_vasc / self._m_v1)
+
+    def update_remifentanil(self, remi_cp_ng_ml: float) -> None:
+        """Vellinga 2025: remifentanil inhibits CNS7054 elimination (C50 = 8.0 ng/mL)."""
+        if math.isnan(remi_cp_ng_ml):
+            return
+        self._m_remi_cp = clamp_finite(remi_cp_ng_ml, 0.0, 200.0, 0.0)
+
+    def _apply_hemodynamics(
+        self, v_ratio: float, co_ratio: float, renal_perfusion: float = 1.0,
+        blood_volume_l: float | None = None, temp_c: float = 37.0,
+        *, temp_met: float | None = None, temp_dist: float | None = None,
+        rescale_c1: bool = True,
+    ) -> None:
+        self._m_renal_perfusion = clamp_finite(renal_perfusion, 0.0, 5.0, 1.0)
+        # Eleveld 2025 clearances apply at normal/anesthetized output; low CI (<2.4 L/min/m^2,
+        # co_ratio < 0.80) slows hepatic CES1 clearance (Inoue 2026; Ohno 2026).
+        low_co_ratio = min(1.0, clamp_finite(co_ratio, 0.0, 10.0, 1.0) / 0.80)
+        super()._apply_hemodynamics(
+            v_ratio, low_co_ratio, renal_perfusion,
+            blood_volume_l=blood_volume_l, temp_c=temp_c,
+            temp_met=temp_met, temp_dist=temp_dist,
+            rescale_c1=rescale_c1,
+        )
+
+    def _step_cns7054(self, dt_min: float, parent_elim_mg_min: float) -> None:
+        if dt_min <= 0.0:
+            return
+        circ = self.circulation
+        k_dep = self._CNS7054_K_DEPOT * circ * self._temp_met_scale
+        eff_renal = self._CNS7054_NONRENAL_SHARE + (1.0 - self._CNS7054_NONRENAL_SHARE) * clamp(
+            self._m_renal_capacity * self._m_renal_perfusion, 0.0, 2.0,
+        )
+        remi_keep = 1.0 / (1.0 + self._m_remi_cp / 8.0) if self._m_remi_cp > 0.0 else 1.0
+        cl_m = self._m_cl_base * eff_renal * remi_keep * circ
+        q2_m = self._m_q2_base * circ * self._temp_dist_scale
+        v1_m = self._m_v1
+        v2_m = self._m_v2
+        # Exact matrix exponential on the linear 3-state CNS7054 system (depot_mg, c1_m, c2_m)
+        # guarantees step-size invariance and non-negativity across all dt.
+        aug = np.zeros((4, 4), dtype=float)
+        aug[0, 0] = -k_dep * dt_min
+        aug[0, 3] = dt_min
+        aug[1, 0] = (k_dep / v1_m) * dt_min
+        aug[1, 1] = -((cl_m + q2_m) / v1_m) * dt_min
+        aug[1, 2] = (q2_m / v1_m) * dt_min
+        aug[2, 1] = (q2_m / v2_m) * dt_min
+        aug[2, 2] = -(q2_m / v2_m) * dt_min
+        trans = expm(aug)
+        vec = np.array([self._cns7054_depot, self._cns7054_c1, self._cns7054_c2, parent_elim_mg_min], dtype=float)
+        nxt = trans @ vec
+        self._cns7054_depot = max(0.0, float(nxt[0]))
+        self._cns7054_c1 = max(0.0, float(nxt[1]))
+        self._cns7054_c2 = max(0.0, float(nxt[2]))
+        if parent_elim_mg_min <= 1e-12:
+            if self._cns7054_depot < 1e-12:
+                self._cns7054_depot = 0.0
+            if self._cns7054_c1 < 1e-12:
+                self._cns7054_c1 = 0.0
+            if self._cns7054_c2 < 1e-12:
+                self._cns7054_c2 = 0.0
+
+    def step(self, dt_sec: float, input_rate_per_sec: float) -> PKState:
+        if not math.isfinite(dt_sec) or dt_sec <= 0.0 or not math.isfinite(input_rate_per_sec):
+            return self.state
+        if dt_sec > 5.0 and (input_rate_per_sec > 0.0 or self.has_mass()):
+            dt_eff = min(dt_sec, _MAX_PK_STEP_SEC)
+            n_sub = max(1, min(720, math.ceil(dt_eff / 5.0)))
+            h = dt_eff / n_sub
+            for _ in range(n_sub):
+                self._step_single(h, input_rate_per_sec)
+            return self.state
+        return self._step_single(dt_sec, input_rate_per_sec)
+
+    def _step_single(self, dt_sec: float, input_rate_per_sec: float) -> PKState:
+        dt_eff = min(dt_sec, _MAX_PK_STEP_SEC)
+        mass_before = (
+            self.v1 * max(0.0, self.state.c1)
+            + self.v2 * max(0.0, self.state.c2)
+            + self.v3 * max(0.0, self.state.c3)
+        )
+        state = super().step(dt_sec, input_rate_per_sec)
+        if dt_eff > 0.0 and (
+            mass_before > 0.0
+            or state.c1 > 0.0
+            or input_rate_per_sec > 0.0
+            or self._cns7054_depot > 0.0
+            or self._cns7054_c1 > 0.0
+            or self._cns7054_c2 > 0.0
+        ):
+            mass_after = (
+                self.v1 * max(0.0, state.c1)
+                + self.v2 * max(0.0, state.c2)
+                + self.v3 * max(0.0, state.c3)
+            )
+            dt_min = dt_eff / 60.0
+            parent_elim = max(0.0, mass_before + max(0.0, input_rate_per_sec) * dt_eff - mass_after) / dt_min
+            self._step_cns7054(dt_min, parent_elim)
+        return state
+
+
 class EtomidatePK(MammillaryPK):
     """Arden 1986 three-compartment whole-blood model (mcg/mL).
 
@@ -2484,6 +2704,67 @@ class NicardipinePK(MammillaryPK):
             ke0=1.0,
             cl1_co_exponent=0.50,
             renal_fraction=renal_fraction,
+        )
+
+
+class ClevidipinePK(MammillaryPK):
+    """Three-compartment arterial IV clevidipine PK (ng/mL, input mcg).
+
+    Anchored to Bailey 2002 Table 6 (post-CABG ICU arterial blood, n=61:
+    CL 4.3 L/min, V1 6.08 L, V2 8.91 L, V3 17.4 L, Q2 1.62 L/min, Q3 0.678 L/min;
+    t1/2 alpha 0.61, beta 5.21, gamma 21.0 min; CSHT < 2 min) and Ericsson 2000
+    Table 1 (healthy arterial CL 0.069 L/kg/min, CSHT < 1 min). Blood and tissue
+    esterase hydrolysis is independent of renal and hepatic function (Ericsson 1999a, 2000)
+    and hemodilution, but slows steeply with hypothermia (Ericsson 1999a whole-blood
+    t1/2: 5.8 min at 37.0 °C, 10.7 min at 30.5 °C, 40.1 min at 18.0 °C;
+    k(T) = k37 * exp(-0.102 * (37 - T))) and hypothermic CPB (Vuylsteke 2000:
+    CL -48% at 30.8 °C, 0% CPB circuit extraction). Vascular effect-site ke0
+    (0.90 min^-1, t1/2 0.77 min) matches 2-3 min onset and 5-10 min offset
+    (Ericsson 1999b, 2000).
+    """
+
+    def __init__(self, patient: Patient):
+        lean_size = _lean_weight_kg(patient) / 70.0
+        lean_flow = lean_size ** 0.75
+        self._last_clev_temp = 37.0
+        self._last_clev_temp_met = 1.0
+        super().__init__(
+            v1=_pregnancy_v1(patient, 5.5 * lean_size),
+            cl1=4.50 * lean_flow,
+            v2=8.0 * lean_size,
+            cl2=1.45 * lean_flow,
+            v3=15.5 * lean_size,
+            cl3=0.61 * lean_flow,
+            ke0=0.90,
+            cl1_co_exponent=0.20,
+            distribution_co_exponent=0.35,
+            renal_fraction=0.0,
+            intravascular_clearance=True,
+        )
+
+    def _apply_hemodynamics(
+        self, v_ratio: float, co_ratio: float, renal_perfusion: float = 1.0,
+        blood_volume_l: float | None = None, temp_c: float = 37.0,
+        *, temp_met: float | None = None, temp_dist: float | None = None,
+        rescale_c1: bool = True,
+    ) -> None:
+        # Ericsson 1999a Table 1: whole-blood esterase hydrolysis follows
+        # k(T) = k37 * exp(0.102 * (T - 37)) (Q10 ~2.77) down to 18 °C.
+        if temp_c != self._last_clev_temp:
+            if math.isfinite(temp_c):
+                clamped_t = 18.0 if temp_c < 18.0 else (38.5 if temp_c > 38.5 else temp_c)
+                self._last_clev_temp_met = math.exp(0.102 * (clamped_t - 37.0)) if clamped_t != 37.0 else 1.0
+                self._last_clev_temp = temp_c
+                clev_temp_met = self._last_clev_temp_met
+            else:
+                clev_temp_met = 1.0
+        else:
+            clev_temp_met = self._last_clev_temp_met
+        super()._apply_hemodynamics(
+            v_ratio, co_ratio, renal_perfusion,
+            blood_volume_l=blood_volume_l, temp_c=temp_c,
+            temp_met=clev_temp_met, temp_dist=temp_dist,
+            rescale_c1=rescale_c1,
         )
 
 

@@ -65,18 +65,24 @@ anasim --mode headless --duration 60 --config patient_config.json \
 | `hepatic_function` | 1.0 | Hepatic function factor, 0.5 to 1.0; `1.0` is normal |
 | `coronary_flow_reserve` | 5.0 | Ratio of maximal to resting coronary flow, 1 to 5; `5` is normal |
 | `heart_failure` | `"none"` | `"none"`, `"hfref"` (reduced EF), or `"hfpef"` (preserved EF) |
+| `aortic_stenosis` | `false` | Enable severe aortic stenosis physiology (fixed LV-to-aortic outflow gradient and blunted arterial upstroke) |
+| `pulmonary_hypertension` | `false` | Enable chronic precapillary pulmonary hypertension physiology |
+| `chronic_acei_arb` | `false` | Enable unheld preoperative ACE inhibitor or ARB therapy |
+| `chronic_beta_blocker` | `false` | Enable chronic preoperative beta-blocker therapy |
 | `copd_severity` | 0.0 | Severity of a mixed obstructive and emphysematous profile, 0 to 1; this is not a GOLD stage |
 | `type2_diabetes` | `false` | Enable type 2 diabetes physiology (150 mg/dL default baseline glucose when `baseline_glucose` is `null`) |
 | `surgical_site` | `"other"` | `"other"`, `"lower_abdominal"`, or `"upper_abdominal"` |
 | `gestational_age_weeks` | 0.0 | `0` for no pregnancy, or 4 to 40 weeks for a female patient aged 55 or under |
-| `position` | `"supine"` | `"supine"`, `"left_lateral"`, or `"trendelenburg"` |
+| `position` | `"supine"` | `"supine"`, `"left_lateral"`, `"trendelenburg"`, `"reverse_trendelenburg"`, `"prone"`, or `"sitting"` |
 
 Patient ranges are inclusive, and numeric patient and runtime inputs must be
 finite. If you set `baseline_hct`, it must be within 0.12 of
 `0.03 * baseline_hb`, and setting both `renal_function` and
 `creatinine_clearance_ml_min` rejects grossly inconsistent combinations. During
 pregnancy, hemoglobin and hematocrit are the measured starting values.
-`engine.set_position("left_lateral")` changes position during a run. The
+`engine.set_position(...)` changes position directly in Python, while the
+browser interface limits intraoperative position changes to maneuvers compatible
+with the starting table setup. The
 [model guide](MODELS.md#supported-patient-domain) describes how the models
 represent these patient conditions.
 
@@ -86,12 +92,13 @@ represent these patient conditions.
 |-------|---------|---------|
 | `mode` | `"awake"` | `"awake"` or `"steady_state"`; see [initialization](ARCHITECTURE.md#initialization) |
 | `maint_type` | `"tiva"` | `"tiva"` (propofol-remifentanil) or `"balanced"` (sevoflurane with fentanyl analgesia) maintenance for steady-state initialization |
-| `concomitant_opioids` | `true` | Whether the patient receives opioids, a covariate in the Eleveld propofol PK model; steady-state initialization requires `true` |
+| `concomitant_opioids` | `true` | Whether the patient receives opioids, a covariate in the Eleveld propofol and remimazolam PK models; steady-state initialization requires `true` |
 | `tci_enabled` | `false` | Enable target-controlled infusion (TCI) and use it at maintenance startup |
 | `dt` | 0.01 | Engine step in seconds, 1e-6 to 2.0 |
 | `rng_seed` | `null` | Non-negative integer for repeatable runs; `null` for a new random sequence |
 | `patient_variability` | `false` | Sample individual drug kinetics and responses; `rng_seed` fixes the sampled patient |
 | `arterial_line_enabled` | `true` | Display continuous arterial pressure |
+| `arterial_transducer_level` | `"heart"` | Arterial transducer zeroing level: `"heart"` (phlebostatic axis) or `"brain"` (external auditory meatus / tragus) |
 | `central_line_enabled` | `false` | Display the central venous pressure (CVP) waveform; mean `cvp` is always recorded |
 | `fluid_warmer_enabled` | `false` | Warm infused intravenous fluids, packed red cells, and FFP to 37 °C (excludes platelets and cryoprecipitate) |
 | `maintenance_fluid_ml_hr` | `null` | Maintenance fluid rate in mL/hr, 0 to 5000; `null` uses 1 mL/kg/hr |
@@ -167,9 +174,9 @@ on their own intravenous channel rather than multiplying delivery rate.
 | `set_pipeline_connected(gas, connected, ...)`, `set_pipeline_pressure(gas, pressure_psig)`, `set_cylinder_valve(gas, open_)`, `replace_cylinder(gas, fraction=1.0)`, `set_ventilator_drive_gas(mode)` | Controls O₂, air, and N₂O wall pipelines, backup E-cylinders, and ventilator drive gas (`"o2"`, `"o2_only"`, `"air"`, or `"electric"`) |
 | `set_mask_seal(seal)` | Takes a fraction from 0 (open) to 1 (tight seal), whereas the browser shows percent |
 | `set_vaporizer(percent)` | Sets the sevoflurane dial as a percentage |
-| `give_drug_bolus(drug_name, amount)` | Gives a bolus in the [registry's units](../anasim/core/drug_registry.py) (dobutamine is infusion-only; adenosine uses central venous transit when a central line is enabled), or `"sugammadex"` in mg |
+| `give_drug_bolus(drug_name, amount)` | Gives a bolus in the [registry's units](../anasim/core/drug_registry.py) (dobutamine and clevidipine are infusion-only; adenosine uses central venous transit when a central line is enabled), or `"sugammadex"` in mg |
 | `give_albuterol(puffs=4.0)` | Delivers inhaled MDI albuterol (90 mcg/puff, `0 < puffs <= 32`), scaled by airway patency, mask seal, and inspiratory flow |
-| `set_drug_rate(key, rate_user_unit)` | Uses the [registry's units](../anasim/core/drug_registry.py); weight-based rates (propofol, remifentanil, dexmedetomidine, rocuronium, dobutamine, milrinone, esmolol, ketamine, lidocaine) use total body weight |
+| `set_drug_rate(key, rate_user_unit)` | Uses the [registry's units](../anasim/core/drug_registry.py); weight-based rates (propofol, remimazolam, remifentanil, dexmedetomidine, rocuronium, dobutamine, milrinone, esmolol, ketamine, lidocaine) use total body weight |
 | `enable_tci(drug, target, mode="effect_site")` | Requires `tci_enabled=True`; a target of 0 stops TCI |
 | `set_drug_target(key, target)` | Preserves the active plasma or effect-site mode; `None` or `0` stops TCI |
 | `give_fluid(volume_ml)`, `give_plasmalyte(volume_ml=500.0)`, `give_saline(volume_ml)`, `give_albumin(volume_ml)` | Queues lactated Ringer's, Plasma-Lyte A / 148, 0.9% saline, or 5% albumin on the fluid channel |
@@ -183,7 +190,7 @@ on their own intravenous channel rather than multiplying delivery rate.
 | `set_chest_compressions(active, *, rate=None, depth_cm=None, recoil=None)`, `set_cpr_quality(*, rate=None, depth_cm=None, recoil=None)` | Starts or stops chest compressions and adjusts rate (60 to 160 /min), depth (2 to 7 cm), and recoil (0 to 1) |
 | `set_pacing(*, mode=None, route=None, rate_bpm=None, output_ma=None)` | Configures temporary pacing (`"off"`, `"vvi"`, `"voo"` on transcutaneous 0 to 200 mA; also `"aai"`, `"ddd"`, `"doo"` on epicardial 0 to 25 mA; 30 to 180 bpm) |
 | `refill_vaporizer(level_ml=250.0)` | Refills the sevoflurane vaporizer liquid reservoir (0 to 250 mL) |
-| `set_arterial_line(placed)`, `set_central_line(placed)`, `set_ecg_lead(lead)`, `alarms.set_limits(limits)` | Places or removes arterial and central lines mid-session, selects ECG lead (`"II"` or `"V5"`), or updates alarm limits within the bounds in [`alarms.py`](../anasim/monitors/alarms.py) |
+| `set_arterial_line(placed)`, `set_arterial_transducer_level(level)`, `set_central_line(placed)`, `set_ecg_lead(lead)`, `alarms.set_limits(limits)` | Places or removes arterial and central lines mid-session, switches arterial transducer zeroing (`"heart"` or `"brain"`), selects ECG lead (`"II"` or `"V5"`), or updates alarm limits within the bounds in [`alarms.py`](../anasim/monitors/alarms.py) |
 | `start_vv_ecmo(...)`, `start_va_ecmo(...)`, `start_cpb(...)`, `stop_extracorporeal(*, reinfuse=False, reinfuse_reservoir=False)` | Starts or stops VV ECMO, VA ECMO, or CPB (`reinfuse_reservoir=True` returns CPB reservoir blood while discarding tubing prime) |
 | `set_ecmo_flow(l_min)`, `set_ecmo_sweep(l_min)`, `set_ecmo_fio2(fio2)`, `set_ecmo_fco2(fco2)`, `set_ecmo_sevo(percent)` | Adjusts active circuit blood flow 0 to 8 L/min, sweep 0 to 15 L/min, FiO₂ 0.21 to 1.0, CPB FCO₂ 0 to 0.10, and oxygenator sevoflurane 0 to 8% |
 | `add_cpb_reservoir_fluid(volume_ml, kind="crystalloid", hematocrit=0.55)`, `give_cardioplegia(...)`, `stop_cardioplegia()` | Adds CPB reservoir fluid (`"crystalloid"`, `"plasmalyte"`, `"saline"`, `"albumin"`, or `"blood"`) or controls antegrade and retrograde Buckberg and del Nido cardioplegia |

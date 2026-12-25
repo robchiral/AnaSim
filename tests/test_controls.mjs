@@ -1786,3 +1786,51 @@ test("focused select reverts on rejection, pace-route defers output cap, ASRA cl
   assert.equal(controls.epiduralRateDraft, false);
   assert.equal(epiRate.value, "0");
 });
+
+test("remimazolam, clevidipine, intraoperative position filtering, and arterial transducer zeroing bind and sync", async (t) => {
+  const { controls, $, sent } = setupControls(t);
+  assert.equal(controls.drugs.remimazolam.card.dataset.iso, "benzo");
+  assert.ok(controls.drugs.remimazolam.target, "remimazolam exposes a TCI target input");
+  assert.equal(controls.drugs.clevidipine.card.dataset.iso, "antihypertensive");
+  assert.equal(controls.drugs.clevidipine.bolus, null, "clevidipine is infusion-only");
+
+  // Default supine session filters in-session options to horizontal table tilts only.
+  controls.sync(makeState({
+    position: "supine",
+    allowed_positions: ["supine", "left_lateral", "trendelenburg", "reverse_trendelenburg"],
+  }), 0);
+  const supOpts = $("c-position").children.map((opt) => opt.value);
+  assert.deepEqual(supOpts, ["supine", "left_lateral", "trendelenburg", "reverse_trendelenburg"]);
+
+  // Sitting session exposes lowering options without prone; prone exposes supine flip only.
+  controls.sync(makeState({
+    position: "sitting",
+    allowed_positions: ["sitting", "reverse_trendelenburg", "supine", "trendelenburg", "left_lateral"],
+  }), 0.5);
+  assert.deepEqual(
+    $("c-position").children.map((opt) => opt.value),
+    ["sitting", "reverse_trendelenburg", "supine", "trendelenburg", "left_lateral"],
+  );
+  assert.equal($("c-position").value, "sitting");
+
+  controls.sync(makeState({
+    position: "prone",
+    allowed_positions: ["prone", "supine"],
+  }), 0.75);
+  assert.deepEqual($("c-position").children.map((opt) => opt.value), ["prone", "supine"]);
+
+  const zeroRow = $("c-art-zero-row");
+  const zeroSelect = $("c-art-zero");
+  assert.ok(zeroRow && zeroSelect, "arterial transducer zeroing select exists");
+  assert.deepEqual(zeroSelect.children.map((opt) => opt.value), ["heart", "brain"]);
+  controls.sync(makeState({ lines: { arterial: false, central: false, arterial_zero: "heart" } }), 1);
+  assert.equal(zeroRow.hidden, true);
+  controls.sync(makeState({ lines: { arterial: true, central: false, arterial_zero: "heart" } }), 2);
+  assert.equal(zeroRow.hidden, false);
+  assert.equal(zeroSelect.value, "heart");
+  zeroSelect.value = "brain";
+  await zeroSelect.onchange();
+  assert.deepEqual(sent.at(-1), ["arterial_transducer_level", { level: "brain" }]);
+  controls.sync(makeState({ lines: { arterial: true, central: false, arterial_zero: "brain" } }), 3);
+  assert.equal(zeroSelect.value, "brain");
+});

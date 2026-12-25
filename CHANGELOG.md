@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Added intravenous remimazolam with plasma and effect-site TCI and intravenous
+  clevidipine.
+- Added reverse Trendelenburg, prone, and sitting positioning with arterial
+  transducer-height zeroing.
+- Added severe aortic stenosis, chronic pulmonary hypertension, and chronic
+  ACEi/ARB and beta-blocker patient conditions.
 - Added intravenous nitroglycerin, nicardipine, furosemide, and adenosine.
 - Added Trendelenburg positioning with hemodynamic, respiratory, and
   intracranial effects.

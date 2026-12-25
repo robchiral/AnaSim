@@ -40,10 +40,15 @@ class CoronaryModel:
         sbp_mmhg: float | None = None,
         dbp_mmhg: float | None = None,
         baseline_hb: float = 13.5,
+        aortic_stenosis: bool = False,
     ):
-        # Normalize reserve against the patient's resting SBP, diastolic
-        # perfusion pressure (DBP - back pressure), diastolic time, and Hb 13.5 g/dL.
-        reserve_val = clamp(float(reserve), 0.1, 10.0) if math.isfinite(reserve) else 3.5
+        # Normalize reserve against the patient's resting SBP (plus LV systolic
+        # pressure gradient in severe AS), diastolic perfusion pressure (DBP - back
+        # pressure), diastolic time, and Hb 13.5 g/dL.
+        self._aortic_stenosis = bool(aortic_stenosis)
+        raw_reserve = clamp(float(reserve), 0.1, 10.0) if math.isfinite(reserve) else 3.5
+        # Marcus 1982 / Rajappan 2002: severe AS reduces subendocardial CFR (~1.8-2.1).
+        reserve_val = min(raw_reserve, 2.05) if self._aortic_stenosis else raw_reserve
         hr_val = clamp(float(hr), 1.0, 250.0) if math.isfinite(hr) else 70.0
         map_val = clamp(float(map_mmhg), 10.0, 250.0) if math.isfinite(map_mmhg) else 85.0
         lap_val = clamp(float(lap), 0.0, 60.0) if math.isfinite(lap) else 8.0
@@ -58,7 +63,8 @@ class CoronaryModel:
             if dbp_mmhg is None or not math.isfinite(dbp_mmhg)
             else max(0.0, float(dbp_mmhg))
         )
-        self._reference_rpp = hr_val * ref_sbp
+        self._ref_lv_grad = 75.0 if self._aortic_stenosis else 0.0
+        self._reference_rpp = hr_val * (ref_sbp + self._ref_lv_grad)
         self._reference_hr = hr_val
         self._reserve = reserve_val
         self._ref_dbp = ref_dbp
@@ -119,8 +125,11 @@ class CoronaryModel:
             tissue_zf,
         )
 
-    @staticmethod
-    def _diastolic_fraction(hr: float) -> float:
+    def _diastolic_fraction(self, hr: float) -> float:
+        if self._aortic_stenosis:
+            # Rajappan 2002 / Lumley 2016: prolonged LVET in severe AS shortens diastolic
+            # perfusion time more steeply as HR climbs (DTF ~0.60 at rest -> ~0.40 at HR 135).
+            return clamp(1.0 - 0.36 * (max(1.0, hr) / 60.0) ** 0.68, 0.15, 0.82)
         return clamp(1.0 - 0.30 * (max(1.0, hr) / 60.0) ** 0.65, 0.15, 0.85)
 
     @staticmethod
@@ -143,7 +152,8 @@ class CoronaryModel:
              po2: float | None = None,
              epicardial_dilation: float = 0.0,
              microvascular_dilation: float = 0.0,
-             adenosine_hyperemia: float = 0.0) -> None:
+             adenosine_hyperemia: float = 0.0,
+             lv_pressure_add_mmhg: float = 0.0) -> None:
         """Advance ischemia toward the supply shortfall; saturation is in percent.
 
         hypoxia is the hemodynamic model's hypoxemic myocardial depression, 0-1.
@@ -199,7 +209,12 @@ class CoronaryModel:
             demand = (0.25 + 0.5 * (1.0 - self.energy_failure)) * temp_q10
         else:
             # Basal and activation metabolism persist when mechanical work falls (isolated canine heart data in Harasawa 1992).
-            work = hr * active_sbp / self._reference_rpp
+            lv_add = (
+                clamp_finite(float(lv_pressure_add_mmhg), 0.0, 220.0, 0.0)
+                if lv_pressure_add_mmhg > 0.0
+                else 0.0
+            )
+            work = hr * (active_sbp + lv_add) / self._reference_rpp
             activation_hr = hr / self._reference_hr
             if cpr_eff and activation_hr > 1.5:
                 activation_hr += clamp01((35.0 - active_sbp) / 15.0) * (1.5 - activation_hr)

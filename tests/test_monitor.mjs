@@ -1152,3 +1152,26 @@ test("incremental Sweep.draw redraws full cleared slice width across dense respi
   }
   monitor.destroy();
 });
+
+test("monitor displays Brain transducer badge when arterial line is zeroed at brain level", (t) => {
+  const { elements } = setupPage(t);
+  const monitor = new Monitor({ ...BASE_INFO, arterial_line: true });
+  const badge = elements.get("v-art-zero");
+  assert.ok(badge);
+  monitor.update({
+    ...makeSnapshot({ art: [115, 70, 85] }, { arterial: true, central: false, arterial_zero: "heart" }),
+    time: 1,
+  });
+  assert.equal(badge.textContent, "");
+  monitor.update({
+    ...makeSnapshot({ art: [92, 47, 62] }, { arterial: true, central: false, arterial_zero: "brain" }),
+    time: 2,
+  });
+  assert.equal(badge.textContent, "Brain");
+  monitor.update({
+    ...makeSnapshot({ art: [115, 70, 85] }, { arterial: true, central: false, arterial_zero: "heart" }),
+    time: 3,
+  });
+  assert.equal(badge.textContent, "");
+  monitor.destroy();
+});

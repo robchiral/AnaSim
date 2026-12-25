@@ -105,7 +105,7 @@ def _stabilize_instruction(engine) -> str:
         f"Wean ventilation toward <b>EtCO₂ {low}-{high} mmHg</b> and turn off the <b>forced-air warmer</b>. "
         "Use <b>surface cooling</b> if temperature exceeds <b>38.5-39 °C</b>, and stop cooling below <b>38.0 °C</b>.<br><br>"
         "<i>Draw an ABG and coag panel in Exam & labs to follow K⁺ and coagulation, and track CK and urine output (≥ 1-2 mL/kg/hr). "
-        "Treat hyperkalemia with calcium and insulin/glucose; avoid calcium channel blockers (including nicardipine) during MH or with dantrolene, "
+        "Treat hyperkalemia with calcium and insulin/glucose; avoid calcium channel blockers (including nicardipine and clevidipine) during MH or with dantrolene, "
         "and arrange ≥ 24 h ICU monitoring.</i>"
     )
 
@@ -163,7 +163,7 @@ def create_malignant_hyperthermia() -> Scenario:
         return False, f"Minute ventilation: {shown_mv:.1f}/{shown_target:.1f}+ L/min"
 
     propofol = require_infusion_started(
-        "propofol", "midazolam", "ketamine",
+        "propofol", "remimazolam", "midazolam", "ketamine",
         fail_message="Start propofol (or non-triggering TIVA)",
         event_name="malignant_hyperthermia",
     )

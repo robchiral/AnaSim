@@ -21,6 +21,15 @@ function bagBreathBlocked(c) {
   );
 }
 
+const POSITION_LABELS = Object.freeze({
+  supine: "Supine",
+  left_lateral: "Left lateral",
+  trendelenburg: "Trendelenburg",
+  reverse_trendelenburg: "Reverse Trendelenburg",
+  prone: "Prone",
+  sitting: "Sitting (beach chair)",
+});
+
 function setValue(input, value, { force = false } = {}) {
   if (editors.has(input)) {
     editors.get(input).sync(input, value);
@@ -136,6 +145,7 @@ const ISO_DRUG_CLASS = {
   etomidate: "induction",
   ketamine: "induction",
   midazolam: "benzo",
+  remimazolam: "benzo",
   dexmedetomidine: "misc",
   fentanyl: "opioid",
   remi: "opioid",
@@ -153,6 +163,7 @@ const ISO_DRUG_CLASS = {
   milri: "antihypertensive",
   nitroglycerin: "antihypertensive",
   nicardipine: "antihypertensive",
+  clevidipine: "antihypertensive",
   furosemide: "misc",
   adenosine: "misc",
   esmolol: "antihypertensive",
@@ -202,11 +213,11 @@ const ventInputs = {
 // Presentation order stays fixed while medications are administered.
 // Routine OR groups open by default; specialty, metabolic, and rescue groups start collapsed.
 const medicationGroups = [
-  { name: "Anesthesia and sedation", keys: ["propofol", "etomidate", "ketamine", "midazolam", "dexmedetomidine"], open: true },
+  { name: "Anesthesia and sedation", keys: ["propofol", "remimazolam", "etomidate", "ketamine", "midazolam", "dexmedetomidine"], open: true },
   { name: "Opioids", keys: ["fentanyl", "remi", "hydromorphone", "morphine"], open: true },
   { name: "Neuromuscular block and reversal", keys: ["roc", "succinylcholine", "sugammadex", "neostigmine"], open: true },
   { name: "Vasopressors and anticholinergics", keys: ["phenyl", "ephedrine", "nore", "epi", "vaso", "atropine", "glyco"], open: true },
-  { name: "Vasodilators, beta-blockers, inotropes, and antiarrhythmics", keys: ["nitroglycerin", "nicardipine", "esmolol", "labetalol", "dobu", "milri", "lidocaine", "amiodarone", "adenosine"], open: false },
+  { name: "Vasodilators, beta-blockers, inotropes, and antiarrhythmics", keys: ["nitroglycerin", "nicardipine", "clevidipine", "esmolol", "labetalol", "dobu", "milri", "lidocaine", "amiodarone", "adenosine"], open: false },
   {
     name: "Electrolytes, acid-base, and glucose",
     keys: ["furosemide", "calcium_chloride", "sodium_bicarbonate", "magnesium_sulfate", "insulin", "d50w", "d10w"],
@@ -221,8 +232,10 @@ const medicationGroups = [
 ];
 const neuraxialSearchText = "neuraxial anesthesia spinal epidural catheter bupivacaine ropivacaine lidocaine block level";
 const medicationSearchTerms = {
+  remimazolam: "byfavo anerem benzodiazepine sedation TIVA ultra-short esterase flumazenil",
   nitroglycerin: "NTG GTN tridil nitrate vasodilator preload angina ischemia pulmonary edema",
   nicardipine: "cardene CCB calcium channel blocker dihydropyridine vasodilator hypertension",
+  clevidipine: "cleviprex CCB calcium channel blocker dihydropyridine ultra-short esterase vasodilator hypertension",
   furosemide: "lasix loop diuretic urine pulmonary edema overload hypokalemia",
   adenosine: "adenocard SVT supraventricular tachycardia AV block pause antiarrhythmic",
   dexmedetomidine: "precedex dex alpha2 sedation shivering bradycardia",
@@ -233,7 +246,7 @@ const medicationSearchTerms = {
   sodium_bicarbonate: "NaHCO3 bicarb 8.4% acidosis hyperkalemia LAST toxicity alkalinization",
   magnesium_sulfate: "MgSO4 eclampsia preeclampsia torsades hypermagnesemia",
   naloxone: "narcan opioid reversal overdose rigidity respiratory depression",
-  flumazenil: "romazicon benzodiazepine midazolam reversal",
+  flumazenil: "romazicon benzodiazepine midazolam remimazolam reversal",
   methylene_blue: "methemoglobinemia MetHb benzocaine prilocaine antidote",
   heparin: "UFH anticoagulation ACT CPB ECMO",
   protamine: "heparin reversal ACT CPB",
@@ -448,11 +461,28 @@ export class Controls {
       button.disabled = false;
       button.onclick = () => this.performAction(button, name, { placed: button.getAttribute("aria-pressed") !== "true" });
     }
+    const zeroSelect = $("c-art-zero");
+    if (zeroSelect) {
+      zeroSelect.disabled = false;
+      zeroSelect.onchange = () => this.sendSelect(
+        zeroSelect, "arterial_transducer_level", { level: zeroSelect.value },
+        () => this.state?.lines?.arterial_zero ?? "heart",
+      );
+    }
   }
 
   syncLines(lines) {
     setPressed(this.el("c-arterial-line"), lines.arterial, lines.arterial ? "Remove arterial line" : "Place arterial line");
     setPressed(this.el("c-central-line"), lines.central, lines.central ? "Remove central line" : "Place central line");
+    const zeroRow = this.el("c-art-zero-row");
+    const zeroSelect = this.el("c-art-zero");
+    if (zeroRow) {
+      setHidden(zeroRow, !lines.arterial);
+      if (zeroSelect) {
+        setValue(zeroSelect, lines.arterial_zero ?? "heart");
+        if (zeroSelect.dataset.actionBusy !== "true") setDisabled(zeroSelect, Boolean(this.ended));
+      }
+    }
     const aspirate = this.el("c-vae-aspirate");
     if (aspirate.dataset.actionBusy !== "true") setDisabled(aspirate, Boolean(this.ended) || !lines.central);
     const hint = lines.central ? "" : "Place a central line first";
@@ -2614,6 +2644,7 @@ export class Controls {
     };
     $("c-position-row").hidden = false;
     const posSelect = $("c-position");
+    this._allowedPositionsKey = null;
     posSelect.onchange = () => this.sendSelect(
       posSelect, "position", { position: posSelect.value },
       () => this.state?.position,
@@ -3101,7 +3132,25 @@ export class Controls {
     setDisabled(this.el("c-hem-rate"), Boolean(this.ended) || c.hemorrhage.active);
     if (c.hemorrhage.active) this.syncHemorrhageRate(c.hemorrhage.rate);
     this.syncRhythm(c.ecg_rhythm);
-    setValue(this.el("c-position"), c.position);
+    const posSelect = this.el("c-position");
+    if (posSelect) {
+      const allowed = Array.isArray(c.allowed_positions) && c.allowed_positions.length > 0
+        ? (c.allowed_positions.includes(c.position) ? c.allowed_positions : [...c.allowed_positions, c.position])
+        : null;
+      let rebuilt = false;
+      if (allowed) {
+        const key = allowed.join(",");
+        if (key !== this._allowedPositionsKey) {
+          this._allowedPositionsKey = key;
+          posSelect.replaceChildren(
+            ...allowed.map((value) => new Option(POSITION_LABELS[value] ?? value, value)),
+          );
+          rebuilt = true;
+        }
+      }
+      setValue(posSelect, c.position, { force: rebuilt });
+      setDisabled(posSelect, Boolean(this.ended));
+    }
     setPressed(this.el("c-anaphylaxis"), c.anaphylaxis, c.anaphylaxis ? "Stop anaphylaxis" : "Anaphylaxis");
     setPressed(this.el("c-sepsis"), c.sepsis, c.sepsis ? "Stop sepsis" : "Sepsis");
     const protReactionBtn = this.el("c-protamine-reaction");

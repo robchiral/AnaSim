@@ -1073,3 +1073,127 @@ def test_pregnancy_lowers_propofol_bis_and_loc_requirement(engine_factory, advan
     assert preg.bis.c50 < nonpreg.bis.c50 * 0.94
     assert preg.state.bis < nonpreg.state.bis - 2.0
     assert preg.state.loc > nonpreg.state.loc + 0.05
+
+
+@pytest.mark.clinical
+def test_remimazolam_induction_hemodynamics_bis_thermoregulation_and_hepatic_pk(
+    engine_factory, advance_time,
+):
+    """Eleveld 2025 / Doi 2020 / Chae 2022 / Itaya 2026 / Lee 2022b / Stöhr 2021 / Nørholt 2026:
+    12 mg/kg/hr induction reaches LOC near 1 min; normocapnic solo maintenance shows mild MAP
+    drop with cardiac vagal HR rise and preserved CO; BIS and vasoconstriction threshold stay
+    higher than propofol TIVA; hepatic dysfunction slows clearance while renal dysfunction does
+    not; ECMO sequestration modestly lowers exposure; MH is non-triggered."""
+    from anasim.patient.pk_models import RemimazolamPK
+
+    # 1. Solo 12 -> 1 mg/kg/hr normocapnic paralyzed induction & maintenance (Itaya 2026; Doi 2020).
+    eng = _awake(engine_factory, advance_time, age=45.0, weight=70.0, height=172.0, sex="male")
+    eng.set_airway_mode("ETT")
+    eng.set_vent_settings(mode="VCV", vt=0.50, rr=12, peep=5.0, ie="1:2")
+    eng.set_vent_power(True)
+    eng.give_drug_bolus("roc", 50.0)
+    advance_time(eng, 60.0, dt=1.0, monitors=False)
+    m0, hr0, co0, svr0 = eng.state.map, eng.state.hr, eng.state.co, eng.state.svr
+    eng.set_drug_rate("remimazolam", 12.0)
+    t_loc = None
+    for s in range(1, 181):
+        advance_time(eng, 1.0, dt=1.0, monitors=False)
+        if t_loc is None and eng.state.loc >= 0.5:
+            t_loc = s
+            eng.set_drug_rate("remimazolam", 1.0)
+    assert t_loc is not None and 40 <= t_loc <= 110
+    advance_time(eng, 480.0, dt=2.0, monitors=False)
+    assert -18.0 <= 100.0 * (eng.state.map / m0 - 1.0) <= -1.0
+    assert eng.state.hr > hr0 * 1.10
+    assert eng.state.co >= co0 * 0.96
+    assert eng.state.svr < svr0 * 0.92
+    assert eng.event_active("malignant_hyperthermia") is False
+
+    # 2. Remimazolam + remifentanil preserves higher MAP, BIS, and VC threshold than propofol TIVA (Lee 2022b).
+    rmz = engine_factory(
+        config=SimulationConfig(mode="awake", tci_enabled=True, rng_seed=1),
+        start=True, age=45.0, weight=70.0, height=172.0, sex="male",
+    )
+    prop = copy.deepcopy(rmz)
+    for e in (rmz, prop):
+        e.set_airway_mode("ETT")
+        e.set_vent_settings(mode="VCV", vt=0.50, rr=12, peep=5.0, ie="1:2")
+        e.set_vent_power(True)
+        e.enable_tci("remi", 3.5)
+    rmz.set_drug_rate("remimazolam", 12.0)
+    prop.enable_tci("propofol", 3.5)
+    advance_time(rmz, 75.0, dt=1.0, monitors=False)
+    rmz.set_drug_rate("remimazolam", 1.0)
+    advance_time(rmz, 525.0, dt=2.0, monitors=False)
+    advance_time(prop, 600.0, dt=2.0, monitors=False)
+    assert rmz.state.map > prop.state.map + 2.0
+    assert rmz.state.bis > prop.state.bis + 5.0
+    assert rmz.thermal.vasoconstriction_threshold() > prop.thermal.vasoconstriction_threshold() + 0.25
+
+    # 3. Stöhr 2021: hepatic impairment raises remimazolam exposure and slows washout; renal dysfunction does not.
+    ces = {}
+    wash = {}
+    for label, pt in (
+        ("normal", Patient()),
+        ("hepatic", Patient(hepatic_function=0.5)),
+        ("renal", Patient(renal_function=0.2)),
+    ):
+        pk = RemimazolamPK(pt)
+        rate_mg_s = 1.0 * 70.0 / 3600.0
+        for _ in range(360):
+            pk.step(5.0, rate_mg_s)
+        ces[label] = pk.state.ce
+        for _ in range(180):
+            pk.step(5.0, 0.0)
+        wash[label] = pk.state.ce
+    assert ces["hepatic"] > ces["normal"] * 1.08
+    assert wash["hepatic"] > wash["normal"] * 1.15
+    assert ces["renal"] == pytest.approx(ces["normal"], rel=1e-6)
+
+
+@pytest.mark.clinical
+def test_remimazolam_flumazenil_reversal_resedation_ecmo_and_ringers_advisory(
+    engine_factory, advance_time,
+):
+    """Oh 2023 / Li 2026 / Nørholt 2026 / Sasaki 2021: flumazenil promptly reverses remimazolam
+    hypnosis, high-dose infusions can partially re-sedate as flumazenil washes out, ECMO circuit
+    sequestration lowers plasma concentration, and Ringer's co-administration triggers an advisory."""
+    from anasim.core.clinical_actions import check_fluid_administration
+
+    # Flumazenil reversal and partial re-sedation after prolonged high-rate infusion.
+    eng = _awake(engine_factory, advance_time, age=45.0, weight=70.0, height=172.0, sex="male")
+    eng.set_airway_mode("ETT")
+    eng.set_vent_settings(mode="VCV", vt=0.50, rr=12, peep=5.0, ie="1:2")
+    eng.set_vent_power(True)
+    eng.set_drug_rate("remimazolam", 12.0)
+    advance_time(eng, 90.0, dt=1.0, monitors=False)
+    eng.set_drug_rate("remimazolam", 2.0)
+    advance_time(eng, 1800.0, dt=5.0, monitors=False)
+    assert eng.state.loc > 0.85
+    # Sasaki 2021 Ringer's precipitation advisory while remimazolam is infusing.
+    fb_ringers = check_fluid_administration(eng, "plasmalyte")
+    assert fb_ringers is not None and fb_ringers.code == "remimazolam_ringers_precipitation"
+    assert fb_ringers.blocked is False
+    assert check_fluid_administration(eng, "saline") is None
+
+    eng.set_drug_rate("remimazolam", 0.0)
+    eng.give_drug_bolus("flumazenil", 0.4)
+    advance_time(eng, 180.0, dt=2.0, monitors=False)
+    awake_loc = eng.state.loc
+    awake_bis = eng.state.bis
+    assert awake_loc < 0.25 and awake_bis > 75.0
+    # After 25-40 min as flumazenil clears faster than residual deep-tissue remimazolam, LOC rises again.
+    peak_resed = awake_loc
+    for _ in range(180):
+        advance_time(eng, 15.0, dt=5.0, monitors=False)
+        peak_resed = max(peak_resed, eng.state.loc)
+    assert peak_resed > awake_loc + 0.04
+
+    # Nørholt 2026: VV-ECMO circuit sequestration lowers remimazolam Cp vs non-ECMO control.
+    ctrl = engine_factory(config=SimulationConfig(mode="steady_state", dt=2.0, rng_seed=1), start=True)
+    ecmo = copy.deepcopy(ctrl)
+    ecmo.start_vv_ecmo(blood_flow_l_min=4.0, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
+    for e in (ctrl, ecmo):
+        e.set_drug_rate("remimazolam", 1.5)
+        advance_time(e, 600.0, dt=2.0, monitors=False)
+    assert ecmo.state.remimazolam_cp < ctrl.state.remimazolam_cp * 0.92

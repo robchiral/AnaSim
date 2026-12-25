@@ -151,6 +151,7 @@ class ArterialWaveformRenderer:
         bmi: float | None = None,
         baseline_map: float | None = None,
         sex: str | None = None,
+        aortic_stenosis: bool = False,
     ):
         self.config = ArterialWaveformConfig() if config is None else config
         if not isinstance(self.config, ArterialWaveformConfig):
@@ -212,9 +213,11 @@ class ArterialWaveformRenderer:
                     ** self.config.compliance_htn_exponent
                     - 1.0,
                 )
+        self._aortic_stenosis = bool(aortic_stenosis)
         structural_factor = 1.0 / (age_elastance + htn_elastance)
+        as_pp_damping = 1.18 if self._aortic_stenosis else 1.0
         self.arterial_compliance = (
-            self.config.compliance_ref_ml_mmhg * structural_factor * size_factor
+            self.config.compliance_ref_ml_mmhg * structural_factor * size_factor * as_pp_damping
         )
         cfg = self.config
         self._em_delay_s = cfg.electromechanical_delay_s
@@ -266,10 +269,12 @@ class ArterialWaveformRenderer:
 
     def _build_shape(self, rr_interval_s: float, hr: float) -> _PulseShape:
         rr = float(rr_interval_s)
-        ejection_s = clamp(0.413 - 0.0016 * float(hr), 0.18, 0.36)
-        notch_phase = clamp(ejection_s / rr, 0.25, 0.68)
-        peak_phase = clamp(0.38 * notch_phase, 0.09, notch_phase - 0.06)
-        dicrotic_phase = clamp(notch_phase + 0.055 / rr, notch_phase + 0.025, 0.78)
+        ejection_add = 0.045 if self._aortic_stenosis else 0.0
+        ejection_s = clamp(0.413 - 0.0016 * float(hr) + ejection_add, 0.18, 0.42)
+        notch_phase = clamp(ejection_s / rr, 0.25, 0.72)
+        peak_ratio = 0.56 if self._aortic_stenosis else 0.38
+        peak_phase = clamp(peak_ratio * notch_phase, 0.09, notch_phase - 0.06)
+        dicrotic_phase = clamp(notch_phase + 0.055 / rr, notch_phase + 0.025, 0.80)
 
         notch_height = self.config.notch_height
         dicrotic_height = self.config.dicrotic_peak_height
@@ -309,10 +314,12 @@ class ArterialWaveformRenderer:
         cached = self._shape_mean_cache
         if cached is not None and cached[0] == rr and cached[1] == hr_f:
             return cached[2]
-        ejection_s = clamp(0.413 - 0.0016 * hr_f, 0.18, 0.36)
-        notch_phase = clamp(ejection_s / rr, 0.25, 0.68)
-        peak_phase = clamp(0.38 * notch_phase, 0.09, notch_phase - 0.06)
-        dicrotic_phase = clamp(notch_phase + 0.055 / rr, notch_phase + 0.025, 0.78)
+        ejection_add = 0.045 if self._aortic_stenosis else 0.0
+        ejection_s = clamp(0.413 - 0.0016 * hr_f + ejection_add, 0.18, 0.42)
+        notch_phase = clamp(ejection_s / rr, 0.25, 0.72)
+        peak_ratio = 0.56 if self._aortic_stenosis else 0.38
+        peak_phase = clamp(peak_ratio * notch_phase, 0.09, notch_phase - 0.06)
+        dicrotic_phase = clamp(notch_phase + 0.055 / rr, notch_phase + 0.025, 0.80)
         notch_height = self.config.notch_height
         dicrotic_height = self.config.dicrotic_peak_height
         area = (

@@ -71,10 +71,17 @@ def _last_onset_reached(engine) -> bool:
 
 
 def _benzodiazepine_given(engine) -> bool:
-    boluses = engine.actions.since_event("last_crisis", ACTION_DRUG_BOLUS, labels=("midazolam",))
-    infusions = engine.actions.since_event("last_crisis", ACTION_INFUSION_RATE, labels=("midazolam",))
+    boluses = engine.actions.since_event("last_crisis", ACTION_DRUG_BOLUS, labels=("midazolam", "remimazolam"))
+    midaz_inf = engine.actions.since_event("last_crisis", ACTION_INFUSION_RATE, labels=("midazolam",))
+    remim_inf = engine.actions.since_event("last_crisis", ACTION_INFUSION_RATE, labels=("remimazolam",))
+    remim_tci = engine.actions.since_event("last_crisis", ACTION_TCI_TARGET, labels=("remimazolam",))
     bolus_total = sum(r.amount for r in boluses if r.amount > 0.0)
-    return bolus_total >= 1.0 or infusion_delivered(infusions, engine.state.time, 5.0)
+    return (
+        bolus_total >= 1.0
+        or infusion_delivered(midaz_inf, engine.state.time, 5.0)
+        or infusion_delivered(remim_inf, engine.state.time, 0.5)
+        or any(r.amount >= 0.3 for r in remim_tci)
+    )
 
 
 def _seizures_controlled(engine) -> bool:
@@ -114,11 +121,11 @@ def _contraindicated_drugs_avoided(engine) -> bool:
         return False
     boluses = engine.actions.since_event(
         "last_crisis", ACTION_DRUG_BOLUS,
-        labels=("vaso", "esmolol", "labetalol", "nicardipine", "lidocaine", "bupivacaine", "ropivacaine", "flumazenil"),
+        labels=("vaso", "esmolol", "labetalol", "nicardipine", "clevidipine", "lidocaine", "bupivacaine", "ropivacaine", "flumazenil"),
     )
     infusions = engine.actions.since_event(
         "last_crisis", ACTION_INFUSION_RATE,
-        labels=("vaso", "esmolol", "nicardipine", "lidocaine"),
+        labels=("vaso", "esmolol", "nicardipine", "clevidipine", "lidocaine"),
     )
     neuraxial = engine.actions.since_event("last_crisis", ACTION_NEURAXIAL)
     if any(r.amount > 0.0 for r in (*boluses, *infusions)):
@@ -126,7 +133,7 @@ def _contraindicated_drugs_avoided(engine) -> bool:
     # Also reject pre-existing contraindicated infusions left running during LAST.
     if any(
         engine.infusion_rates.get(key, 0.0) > 1e-9
-        for key in ("vaso", "esmolol", "nicardipine", "lidocaine")
+        for key in ("vaso", "esmolol", "nicardipine", "clevidipine", "lidocaine")
     ):
         return False
     if engine.neuraxial.epidural_infusion_ml_hr > 1e-9:
@@ -215,11 +222,12 @@ def create_last_crisis() -> Scenario:
     def check_seizure_o2(engine) -> tuple[bool, str]:
         missing = []
         if not _benzodiazepine_given(engine):
-            rates = engine.actions.since_event("last_crisis", ACTION_INFUSION_RATE, labels=("midazolam",))
-            if rates and rates[-1].amount >= 5.0:
-                missing.append("Await midazolam delivery")
+            midaz_rates = engine.actions.since_event("last_crisis", ACTION_INFUSION_RATE, labels=("midazolam",))
+            remim_rates = engine.actions.since_event("last_crisis", ACTION_INFUSION_RATE, labels=("remimazolam",))
+            if (midaz_rates and midaz_rates[-1].amount >= 5.0) or (remim_rates and remim_rates[-1].amount >= 0.5):
+                missing.append("Await benzodiazepine delivery")
             else:
-                missing.append("Give midazolam IV to treat LAST seizures")
+                missing.append("Give midazolam or remimazolam IV to treat LAST seizures")
         if not circuit_connected(engine):
             missing.append("Connect Facemask or airway")
         o2_ok, o2_msg = require_oxygen_flow(6.0)(engine)

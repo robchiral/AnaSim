@@ -25,6 +25,7 @@ from anasim.patient.pd.nmba import magnesium_muscle_strength
 
 from .projection import (
     FLUMAZENIL_KB_NG_ML,
+    FLUMAZENIL_REMIMAZOLAM_KB_NG_ML,
     NALOXONE_KB_NG_ML,
     _combine_coma_tolerance,
     airway_reflex_tolerance,
@@ -516,7 +517,7 @@ def check_drug_administration(
                 "beta_blocker_in_last",
                 "Beta-blockers are avoided in local anesthetic systemic toxicity and can precipitate cardiovascular collapse.",
             ))
-        if key == "nicardipine":
+        if key in {"nicardipine", "clevidipine"}:
             warnings.append(ActionFeedback(
                 "ccb_in_last",
                 "Calcium channel blockers are avoided in local anesthetic systemic toxicity and can worsen myocardial depression and cardiovascular collapse.",
@@ -700,7 +701,7 @@ def check_drug_administration(
                 "bicarbonate_in_hypernatremia",
                 "Hypertonic 8.4% sodium bicarbonate (1000 mEq/L Na⁺) can worsen severe hypernatremia (Na⁺ > 155 mmol/L).",
             ))
-    if key == "nicardipine":
+    if key in {"nicardipine", "clevidipine"}:
         if (
             engine.malignant_hyperthermia.active
             or engine.state.dantrolene_ce > 0.05
@@ -708,8 +709,15 @@ def check_drug_administration(
         ):
             warnings.append(ActionFeedback(
                 "ccb_in_mh",
-                "Avoid calcium channel blockers (including nicardipine) during active malignant hyperthermia or dantrolene therapy; CCBs are ineffective for MH, can precipitate hyperkalemia and cardiovascular collapse with dantrolene (especially non-dihydropyridines), and dihydropyridines may promote skeletal-muscle Ca²⁺ release.",
+                "Avoid calcium channel blockers (including nicardipine and clevidipine) during active malignant hyperthermia or dantrolene therapy; CCBs are ineffective for MH, can precipitate hyperkalemia and cardiovascular collapse with dantrolene (especially non-dihydropyridines), and dihydropyridines may promote skeletal-muscle Ca²⁺ release.",
             ))
+    if key == "remimazolam" and any(
+        inf.label in {"crystalloid", "plasmalyte"} for inf in engine.pending_infusions
+    ):
+        warnings.append(ActionFeedback(
+            "remimazolam_ringers_precipitation",
+            "Remimazolam precipitates on Y-site co-infusion with lactated or acetate-buffered balanced crystalloids; flush the line or administer via 0.9% NaCl or a dedicated lumen.",
+        ))
     if key == "succinylcholine":
         if engine.malignant_hyperthermia.active or engine.malignant_hyperthermia.susceptible:
             warnings.append(ActionFeedback(
@@ -755,6 +763,18 @@ def check_drug_administration(
                 blocked=True,
             ))
     return combine_feedback(*warnings)
+
+
+def check_fluid_administration(engine: SimulationEngine, kind: str) -> ActionFeedback | None:
+    """Warn on IV fluid incompatibilities (e.g. remimazolam precipitation in Ringer's/balanced crystalloids)."""
+    if kind in {"crystalloid", "plasmalyte"} and (
+        engine.infusion_rates.get("remimazolam", 0.0) > 0.0 or "remimazolam" in engine.tci
+    ):
+        return ActionFeedback(
+            "remimazolam_ringers_precipitation",
+            "Remimazolam precipitates on Y-site co-infusion with lactated or acetate-buffered balanced crystalloids; flush the line or administer via 0.9% NaCl or a dedicated lumen.",
+        )
+    return None
 
 
 def check_extracorporeal_start(engine: SimulationEngine, mode: str) -> ActionFeedback | None:
@@ -870,10 +890,23 @@ def _induction_in_progress(engine: SimulationEngine) -> bool:
         and engine.hemo.circulation_fraction() > 0.0
     ):
         return True
+    if (
+        "remimazolam" in engine.tci
+        and engine.tci["remimazolam"].target >= 0.95 * max(0.15, float(engine.remimazolam_c50))
+        and engine.hemo.circulation_fraction() > 0.0
+    ):
+        return True
     midaz_c1 = max(0.0, engine.pk["midazolam"].state.c1)
+    remim_c1 = max(0.0, engine.pk["remimazolam"].state.c1)
     flum_eff = max(0.0, engine.state.flumazenil_ce, engine.pk["flumazenil"].state.c1)
     if midaz_c1 > 0.0 and flum_eff > 0.0:
         midaz_c1 /= 1.0 + flum_eff / FLUMAZENIL_KB_NG_ML
+    if remim_c1 > 0.0:
+        denom = engine._pk_remimazolam.moaas_tolerance_factor
+        if flum_eff > 0.0:
+            denom *= 1.0 + flum_eff / FLUMAZENIL_REMIMAZOLAM_KB_NG_ML
+        if denom > 1.0:
+            remim_c1 /= denom
     opioid_eff = engine.state.opioid_ce
     nal_eff = max(0.0, engine.state.naloxone_ce, engine.pk["naloxone"].state.c1)
     if opioid_eff > 0.0 and nal_eff > engine.state.naloxone_ce:
@@ -885,6 +918,8 @@ def _induction_in_progress(engine: SimulationEngine) -> bool:
         engine.midazolam_c50,
         engine.response.age_factor,
         mac_sevo=engine.state.mac_sevo,
+        ce_remimazolam=remim_c1,
+        remimazolam_c50=engine.remimazolam_c50,
     )
     return engine.response.loss_of_response(
         hypnotic, opioid_eff,

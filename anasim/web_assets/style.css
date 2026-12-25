@@ -1095,7 +1095,7 @@ kbd {
 .lane-numerics > .numeric.compact output:not(.numeric-aux output) { font-size: var(--num-sub); line-height: 1.1; }
 .lane-numerics > .numeric.compact #v-art-map { font-size: calc(1.2 * var(--num-sub)); }
 /* Narrow tiles keep the limits and drop the unit. */
-@container (max-width: 134px) { .numeric-head:has(.numeric-aux) .numeric-unit { display: none; } }
+@container (max-width: 134px) { .numeric-head:has(.numeric-aux:not(:empty)) .numeric-unit { display: none; } }
 @container (max-width: 90px) { .numeric-head:has(.numeric-limits) .numeric-unit { display: none; } }
 /* Secondary readouts (FiCO₂, PI) share the title row, so they cost no height. */
 .numeric-aux {
@@ -1103,6 +1103,7 @@ kbd {
   font-size: var(--text-xs);
   white-space: nowrap;
 }
+.numeric-aux:empty { display: none; }
 .numeric :is(.numeric-aux, .numeric-unit) output { display: inline; font-size: inherit; line-height: inherit; color: var(--text-secondary); }
 .numeric .numeric-unit output { font-weight: 500; }
 .bis-bars { display: inline-flex; gap: 3px; height: min(100%, 48px); margin-left: auto; }

@@ -67,10 +67,12 @@ from anasim.patient.pd import (
     TOFModel,
     midazolam_loss_of_response,
     opioid_equivalent,
+    remimazolam_loss_of_response,
 )
 from anasim.patient.pk_models import (
     AdenosinePK,
     AlbuterolPK,
+    ClevidipinePK,
     FurosemidePK,
     HeparinPK,
     MammillaryPK,
@@ -80,6 +82,7 @@ from anasim.patient.pk_models import (
     NorepinephrinePK,
     PropofolPKEleveld,
     ProtaminePK,
+    RemimazolamPK,
     SuccinylcholinePK,
     _EpiduralAbsorptionPK,
     _lean_weight_kg,
@@ -386,12 +389,14 @@ class SimulationEngine(DrugControllerMixin):
         self._last_succinylcholine_time: float | None = None
         self._inter_prop_cp = self._last_inter_prop_cp = 0.0
         self._inter_midaz_cp = self._last_inter_midaz_cp = 0.0
+        self._inter_remi_c1 = self._last_inter_remi_c1 = 0.0
         self._inter_neo_c1 = self._last_inter_neo_c1 = 0.0
         self._inter_neo_ce_nmj = self._last_inter_neo_ce_nmj = 0.0
         self._inter_sux_c1 = self._last_inter_sux_c1 = 0.0
         self._applied_inter_prop_cp = -1.0
         self._applied_midaz_prop_cp = -1.0
         self._applied_inter_midaz_cp = -1.0
+        self._applied_remim_remi_c1 = -1.0
         self._applied_inter_neo_c1 = -1.0
         self._applied_inter_neo_ce_nmj = -1.0
         self._pk_hemo_pending: tuple[float, float, float, float, float, float, float] | None = None
@@ -503,6 +508,7 @@ class SimulationEngine(DrugControllerMixin):
         self._adenosine_bronch = 0.0
         self._inter_prop_cp = self._last_inter_prop_cp = 0.0
         self._inter_midaz_cp = self._last_inter_midaz_cp = 0.0
+        self._inter_remi_c1 = self._last_inter_remi_c1 = 0.0
         self._inter_neo_c1 = self._last_inter_neo_c1 = 0.0
         self._inter_neo_ce_nmj = self._last_inter_neo_ce_nmj = 0.0
         self._inter_sux_c1 = self._last_inter_sux_c1 = 0.0
@@ -519,6 +525,7 @@ class SimulationEngine(DrugControllerMixin):
         self._applied_inter_prop_cp = -1.0
         self._applied_midaz_prop_cp = -1.0
         self._applied_inter_midaz_cp = -1.0
+        self._applied_remim_remi_c1 = -1.0
         self._applied_inter_neo_c1 = -1.0
         self._applied_inter_neo_ce_nmj = -1.0
         self._nmb_idle_clean = False
@@ -591,6 +598,45 @@ class SimulationEngine(DrugControllerMixin):
         self.actions.record(
             self.state.time, ACTION_LINE, label="arterial_on" if placed else "arterial_off",
         )
+        monitor_core.refresh_instant_alarms(self)
+
+    def set_arterial_transducer_level(self, level: str) -> None:
+        """Zero the arterial transducer at 'heart' (phlebostatic axis) or 'brain' (EAM/tragus)."""
+        if not isinstance(level, str) or level not in ("heart", "brain"):
+            raise ValueError("arterial_transducer_level must be 'heart' or 'brain'")
+        if self.config.arterial_transducer_level == level:
+            return
+        self.config.arterial_transducer_level = level
+        self.state.arterial_transducer_level = level
+        if getattr(self, "_initialized", True):
+            if getattr(self, "_monitors_were_light", False):
+                self._monitors_were_light = False
+                monitor_core._resync_monitors_from_light(self, self.hemo.state)
+            else:
+                art_zero = projection_core.arterial_transducer_offset_mmhg(self)
+                art_reading = self.art_line.reading
+                if art_zero != 0.0 and math.isfinite(art_zero):
+                    self.state.art_pressure = max(0.0, float(art_reading.pressure) - art_zero)
+                    self.state.art_sbp = (
+                        max(0.0, float(art_reading.systolic) - art_zero)
+                        if math.isfinite(art_reading.systolic)
+                        else float(art_reading.systolic)
+                    )
+                    self.state.art_dbp = (
+                        max(0.0, float(art_reading.diastolic) - art_zero)
+                        if math.isfinite(art_reading.diastolic)
+                        else float(art_reading.diastolic)
+                    )
+                    self.state.art_map = max(0.0, float(art_reading.mean) - art_zero)
+                else:
+                    self.state.art_pressure = float(art_reading.pressure)
+                    self.state.art_sbp = float(art_reading.systolic)
+                    self.state.art_dbp = float(art_reading.diastolic)
+                    self.state.art_map = float(art_reading.mean)
+            monitor_core.refresh_instant_alarms(self)
+        self.actions.record(
+            self.state.time, ACTION_LINE, label=f"arterial_zero_{level}",
+        )
 
     def set_central_line(self, placed: bool) -> None:
         """Place or remove a central venous line during the session."""
@@ -659,6 +705,7 @@ class SimulationEngine(DrugControllerMixin):
         for key, model in self.pump_pk.items():
             model.update_hemodynamics(1.0, population_tci_reference_co(key))
         self.midazolam_c50 = midazolam_loss_of_response(self.patient.age)
+        self.remimazolam_c50 = remimazolam_loss_of_response(self.patient.age)
 
         self.circuit = CircleSystem()
         self.vent = AnesthesiaVentilator()
@@ -776,6 +823,7 @@ class SimulationEngine(DrugControllerMixin):
             bmi=self.patient.bmi,
             baseline_map=self.patient.baseline_map,
             sex=self.patient.sex,
+            aortic_stenosis=self.patient.aortic_stenosis,
         )
         resting_sbp, resting_dbp = self.arterial_waveform.reference_pressures(
             self.patient.baseline_map, self.hemo.base_sv, self.hemo.base_hr,
@@ -811,6 +859,12 @@ class SimulationEngine(DrugControllerMixin):
         midazolam = raw_get(pk, "midazolam")
         assert isinstance(midazolam, MidazolamPK)
         self._pk_midazolam = midazolam
+        remimazolam = raw_get(pk, "remimazolam")
+        assert isinstance(remimazolam, RemimazolamPK)
+        self._pk_remimazolam = remimazolam
+        clevidipine = raw_get(pk, "clevidipine")
+        assert isinstance(clevidipine, ClevidipinePK)
+        self._pk_clevidipine = clevidipine
         self._pk_etomidate = raw_get(pk, "etomidate")
         self._pk_ketamine = raw_get(pk, "ketamine")
         self._pk_dexmedetomidine = raw_get(pk, "dexmedetomidine")
@@ -865,6 +919,7 @@ class SimulationEngine(DrugControllerMixin):
         self._sug_all_idx: int = len(pk_items)
         self._cplx_all_idx: int = len(pk_items) + 1
         self._midaz_all_idx: int = self._pk_all_idx_by_key["midazolam"]
+        self._remim_all_idx: int = self._pk_all_idx_by_key["remimazolam"]
         self._pk_non_step_infusion_idxs: dict[int, str] = {
             self._pk_all_idx_by_key[key]: key
             for key in ("roc", "heparin", "protamine")
@@ -934,6 +989,9 @@ class SimulationEngine(DrugControllerMixin):
             if key == "midazolam" and self._inter_prop_cp != self._applied_midaz_prop_cp:
                 self._pk_midazolam.update_propofol(self._inter_prop_cp)
                 self._applied_midaz_prop_cp = self._inter_prop_cp
+            if key == "remimazolam" and self._inter_remi_c1 != self._applied_remim_remi_c1:
+                self._pk_remimazolam.update_remifentanil(self._inter_remi_c1)
+                self._applied_remim_remi_c1 = self._inter_remi_c1
         if key in self._pk_step_by_key:
             self._active_pk_step.add(key)
 
@@ -999,7 +1057,7 @@ class SimulationEngine(DrugControllerMixin):
         return pneumo + trend
 
     def _combined_closing_pressure_add(self) -> float:
-        """Combined additive dependent airway closing pressure (cmH2O) from pneumoperitoneum and Trendelenburg."""
+        """Combined additive dependent airway closing pressure (cmH2O) from pneumoperitoneum and positioning."""
         return (
             self.pneumoperitoneum.closing_pressure_add_cmh2o
             + self.hemo.trend_closing_pressure_add_cmh2o
@@ -1022,7 +1080,8 @@ class SimulationEngine(DrugControllerMixin):
     def set_position(self, position: str):
         """Change patient position; venous return, mechanics, ICP, and VAE relief respond over seconds."""
         if not isinstance(position, str) or position not in POSITIONS:
-            raise ValueError("position must be 'supine', 'left_lateral', or 'trendelenburg'")
+            allowed = ", ".join(repr(p) for p in POSITIONS)
+            raise ValueError(f"position must be one of {allowed}")
         if self.hemo.position == position:
             return
         self.hemo.position = position
@@ -1699,7 +1758,7 @@ class SimulationEngine(DrugControllerMixin):
         state.tol = float(self._tol_current)
         eff_cortical = clamp01(self.cerebral.cortical_function * (1.0 - 0.55 * self.neuraxial.unconsciousness))
         self.bis.sync_cortical_function(eff_cortical)
-        prop_bis, adjunct_bis, eto_bis, midaz_bis = projection_core.bis_hypnotic_inputs(self)
+        prop_bis, adjunct_bis, eto_bis, midaz_bis, remim_bis = projection_core.bis_hypnotic_inputs(self)
         bis_val = self.bis.step(
             0.0,
             prop_bis,
@@ -1712,6 +1771,7 @@ class SimulationEngine(DrugControllerMixin):
             ce_adjunct=adjunct_bis,
             ce_etomidate=eto_bis,
             ce_midazolam=midaz_bis,
+            ce_remimazolam=remim_bis,
             ce_dex=state.dexmedetomidine_ce,
         )
         state.bis = float(bis_val)
@@ -2002,7 +2062,7 @@ class SimulationEngine(DrugControllerMixin):
             naloxone_ce=self.state.naloxone_ce,
         )
         self.state.opioid_rigidity = 0.0
-        self.aeration.chest_wall_stiffness = 1.0
+        self.aeration.chest_wall_stiffness = self.hemo.position_chest_wall_stiffness_scale()
         self.aeration.chest_wall_elastance_add = self._combined_chest_wall_elastance_add()
         self.aeration.lung_elastance_add = self._trend_lung_elastance_add()
         self.aeration.airway_opening_pressure_add = self._trend_airway_opening_pressure_add()
@@ -2083,6 +2143,7 @@ class SimulationEngine(DrugControllerMixin):
         )
         self.aeration.chest_wall_stiffness = (
             self.malignant_hyperthermia.chest_wall_stiffness
+            * self.hemo.position_chest_wall_stiffness_scale()
             + self.pneumothorax.chest_wall_stiffness_add
             + self.opioid_toxicity.chest_wall_stiffness_add
         )

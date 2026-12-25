@@ -659,3 +659,23 @@ def test_beating_heart_cpr_pressure_is_continuous_at_zero_weight(engine_factory)
         assert p_eps[0] == pytest.approx(p0[0], abs=1e-3)
         assert p_eps[1] == pytest.approx(p0[1], abs=1e-3)
         assert p_eps[2] == pytest.approx(p0[2], abs=1e-3)
+
+
+@pytest.mark.clinical
+def test_aortic_stenosis_pulsus_parvus_et_tardus_waveform():
+    """Severe aortic stenosis narrows pulse pressure and delays the systolic peak
+    (pulsus parvus et tardus) at identical MAP, HR, and stroke volume."""
+    dt = 0.001
+    norm_vals, _ = _render_beat(age=70, map_value=90.0, hr=70.0, sv=75.0, dt=dt)
+    norm_peak = float(np.argmax(norm_vals)) * dt
+    cycle = CardiacCycle(np.random.default_rng(1))
+    as_renderer = ArterialWaveformRenderer(age=70, aortic_stenosis=True)
+    as_renderer.seed(cycle.seed(70.0, RhythmType.SINUS), 90.0, 75.0)
+    as_vals = np.array([
+        as_renderer.step(cycle.step(dt, 70.0, RhythmType.SINUS), 90.0, 75.0, dt=dt).pressure
+        for _ in range(round((60.0 / 70.0) / dt))
+    ])
+    as_peak = float(np.argmax(as_vals)) * dt
+    assert float(np.ptp(as_vals)) < float(np.ptp(norm_vals)) - 4.0
+    assert as_peak > norm_peak + 0.025
+    assert float(np.mean(as_vals)) == pytest.approx(90.0, abs=0.5)
