@@ -377,12 +377,14 @@ class FluidBalance:
         self.fixed_acid_mmol = 0.0
         self.bicarbonate_excreted_mmol = 0.0
         self.urine_pending_l = 0.0
+        self.loop_urine_pending_l = 0.0
         self._blood_sync = PendingBloodSync()
         self._spare_blood_sync = PendingBloodSync()
         self._running_blood_base_meq: float | None = None
         self.lactate_loss_pending_l = 0.0
         self._lysed_k_mmol = 0.0
         self._exo_k_load_mmol = 0.0
+        self._renal_k_deficit_mmol = 0.0
         self._sux_k_efflux_mmol = 0.0
         self._ca_push_tau_s = 5.0
         self._resting_hco3_key: tuple[float, float] | None = None
@@ -968,6 +970,7 @@ class FluidBalance:
         self.stored_rbc_acid_mmol *= keep
         self._lysed_k_mmol *= keep_ecf
         self._exo_k_load_mmol *= keep_ecf
+        self._renal_k_deficit_mmol *= keep_ecf
         self._sux_k_efflux_mmol *= keep_ecf
         self.plasma_albumin_g = max(0.0, self.plasma_albumin_g - water * plasma_albumin)
         self.ecf_l = max(1e-3, self.ecf_l - water)
@@ -1042,6 +1045,23 @@ class FluidBalance:
         if vc0 > 0.0 or vca0 > 0.0:
             self._rescale_unmixed_pools(vc0, vca0, shrink_only=True)
         self.urine_pending_l += volume * clamp01(solute_fraction)
+        self._blood_sync.blood_urine_l += volume
+
+    def lose_loop_diuretic_urine(self, amount_ml: float) -> None:
+        """Lose loop-diuretic urine (furosemide) whose Na+/K+/Cl-/Ca2+/Mg2+ excretion runs in _renal_balance."""
+        if not math.isfinite(amount_ml) or amount_ml <= 0.0:
+            return
+        self._ensure_running_blood_base()
+        volume = min(amount_ml / 1000.0, max(0.0, self.active_plasma_l - 1e-3), max(0.0, self.ecf_l - 1e-3))
+        if volume <= 0.0:
+            return
+        vc0 = self._central_strong_ion_vol_l if self._has_strong_ion_unmixed() else 0.0
+        vca0 = self._central_ca_vol_l if self.calcium_unmixed_mmol > 0.0 else 0.0
+        self.ecf_l -= volume
+        self.plasma_l -= volume
+        if vc0 > 0.0 or vca0 > 0.0:
+            self._rescale_unmixed_pools(vc0, vca0, shrink_only=True)
+        self.loop_urine_pending_l += volume
         self._blood_sync.blood_urine_l += volume
 
     def _central_arterial_snapshot(
@@ -1210,7 +1230,7 @@ class FluidBalance:
             self.pending_magnesium_mmol -= delivered_mg
             self._deliver_magnesium(delivered_mg)
         minutes = dt / 60.0
-        step_urine_l = self.urine_pending_l
+        step_urine_l = self.urine_pending_l + self.loop_urine_pending_l
         if enforce_urine_gate:
             renal_urine_gate = (
                 clamp01(step_urine_l / (0.15 * self.lean_mass_kg / 1000.0 / 60.0 * minutes))
@@ -1416,7 +1436,7 @@ class FluidBalance:
             net_acid = max(-10.0 * basal_max, min(4.0 * basal_max, basal + extra)) * capacity * minutes
         else:
             net_acid = 0.0
-        ecf_before = active_ecf + urine
+        ecf_before = active_ecf + urine + self.loop_urine_pending_l
         if urine > 0.0 and ecf_before > 0.0:
             conc_na = self.amounts["sodium"] / ecf_before
             conc_k = self.amounts["potassium"] / ecf_before
@@ -1557,6 +1577,58 @@ class FluidBalance:
                 self._lysed_k_mmol = max(0.0, self._lysed_k_mmol * (1.0 - clear_frac))
                 self._exo_k_load_mmol = max(0.0, self._exo_k_load_mmol * (1.0 - clear_frac))
 
+        loop_u = self.loop_urine_pending_l
+        if loop_u > 0.0:
+            self.loop_urine_pending_l = 0.0
+            ecf_loop = self.active_ecf_l + loop_u
+            if ecf_loop > 0.0:
+                c_na = amounts["sodium"] / ecf_loop
+                c_k = amounts["potassium"] / ecf_loop
+                c_cl = amounts["chloride"] / ecf_loop
+                # Loop-diuretic urine composition (Brater 1981, 1998; Hammarlund 1985):
+                # ~75-80 mM Na+, marked kaliuresis (~22 mM K+ at K=4.0), modest Ca2+/Mg2+ loss,
+                # and Cl- > Na+ + cations (negative urine SID -> contraction metabolic alkalosis).
+                u_na_conc = clamp(
+                    78.0 * (c_na / 140.0) * (1.0 - 0.55 * clamp01((132.0 - c_na) / 10.0)),
+                    25.0,
+                    110.0,
+                )
+                u_k_conc = clamp(28.0 * (max(0.5, c_k) / 4.0) ** 1.3, 4.0, 65.0)
+                u_cl_excess = 14.0 * clamp01((c_cl - 75.0) / 25.0)
+                l_na = min(amounts["sodium"], loop_u * u_na_conc)
+                l_k = min(amounts["potassium"], loop_u * u_k_conc)
+                l_ca = min(amounts["calcium"], loop_u * 1.8)
+                l_mg = min(amounts["magnesium"], loop_u * 1.6)
+                if self._mgso4_ecf_mmol > 0.0 and amounts["magnesium"] > 0.0:
+                    l_so4_mg = min(
+                        self._mgso4_ecf_mmol,
+                        l_mg * clamp01(self._mgso4_ecf_mmol / amounts["magnesium"]),
+                    )
+                else:
+                    l_so4_mg = 0.0
+                l_non_na = l_k + 2.0 * (l_ca + max(0.0, l_mg - l_so4_mg))
+                l_cl = min(amounts["chloride"], l_na + l_non_na + loop_u * u_cl_excess)
+                l_sid = l_na + l_non_na - l_cl
+                self.base_meq -= l_sid
+                amounts["sodium"] -= l_na
+                amounts["potassium"] -= l_k
+                amounts["chloride"] -= l_cl
+                amounts["calcium"] -= l_ca
+                amounts["magnesium"] -= l_mg
+                if l_so4_mg > 0.0:
+                    self._mgso4_ecf_mmol = max(0.0, self._mgso4_ecf_mmol - l_so4_mg)
+                if l_k > 0.0:
+                    rem_k = l_k
+                    pool_k = self._lysed_k_mmol + self._exo_k_load_mmol
+                    if pool_k > 0.0:
+                        used = min(rem_k, pool_k)
+                        clear_frac = min(1.0, used / pool_k)
+                        self._lysed_k_mmol = max(0.0, self._lysed_k_mmol * (1.0 - clear_frac))
+                        self._exo_k_load_mmol = max(0.0, self._exo_k_load_mmol * (1.0 - clear_frac))
+                        rem_k -= used
+                    if rem_k > 0.0:
+                        self._renal_k_deficit_mmol = min(200.0, self._renal_k_deficit_mmol + rem_k)
+
     def _exchange_potassium(
         self, minutes: float, epinephrine: float, *, ph: float = 7.4,
         paco2: float = 40.0, resting_paco2: float = 40.0,
@@ -1595,6 +1667,12 @@ class FluidBalance:
             self._exo_k_load_mmol *= math.exp(-minutes * atp_gate * self._circulation / exo_tau_min)
             if self._exo_k_load_mmol < 1e-12 and self._circulation >= 0.01:
                 self._exo_k_load_mmol = 0.0
+        if self._renal_k_deficit_mmol > 0.0 and self._circulation > 0.0:
+            # Acute loop-diuretic K+ depletion equilibrates slowly from skeletal muscle ICF
+            # (~3 h time constant), producing realistic acute hypokalemia (Brater 1981).
+            self._renal_k_deficit_mmol *= math.exp(-minutes * atp_gate * self._circulation / 240.0)
+            if self._renal_k_deficit_mmol < 1e-12 and self._circulation >= 0.01:
+                self._renal_k_deficit_mmol = 0.0
         # Allon and Shanklin 1991: enhanced alpha-adrenergic K+ efflux in ESRD blunts
         # net epinephrine hypokalemia while leaving insulin-mediated K+ uptake intact.
         epi_beta_scale = 1.0 - 0.50 * uremia
@@ -1708,7 +1786,11 @@ class FluidBalance:
         # Allon and Copkney 1990; Chothia 2014): plasma ΔK (mmol/L) is largely
         # independent of baseline K+ and preserved in uremia, but requires aerobic ATP.
         ins_shift_mmol = max(0.0, insulin_k_uptake) * active_ecf * atp_gate
-        target_k = max(min(base_target_k, 1.8 * active_ecf), base_target_k - ins_shift_mmol)
+        diuretic_k_drop = 0.24 * self._renal_k_deficit_mmol if self._renal_k_deficit_mmol > 0.0 else 0.0
+        target_k = max(
+            min(base_target_k, 1.8 * active_ecf),
+            base_target_k - ins_shift_mmol - diuretic_k_drop,
+        )
         moved = (self.amounts["potassium"] - target_k) * -math.expm1(-minutes / 5.0)
         if moved > 0.0:
             moved *= self._circulation

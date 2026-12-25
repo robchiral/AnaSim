@@ -27,6 +27,8 @@ AMIODARONE_VT_CONVERSION_RATE = 1.0 / 3200.0
 AMIODARONE_AF_CONVERSION_RATE = 1.0 / 3600.0
 BETA_BLOCK_SVT_CONVERSION_RATE = 1.0 / 90.0
 AMIODARONE_SVT_CONVERSION_RATE = 1.0 / 300.0
+# Calibrated to DiMarco 1990 peripheral IV dose-response (~35% at 3 mg, ~62% at 6 mg, >90% at 12 mg).
+ADENOSINE_SVT_CONVERSION_RATE = 0.25
 ISCHEMIC_ONSET_RATE = 1.0 / 600.0
 HYPERK_ONSET_RATE = 1.0 / 90.0
 HYPOTHERMIC_ONSET_RATE = 1.0 / 120.0
@@ -123,7 +125,8 @@ class ArrhythmiaModel:
              coronary_perfusion: float | None = None,
              magnesium_mmol_l: float = 0.85,
              potassium_mmol_l: float = 4.2,
-             ionized_calcium_mmol_l: float = 1.2) -> RhythmType:
+             ionized_calcium_mmol_l: float = 1.2,
+             adenosine_av_block: float = 0.0) -> RhythmType:
         if not math.isfinite(dt) or dt <= 0.0:
             return rhythm
         if rhythm != self._rhythm:
@@ -251,12 +254,22 @@ class ArrhythmiaModel:
                 amio * AMIODARONE_AF_CONVERSION_RATE * hyperk_conv_keep * drug_delivery
                 if rhythm == RhythmType.AFIB and drug_delivery > 0.0 and hyperk_conv_keep > 0.0 else 0.0
             )
-            svt_conversion = (
+            adeno_blk = clamp01(adenosine_av_block) if math.isfinite(adenosine_av_block) else 0.0
+            base_svt = (
                 max(clamp01(beta_block) * BETA_BLOCK_SVT_CONVERSION_RATE, amio * AMIODARONE_SVT_CONVERSION_RATE)
                 * hyperk_conv_keep
                 * drug_delivery
-                if rhythm == RhythmType.SVT and drug_delivery > 0.0 and hyperk_conv_keep > 0.0 else 0.0
+                if rhythm == RhythmType.SVT and drug_delivery > 0.0 and hyperk_conv_keep > 0.0
+                else 0.0
             )
+            # Adenosine acts directly at the AV node (independent of transient zero-flow pause)
+            # to break AV-nodal reentrant SVT without converting AF or VT (DiMarco 1990; Rankin 1989).
+            adeno_svt = (
+                ADENOSINE_SVT_CONVERSION_RATE * adeno_blk * adeno_blk * hyperk_conv_keep
+                if rhythm == RhythmType.SVT and adeno_blk > 0.0 and hyperk_conv_keep > 0.0
+                else 0.0
+            )
+            svt_conversion = base_svt + adeno_svt
             events = (
                 ("recurrence", recurrence, RhythmType.VFIB),
                 ("onset", onset, RhythmType.VTACH),

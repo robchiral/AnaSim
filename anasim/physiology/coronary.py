@@ -140,7 +140,9 @@ class CoronaryModel:
              cardioplegia_protection: float = 1.0,
              cardioplegia_infusing: bool = False,
              temp_c: float = 37.0,
-             po2: float | None = None) -> None:
+             po2: float | None = None,
+             epicardial_dilation: float = 0.0,
+             microvascular_dilation: float = 0.0) -> None:
         """Advance ischemia toward the supply shortfall; saturation is in percent.
 
         hypoxia is the hemodynamic model's hypoxemic myocardial depression, 0-1.
@@ -272,14 +274,30 @@ class CoronaryModel:
                 diastolic_fraction = native_df
                 pressure = native_p
         stenosis_weight = 1.0 - ecpr_w if ecpr_w is not None else (0.0 if compressions else 1.0)
-        if stenosis_weight > 0.0 and not aortic_cross_clamp and self._reserve < 2.5:
+        epi_dil = clamp01(epicardial_dilation) if math.isfinite(epicardial_dilation) else 0.0
+        micro_dil = clamp01(microvascular_dilation) if math.isfinite(microvascular_dilation) else 0.0
+        stenosis = clamp01((2.5 - self._reserve) / 1.5) if self._reserve < 2.5 else 0.0
+        if stenosis_weight > 0.0 and not aortic_cross_clamp and stenosis > 0.0:
             # Fixed epicardial stenosis exhausts distal autoregulatory dilation, so
             # flow falls steeply as aortic diastolic pressure drops below ~58-60 mmHg.
-            stenosis = clamp01((2.5 - self._reserve) / 1.5)
+            # Nitroglycerin dilates dynamic/eccentric epicardial stenoses (Brown 1981;
+            # Kaplan 1976), easing both the stenotic pressure drop and resistance.
             dbp_knee = min(60.0, 0.85 * self._ref_dbp)
             if dbp_val < dbp_knee:
                 dbp_deficit = clamp01((dbp_knee - dbp_val) / 25.0)
-                pressure *= 1.0 - 0.55 * stenosis * stenosis_weight * (dbp_deficit ** 1.3)
+                stenosis_eff = stenosis * (1.0 - 0.55 * epi_dil)
+                pressure *= 1.0 - 0.55 * stenosis_eff * stenosis_weight * (dbp_deficit ** 1.3)
+        if not aortic_cross_clamp and (epi_dil > 0.0 or micro_dil > 0.0):
+            # Epicardial nitrates preferentially relieve stenotic resistance (Brown 1981:
+            # -25 to -38% stenosis resistance), while arteriolar dilators (nicardipine,
+            # adenosine; Aroney 1989; Wilson 1990) augment distal microvascular conductance
+            # where vasodilator reserve remains unexhausted.
+            vasodilator_supply = (
+                1.0
+                + (0.12 + 0.36 * stenosis) * epi_dil
+                + 0.38 * (1.0 - 0.55 * stenosis) * micro_dil
+            )
+            pressure *= vasodilator_supply
         po2_val = clamp_finite(float(po2), 0.0, 760.0, 0.0) if (po2 is not None and not math.isnan(po2)) else None
         dissolved_excess_hb_eq = (
             0.0031 * max(0.0, po2_val - 110.0) / 1.34

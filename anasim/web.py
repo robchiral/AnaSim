@@ -336,6 +336,9 @@ _DRUG_RATE_LIMITS: dict[str, float] = {
     "epi": 100.0,
     "dobu": 40.0,
     "milri": 2.0,
+    "nitroglycerin": 500.0,
+    "nicardipine": 30.0,
+    "furosemide": 100.0,
     "esmolol": 500.0,
     "vaso": 0.2,
     "heparin": 10000.0,
@@ -835,6 +838,7 @@ class WebSession:
             magnesium_block=engine.hemo.magnesium_block,
             paced_mode=engine.state.pacing_mode,
             paced_capture=engine.state.pacing_capture,
+            adenosine_av_block=engine.hemo.adenosine_av_block,
         )
 
     def _vitals(self, *, rhythm: str | None = None) -> dict:

@@ -580,6 +580,9 @@ def test_infusion_rates_convert_the_prescribed_units(engine_factory):
         ("epi", 60.0),
         ("dobu", 60.0 / engine.patient.weight),
         ("milri", 60.0 / engine.patient.weight),
+        ("nitroglycerin", 60.0),
+        ("nicardipine", 3.6),
+        ("furosemide", 3600.0),
         ("esmolol", 60000.0 / engine.patient.weight),
         ("roc", 60000.0 / engine.patient.weight),
         ("heparin", 3600.0),
@@ -603,6 +606,7 @@ def test_boluses_deliver_the_prescribed_mass_to_each_pk_model(engine_factory):
         (
             "midazolam",
             "vaso",
+            "nicardipine",
             "labetalol",
             "glyco",
             "morphine",

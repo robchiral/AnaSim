@@ -2322,3 +2322,91 @@ def test_low_va_ecmo_flow_map_continuity_and_arrhythmia_pacing_symmetry():
     st_vvi = pm_vvi.evaluate(intrinsic_hr=90.0, intrinsic_rhythm=RhythmType.AFIB, temp_c=22.0)
     assert st_ddd.delivering_spikes is True and st_ddd.captured is False and st_ddd.inhibited is False
     assert st_vvi.delivering_spikes is True and st_vvi.captured is False and st_vvi.inhibited is False
+
+
+@pytest.mark.clinical
+def test_trendelenburg_hemodynamics_respiratory_stacking_pregnancy_vae_and_symmetry(engine_factory, advance_time):
+    """Terai 1995 / Geerts 2012 / Sibbald 1979 / Lestar 2011 / Cinnella 2013:
+    Trendelenburg gives a transient CO bump that fades over ~10 min, raises intracavitary CVP/LAP
+    while preserving transmural filling, stacks with pneumoperitoneum to raise airway pressure
+    (partially relieved by PEEP), preserves late-pregnancy aortocaval compression vs left_lateral,
+    reduces VAE entrainment, and maintains startup parity and teardown symmetry."""
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
+    advance_time(eng, 60.0, dt=1.0, monitors=False)
+    co0, cvp0, paw0 = eng.state.co, eng.state.cvp, eng.state.paw_peak
+
+    eng.set_position("trendelenburg")
+    advance_time(eng, 60.0, dt=1.0, monitors=False)
+    co_1m, cvp_1m, paw_1m = eng.state.co, eng.state.cvp, eng.state.paw_peak
+    assert 0.04 < (co_1m / co0 - 1.0) < 0.14
+    assert 3.0 < (cvp_1m - cvp0) < 6.0
+    assert paw_1m > paw0 + 1.5
+
+    advance_time(eng, 540.0, dt=2.0, monitors=False)
+    co_10m = eng.state.co
+    assert co_10m < co_1m - 0.08
+
+    # Stacking with 15 mmHg pneumoperitoneum elevates peak pressure further; PEEP recruits mechanics.
+    pp = copy.deepcopy(eng)
+    pp.start_pneumoperitoneum(15.0)
+    advance_time(pp, 120.0, dt=2.0, monitors=False)
+    paw_pp_peep5 = pp.state.paw_peak
+    assert paw_pp_peep5 > paw_1m + 3.0
+    assert not pp.state.cardiac_arrest
+    e_add_5 = pp.hemo.trend_elastance_add_for_peep(5.0)
+    e_add_12 = pp.hemo.trend_elastance_add_for_peep(12.0)
+    assert e_add_12 < e_add_5
+
+    # Teardown symmetry: returning to supine restores baseline CVP, CO, and airway pressure.
+    eng.set_position("supine")
+    advance_time(eng, 600.0, dt=2.0, monitors=False)
+    assert eng.state.co == pytest.approx(co0, abs=0.10)
+    assert eng.state.cvp == pytest.approx(cvp0, abs=0.25)
+    assert eng.state.paw_peak == pytest.approx(paw0, abs=0.3)
+
+    # Startup parity and step-1 continuity: steady_state and awake Trendelenburg start smoothly.
+    hm_tr = HemodynamicModel(Patient(position="trendelenburg"))
+    hm_tr.initialize_steady_state(3.5, 2.0, 0.0, pit=-1.4)
+    co_hm0 = hm_tr.state.co
+    hm_tr.step(1.0, 3.5, 2.0, 0.0, -1.4, 40.0, 95.0)
+    assert hm_tr.state.co == pytest.approx(co_hm0, abs=0.005)
+
+    start_tr = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True, position="trendelenburg",
+    )
+    advance_time(start_tr, 10.0, dt=1.0, monitors=False)
+    assert start_tr.state.cvp == pytest.approx(cvp_1m, abs=0.5)
+    assert start_tr.state.paw_peak == pytest.approx(paw_1m, abs=0.5)
+
+    awake_tr = engine_factory(
+        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True, position="trendelenburg",
+    )
+    raw_aw0 = awake_tr.resp_mech.resistance
+    advance_time(awake_tr, 1.0, dt=1.0, monitors=False)
+    assert awake_tr.resp_mech.resistance == pytest.approx(raw_aw0, abs=0.05)
+
+    # Late pregnancy retains aortocaval compression in Trendelenburg relative to left_lateral.
+    preg_tr = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1),
+        start=True, sex="female", gestational_age_weeks=38.0, position="trendelenburg",
+    )
+    preg_lat = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1),
+        start=True, sex="female", gestational_age_weeks=38.0, position="left_lateral",
+    )
+    advance_time(preg_tr, 60.0, dt=1.0, monitors=False)
+    advance_time(preg_lat, 60.0, dt=1.0, monitors=False)
+    assert preg_tr.state.co < preg_lat.state.co - 0.5
+
+    # Trendelenburg lowers VAE hydrostatic entrainment compared with supine.
+    vae_sup = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True, position="supine",
+    )
+    vae_tr = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True, position="trendelenburg",
+    )
+    vae_sup.start_venous_air_embolism()
+    vae_tr.start_venous_air_embolism()
+    advance_time(vae_sup, 180.0, dt=2.0, monitors=False)
+    advance_time(vae_tr, 180.0, dt=2.0, monitors=False)
+    assert vae_tr.embolism.vae_air_ml < vae_sup.embolism.vae_air_ml - 10.0

@@ -170,6 +170,10 @@ class SimulationState:
     vaso_ce: float = 0.0
     dobu_ce: float = 0.0
     mil_ce: float = 0.0
+    nitroglycerin_ce: float = 0.0
+    nicardipine_ce: float = 0.0
+    furosemide_ce: float = 0.0
+    adenosine_ce: float = 0.0
     esmolol_ce: float = 0.0
     labetalol_ce: float = 0.0
     glyco_ce: float = 0.0

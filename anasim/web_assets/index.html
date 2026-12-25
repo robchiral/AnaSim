@@ -177,8 +177,8 @@
                 <label class="row" id="gestation-row" hidden>Gestational age
                   <span class="unit-input"><input name="gestational_age_weeks" type="number" value="28" step="1"><span>weeks</span></span>
                 </label>
-                <label class="row" id="position-row" hidden>Position
-                  <select name="position"><option value="supine">Supine</option><option value="left_lateral">Left lateral</option></select>
+                <label class="row" id="position-row">Position
+                  <select name="position"><option value="supine">Supine</option><option value="left_lateral">Left lateral</option><option value="trendelenburg">Trendelenburg</option></select>
                 </label>
               </div>
             </details>
@@ -601,9 +601,9 @@
               <div class="control-setting-head"><label for="c-mask-seal">Mask seal</label><span>%</span></div>
               <input id="c-mask-seal" type="number" min="0" max="100" step="5">
             </div>
-            <div class="control-setting" id="c-position-row" hidden>
+            <div class="control-setting" id="c-position-row">
               <div class="control-setting-head"><label for="c-position" id="c-position-label">Patient position</label></div>
-              <select id="c-position"><option value="supine">Supine</option><option value="left_lateral">Left lateral</option></select>
+              <select id="c-position"><option value="supine">Supine</option><option value="left_lateral">Left lateral</option><option value="trendelenburg">Trendelenburg</option></select>
             </div>
           </div>
           <details class="control-drawer airway-tools-drawer" id="airway-tools-module">

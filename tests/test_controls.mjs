@@ -895,26 +895,26 @@ test("temporary pacemaker binds commands and enforces transcutaneous vs epicardi
   assert.equal($("c-pace-output").value, "3");
 });
 
-test("position row reveals for neuraxial or VAE triggers and stays visible in pregnancy", async (t) => {
+test("position row stays visible with Trendelenburg option and uses maternal label in pregnancy", async (t) => {
   const { controls, $, sent, dispose } = setupControls(t);
-  assert.equal($("c-position-row").hidden, true);
+  assert.equal($("c-position-row").hidden, false);
+  assert.ok([...$("c-position").options].some((o) => o.value === "trendelenburg"));
   controls.sync(makeState({ position: "supine" }), 0);
-  assert.equal($("c-position-row").hidden, true);
+  assert.equal($("c-position-row").hidden, false);
   assert.equal($("c-position-label").textContent, "Patient position");
 
-  controls.sync(makeState({ position: "supine", neuraxial: { active: true } }), 0);
-  assert.equal($("c-position-row").hidden, false);
+  $("c-position").value = "trendelenburg";
+  await $("c-position").onchange();
+  assert.deepEqual(sent.at(-1), ["position", { position: "trendelenburg" }]);
+
   controls.sync(makeState({ position: "left_lateral", embolism: { vae_active: true } }), 0);
-  assert.equal($("c-position-row").hidden, false);
   assert.equal($("c-position").value, "left_lateral");
   $("c-position").value = "supine";
   await $("c-position").onchange();
   assert.deepEqual(sent.at(-1), ["position", { position: "supine" }]);
-  controls.sync(makeState({ position: "supine", embolism: { vae_active: false, vae_air_ml: 0 } }), 0);
-  assert.equal($("c-position-row").hidden, true);
   dispose();
 
-  // Pregnant patients keep the maternal position row visible at baseline.
+  // Pregnant patients label the position control as maternal position.
   const preg = setupControls(t, { info: { patient: { sex: "female", gestational_age_weeks: 36 } } });
   assert.equal(preg.$("c-position-row").hidden, false);
   preg.controls.sync(makeState({ position: "supine" }), 0);

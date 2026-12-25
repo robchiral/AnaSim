@@ -968,3 +968,55 @@ def test_sugammadex_without_roc_cpb_washout_code_and_methylene_blue_none_amount(
     mb.methemoglobin.cumulative_mb_mg = 7.0 * mb.patient.weight
     fb_mb = check_drug_administration(mb, "methylene_blue", amount=None)
     assert fb_mb is not None and fb_mb.blocked and fb_mb.code == "methylene_blue_max_dose"
+
+
+def test_furosemide_and_adenosine_advisories_and_central_model_ceiling(engine_factory):
+    """Furosemide and adenosine emit their non-blocking clinical advisories, and adenosine's
+    model ceiling accounts for central, peripheral, and mixed-route cumulative bolus loads."""
+    # Furosemide advisories: hypokalemia, hypovolemia/hypotension, and ototoxicity bolus threshold.
+    furo = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=91), start=True)
+    assert check_drug_administration(furo, "furosemide", amount=40.0) is None
+    furo.state.potassium = 3.1
+    furo.state.map = 58.0
+    fb_furo = check_drug_administration(furo, "furosemide", amount=160.0)
+    assert fb_furo is not None and not fb_furo.blocked
+    assert {item.code for item in fb_furo.all_items()} == {
+        "furosemide_in_hypokalemia",
+        "furosemide_in_hypovolemia",
+        "furosemide_ototoxicity_dose",
+    }
+
+    # Adenosine advisories: COPD bronchospasm, VTach warning, and central-line dose reduction.
+    adeno = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=92),
+        start=True, copd_severity=0.5,
+    )
+    adeno.set_central_line(True)
+    adeno.hemo.rhythm_type = RhythmType.VTACH
+    fb_adeno = check_drug_administration(adeno, "adenosine", amount=6.0)
+    assert fb_adeno is not None and not fb_adeno.blocked
+    assert {item.code for item in fb_adeno.all_items()} == {
+        "adenosine_in_copd",
+        "adenosine_in_vtach",
+        "adenosine_central_line",
+    }
+    fb_central_3 = check_drug_administration(adeno, "adenosine", amount=3.0)
+    assert fb_central_3 is not None
+    assert "adenosine_central_line" not in {item.code for item in fb_central_3.all_items()}
+
+    # Model ceiling enforces across peripheral, central, and alternating-route boluses while paused.
+    for route_mode in ("periph", "central", "mixed"):
+        eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=93))
+        if route_mode == "central":
+            eng.set_central_line(True)
+        blocked_at = None
+        for idx in range(15):
+            if route_mode == "mixed":
+                eng.set_central_line(idx % 2 == 0)
+            fb = check_drug_administration(eng, "adenosine", amount=24.0)
+            if fb is not None and fb.blocked:
+                assert fb.code == "drug_model_ceiling"
+                blocked_at = idx
+                break
+            eng.give_drug_bolus("adenosine", 24.0)
+        assert blocked_at is not None and 7 <= blocked_at <= 10

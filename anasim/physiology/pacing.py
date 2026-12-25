@@ -263,6 +263,7 @@ class CardiacPacemaker:
         hyperkalemia_block: float = 0.0,
         sodium_block: float = 0.0,
         magnesium_block: float = 0.0,
+        adenosine_av_block: float = 0.0,
         temp_c: float = 37.0,
         base_excess: float = 0.0,
         cardioplegia_arrest: bool = False,
@@ -377,11 +378,12 @@ class CardiacPacemaker:
         capture_div = max(2, math.ceil(self.rate_bpm / max_1to1)) if self.rate_bpm > max_1to1 else 1
         eff_paced_hr = self.rate_bpm / capture_div
 
-        av_conduction_block = max(hk, sb, mg, ef) >= 0.40
+        adeno_av = clamp_finite(float(adenosine_av_block), 0.0, 1.0, 0.0) if adenosine_av_block else 0.0
+        av_conduction_block = max(hk, sb, mg, ef, adeno_av) >= 0.40
         atrial_standstill = hk >= 0.55
         av_synchrony = (
             mode not in VENTRICULAR_MODES
-            and intrinsic_rhythm != RhythmType.AFIB
+            and intrinsic_rhythm not in (RhythmType.AFIB, RhythmType.SVT)
             and not atrial_standstill
         )
         discomfort_blend = (
@@ -423,11 +425,12 @@ class CardiacPacemaker:
 
         can_capture_chamber = (
             not electrically_silent
-            and intrinsic_rhythm not in (RhythmType.VFIB, RhythmType.VTACH, RhythmType.SVT)
+            and intrinsic_rhythm not in (RhythmType.VFIB, RhythmType.VTACH)
+            and not (intrinsic_rhythm == RhythmType.SVT and eff_intrinsic_hr > 0.0)
             and not (
                 mode == "aai"
                 and (
-                    intrinsic_rhythm in (RhythmType.AFIB, RhythmType.ASYSTOLE)
+                    intrinsic_rhythm in (RhythmType.AFIB, RhythmType.ASYSTOLE, RhythmType.SVT)
                     or av_conduction_block
                     or atrial_standstill
                 )

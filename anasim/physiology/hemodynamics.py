@@ -148,10 +148,12 @@ class HemodynamicModel:
         self._nore_afterload_gain = cfg.nore_afterload_gain if patient.heart_failure == "none" else 0.0
         self.position = patient.position
         # Supine preload that gives the pregnancy's positional CO loss on the
-        # Frank-Starling curve at normal filling.
+        # Frank-Starling curve at normal filling; only left_lateral relieves it.
         loss = patient.pregnancy.supine_output_loss
         self._supine_preload = -math.log(1.0 - (1.0 - loss) * (1.0 - math.exp(-2.0))) / 2.0 if loss else 1.0
-        self._position_preload = self._supine_preload if self.position == "supine" else 1.0
+        self._position_preload = self._supine_preload if self.position != "left_lateral" else 1.0
+        self._trendelenburg_level = 1.0 if self.position == "trendelenburg" else 0.0
+        self._trendelenburg_adapted = self._trendelenburg_level
         self._cached_state: HemoState | None = None
         self._cached_state_bv: float = 0.0
 
@@ -463,6 +465,14 @@ class HemodynamicModel:
         self._pneumo_renal_factor = self._pneumo_humoral_gain = 1.0
         self._extra_vasoplegia_svr_factor = self._mb_svr_factor = 1.0
         self._mil_pvr_factor = self._dobu_pvr_factor = 1.0
+        self._ntg_pvr_factor = self._nicardipine_pvr_factor = 1.0
+        self._adenosine_pvr_factor = 1.0
+        self._adenosine_av_block = 0.0
+        self._ntg_tolerance_state = 0.0
+        self._vasodilator_hpv_inhib = 0.0
+        self._ntg_epicardial_dilation = 0.0
+        self._microvascular_coronary_dilation = 0.0
+        self._ntg_icp_add = 0.0
         self._last_ce_vaso = 0.0
         self._neuraxial_svr_factor = 1.0
         self._neuraxial_venous_pool_frac = self._neuraxial_symp_vasc_block = 0.0
@@ -526,7 +536,7 @@ class HemodynamicModel:
         # Intracavitary RAP/CVP rises with positive intrathoracic pressure (PEEP/PTX)
         # and pneumoperitoneum, while transmural rap_tm tracks true RV filling/distension.
         pit_cvp_add = max(0.0, (1.0 - f_preload_pit) * 10.0)
-        rap = max(pit, rap_tm + pit_cvp_add) + self._pneumo_icp_add
+        rap = max(pit, rap_tm + pit_cvp_add) + self._pneumo_icp_add + self._trend_icp_add()
         # Normal low-resistance pulmonary beds do not augment venous return below baseline PVR;
         # under acute RV afterload (massive PE, Type III protamine), hypervolemia hits an RV
         # Starling plateau and overdistension/septal shift impairs LV filling above transmural RAP ~12 mmHg.
@@ -701,8 +711,104 @@ class HemodynamicModel:
 
     @property
     def hpv_keep_factor(self) -> float:
-        """Fraction (0.25-1.0) of hypoxic pulmonary vasoconstriction preserved under volatiles/milrinone."""
+        """Fraction (0.25-1.0) of hypoxic pulmonary vasoconstriction preserved under volatiles/vasodilators."""
         return self._hpv_keep_factor
+
+    @property
+    def vasodilator_hpv_inhib(self) -> float:
+        """Direct IV vasodilator (nitroglycerin/nicardipine) HPV inhibition fraction (0-1)."""
+        return self._vasodilator_hpv_inhib
+
+    @property
+    def epicardial_coronary_dilation(self) -> float:
+        """Tolerance-adjusted nitroglycerin epicardial coronary dilation (0-1)."""
+        return self._ntg_epicardial_dilation
+
+    @property
+    def microvascular_coronary_dilation(self) -> float:
+        """Direct arteriolar coronary dilation from nicardipine or adenosine (0-1)."""
+        return self._microvascular_coronary_dilation
+
+    @property
+    def vasodilator_icp_add(self) -> float:
+        """Cerebral venodilator ICP elevation (mmHg) from nitroglycerin."""
+        return self._ntg_icp_add
+
+    @property
+    def adenosine_av_block(self) -> float:
+        """Transient A1-receptor AV-nodal conduction block (0-1) from adenosine."""
+        return self._adenosine_av_block
+
+    @property
+    def trendelenburg_level(self) -> float:
+        """Smoothed head-down Trendelenburg engagement (0-1, tau 12 s)."""
+        return self._trendelenburg_level
+
+    def _trend_icp_add(self) -> float:
+        """Juxtacardiac hydrostatic intracavitary CVP/LAP shift (mmHg) in Trendelenburg.
+
+        Yields ~+4.0 mmHg isolated CVP/PAOP rise (Odeberg 1994; Mavrocordatos 2000)
+        without false transmural chamber overdistension or mediastinal Starling
+        venous collapse (Lestar 2011).
+        """
+        return 4.0 * self._trendelenburg_level if self._trendelenburg_level > 0.0 else 0.0
+
+    def _trend_mcfp_add(self) -> float:
+        """Transient gravitational venous autotransfusion MCFP shift (mmHg) in Trendelenburg.
+
+        Produces a brief ~+7-9% CO bump at 1 min fading toward ~+3-4% by 10 min
+        (Terai 1995; Geerts 2012), attenuated in hypovolemia (Sibbald 1979; Reuter 2003),
+        with modest transient unloading on returning supine (Reuter 2003; Kalmar 2010).
+        """
+        lvl = self._trendelenburg_level
+        adp = self._trendelenburg_adapted
+        if lvl <= 0.0 and adp <= 0.0:
+            return 0.0
+        surge = max(0.0, lvl - adp)
+        unload = max(0.0, adp - lvl)
+        hypo_reserve = 1.0 - 0.70 * clamp01((self._volume_deficit_fraction - 0.08) / 0.22)
+        return (0.55 * lvl + 1.25 * surge) * hypo_reserve - 0.55 * unload
+
+    def trend_elastance_add_for_peep(
+        self, peep_cmh2o: float, *, bmi: float = 24.0, pneumo_elastance: float = 0.0,
+    ) -> float:
+        """Additive chest-wall elastance (cmH2O/L at 60 kg PBW) from Trendelenburg visceral load.
+
+        Calibrated to Sprung 2002, Kalmar 2010, Lestar 2011, Cinnella 2013,
+        Ukere 2016, and Tharp 2020: lowers Crs ~20-25% isolated and stacks
+        slightly sub-additively with pneumoperitoneum to ~-45-50% total Crs.
+        """
+        lvl = self._trendelenburg_level
+        if lvl <= 0.0:
+            return 0.0
+        peep_val = clamp_finite(float(peep_cmh2o), 0.0, 35.0, 0.0)
+        bmi_scale = 1.0 + 0.015 * max(0.0, clamp_finite(float(bmi), 12.0, 80.0, 24.0) - 25.0)
+        peep_keep = 1.0 - 0.35 * clamp01((peep_val - 5.0) / 10.0)
+        raw = 5.5 * lvl * bmi_scale * peep_keep
+        if pneumo_elastance > 0.0:
+            # Diaphragmatic load from Trendelenburg and IAP partially share chest-wall stiffening.
+            raw *= 1.0 - 0.15 * clamp01(pneumo_elastance / 15.0)
+        return raw
+
+    def trend_resistance_add_for_peep(self, peep_cmh2o: float, *, bmi: float = 24.0) -> float:
+        """Additive small-airway resistance (cmH2O/(L/s)) from Trendelenburg FRC reduction."""
+        lvl = self._trendelenburg_level
+        if lvl <= 0.0:
+            return 0.0
+        peep_val = clamp_finite(float(peep_cmh2o), 0.0, 35.0, 0.0)
+        bmi_scale = 1.0 + 0.02 * max(0.0, clamp_finite(float(bmi), 12.0, 80.0, 24.0) - 25.0)
+        peep_keep = 1.0 - 0.45 * clamp01((peep_val - 5.0) / 10.0)
+        return 1.4 * lvl * bmi_scale * peep_keep
+
+    @property
+    def trend_closing_pressure_add_cmh2o(self) -> float:
+        """Additive dependent airway closing pressure (cmH2O) in Trendelenburg (Tharp 2020; Ukere 2016)."""
+        return 2.5 * self._trendelenburg_level if self._trendelenburg_level > 0.0 else 0.0
+
+    @property
+    def trend_pit_add_mmhg(self) -> float:
+        """Neutral baseline Pit shift (hydrostatic juxtacardiac load runs through _trend_icp_add)."""
+        return 0.0
 
     @property
     def compressions(self) -> bool:
@@ -941,6 +1047,8 @@ class HemodynamicModel:
         nore_scale: float = 1.0,
         ce_mil: float = 0.0,
         dex_vasc: float = 0.0,
+        ntg_venous_eff: float = 0.0,
+        furo_venous_eff: float = 0.0,
     ) -> None:
         """Venous drug effects, normalized to preserve Su's normal-volume response."""
         cfg = self.config
@@ -949,6 +1057,8 @@ class HemodynamicModel:
             and ce_phenyl <= 0.0
             and ce_mil <= 0.0
             and dex_vasc <= 0.0
+            and ntg_venous_eff <= 0.0
+            and furo_venous_eff <= 0.0
             and ce_nore <= 1.5 * self._basal_nore_ce
         ):
             self._venous_stressed_fraction = 1.0
@@ -965,8 +1075,18 @@ class HemodynamicModel:
         else:
             stressed_fraction = 1.0
             self.venous_return_resistance = self._baseline_venous_resistance
+        # Nitroglycerin and early extrarenal furosemide venodilation act fractionally on
+        # remaining venous stressed volume (preventing unphysical over-drainage when stacked
+        # on top of anesthetic sympatholysis; Armstrong 1983; Kaplan 1976; Dikshit 1973).
+        if ntg_venous_eff > 0.0:
+            stressed_fraction *= 1.0 - cfg.ntg_venous_pooling_fraction * clamp01(ntg_venous_eff)
+        if furo_venous_eff > 0.0:
+            stressed_fraction *= 1.0 - cfg.furosemide_venous_pooling_fraction * clamp01(furo_venous_eff)
         self._venous_stressed_fraction = stressed_fraction
-        self._venous_reference_mcfp = self._baseline_stressed_volume * stressed_fraction / self.cv
+        # Keep Guyton venous reference normalized to the anesthetic-only baseline so
+        # venodilators reduce preload and filling pressures (CVP/LAP).
+        prop_ref_frac = math.exp(-cfg.propofol_venous_pooling_slope * propofol) if propofol > 0.0 else 1.0
+        self._venous_reference_mcfp = self._baseline_stressed_volume * prop_ref_frac / self.cv
         # Only exogenous norepinephrine above the propofol-shifted baseline recruits veins.
         eff_nore = max(0.0, ce_nore - 1.5 * self._basal_nore_ce) * nore_scale
         nore_recruitment = (
@@ -984,7 +1104,7 @@ class HemodynamicModel:
             else 0.0
         )
         # Milrinone PDE-3 venodilation expands unstressed venous capacitance, lowering filling pressure.
-        mil_pooling = (
+        dilator_pooling = (
             cfg.mil_venous_pooling_fraction * self._baseline_stressed_volume * hill_function(
                 ce_mil, cfg.mil_c50, cfg.mil_gamma,
             )
@@ -1011,9 +1131,9 @@ class HemodynamicModel:
                 pressors_raw = dex_recruitment
         if pressors_raw > 0.0 and pressor_gain > 0.0:
             vol_recruit_avail = self._venous_recruit_availability()
-            recruitment = pressors_raw * pressor_gain * vol_recruit_avail - mil_pooling
+            recruitment = pressors_raw * pressor_gain * vol_recruit_avail - dilator_pooling
         else:
-            recruitment = -mil_pooling
+            recruitment = -dilator_pooling
         if recruitment > 0.0:
             endog_recruited = self._endogenous_venous_recruitment()
             min_unstressed = cfg.min_unstressed_volume_fraction * self.blood_volume_0
@@ -1101,7 +1221,7 @@ class HemodynamicModel:
         stressed_vol = self._calc_stressed_volume(sepsis_sev)
         mcfp = stressed_vol / self.cv if self.cv > 0.0 else self.mcfp_0
         eff_rvr = max(0.1, self.venous_return_resistance * self._pneumo_rvr_factor)
-        return max(0.0, mcfp + self._pneumo_mcfp_add) * self._last_starling_keep / eff_rvr
+        return max(0.0, mcfp + self._pneumo_mcfp_add + self._trend_mcfp_add()) * self._last_starling_keep / eff_rvr
 
     def _lap(self, preload_factor: float) -> float:
         """Left atrial pressure (mmHg) from LV filling relative to baseline."""
@@ -1262,6 +1382,15 @@ class HemodynamicModel:
             pvr_factor *= self._mil_pvr_factor
         if self._dobu_pvr_factor != 1.0:
             pvr_factor *= self._dobu_pvr_factor
+        if self._ntg_pvr_factor != 1.0:
+            pvr_factor *= self._ntg_pvr_factor
+        if self._nicardipine_pvr_factor != 1.0:
+            # Nicardipine reduces PVR predominantly when pulmonary vascular tone is elevated
+            # (Aroney 1989; Bernard 1992; Vincent 1997).
+            nic_pvr_scale = 0.35 + 0.65 * clamp01((pvr_factor - 1.0) / 0.50)
+            pvr_factor *= 1.0 + (self._nicardipine_pvr_factor - 1.0) * nic_pvr_scale
+        if self._adenosine_pvr_factor != 1.0:
+            pvr_factor *= self._adenosine_pvr_factor
         return pvr_factor
 
     def _calc_pvr_factor(
@@ -1308,7 +1437,7 @@ class HemodynamicModel:
         return self.coronary.electrically_silent or self._silent_block_latched
 
     def _effective_lap(self) -> float:
-        eq_p = max(self._last_mcfp, self._last_pit + self._pneumo_icp_add, self._last_rap)
+        eq_p = max(self._last_mcfp, self._last_pit + self._pneumo_icp_add + self._trend_icp_add(), self._last_rap)
         return self._last_lap + self._pulm_arrest_blend * (eq_p - self._last_lap)
 
     def _effective_lap_tm(self) -> float:
@@ -1698,11 +1827,26 @@ class HemodynamicModel:
             else 1.0
         )
         starling_keep = 1.0 - pit_starling_gate * (1.0 - raw_starling_keep)
-        delta_p = max(0.0, mcfp + self._pneumo_mcfp_add - vr_rap) * starling_keep
+        trend_target = 1.0 if self.position == "trendelenburg" else 0.0
+        if dt > 0.0:
+            if self._trendelenburg_level != trend_target:
+                self._trendelenburg_level += (trend_target - self._trendelenburg_level) * -math.expm1(-dt / 12.0)
+                if trend_target == 0.0 and self._trendelenburg_level < 1e-5:
+                    self._trendelenburg_level = 0.0
+                elif trend_target == 1.0 and 1.0 - self._trendelenburg_level < 1e-5:
+                    self._trendelenburg_level = 1.0
+            if self._trendelenburg_adapted != self._trendelenburg_level:
+                self._trendelenburg_adapted += (self._trendelenburg_level - self._trendelenburg_adapted) * -math.expm1(
+                    -dt / 300.0
+                )
+                if self._trendelenburg_level == 0.0 and self._trendelenburg_adapted < 1e-5:
+                    self._trendelenburg_adapted = 0.0
+        trend_mcfp = self._trend_mcfp_add()
+        delta_p = max(0.0, mcfp + self._pneumo_mcfp_add + trend_mcfp - vr_rap) * starling_keep
         eff_rvr = self.venous_return_resistance * self._pneumo_rvr_factor
         vr_flow_raw = delta_p / max(0.1, eff_rvr)
         vr_flow_l_min = vr_flow_raw
-        vr_max_l_min = max(0.0, mcfp + self._pneumo_mcfp_add) * starling_keep / max(0.1, eff_rvr)
+        vr_max_l_min = max(0.0, mcfp + self._pneumo_mcfp_add + trend_mcfp) * starling_keep / max(0.1, eff_rvr)
         # Active ventricular pumping (tachycardia/inotropy in hemorrhage, sepsis, anaphylaxis)
         # lowers RAP below resting vr_rap along the Guyton curve up to vr_max_l_min.
         active_rv_vr = max(vr_flow_raw, min(vr_max_l_min, self._last_uncapped_intrinsic_co))
@@ -1769,7 +1913,7 @@ class HemodynamicModel:
 
         self._pulm_flow_factor = clamp(self._pulm_flow_factor, 0.0, 3.0)
 
-        position_target = self._supine_preload if self.position == "supine" else 1.0
+        position_target = self._supine_preload if self.position != "left_lateral" else 1.0
         if dt > 0.0 and self._position_preload != position_target:
             self._position_preload += (position_target - self._position_preload) * -math.expm1(-dt / 10.0)
         venous_preload = self._pulm_flow_factor / self._pulm_reference_factor * self._position_preload
@@ -1793,7 +1937,7 @@ class HemodynamicModel:
         # Positive pleural pressure transmits near 1:1 to intracavitary PAOP/LAP
         # (Bellemare 2007: tidal positive-pressure slope 0.94; Teboul 1989: PAOP tracks LVEDP across PEEP).
         pit_lap_add = 0.94 * max(0.0, pit - cfg.pit_0)
-        self._last_lap = max(pit, self._last_lap_tm + pit_lap_add) + self._pneumo_icp_add
+        self._last_lap = max(pit, self._last_lap_tm + pit_lap_add) + self._pneumo_icp_add + self._trend_icp_add()
         self._last_pit = pit
         if dt > 0.0:
             cpr_pit_target = pit if self._compressions else cfg.pit_0
@@ -1999,10 +2143,23 @@ class HemodynamicModel:
             and self.sodium_block <= 0.0
             and self.hyperkalemia_block <= 0.0
             and self.magnesium_block <= 0.0
+            and self._adenosine_av_block <= 0.0
         ):
             return rhythm_hr
+        adeno_keep = 1.0
+        if self._adenosine_av_block > 0.0 and self._rhythm_type is not RhythmType.VTACH:
+            thresh = self.config.adenosine_pause_threshold
+            if self._adenosine_av_block >= thresh:
+                return 0.0
+            frac = self._adenosine_av_block / max(1e-6, thresh)
+            adeno_keep = (
+                1.0 - 0.72 * frac
+                if self._rhythm_type is RhythmType.AFIB
+                else 1.0 - 0.35 * frac
+            )
         return (
             rhythm_hr
+            * adeno_keep
             * (1.0 - self.config.hypoxia_hr_depression * self.myocardial_hypoxia)
             * self.coronary.electrical_factor
             * self._hypothermia_hr_factor
@@ -2090,7 +2247,7 @@ class HemodynamicModel:
             )
             vr_headroom = 1.0 + 0.45 * clamp01(1.15 - tpr_ratio_vr)
             ref_scale = 1.0 / max(0.55, self._pulm_reference_factor)
-            eff_mcfp = max(0.0, self._last_mcfp + self._pneumo_mcfp_add)
+            eff_mcfp = max(0.0, self._last_mcfp + self._pneumo_mcfp_add + self._trend_mcfp_add())
             max_vr_co = max(
                 0.0,
                 eff_mcfp
@@ -2499,7 +2656,7 @@ class HemodynamicModel:
         eff_rvr_va = max(0.1, self.venous_return_resistance * self._pneumo_rvr_factor)
         vr_max_rem = max(
             0.0,
-            max(0.0, self._last_mcfp + self._pneumo_mcfp_add) * self._last_starling_keep / eff_rvr_va
+            max(0.0, self._last_mcfp + self._pneumo_mcfp_add + self._trend_mcfp_add()) * self._last_starling_keep / eff_rvr_va
             - self._ecmo_venous_drain_l_min,
         )
         va_inflow_cap = max(
@@ -2824,6 +2981,12 @@ class HemodynamicModel:
             map_val = self.lumen_map(intrinsic_map, max(venous_pressure, self._last_mcfp))
 
         rhythm = self._rhythm_type
+        adeno_paused = (
+            self._adenosine_av_block >= self.config.adenosine_pause_threshold
+            and rhythm is not RhythmType.VTACH
+            and not silent
+            and not self._cardioplegia_arrest
+        )
         paced_capture = (
             self._pacing_captured
             and not silent
@@ -2833,7 +2996,11 @@ class HemodynamicModel:
         )
         effective_rhythm = (
             RhythmType.ASYSTOLE
-            if (silent or self._cardioplegia_arrest or (current_hr <= 0.0 and rhythm is not RhythmType.VFIB))
+            if (
+                silent
+                or self._cardioplegia_arrest
+                or (current_hr <= 0.0 and not adeno_paused and rhythm is not RhythmType.VFIB)
+            )
             else (
                 RhythmType.SINUS
                 if (paced_capture and rhythm is RhythmType.ASYSTOLE)
@@ -3040,6 +3207,9 @@ class HemodynamicModel:
              dist_hr: float = 0.0, dist_sv: float = 0.0, dist_svr: float = 0.0,
              mac_sevo: float = 0.0, ce_epi: float = 0.0, ce_phenyl: float = 0.0,
              ce_vaso: float = 0.0, ce_dobu: float = 0.0, ce_mil: float = 0.0,
+             ce_ntg: float = 0.0, ce_nicardipine: float = 0.0,
+             ce_furosemide_veno: float = 0.0, furosemide_er_mcg_min: float = 0.0,
+             ce_adenosine: float = 0.0,
              ce_esmolol: float = 0.0, ce_labetalol: float = 0.0, ce_glyco: float = 0.0,
              ce_ketamine: float = 0.0, ce_ketamine_hr: float | None = None,
              ce_atropine: float = 0.0, ce_ephedrine: float = 0.0,
@@ -3129,6 +3299,11 @@ class HemodynamicModel:
             and 0.0 <= ce_vaso <= 1e6
             and 0.0 <= ce_dobu <= 1e6
             and 0.0 <= ce_mil <= 1e6
+            and 0.0 <= ce_ntg <= 1e6
+            and 0.0 <= ce_nicardipine <= 1e6
+            and 0.0 <= ce_furosemide_veno <= 1e6
+            and 0.0 <= furosemide_er_mcg_min <= 1e6
+            and 0.0 <= ce_adenosine <= 1e6
             and 0.0 <= ce_esmolol <= 1e6
             and 0.0 <= ce_labetalol <= 1e6
             and 0.0 <= ce_glyco <= 1e6
@@ -3198,6 +3373,11 @@ class HemodynamicModel:
             ce_vaso = saturate_nonneg(ce_vaso, 1e6)
             ce_dobu = saturate_nonneg(ce_dobu, 1e6)
             ce_mil = saturate_nonneg(ce_mil, 1e6)
+            ce_ntg = saturate_nonneg(ce_ntg, 1e6)
+            ce_nicardipine = saturate_nonneg(ce_nicardipine, 1e6)
+            ce_furosemide_veno = saturate_nonneg(ce_furosemide_veno, 1e6)
+            furosemide_er_mcg_min = saturate_nonneg(furosemide_er_mcg_min, 1e6)
+            ce_adenosine = saturate_nonneg(ce_adenosine, 1e6)
             ce_esmolol = saturate_nonneg(ce_esmolol, 1e6)
             ce_labetalol = saturate_nonneg(ce_labetalol, 1e6)
             ce_glyco = saturate_nonneg(ce_glyco, 1e6)
@@ -3569,6 +3749,54 @@ class HemodynamicModel:
             mil_delta_hr, mil_sv_factor, mil_svr_factor = 0.0, 1.0, 1.0
             self._mil_pvr_factor = 1.0
             mil_hpv_inhib = 0.0
+        if ce_nicardipine > 0.0:
+            nic_hill = hill_function(ce_nicardipine, cfg.nicardipine_c50, cfg.nicardipine_gamma)
+            nic_svr_factor = max(0.35, 1.0 + cfg.nicardipine_emax_svr * nic_hill)
+            nic_sv_factor = max(
+                0.75,
+                1.0 + cfg.nicardipine_emax_sv * hill_function(
+                    ce_nicardipine, cfg.nicardipine_sv_c50, cfg.nicardipine_sv_gamma,
+                ),
+            )
+            self._nicardipine_pvr_factor = max(0.65, 1.0 + cfg.nicardipine_emax_pvr * nic_hill)
+            nic_hpv_inhib = cfg.nicardipine_hpv_max_inhib * nic_hill
+            self._microvascular_coronary_dilation = nic_hill
+        else:
+            nic_svr_factor = 1.0
+            nic_sv_factor = 1.0
+            self._nicardipine_pvr_factor = 1.0
+            nic_hpv_inhib = 0.0
+            self._microvascular_coronary_dilation = 0.0
+        if ce_ntg > 0.0:
+            ntg_tol_drive = hill_function(ce_ntg, cfg.ntg_tol_drive_c50, cfg.ntg_tol_drive_gamma)
+            ntg_ven_hill = hill_function(ce_ntg, cfg.ntg_venous_c50, cfg.ntg_venous_gamma)
+            ntg_art_hill = hill_function(ce_ntg, cfg.ntg_art_c50, cfg.ntg_art_gamma)
+            ntg_pvr_hill = hill_function(ce_ntg, cfg.ntg_pvr_c50, cfg.ntg_pvr_gamma)
+            ntg_cor_hill = hill_function(ce_ntg, 3.5, 1.3)
+            ntg_icp_hill = hill_function(ce_ntg, 4.0, 1.3)
+            # COPD blunts nitroglycerin pulmonary vasodilation and PaO2 drop (Casthely 1982).
+            copd_ntg_keep = 1.0 - 0.50 * self.patient.copd_severity
+        else:
+            ntg_tol_drive = ntg_ven_hill = ntg_art_hill = ntg_pvr_hill = ntg_cor_hill = ntg_icp_hill = 0.0
+            copd_ntg_keep = 1.0
+        furo_venous_eff = (
+            hill_function(ce_furosemide_veno, cfg.furosemide_veno_c50, 1.5)
+            if ce_furosemide_veno > 0.0
+            else 0.0
+        )
+        if ce_adenosine > 0.0:
+            self._adenosine_av_block = hill_function(
+                ce_adenosine, cfg.adenosine_av_c50, cfg.adenosine_av_gamma,
+            )
+            adeno_vasc_hill = hill_function(ce_adenosine, cfg.adenosine_vasc_c50, 1.5)
+            adeno_svr_factor = max(0.65, 1.0 + cfg.adenosine_emax_svr * adeno_vasc_hill)
+            self._adenosine_pvr_factor = max(0.60, 1.0 + cfg.adenosine_emax_pvr * adeno_vasc_hill)
+            if 0.95 * adeno_vasc_hill > self._microvascular_coronary_dilation:
+                self._microvascular_coronary_dilation = 0.95 * adeno_vasc_hill
+        else:
+            self._adenosine_av_block = 0.0
+            adeno_svr_factor = 1.0
+            self._adenosine_pvr_factor = 1.0
         if shiver > 0.0:
             shiver_hr, shiver_sv_factor, shiver_svr_factor = self._shivering_drive(
                 shiver, sympathetic_hr_response, beta_response,
@@ -3859,6 +4087,7 @@ class HemodynamicModel:
                 anaph_leak_rate_per_s=anaph_leak_rate_per_s,
                 pulmonary_flow_prev=pulm_flow_prev,
                 osmotic_diuresis_ml_min=osmotic_diuresis_ml_min,
+                furosemide_er_mcg_min=furosemide_er_mcg_min,
                 toxic_lung_water_ml_min=toxic_lung_water_ml_min,
             )
 
@@ -4032,10 +4261,43 @@ class HemodynamicModel:
                     self._phenyl_venous_ce += (phenyl_raw - self._phenyl_venous_ce) * (
                         -math.expm1(-eff_sub_dt / tau_ven)
                     )
+            if ce_ntg > 0.0 or self._ntg_tolerance_state > 0.0:
+                if delivery_time > 0.0 and ntg_tol_drive != self._ntg_tolerance_state:
+                    ntg_half = (
+                        cfg.ntg_tol_on_half_min
+                        if ntg_tol_drive > self._ntg_tolerance_state
+                        else cfg.ntg_tol_off_half_min
+                    )
+                    self._ntg_tolerance_state += (ntg_tol_drive - self._ntg_tolerance_state) * (
+                        -math.expm1(-math.log(2.0) * delivery_time / ntg_half)
+                    )
+                    if ntg_tol_drive == 0.0 and self._ntg_tolerance_state < 1e-6:
+                        self._ntg_tolerance_state = 0.0
+                ntg_tol_keep = 1.0 - cfg.ntg_tol_max * hill_function(
+                    self._ntg_tolerance_state, cfg.ntg_tol_c50, cfg.ntg_tol_gamma,
+                )
+            else:
+                ntg_tol_keep = 1.0
+            if ce_ntg > 0.0:
+                ntg_venous_eff = ntg_ven_hill * ntg_tol_keep
+                ntg_svr_factor = max(0.45, 1.0 + cfg.ntg_emax_svr * ntg_art_hill * ntg_tol_keep)
+                self._ntg_pvr_factor = max(0.60, 1.0 + cfg.ntg_emax_pvr * copd_ntg_keep * ntg_pvr_hill * ntg_tol_keep)
+                ntg_hpv_inhib = cfg.ntg_hpv_max_inhib * copd_ntg_keep * ntg_pvr_hill * ntg_tol_keep
+                self._ntg_epicardial_dilation = ntg_cor_hill * ntg_tol_keep
+                self._ntg_icp_add = 6.5 * ntg_icp_hill * ntg_tol_keep
+            else:
+                ntg_venous_eff = 0.0
+                ntg_svr_factor = 1.0
+                self._ntg_pvr_factor = 1.0
+                ntg_hpv_inhib = 0.0
+                self._ntg_epicardial_dilation = 0.0
+                self._ntg_icp_add = 0.0
             self._update_venous_drug_effects(
                 ce_prop, self._phenyl_venous_ce * phenyl_scale, pressor_gain, ce_nore_raw,
                 nore_scale=nore_scale / alpha_dr, ce_mil=ce_mil,
                 dex_vasc=dex_vasc * acidosis_efficacy,
+                ntg_venous_eff=ntg_venous_eff,
+                furo_venous_eff=furo_venous_eff,
             )
 
             # Blood viscosity & acute normovolemic anemia compensation (Ickx 2000;
@@ -4085,7 +4347,11 @@ class HemodynamicModel:
                 if mac_sevo > 0.0
                 else 0.0
             )
-            self._hpv_keep_factor = max(0.25, (1.0 - sevo_hpv_inhib) * (1.0 - mil_hpv_inhib))
+            self._vasodilator_hpv_inhib = 1.0 - (1.0 - ntg_hpv_inhib) * (1.0 - nic_hpv_inhib)
+            self._hpv_keep_factor = max(
+                0.25,
+                (1.0 - sevo_hpv_inhib) * (1.0 - mil_hpv_inhib) * (1.0 - self._vasodilator_hpv_inhib),
+            )
             f_frank_starling = self._update_pulmonary_coupling(
                 dt=sub_dt,
                 pao2=pao2,
@@ -4478,11 +4744,14 @@ class HemodynamicModel:
                 epi_beta2_eff *
                 albuterol_svr_factor *
                 mil_svr_factor *
+                ntg_svr_factor *
+                nic_svr_factor *
+                adeno_svr_factor *
                 shiver_svr_factor *
                 (1.0 + cfg.ketamine_emax_svr * ketamine * self._reflex_alpha_tone) *
                 (1.0 - 0.15 * ket_raw * ket_exhaustion)
             )
-            agonist_sv = catechol_sv * mil_sv_factor * shiver_sv_factor
+            agonist_sv = catechol_sv * mil_sv_factor * nic_sv_factor * shiver_sv_factor
             ket_sv = 1.0 + cfg.ketamine_emax_sv * ketamine * ket_cardiac_beta * self._hf_beta_sv
             ket_sv_dep = max(0.28 * ket_exhaustion, cfg.ketamine_ga_sv_loss * ket_direct_unmask)
             ket_loss = 1.0 - ket_sv_dep * ket_raw
@@ -5050,7 +5319,9 @@ class HemodynamicModel:
             self.sync_electrolyte_effects(ph_init)
         base_pvr_init = self._calc_base_pvr_factor(pao2_init, peep_init)
 
-        def flow_factor(mcfp: float, pit_val: float | None = None) -> tuple[float, float]:
+        def flow_factor(
+            mcfp: float, pit_val: float | None = None, *, mcfp_add: float = 0.0,
+        ) -> tuple[float, float]:
             rap = self.config.rap_baseline * min(1.0, mcfp / self.mcfp_0)
             if pit_val is not None:
                 pit_gate = clamp01((pit_val - 2.0) / 3.0)
@@ -5058,7 +5329,7 @@ class HemodynamicModel:
                 s_keep = 1.0 - pit_gate * (1.0 - raw_keep)
             else:
                 s_keep = 1.0
-            delta_p = max(0.0, mcfp - rap) * s_keep
+            delta_p = max(0.0, mcfp + mcfp_add - rap) * s_keep
             return delta_p / self.venous_return_resistance * self._inv_base_co_l_min, s_keep
 
         shiver_hr, shiver_sv_factor, shiver_svr_factor = self._shivering_drive(
@@ -5144,9 +5415,13 @@ class HemodynamicModel:
         init_sv_factor = init_non_phenyl_sv / (1.0 + init_nore_al_eff * init_nore_afterload)
         init_svr_factor = sat_nore_svr * shiver_svr_factor
 
-        self._position_preload = self._supine_preload if self.position == "supine" else 1.0
+        self._position_preload = self._supine_preload if self.position != "left_lateral" else 1.0
+        self._trendelenburg_level = 1.0 if self.position == "trendelenburg" else 0.0
+        self._trendelenburg_adapted = self._trendelenburg_level
         self._pulm_reference_factor, _ = flow_factor(self._venous_reference_mcfp)
-        vr_flow_init, starling_keep_init = flow_factor(self._last_mcfp, pit_init)
+        vr_flow_init, starling_keep_init = flow_factor(
+            self._last_mcfp, pit_init, mcfp_add=self._trend_mcfp_add(),
+        )
         vr_rap_init = self.config.rap_baseline * min(1.0, self._last_mcfp / self.mcfp_0)
         self._pulm_flow_factor, eff_pvr_init, rap_tm_init, rap_init, _, _ = (
             self._calc_rv_pulmonary_outflow(
@@ -5168,7 +5443,7 @@ class HemodynamicModel:
         raw_lap_init = self._lap(lap_preload)
         last_lap_tm = 34.0 + 8.0 * math.tanh((raw_lap_init - 34.0) / 8.0) if raw_lap_init > 34.0 else raw_lap_init
         pit_lap_init = 0.94 * max(0.0, pit_init - self.config.pit_0)
-        last_lap = max(pit_init, last_lap_tm + pit_lap_init) + self._pneumo_icp_add
+        last_lap = max(pit_init, last_lap_tm + pit_lap_init) + self._pneumo_icp_add + self._trend_icp_add()
         self._last_lap_tm = last_lap_tm
         self._last_lap = last_lap
         self._last_pit = pit_init

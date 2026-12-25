@@ -1050,6 +1050,68 @@ slows ventricular rate in atrial fibrillation and supraventricular tachycardia,
 weakens sympathetic HR reflexes, and adds a modest rate of pharmacological
 conversion to sinus rhythm.
 
+### Nitroglycerin
+
+Nitroglycerin uses a two-compartment vascular-clearance model (`NitroglycerinPK`,
+ng/mL) with extrahepatic blood- and vessel-wall metabolism largely independent
+of hepatic and renal capacity, paired with a slower peripheral compartment that
+reflects active dinitrate hemodynamic offset (McNiff 1981; Noonan 1985;
+Armstrong 1982, 1983). Low infusion rates act predominantly on systemic venous
+capacitance to lower stressed volume, CVP, and LAP while leaving SVR nearly
+unchanged, whereas higher concentrations progressively reduce arteriolar SVR
+and MAP (Imhof 1980; Miller 1976; Kaplan 1976; Flaherty 1982; Levy 2007).
+In coronary artery disease, nitroglycerin dilates epicardial stenoses and
+unloads left ventricular filling pressure, improving subendocardial oxygen
+supply-demand balance and reducing ST depression (Brown 1981; Kaplan 1976).
+Nitroglycerin lowers pulmonary vascular resistance and inhibits hypoxic
+pulmonary vasoconstriction, increasing intrapulmonary shunt and reducing PaO₂,
+with an attenuated PaO₂ fall in COPD (Anjou-Lindskog 1982, 1984; Casthely 1982).
+Cerebral venodilation raises ICP, with a steeper increase when intracranial
+compliance is reduced by cortical injury (Cottrell 1980; Ghani 1983).
+Continuous multi-hour infusions gradually build partial hemodynamic tolerance
+that recovers during drug-free intervals (Elkayam 1987; Packer 1987;
+Zimrin 1988).
+
+### Nicardipine
+
+Nicardipine uses a three-compartment intravenous model (`NicardipinePK`, ng/mL)
+with predominantly hepatic elimination (90% hepatic, 10% renal) and a deep
+lipophilic peripheral volume scaled with total body weight, reproducing rapid
+1 to 2 minute bolus blood-pressure onset, slower elimination in hepatic
+impairment, and prolonged offset after multi-hour infusions (Cook 1990;
+Cheung 1990, 1999; Razak 1990; Ahmed 1991; Bernard 1991, 1992). Nicardipine is
+a selective arterial dihydropyridine vasodilator that lowers SVR and MAP while
+preserving venous capacitance and filling pressures (Wallin 1989; Halpern 1992;
+Bernard 1991). In heart failure with reduced ejection fraction, afterload
+unloading raises cardiac output through ventriculo-arterial coupling despite
+mild high-concentration negative inotropy (Aroney 1989; van Wezel 1989;
+Schwartzenberg 2012). Nicardipine dilates coronary microvessels, reduces
+elevated pulmonary vascular resistance, and inhibits hypoxic pulmonary
+vasoconstriction while remaining neutral on intracranial pressure and AV-nodal
+conduction (Vincent 1997; Nishiyama 2000; Suard 2025).
+
+### Adenosine
+
+Adenosine uses a bolus-only whole-blood erythrocyte-uptake model (`AdenosinePK`,
+mcg/mL, plasma half-life about 1.2 s) coupled to a six-stage circulation-gated
+venous transit chain (Möser 1989; Klabunde 1983). Peripheral boluses reach the
+AV node in roughly 10 to 15 seconds, whereas central venous boluses enter the
+distal cardiac stages directly for roughly 5-second onset and approximately
+twofold higher cardiac potency (McIntosh-Yellin 1993). A1-receptor activation
+prolongs the PR interval and produces a single transient ventricular pause
+displayed as `"AV block (pause)"` without triggering cardiac arrest; sinus
+conversion occurs dose-dependently in `SVT` while `AFIB` shows transient
+ventricular pauses with unmasked fibrillatory f-waves and no conversion, and
+`VTACH` remains unaffected (DiMarco 1983, 1985, 1990; Rankin 1989;
+Belardinelli 1989). Ventricular and dual-chamber pacing (`VVI`, `VOO`, `DDD`,
+`DOO`) bypasses AV block and rescues pauses, whereas atrial-only pacing (`AAI`)
+loses ventricular capture during AV block. Brief A2A-mediated systemic,
+coronary, and selective pulmonary vasodilation accompanies cardiac arrival
+(Sollevi 1984; Biaggioni 1987; Wilson 1990; Fullerton 1996). In COPD,
+adenosine induces reversible bronchospasm responsive to inhaled albuterol while
+sparing normal airways (Cushley 1983), and in awake patients it briefly
+stimulates ventilation (Biaggioni 1987; Burki 2005).
+
 ## Heart and brain oxygen supply
 
 Myocardial oxygen demand follows the rate-pressure product (Gobel 1978) plus a
@@ -1630,6 +1692,25 @@ moves opposite to bicarbonate, while urinary sodium follows extracellular
 strong-ion balance and volume load (Reid 2003; Chowdhury 2012); surgical
 antidiuretic hormone surges (Philbin and Coggins 1978) are not explicitly
 modeled.
+
+### Loop diuretics (furosemide)
+
+Furosemide uses a two-compartment intravenous model (`FurosemidePK`, mcg/mL)
+with 70% active proximal tubular secretion and 30% non-renal clearance
+(Hammarlund 1984; Andreasen 1983; Beermann 1977; Van Wart 2014). Loop diuresis
+is driven by the lagged luminal urinary excretion rate rather than plasma
+concentration alone, with blunted output in chronic kidney disease, heart
+failure, and acute hypovolemic tolerance (Hammarlund 1985;
+Hammarlund-Udenaes and Benet 1989; Brater 1981, 1986, 1998; Chawla 2013).
+Loop-diuretic urine excretes sodium, potassium, calcium, magnesium, and excess
+chloride while conserving Stewart strong-ion charge, producing hypokalemia (with
+slow intracellular potassium re-equilibration) and hypochloremic contraction
+metabolic alkalosis. Before major diuresis develops, a faster extrarenal
+prostaglandin-mediated venodilation compartment lowers stressed venous volume
+and left atrial pressure (Dikshit 1973; Pickkers 1997; Jhund 2000). During
+hypervolemic pulmonary edema, unloading left atrial pressure alongside active
+furosemide diuresis accelerates extravascular lung-water clearance and restores
+oxygenation (Biddle and Yu 1979; Schuster 1984; Wickerts 1991).
 
 ## Glucose, insulin, and dextrose
 
@@ -2945,6 +3026,35 @@ renal-function studies in Demyttenaere 2007); higher insufflation pressures
 progressively cut venous return and cardiac output, and desufflation restores
 airway mechanics, renal perfusion, and hemodynamics.
 
+## Surgical positioning
+
+`Patient.position` supports `"supine"`, `"left_lateral"`, and
+`"trendelenburg"`. In late pregnancy, `"left_lateral"` relieves aortocaval
+compression (Humphries 2019), whereas `"trendelenburg"` preserves it; during
+venous air embolism, `"trendelenburg"` lowers the hydrostatic air-entrainment
+head without providing `"left_lateral"` Durant right-ventricular outflow relief
+(Mirski 2007).
+
+### Trendelenburg position
+
+Head-down tilt (`"trendelenburg"`) transitions smoothly and adds a transient
+gravitational venous autotransfusion that modestly raises cardiac output at
+1 minute before baroreflex and capacitance adaptation return cardiac output
+toward baseline over roughly 10 minutes, with blunted absolute gains during
+hypovolemia (Sibbald 1979; Reich 1989; Terai 1995; Reuter 2003; Geerts 2012;
+Odeberg 1994). Hydrostatic juxtacardiac loading elevates intracavitary CVP and
+LAP by about 4 mmHg while preserving transmural filling pressures
+(Lestar 2011; Kalmar 2010). Cephalad diaphragmatic displacement adds
+PEEP-unloaded chest-wall elastance, modest airway resistance, and dependent
+closing pressure that stack additively with pneumoperitoneum and obesity to
+lower static compliance and FRC (Sprung 2002; Loring 2014; Cinnella 2013;
+Tharp 2020; Ukere 2016; Andersson 2005). Head-down venous congestion raises
+intracranial pressure (about 4.5 mmHg isolated, higher when stacked with
+pneumoperitoneum or prolonged multi-hour tilt) while matched hydrostatic
+arterial and venous shifts preserve baseline cerebral perfusion pressure and
+cerebral blood flow (Mavrocordatos 2000; Kalmar 2010, 2012; Schramm 2014;
+Robba 2016).
+
 ## Neuraxial anesthesia
 
 [`neuraxial.py`](../anasim/physiology/neuraxial.py) models subarachnoid
@@ -3185,3 +3295,9 @@ blocking the action when:
   given during active LAST
 - magnesium sulfate is given during severe renal impairment (`renal_function` at
   or below 0.45)
+- furosemide is given during hypokalemia (plasma potassium below 3.5 mmol/L),
+  hypovolemia or hypotension (volume deficit above 10% or MAP below 65 mmHg),
+  or as a rapid bolus of 160 mg or more (ototoxicity risk)
+- adenosine is given in COPD (bronchospasm risk), during ventricular
+  tachycardia, or at 5 mg or more through a central venous line (where a
+  reduced 3 mg initial bolus is recommended)

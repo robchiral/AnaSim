@@ -713,3 +713,125 @@ def test_kanaya_2002_propofol_enhances_ephedrine_over_sevoflurane(engine_factory
 
     assert rises["propofol"] > rises["sevo"] + 3.0
     assert rises["propofol"] > rises["awake"] + 3.0
+
+
+@pytest.mark.clinical
+def test_nitroglycerin_venoselective_coronary_pulmonary_icp_and_tolerance(engine_factory, advance_time):
+    """Miller 1976 / Imhof 1980 / Kaplan 1976 / Anjou-Lindskog 1982, 1984 / Cottrell 1980 / Zimrin 1988:
+    low-dose NTG selectively lowers venous preload, higher doses add SVR reduction, CAD ischemia
+    improves (higher S/D, lower ST depression), HPV inhibition lowers PaO2 (attenuated in COPD),
+    cerebral venodilation raises ICP, and prolonged continuous infusion induces partial tolerance."""
+    low = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
+    advance_time(low, 60.0, dt=1.0, monitors=False)
+    high = copy.deepcopy(low)
+    svr0, cvp0, lap0, icp0, pao2_0 = (
+        low.state.svr, low.state.cvp, low.hemo.state.lap,
+        low.cerebral.icp_mmhg, low.resp.state.p_arterial_o2,
+    )
+    low.set_drug_rate("nitroglycerin", 20.0)
+    high.set_drug_rate("nitroglycerin", 100.0)
+    advance_time(low, 900.0, dt=2.0, monitors=False)
+    advance_time(high, 900.0, dt=2.0, monitors=False)
+
+    # Low dose is venoselective; high dose adds arteriolar SVR reduction and ICP rise.
+    assert low.hemo.state.lap < lap0 - 0.8 and low.state.cvp < cvp0 - 0.4
+    assert low.state.svr > svr0 * 0.94
+    assert high.state.svr < svr0 * 0.88
+    assert high.state.map < low.state.map - 5.0
+    assert high.cerebral.icp_mmhg > icp0 + 3.0
+    assert high.resp.state.p_arterial_o2 < pao2_0 - 15.0
+
+    # COPD attenuates the NTG PaO2 drop relative to normal lungs.
+    copd = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True, copd_severity=0.8,
+    )
+    advance_time(copd, 60.0, dt=1.0, monitors=False)
+    copd_pao2_0 = copd.resp.state.p_arterial_o2
+    copd.set_drug_rate("nitroglycerin", 100.0)
+    advance_time(copd, 600.0, dt=2.0, monitors=False)
+    assert (copd_pao2_0 - copd.resp.state.p_arterial_o2) < (pao2_0 - high.resp.state.p_arterial_o2)
+
+    # Active CAD ischemia: NTG unloads LAP, raises S/D ratio, and lowers ST depression.
+    cad_base = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1),
+        start=True, coronary_flow_reserve=1.05, baseline_map=130.0, heart_failure="hfref",
+    )
+    cad_base.set_drug_rate("epi", 4.0)
+    advance_time(cad_base, 300.0, dt=2.0, monitors=False)
+    cad_ctrl = copy.deepcopy(cad_base)
+    cad_ntg = copy.deepcopy(cad_base)
+    cad_ntg.set_drug_rate("nitroglycerin", 35.0)
+    advance_time(cad_ctrl, 300.0, dt=2.0, monitors=False)
+    advance_time(cad_ntg, 300.0, dt=2.0, monitors=False)
+    assert cad_ntg.hemo.state.lap < cad_ctrl.hemo.state.lap - 2.0
+    assert cad_ntg.hemo.coronary.supply_demand_ratio > cad_ctrl.hemo.coronary.supply_demand_ratio + 0.05
+    assert cad_ntg.hemo.coronary.st_depression_mv < cad_ctrl.hemo.coronary.st_depression_mv - 0.015
+
+    # Continuous 10 h infusion builds tolerance and attenuates the MAP fall.
+    hemo_tol = HemodynamicModel(Patient())
+    hemo_tol.initialize_steady_state(3.5, 2.0, 0.0)
+    for _ in range(90):
+        st_15m = hemo_tol.step(10.0, 3.5, 2.0, 0.0, -1.4, 40.0, 95.0, ce_ntg=15.0)
+    for _ in range(600):
+        st_10h = hemo_tol.step(60.0, 3.5, 2.0, 0.0, -1.4, 40.0, 95.0, ce_ntg=15.0)
+    assert hemo_tol._ntg_tolerance_state > 0.35
+    assert st_10h.map > st_15m.map + 3.0
+
+
+@pytest.mark.clinical
+def test_nicardipine_arterial_vasodilation_hfref_hepatic_and_neutral_icp(engine_factory, advance_time):
+    """Cheung 1999 / Bernard 1991, 1992 / Aroney 1989 / Razak 1990 / Nishiyama 2000 / Suard 2025:
+    bolus nicardipine peaks near 1-2 min with arterial SVR reduction and preserved CVP/ICP,
+    raises CO in HFrEF via afterload unloading, slows washout in hepatic impairment, and inhibits HPV."""
+    bol = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
+    advance_time(bol, 60.0, dt=1.0, monitors=False)
+    map0, cvp0, icp0 = bol.state.map, bol.state.cvp, bol.cerebral.icp_mmhg
+    bol.give_drug_bolus("nicardipine", 1.0)
+    min_map, t_nadir = map0, 0.0
+    for idx in range(180):
+        advance_time(bol, 1.0, dt=1.0, monitors=False)
+        if bol.state.map < min_map:
+            min_map = bol.state.map
+            t_nadir = float(idx + 1)
+    assert 45.0 <= t_nadir <= 135.0
+    assert map0 - min_map > 12.0
+    assert abs(bol.state.cvp - cvp0) < 0.8
+    assert abs(bol.cerebral.icp_mmhg - icp0) < 0.25
+
+    # HFrEF afterload reduction raises cardiac output without dropping LAP below preload collapse.
+    hf = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True, heart_failure="hfref",
+    )
+    advance_time(hf, 60.0, dt=1.0, monitors=False)
+    co0, svr0 = hf.state.co, hf.state.svr
+    hf.set_drug_rate("nicardipine", 5.0)
+    advance_time(hf, 1800.0, dt=5.0, monitors=False)
+    assert hf.state.svr < svr0 * 0.84
+    assert hf.state.co > co0 * 1.12
+
+    # Hepatic impairment slows nicardipine elimination.
+    retained = {}
+    for label, hep in (("normal", 1.0), ("impaired", 0.5)):
+        eng = engine_factory(
+            config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1),
+            start=True, hepatic_function=hep,
+        )
+        eng.set_drug_rate("nicardipine", 5.0)
+        advance_time(eng, 1800.0, dt=5.0, monitors=False)
+        ce_end = eng.state.nicardipine_ce
+        eng.set_drug_rate("nicardipine", 0.0)
+        advance_time(eng, 1800.0, dt=5.0, monitors=False)
+        retained[label] = eng.state.nicardipine_ce / max(1e-6, ce_end)
+    assert retained["impaired"] > retained["normal"] + 0.03
+
+    # Obese GA HPV inhibition lowers PaO2.
+    ob = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1),
+        start=True, weight=130.0, height=170.0,
+    )
+    advance_time(ob, 120.0, dt=2.0, monitors=False)
+    pao2_ob0 = ob.resp.state.p_arterial_o2
+    ob.give_drug_bolus("nicardipine", 2.0)
+    ob.set_drug_rate("nicardipine", 10.0)
+    advance_time(ob, 600.0, dt=2.0, monitors=False)
+    assert ob.resp.state.p_arterial_o2 < pao2_ob0 - 8.0

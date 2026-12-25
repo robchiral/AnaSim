@@ -506,6 +506,7 @@ def step_simulation(engine: SimulationEngine, dt: float, *, update_monitors: boo
         return
     if dt > 0.25 and (
         (engine._pk_succinylcholine.state.c1 > 0.05 and engine.hemo.circulation_fraction() > 0.0)
+        or engine._pk_adenosine.has_mass()
         or engine._manual_breath_requested
         or engine.vent.manual_breath_active
         or (engine.resp.state.apnea and engine.state.sao2 < 75.0)
@@ -1085,10 +1086,8 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
         + engine.pneumothorax.chest_wall_stiffness_add
         + engine.opioid_toxicity.chest_wall_stiffness_add
     )
-    engine.aeration.chest_wall_elastance_add = engine.pneumoperitoneum.chest_wall_elastance_add_for_peep(
-        engine.resp_mech.peep
-    )
-    engine.aeration.closing_pressure_add = engine.pneumoperitoneum.closing_pressure_add_cmh2o
+    engine.aeration.chest_wall_elastance_add = engine._combined_chest_wall_elastance_add()
+    engine.aeration.closing_pressure_add = engine._combined_closing_pressure_add()
     engine.aeration.pleural_collapse = engine.pneumothorax.lung_collapse_fraction
     engine.aeration.crisis_shunt = 1.0 - (
         (1.0 - engine.pneumothorax.shunt_fraction) * (1.0 - engine.embolism.extra_shunt)
@@ -1214,6 +1213,8 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
         metabolic_stress=clamp01(state.seizure_activity),
         volatile_luxury=clamp01(state.mac_sevo + 0.5 * state.mac_n2o),
         glucose_mg_dl=engine.glucose.arterial_glucose_mg_dl,
+        vasodilator_icp_add=engine.hemo.vasodilator_icp_add,
+        trendelenburg_level=engine.hemo.trendelenburg_level,
     )
     if update_monitors:
         step_monitors(
@@ -1441,6 +1442,7 @@ def step_mechanics(
     aeration.bronchospasm = lung.bronchospasm
     aeration.lung_water = engine.hemo.lung_water_ml_kg
     aeration.hpv_keep_factor = engine.hemo.hpv_keep_factor
+    aeration.vasodilator_hpv_inhib = engine.hemo.vasodilator_hpv_inhib
     # Closed-airway O2 absorption collapse shrinks alveolar gas volume and drives absorption shunt.
     aeration.collapse_deficit = clamp01(
         engine.resp._apneic_gas_deficit_l / max(0.5, aeration.reference_volume)
@@ -2245,6 +2247,7 @@ def evaluate_and_apply_pacemaker(
         hyperkalemia_block=hemo.hyperkalemia_block,
         sodium_block=engine.toxicity.conduction_block,
         magnesium_block=hemo.magnesium_block,
+        adenosine_av_block=hemo.adenosine_av_block,
         temp_c=pace_temp_c,
         base_excess=be_val,
         cardioplegia_arrest=cardioplegia_now,
@@ -3056,6 +3059,7 @@ def update_pk_covariates(engine: SimulationEngine, co_curr: float, *, dt: float 
                 model.state.c1 > 0.0
                 or getattr(model, "_m6g_actual", 0.0) > 0.0
                 or getattr(model, "_m6g_normal", 0.0) > 0.0
+                or (model is engine._pk_adenosine and model.has_mass())
             ):
                 model.remove_blood(lost_l, base_bv_l)
         tof.sugammadex.remove_blood(lost_l, base_bv_l)
@@ -3429,11 +3433,26 @@ def update_airway_complications(engine: SimulationEngine, dt: float) -> None:
                 * hill_function(state.neostigmine_ce, 35.0, 1.5)
                 * unopposed_m3
             )
+    # Adenosine triggers acute mast-cell bronchospasm in COPD / reactive airways
+    # (Cushley 1983), sparing normal lungs (Burki 2005).
+    adeno_bronch_target = (
+        (0.28 + 0.52 * engine.patient.copd_severity) * hill_function(state.adenosine_ce, 0.12, 1.5)
+        if engine.patient.copd_severity > 0.0 and state.adenosine_ce > 0.0
+        else 0.0
+    )
+    if adeno_bronch_target != engine._adenosine_bronch and dt > 0.0:
+        adeno_tau = 12.0 if adeno_bronch_target > engine._adenosine_bronch else 210.0
+        engine._adenosine_bronch = clamp01(
+            engine._adenosine_bronch + (adeno_bronch_target - engine._adenosine_bronch) * -math.expm1(-dt / adeno_tau)
+        )
+        if adeno_bronch_target == 0.0 and engine._adenosine_bronch < 1e-4:
+            engine._adenosine_bronch = 0.0
     bronch = (
         1.0
         - (1.0 - engine.bronchospasm_manual)
         * (1.0 - engine.anaphylaxis.severity)
         * (1.0 - neo_m3_bronch)
+        * (1.0 - engine._adenosine_bronch)
     )
     if bronch > 0.0:
         # Epinephrine and inhaled albuterol relieve bronchospasm via beta-2 receptors
@@ -3534,8 +3553,11 @@ def update_airway_complications(engine: SimulationEngine, dt: float) -> None:
     r_pneumo = engine.pneumoperitoneum.airway_resistance_add_for_peep(
         engine.resp_mech.peep, bmi=engine.patient.bmi,
     )
-    engine.resp_mech.reference_resistance = base_r + r_pneumo
-    engine.resp_mech.resistance = base_r + r_pneumo + r_upper + r_bronch + r_buck
+    r_trend = engine.hemo.trend_resistance_add_for_peep(
+        engine.resp_mech.peep, bmi=engine.patient.bmi,
+    )
+    engine.resp_mech.reference_resistance = base_r + r_pneumo + r_trend
+    engine.resp_mech.resistance = base_r + r_pneumo + r_trend + r_upper + r_bronch + r_buck
     engine.resp_mech.collapse_resistance = r_collapse
     engine.resp_mech.bronchospasm = bronch
     engine.resp_mech.bronch_resistance = r_bronch
@@ -3704,6 +3726,8 @@ def step_hemodynamics_from_engine(
         prop_cp, nore_ce = engine._pk_propofol.state.c1, engine._pk_nore.state.ce
         epi_ce, phenyl_ce, vaso_ce = raw_get(pk, "epi").state.ce, raw_get(pk, "phenyl").state.ce, raw_get(pk, "vaso").state.ce
         dobu_ce, mil_ce, esmolol_ce = raw_get(pk, "dobu").state.ce, raw_get(pk, "milri").state.ce, raw_get(pk, "esmolol").state.ce
+        ntg_ce, nicardipine_ce = raw_get(pk, "nitroglycerin").state.ce, raw_get(pk, "nicardipine").state.ce
+        adeno_ce = engine._pk_adenosine.state.ce
         labetalol_ce, glyco_ce, atropine_ce = raw_get(pk, "labetalol").state.ce, raw_get(pk, "glyco").state.ce, engine._pk_atropine.state.ce
         ephedrine_ce, neostigmine_ce = raw_get(pk, "ephedrine").state.ce, engine._pk_neostigmine.state.ce
         amiodarone_ce, midazolam_ce = amiodarone_state.ce, engine._pk_midazolam.state.ce
@@ -3713,10 +3737,15 @@ def step_hemodynamics_from_engine(
         prop_cp, nore_ce = state.propofol_cp, state.nore_ce
         epi_ce, phenyl_ce, vaso_ce = state.epi_ce, state.phenyl_ce, state.vaso_ce
         dobu_ce, mil_ce, esmolol_ce = state.dobu_ce, state.mil_ce, state.esmolol_ce
+        ntg_ce, nicardipine_ce = state.nitroglycerin_ce, state.nicardipine_ce
+        adeno_ce = state.adenosine_ce
         labetalol_ce, glyco_ce, atropine_ce = state.labetalol_ce, state.glyco_ce, state.atropine_ce
         ephedrine_ce, neostigmine_ce = state.ephedrine_ce, state.neostigmine_ce
         amiodarone_ce, midazolam_ce = state.amiodarone_ce, state.midazolam_ce
         etomidate_ce, mb_ce = state.etomidate_ce, state.methylene_blue_ce
+    furo_pk = engine._pk_furosemide
+    furo_veno_ce = furo_pk.state.ce_cv
+    furo_er = furo_pk.urinary_excretion_rate_mcg_min
     return hemo.step(
         dt,
         prop_cp * engine._pk_propofol.effect_input_fraction,
@@ -3745,6 +3774,11 @@ def step_hemodynamics_from_engine(
         ce_vaso=vaso_ce,
         ce_dobu=dobu_ce,
         ce_mil=mil_ce,
+        ce_ntg=ntg_ce,
+        ce_nicardipine=nicardipine_ce,
+        ce_furosemide_veno=furo_veno_ce,
+        furosemide_er_mcg_min=furo_er,
+        ce_adenosine=adeno_ce,
         ce_esmolol=esmolol_ce,
         ce_labetalol=labetalol_ce,
         ce_glyco=glyco_ce,
@@ -4503,6 +4537,7 @@ def step_physiology(
         magnesium_mmol_l=hemo.effective_magnesium,
         potassium_mmol_l=hemo.fluids.arterial_potassium,
         ionized_calcium_mmol_l=coronary_ica,
+        adenosine_av_block=hemo.adenosine_av_block,
     )
     rhythm_changed = False
     if rhythm != hemo.rhythm_type:

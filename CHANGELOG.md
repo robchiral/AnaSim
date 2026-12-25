@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added intravenous nitroglycerin, nicardipine, furosemide, and adenosine
+  across cardiovascular, pulmonary, renal, cerebral, and rhythm models.
+- Added Trendelenburg positioning across setup, runtime controls, hemodynamics,
+  respiratory mechanics, intracranial pressure, and venous air embolism.
 - Added a 12-hour simulation runtime limit across the engine, CLI, and browser
   app.
 - Removed browser CPR quality and duplicate lab setup controls, cannula sizing,

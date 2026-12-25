@@ -46,7 +46,7 @@ from anasim.physiology.toxicity import FLUMAZENIL_KB_NG_ML, NALOXONE_KB_NG_ML
 from .constants import CMH2O_TO_MMHG
 from .enums import PULSELESS_RHYTHMS, RhythmType
 from .state import AirwayType, SimulationState
-from .utils import clamp, clamp01, clamp_finite
+from .utils import clamp, clamp01, clamp_finite, hill_function
 
 _COMP_MEAN_FRAC = 2.0 * COMPRESSION_DUTY / math.pi
 
@@ -2229,6 +2229,12 @@ def step_respiration(
         embolic_alveolar_deadspace=1.0 - (
             (1.0 - engine.embolism.alveolar_deadspace)
             * (1.0 - engine.pneumoperitoneum.alveolar_deadspace)
+            * (
+                1.0
+                - 0.015
+                * engine.hemo.trendelenburg_level
+                * (1.0 + 0.8 * clamp01(engine.pneumoperitoneum.iap_mmhg / 15.0))
+            )
         ),
         ppv_alveolar_deadspace=engine.resp.ppv_alveolar_deadspace * clamp01(ga_unconscious) * supported_share,
         exogenous_co2_ml_min=engine.pneumoperitoneum.co2_absorption_for_bsa_ml_min(engine.patient.bsa),
@@ -2237,9 +2243,19 @@ def step_respiration(
         extracorporeal_flow_l_min=extracorporeal_flow_l_min,
         naloxone_dr=nal_dr,
         nociceptive_drive=(
-            nociceptive_respiratory_drive(engine, dt)
-            if nociceptive_drive is None
-            else nociceptive_drive
+            min(
+                1.0,
+                (
+                    nociceptive_respiratory_drive(engine, dt)
+                    if nociceptive_drive is None
+                    else nociceptive_drive
+                )
+                + (
+                    0.65 * hill_function(state.adenosine_ce, 0.14, 1.5) * (1.0 - 0.85 * clamp01(resp_unconscious))
+                    if state.adenosine_ce > 0.0
+                    else 0.0
+                ),
+            )
         ),
         closure_shunt=engine.aeration.closure_absorption_shunt,
     )
@@ -2328,6 +2344,7 @@ def _pit_paw_baseline(engine: SimulationEngine) -> float:
         + CMH2O_TO_MMHG * hemo_cfg.paw_transmission * trans_scale * engine.current_mean_paw
         + engine.pneumothorax.mediastinal_pit_mmhg
         + engine.pneumoperitoneum.pit_add_mmhg
+        + engine.hemo.trend_pit_add_mmhg
     )
 
 
@@ -2713,6 +2730,8 @@ def step_coronary_from_state(
         cardioplegia_infusing=cpg_infusing,
         temp_c=coronary_temp,
         po2=coronary_po2,
+        epicardial_dilation=hemo.epicardial_coronary_dilation,
+        microvascular_dilation=hemo.microvascular_coronary_dilation,
     )
     after = (coronary.ischemia, coronary.shock_stunning, coronary.injury, coronary.energy_failure)
     if (

@@ -487,6 +487,65 @@ class HemodynamicConfig:
     mil_emax_pvr: float = -0.45
     mil_venous_pooling_fraction: float = 0.34
 
+    # Nitroglycerin (ng/mL): low-dose venoselective preload unloading (Imhof 1980;
+    # Miller 1976; Armstrong 1983), higher-dose arteriolar dilation (Kaplan 1976;
+    # Flaherty 1982; Packer 1987; Levy 2007), pulmonary vasodilation and
+    # COPD-attenuated HPV inhibition (Anjou-Lindskog 1982, 1984; Casthely 1982),
+    # and continuous-infusion tolerance over 4-24 h (Elkayam 1987; Packer 1987;
+    # Zimrin 1988).
+    ntg_venous_c50: float = 1.6
+    ntg_venous_gamma: float = 1.4
+    ntg_venous_pooling_fraction: float = 0.34
+    ntg_art_c50: float = 10.0
+    ntg_art_gamma: float = 1.6
+    ntg_emax_svr: float = -0.52
+    ntg_pvr_c50: float = 6.0
+    ntg_pvr_gamma: float = 1.4
+    ntg_emax_pvr: float = -0.35
+    ntg_hpv_max_inhib: float = 0.65
+    ntg_tol_drive_c50: float = 4.0
+    ntg_tol_drive_gamma: float = 1.4
+    ntg_tol_on_half_min: float = 540.0
+    ntg_tol_off_half_min: float = 360.0
+    ntg_tol_c50: float = 0.45
+    ntg_tol_gamma: float = 2.2
+    ntg_tol_max: float = 0.65
+
+    # Nicardipine (ng/mL): pure arterial dihydropyridine vasodilator with preserved
+    # venous tone (Cheung 1990, 1999; Bernard 1991, 1992; Wallin 1989; Halpern 1992),
+    # raising HFrEF CO via afterload reduction with mild high-dose negative inotropy
+    # (Aroney 1989; van Wezel 1989), pulmonary vasodilation and HPV inhibition
+    # (Vincent 1997; Suard 2025), and neutral ICP and AV conduction.
+    nicardipine_c50: float = 65.0
+    nicardipine_gamma: float = 1.35
+    nicardipine_emax_svr: float = -0.56
+    nicardipine_sv_c50: float = 260.0
+    nicardipine_sv_gamma: float = 2.0
+    nicardipine_emax_sv: float = -0.14
+    nicardipine_emax_pvr: float = -0.32
+    nicardipine_hpv_max_inhib: float = 0.55
+
+    # Furosemide: luminal urinary excretion rate (mcg/min) drives loop diuresis
+    # (Hammarlund 1985; Brater 1981, 1986, 1998; Chawla 2013), while fast
+    # extrarenal prostaglandin venodilation precedes diuresis (Dikshit 1973;
+    # Pickkers 1997; Jhund 2000).
+    furosemide_er50_mcg_min: float = 95.0
+    furosemide_er_gamma: float = 1.6
+    furosemide_emax_uop_ml_min: float = 26.0
+    furosemide_veno_c50: float = 1.2  # mcg/mL
+    furosemide_venous_pooling_fraction: float = 0.14
+
+    # Adenosine (mcg/mL at AV-node effect site): transient A1 AV-nodal block and
+    # pause (DiMarco 1983, 1985, 1990; Rankin 1989; Belardinelli 1989) plus brief
+    # A2A systemic, coronary, and selective pulmonary vasodilation (Sollevi 1984;
+    # Biaggioni 1987; Wilson 1990; Fullerton 1996).
+    adenosine_av_c50: float = 0.112
+    adenosine_av_gamma: float = 2.2
+    adenosine_pause_threshold: float = 0.72
+    adenosine_vasc_c50: float = 0.14
+    adenosine_emax_svr: float = -0.25
+    adenosine_emax_pvr: float = -0.35
+
     # Adrenoceptor blockade. Competitive antagonists divide the agonist
     # concentration by the dose ratio 1 + sum(C / Kb), so higher agonist doses
     # overcome the block. Milrinone and vasopressin act on other receptors.

@@ -190,7 +190,7 @@ class Patient:
         if not isinstance(self.surgical_site, str) or self.surgical_site not in SURGICAL_SITE_CLOSURE:
             raise ValueError("surgical_site must be 'other', 'lower_abdominal', or 'upper_abdominal'")
         if not isinstance(self.position, str) or self.position not in POSITIONS:
-            raise ValueError("position must be 'supine' or 'left_lateral'")
+            raise ValueError("position must be 'supine', 'left_lateral', or 'trendelenburg'")
         minimum, maximum = GESTATIONAL_AGE_RANGE_WEEKS
         weeks = bounded_number("gestational_age_weeks", self.gestational_age_weeks, 0.0, maximum, unit="weeks")
         if weeks and (self.sex != "female" or weeks < minimum or self.age > 55.0):

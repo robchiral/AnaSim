@@ -82,6 +82,7 @@ class CerebralModel:
         self.co2_respiratory_depression = 0.0
         self.hypercapnic_coma_s = 0.0
         self.hypoglycemic_dysfunction = 0.0
+        self._trend_congestion = 0.0
         self.last_cbf_ratio = 1.0
 
     def reset_injury_state(self) -> None:
@@ -95,6 +96,7 @@ class CerebralModel:
         self._electrical_oxygen = 1.0
         self.hypercapnic_coma_s = 0.0
         self.hypoglycemic_dysfunction = 0.0
+        self._trend_congestion = 0.0
 
     def seed_steady_state(
         self,
@@ -109,6 +111,7 @@ class CerebralModel:
         anesthetic_depth: float = 0.0,
         volatile_luxury: float = 0.0,
         glucose_mg_dl: float = 90.0,
+        trendelenburg_level: float = 0.0,
     ) -> None:
         """Seed baseline CBF ratio and adapted CSF PaCO2 without advancing anoxic timers."""
         pa_co2 = clamp_finite(float(pa_co2), 15.0, 200.0, self.csf_paco2)
@@ -121,9 +124,19 @@ class CerebralModel:
         glucose_mg_dl = clamp_finite(float(glucose_mg_dl), 0.0, 2000.0, 90.0)
 
         self.csf_paco2 = pa_co2
-        self.icp_mmhg = clamp(10.0 + 14.0 * clamp01(self.cortical_injury), 6.0, 45.0)
+        self._trend_congestion = 0.0
+        trend_l = clamp01(float(trendelenburg_level)) if math.isfinite(trendelenburg_level) else 0.0
+        venous_trend_icp = 0.55 * max(0.0, venous_pressure - 9.0) * trend_l if trend_l > 0.0 else 0.0
+        trend_icp = (
+            (4.5 * trend_l + venous_trend_icp) * (1.0 + 0.8 * clamp01(self.cortical_injury))
+            if trend_l > 0.0
+            else 0.0
+        )
+        self.icp_mmhg = clamp(10.0 + 14.0 * clamp01(self.cortical_injury) + trend_icp, 6.0, 45.0)
         outflow_pressure = max(self.icp_mmhg, venous_pressure)
-        cpp = map_mmhg - outflow_pressure
+        # Head-below-heart hydrostatic gravity raises cerebral arterial and passive
+        # venous/ICP pressures together, preserving baseline CPP (Kalmar 2010, 2012).
+        cpp = map_mmhg + 4.5 * trend_l - outflow_pressure
         pressure = clamp01((cpp - self._ccp_shift) / self._cpp_span)
         upper_breakthrough = 1.0 + 0.55 * clamp01((cpp - self._upper_cpp) / 40.0)
         oxygen = max(0.0, hb * saturation) * self._inv_ref_o2
@@ -188,6 +201,8 @@ class CerebralModel:
         metabolic_stress: float = 0.0,
         volatile_luxury: float = 0.0,
         glucose_mg_dl: float = 90.0,
+        vasodilator_icp_add: float = 0.0,
+        trendelenburg_level: float = 0.0,
     ) -> None:
         if not math.isfinite(dt) or dt <= 0.0:
             return
@@ -212,13 +227,41 @@ class CerebralModel:
         effective_paco2_icp = 40.0 + (pa_co2 - self.csf_paco2)
         co2_icp = 6.0 * clamp01((max(10.0, effective_paco2_icp) - 45.0) / 45.0)
         edema_icp = 14.0 * clamp01(self.cortical_injury)
-        target_icp = clamp(10.0 + co2_icp + edema_icp, 6.0, 45.0)
+        # Cerebral venodilation (nitroglycerin; Cottrell 1980; Ghani 1983) raises ICP,
+        # amplified when intracranial compliance is already reduced by injury.
+        vaso_icp = (
+            clamp_finite(float(vasodilator_icp_add), 0.0, 25.0, 0.0)
+            * (1.0 + 1.4 * clamp01(self.cortical_injury))
+            if vasodilator_icp_add > 0.0
+            else 0.0
+        )
+        # Head-down Trendelenburg raises ICP directly (+4.5 mmHg isolated; Mavrocordatos 2000;
+        # Robba 2016) and gradually adds venous congestion / autoregulatory drift over >2-3 h
+        # (Schramm 2014).
+        trend_l = clamp01(float(trendelenburg_level)) if math.isfinite(trendelenburg_level) else 0.0
+        if trend_l > 0.0 or self._trend_congestion > 0.0:
+            cong_tau = 3.0 * 3600.0 if trend_l > self._trend_congestion else 1800.0
+            self._trend_congestion += (trend_l - self._trend_congestion) * -math.expm1(-dt / cong_tau)
+            if trend_l == 0.0 and self._trend_congestion < 1e-5:
+                self._trend_congestion = 0.0
+        venous_trend_icp = 0.55 * max(0.0, venous_pressure - 9.0) * trend_l if trend_l > 0.0 else 0.0
+        trend_icp = (
+            (4.5 * trend_l + venous_trend_icp + 3.5 * self._trend_congestion)
+            * (1.0 + 0.8 * clamp01(self.cortical_injury))
+            if (trend_l > 0.0 or self._trend_congestion > 0.0)
+            else 0.0
+        )
+        target_icp = clamp(10.0 + co2_icp + edema_icp + vaso_icp + trend_icp, 6.0, 45.0)
         if target_icp != self.icp_mmhg:
             icp_tau = 45.0 if target_icp > self.icp_mmhg else 120.0
             self.icp_mmhg += (target_icp - self.icp_mmhg) * -math.expm1(-dt / icp_tau)
         outflow_pressure = max(self.icp_mmhg, venous_pressure)
-        cpp = map_mmhg - outflow_pressure
-        pressure = clamp01((cpp - self._ccp_shift) / self._cpp_span)
+        # Matched hydrostatic arterial/venous column preserves CPP during passive head-down
+        # tilt (Kalmar 2010, 2012), while excess non-hydrostatic ICP (pneumoperitoneum,
+        # hypercapnia, NTG, prolonged >3 h edema) still reduces CPP and autoregulatory reserve.
+        cpp = map_mmhg + 4.5 * trend_l - outflow_pressure
+        eff_ccp_shift = self._ccp_shift + 5.0 * self._trend_congestion
+        pressure = clamp01((cpp - eff_ccp_shift) / self._cpp_span)
         # Upper autoregulatory limit breakthrough (hypertensive encephalopathy / luxury hyperemia).
         upper_breakthrough = 1.0 + 0.55 * clamp01((cpp - self._upper_cpp) / 40.0)
         cpr_cap = (

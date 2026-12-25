@@ -456,3 +456,57 @@ def test_cerebral_csf_adaptation_prevents_chronic_hypercapnia_icp_rise():
     assert anoxics[0] > 1.0
     assert abs(comas[0] - comas[1]) / max(1.0, comas[0]) < 0.03
     assert abs(anoxics[0] - anoxics[1]) / max(1.0, anoxics[0]) < 0.03
+
+
+@pytest.mark.clinical
+def test_trendelenburg_and_nitroglycerin_icp_and_cpp_preservation():
+    """Mavrocordatos 2000 / Robba 2016 / Schramm 2014 / Cottrell 1980 / Ghani 1983:
+    Trendelenburg raises ICP (~4-5 mmHg isolated, higher with venous congestion and prolonged tilt)
+    while preserving cerebral perfusion via matched hydrostatic arterial/venous pressure, and
+    nitroglycerin venodilation raises ICP (amplified by cortical injury)."""
+    base = CerebralModel(baseline_map=85.0, baseline_hb=14.0, baseline_paco2=40.0)
+    base.seed_steady_state(85.0, 14.0, 98.0, 40.0, 7.40)
+    icp0 = base.icp_mmhg
+    cbf0 = base.last_cbf_ratio
+
+    # Isolated Trendelenburg raises ICP ~4.5 mmHg without dropping CBF.
+    for _ in range(120):
+        base.step(5.0, 85.0, 14.0, 98.0, 40.0, 7.40, venous_pressure=8.0, trendelenburg_level=1.0)
+    icp_iso = base.icp_mmhg
+    assert 3.5 < (icp_iso - icp0) < 6.0
+    assert base.last_cbf_ratio == pytest.approx(cbf0, abs=0.05)
+
+    # Stacked elevated CVP (15 mmHg) + prolonged 3.5 h Trendelenburg raises ICP further and recovers supine.
+    for _ in range(60):
+        base.step(5.0, 85.0, 14.0, 98.0, 40.0, 7.40, venous_pressure=15.0, trendelenburg_level=1.0)
+    icp_pp_early = base.icp_mmhg
+    assert icp_pp_early > icp_iso + 2.0
+    for _ in range(210):
+        base.step(60.0, 85.0, 14.0, 98.0, 40.0, 7.40, venous_pressure=15.0, trendelenburg_level=1.0)
+    icp_pp_late = base.icp_mmhg
+    assert icp_pp_late > icp_pp_early + 0.5
+    for _ in range(60):
+        base.step(30.0, 85.0, 14.0, 98.0, 40.0, 7.40, venous_pressure=4.0, trendelenburg_level=0.0)
+    assert base.icp_mmhg < icp0 + 1.0
+
+    # seed_steady_state includes venous Trendelenburg ICP and resets prolonged congestion.
+    seeded = CerebralModel(baseline_map=85.0, baseline_hb=14.0, baseline_paco2=40.0)
+    seeded.seed_steady_state(85.0, 14.0, 98.0, 40.0, 7.40, venous_pressure=15.0, trendelenburg_level=1.0)
+    icp_seeded = seeded.icp_mmhg
+    seeded.step(1.0, 85.0, 14.0, 98.0, 40.0, 7.40, venous_pressure=15.0, trendelenburg_level=1.0)
+    assert seeded.icp_mmhg == pytest.approx(icp_seeded, abs=0.15)
+    base.seed_steady_state(85.0, 14.0, 98.0, 40.0, 7.40, venous_pressure=4.0, trendelenburg_level=0.0)
+    assert base._trend_congestion == 0.0 and base.icp_mmhg == pytest.approx(10.0, abs=0.1)
+
+    # Nitroglycerin vasodilator ICP increment is amplified in reduced-compliance injured brain.
+    healthy = CerebralModel(baseline_map=85.0, baseline_hb=14.0, baseline_paco2=40.0)
+    injured = CerebralModel(baseline_map=85.0, baseline_hb=14.0, baseline_paco2=40.0)
+    injured.cortical_injury = 0.6
+    healthy.seed_steady_state(85.0, 14.0, 98.0, 40.0, 7.40)
+    injured.seed_steady_state(85.0, 14.0, 98.0, 40.0, 7.40)
+    h0, i0 = healthy.icp_mmhg, injured.icp_mmhg
+    for _ in range(60):
+        healthy.step(5.0, 85.0, 14.0, 98.0, 40.0, 7.40, vasodilator_icp_add=5.0)
+        injured.step(5.0, 85.0, 14.0, 98.0, 40.0, 7.40, vasodilator_icp_add=5.0)
+    assert healthy.icp_mmhg > h0 + 4.0
+    assert (injured.icp_mmhg - i0) > (healthy.icp_mmhg - h0) + 1.5

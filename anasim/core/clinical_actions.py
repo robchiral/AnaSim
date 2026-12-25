@@ -647,6 +647,38 @@ def check_drug_administration(
                 "insulin_in_hypokalemia",
                 "Insulin shifts potassium intracellularly and can worsen hypokalemia (K⁺ < 3.5 mmol/L).",
             ))
+    if key == "furosemide":
+        if engine.state.potassium < 3.5:
+            warnings.append(ActionFeedback(
+                "furosemide_in_hypokalemia",
+                "Furosemide increases urinary potassium loss and can worsen hypokalemia (K⁺ < 3.5 mmol/L).",
+            ))
+        if engine.hemo._volume_deficit_fraction > 0.10 or engine.state.map < 65.0:
+            warnings.append(ActionFeedback(
+                "furosemide_in_hypovolemia",
+                "Furosemide during hypovolemia or hypotension can worsen preload depletion and renal perfusion.",
+            ))
+        if amount is not None and amount >= 160.0 - 1e-6:
+            warnings.append(ActionFeedback(
+                "furosemide_ototoxicity_dose",
+                "Rapid high-dose IV furosemide boluses (≥160 mg) carry ototoxicity risk; administer slowly (≤4 mg/min).",
+            ))
+    if key == "adenosine":
+        if engine.patient.copd_severity > 0.0:
+            warnings.append(ActionFeedback(
+                "adenosine_in_copd",
+                "Adenosine can precipitate acute bronchospasm in COPD or reactive airway disease; have inhaled albuterol ready.",
+            ))
+        if engine.hemo.rhythm_type == RhythmType.VTACH:
+            warnings.append(ActionFeedback(
+                "adenosine_in_vtach",
+                "Adenosine does not terminate ventricular tachycardia and can destabilize irregular wide-complex rhythms.",
+            ))
+        if engine.config.central_line_enabled and (amount is None or amount >= 5.0 - 1e-6):
+            warnings.append(ActionFeedback(
+                "adenosine_central_line",
+                "Central venous adenosine delivery increases cardiac potency and AV-block duration; consider a reduced 3 mg initial bolus.",
+            ))
     if key == "sodium_bicarbonate":
         ph_check = (
             regional_arterial_gases(engine, "upper")[3]
@@ -684,9 +716,21 @@ def check_drug_administration(
     spec = DRUGS_BY_KEY.get(key)
     if spec is not None and spec.max_c1 is not None and key in engine.pk:
         pk_model = engine.pk[key]
-        v1 = max(1e-6, float(pk_model.v1))
-        c1_now = max(0.0, float(pk_model.state.c1))
-        projected_c1 = c1_now + (amount * spec.bolus_model_scale / v1) if amount is not None else c1_now
+        if key == "adenosine":
+            adeno_pk = engine._pk_adenosine
+            c1_now = adeno_pk.total_bolus_concentration
+            projected_c1 = (
+                adeno_pk.projected_bolus_concentration(
+                    amount * spec.bolus_model_scale,
+                    central=bool(engine.config.central_line_enabled),
+                )
+                if amount is not None
+                else c1_now
+            )
+        else:
+            v1 = max(1e-6, float(pk_model.v1))
+            c1_now = max(0.0, float(pk_model.state.c1))
+            projected_c1 = c1_now + (amount * spec.bolus_model_scale / v1) if amount is not None else c1_now
         if (amount is not None and projected_c1 > spec.max_c1) or (
             amount is None and c1_now >= spec.max_c1
         ):

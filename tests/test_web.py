@@ -2100,3 +2100,39 @@ def test_web_nonstring_keys_stale_feedback_clearing_mg_reduce_same_mode_cpb_and_
     assert "ropivacaine" in ropi["medication"]["text"]
     with pytest.raises(ValueError, match="epidural concentration"):
         cmd(s, "neuraxial_epidural_bolus", drug="bupivacaine", volume_ml=10, concentration_pct=0.75)
+
+
+def test_web_vasodilators_furosemide_adenosine_and_trendelenburg_round_trip(advance_time):
+    """WebSession exposes nitroglycerin, nicardipine, furosemide, adenosine, and Trendelenburg
+    setup/in-session positioning with infusion limits, safety feedback, and pause rhythm display."""
+    s = WebSession({**PATIENT, "mode": "steady_state", "position": "trendelenburg"})
+    assert s.engine.patient.position == "trendelenburg"
+    assert s.snapshot()["controls"]["position"] == "trendelenburg"
+    cmd(s, "position", position="supine")
+    assert s.snapshot()["controls"]["position"] == "supine"
+    cmd(s, "position", position="trendelenburg")
+    assert s.snapshot()["controls"]["position"] == "trendelenburg"
+
+    drugs = {d["key"]: d for d in parse(s.info())["drugs"]}
+    assert {"nitroglycerin", "nicardipine", "furosemide", "adenosine"} <= drugs.keys()
+    assert drugs["nitroglycerin"]["max_rate"] == 500
+    assert drugs["nicardipine"]["max_rate"] == 30
+    assert drugs["furosemide"]["max_rate"] == 100
+    assert drugs["adenosine"]["rate_unit"] is None
+
+    cmd(s, "run", running=True)
+    assert cmd(s, "drug_rate", key="nitroglycerin", rate=50)["medication"]["key"] == "nitroglycerin"
+    assert cmd(s, "drug_rate", key="nicardipine", rate=5)["medication"]["key"] == "nicardipine"
+    assert cmd(s, "drug_bolus", key="furosemide", amount=40)["medication"]["key"] == "furosemide"
+
+    cmd(s, "central_line", placed=True)
+    adeno_res = cmd(s, "drug_bolus", key="adenosine", amount=6)
+    assert adeno_res["medication"]["key"] == "adenosine"
+    assert adeno_res["feedback"]["code"] == "adenosine_central_line"
+    saw_pause = False
+    for _ in range(40):
+        advance_time(s.engine, 0.25, dt=0.25, monitors=False)
+        if s.snapshot()["vitals"]["rhythm"] == "AV block (pause)":
+            saw_pause = True
+            break
+    assert saw_pause

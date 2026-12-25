@@ -156,6 +156,7 @@ def step_intravascular_volume(
     anaph_leak_rate_per_s: float = 0.0,
     pulmonary_flow_prev: float | None = None,
     osmotic_diuresis_ml_min: float = 0.0,
+    furosemide_er_mcg_min: float = 0.0,
     toxic_lung_water_ml_min: float = 0.0,
 ) -> None:
     """Advance crystalloid kinetics, urine, capillary leak, refill, and lung water."""
@@ -221,6 +222,45 @@ def step_intravascular_volume(
     if urine_out_ml > 0.0:
         plasma_volume = max(1e-6, model.blood_volume - rbc_ml)
         model.crystalloid.central_ml *= max(0.0, 1.0 - urine_out_ml / plasma_volume)
+    # Loop diuresis driven by lagged luminal furosemide excretion rate (Hammarlund 1985;
+    # Brater 1981, 1986, 1998; Chawla 2013), attenuated by CKD nephron loss, heart failure,
+    # and acute hypovolemic tolerance.
+    loop_ml_min = 0.0
+    loop_out_ml = 0.0
+    if furosemide_er_mcg_min > 0.0 and cfg.vol_clearance is None and circulation > 0.0:
+        er_hill = hill_function(
+            furosemide_er_mcg_min, cfg.furosemide_er50_mcg_min, cfg.furosemide_er_gamma,
+        )
+        nephron_cap = clamp01(renal_cl) * clamp01(model.renal_perfusion / 0.25)
+        hf_scale = (
+            0.55
+            if model.patient.heart_failure == "hfref"
+            else (0.72 if model.patient.heart_failure == "hfpef" else 1.0)
+        )
+        vol_def = model._volume_deficit_fraction
+        vol_ex = max(
+            0.0,
+            (blood_volume - circ_ext_vol - model.blood_volume_0) / max(1.0, model.blood_volume_0),
+        )
+        vol_mod = (1.0 - 0.62 * clamp01((vol_def - 0.05) / 0.18)) * (
+            1.0 + 0.30 * clamp01(vol_ex / 0.15)
+        )
+        loop_ml_min = (
+            cfg.furosemide_emax_uop_ml_min
+            * (model.fluids.lean_mass_kg / 70.0)
+            * er_hill
+            * nephron_cap
+            * hf_scale
+            * vol_mod
+            * clamp01(circulation / 0.05)
+        )
+        loop_out_ml = min(loop_ml_min * dt_min, max(0.0, blood_volume - minimum_blood_volume))
+        if loop_out_ml > 0.0:
+            model.fluids.lose_loop_diuretic_urine(loop_out_ml)
+            plasma_volume = max(1e-6, blood_volume - rbc_ml)
+            model.crystalloid.central_ml *= max(0.0, 1.0 - loop_out_ml / plasma_volume)
+            blood_volume -= loop_out_ml
+            model.total_urine_out_ml += loop_out_ml
     # Meyfroidt 2019: brain death causes central diabetes insipidus (hypotonic polyuria
     # >2.5-3 mL/kg/h raising serum Na+) reversible with exogenous vasopressin/DDAVP.
     if model._brainstem_viability < 0.25 and cfg.vol_clearance is None and circulation > 0.0:
@@ -350,8 +390,19 @@ def step_intravascular_volume(
         )
     else:
         filtration_ml = 0.0
+    evlw_clearance_speedup = 1.0
+    if loop_out_ml > 0.0 and model.lung_water_ml > 0.0:
+        # Furosemide lowers hydrostatic LAP below the Starling threshold and concentrates
+        # plasma oncotic pressure, accelerating EVLW clearance (Biddle and Yu 1979;
+        # Schuster 1984; Wickerts 1991).
+        lap_unload_drive = clamp01((eff_threshold - eff_lap) / 10.0)
+        diuresis_drive = clamp01(loop_ml_min / 6.0)
+        oncotic_boost = 1.0 + 0.45 * clamp01((plasma_alb_g_l - 40.0) / 8.0)
+        evlw_clearance_speedup = 1.0 + 5.5 * diuresis_drive * (0.35 + 0.65 * lap_unload_drive) * oncotic_boost
     lung_clearance_ml = (
-        model.lung_water_ml * -math.expm1(-sub_dt * circulation / (cfg.lung_water_clearance_tau_hr * 3600.0))
+        model.lung_water_ml * -math.expm1(
+            -sub_dt * circulation * evlw_clearance_speedup / (cfg.lung_water_clearance_tau_hr * 3600.0)
+        )
         if model.lung_water_ml > 0.0 and circulation > 0.0
         else 0.0
     )

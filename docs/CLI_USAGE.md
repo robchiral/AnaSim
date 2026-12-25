@@ -69,7 +69,7 @@ anasim --mode headless --duration 60 --config patient_config.json \
 | `type2_diabetes` | `false` | Type 2 diabetes with insulin resistance, blunted beta-cell secretion, higher renal glycosuria threshold, and 150 mg/dL default baseline glucose |
 | `surgical_site` | `"other"` | `"other"`, `"lower_abdominal"`, or `"upper_abdominal"`; abdominal surgery keeps part of the anesthetic airway closure after emergence and slows postoperative clearance of atelectasis |
 | `gestational_age_weeks` | 0.0 | `0` for no pregnancy, or 4 to 40 weeks for a female patient aged 55 or under |
-| `position` | `"supine"` | `"supine"` or `"left_lateral"`; relieves aortocaval compression from 20 weeks of pregnancy and provides Durant left-lateral positioning during venous air embolism |
+| `position` | `"supine"` | `"supine"`, `"left_lateral"`, or `"trendelenburg"`; `"left_lateral"` relieves aortocaval compression from 20 weeks of pregnancy and provides Durant positioning during venous air embolism, whereas `"trendelenburg"` applies head-down venous redistribution, diaphragmatic loading, ICP elevation, and reduced VAE entrainment while retaining late-pregnancy aortocaval compression |
 
 Patient ranges are inclusive, and numeric patient and runtime inputs must be
 finite. If you set `baseline_hct`, it must be within 0.12 of
@@ -164,7 +164,7 @@ spaced 10 ms apart or less at any `dt`.
 | `set_pipeline_connected(gas, connected, ...)`, `set_pipeline_pressure(gas, pressure_psig)`, `set_cylinder_valve(gas, open_)`, `replace_cylinder(gas, fraction=1.0)`, `set_ventilator_drive_gas(mode)` | Controls O₂, air, and N₂O wall pipelines, backup E-cylinders, and ventilator drive gas (`"o2"`, `"o2_only"`, `"air"`, or `"electric"`) |
 | `set_mask_seal(seal)` | Takes a fraction from 0 (open) to 1 (tight seal), whereas the browser shows percent |
 | `set_vaporizer(percent)` | Sets the sevoflurane dial as a percentage |
-| `give_drug_bolus(drug_name, amount)` | Gives a bolus in the [registry's units](../anasim/core/drug_registry.py) (dobutamine is infusion-only), or `"sugammadex"` in mg |
+| `give_drug_bolus(drug_name, amount)` | Gives a bolus in the [registry's units](../anasim/core/drug_registry.py) (dobutamine is infusion-only; adenosine is bolus-only and uses central venous transit when a central line is enabled), or `"sugammadex"` in mg |
 | `give_albuterol(puffs=4.0)` | Delivers inhaled MDI albuterol (90 mcg/puff, `0 < puffs <= 32`), scaled by airway patency, mask seal, and inspiratory flow |
 | `set_drug_rate(key, rate_user_unit)` | Uses the [registry's units](../anasim/core/drug_registry.py). Weight-based rates (propofol, remifentanil, dexmedetomidine, rocuronium, dobutamine, milrinone, esmolol, ketamine, and lidocaine) use total body weight; other infusion rates are not weight-scaled |
 | `enable_tci(drug, target, mode="effect_site")` | Requires `tci_enabled=True`; a target of 0 stops TCI |

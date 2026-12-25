@@ -529,6 +529,7 @@ def step_cardiac_monitors(
     potassium = engine.hemo.effective_potassium
     hyperk_block = engine.hemo.hyperkalemia_block
     magnesium_block = engine.hemo.magnesium_block
+    adeno_av_block = engine.hemo.adenosine_av_block
     if ionized_calcium is None:
         _, ionized_calcium = arterial_ph_and_ica(engine, "coronary")
     start_time = engine.state.time
@@ -647,6 +648,7 @@ def step_cardiac_monitors(
                 0.0,
                 ionized_calcium,
                 cardiac_cycle._previous_rr_s,
+                adeno_av_block,
             )
             if perfusion_co > 0.0:
                 if art_sbp != last_sbp or art_dbp != last_dbp:
@@ -836,7 +838,8 @@ def step_cardiac_monitors(
                                compression_phase=comp_sample.phase if comp_sample is not None else None,
                                paced_wide_qrs=paced_wide,
                                pacing_spikes=pacing_spikes,
-                               unpaced_spike=unpaced_spike)
+                               unpaced_spike=unpaced_spike,
+                               adenosine_av_block=adeno_av_block)
         if perfusion_co > 0.0:
             s_sbp = arterial_sample.systolic
             s_dbp = arterial_sample.diastolic

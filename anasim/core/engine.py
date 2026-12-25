@@ -69,7 +69,9 @@ from anasim.patient.pd import (
     opioid_equivalent,
 )
 from anasim.patient.pk_models import (
+    AdenosinePK,
     AlbuterolPK,
+    FurosemidePK,
     HeparinPK,
     MammillaryPK,
     MidazolamPK,
@@ -428,6 +430,7 @@ class SimulationEngine(DrugControllerMixin):
         self.mask_seal = 1.0
         self.airway_obstruction_manual = 0.0
         self.bronchospasm_manual = 0.0
+        self._adenosine_bronch = 0.0
         self.laryngospasm_severity = 0.0
         self._ett_bucking = 0.0
         self._ett_was_anesthetized = self.config.mode == "steady_state"
@@ -490,6 +493,7 @@ class SimulationEngine(DrugControllerMixin):
         self.txa_infused_mg = 0.0
         self._txa_bolus_mg = 0.0
         self._dantrolene_given_mg = 0.0
+        self._adenosine_bronch = 0.0
         self._inter_sux_c1 = self._last_inter_sux_c1 = 0.0
         self._tox_ph = None
         self._last_crisis_pending = False
@@ -800,6 +804,12 @@ class SimulationEngine(DrugControllerMixin):
         self._pk_protamine = protamine
         self._pk_insulin = raw_get(pk, "insulin")
         self._pk_txa = raw_get(pk, "txa")
+        furosemide = raw_get(pk, "furosemide")
+        assert isinstance(furosemide, FurosemidePK)
+        self._pk_furosemide = furosemide
+        adenosine = raw_get(pk, "adenosine")
+        assert isinstance(adenosine, AdenosinePK)
+        self._pk_adenosine = adenosine
 
         sync_entries = tuple(
             (raw_get(pk, spec.key), spec.ce_field, spec.cp_field)
@@ -947,10 +957,26 @@ class SimulationEngine(DrugControllerMixin):
             self.state.vent_drive_gas_l_min = float(drive)
             monitor_core.refresh_instant_alarms(self)
 
+    def _combined_chest_wall_elastance_add(self) -> float:
+        """Combined additive chest-wall elastance (cmH2O/L at 60 kg PBW) from pneumoperitoneum and Trendelenburg."""
+        peep = self.resp_mech.peep
+        pneumo = self.pneumoperitoneum.chest_wall_elastance_add_for_peep(peep)
+        trend = self.hemo.trend_elastance_add_for_peep(
+            peep, bmi=self.patient.bmi, pneumo_elastance=pneumo,
+        )
+        return pneumo + trend
+
+    def _combined_closing_pressure_add(self) -> float:
+        """Combined additive dependent airway closing pressure (cmH2O) from pneumoperitoneum and Trendelenburg."""
+        return (
+            self.pneumoperitoneum.closing_pressure_add_cmh2o
+            + self.hemo.trend_closing_pressure_add_cmh2o
+        )
+
     def set_position(self, position: str):
-        """Change patient position; venous return and VAE relief respond over seconds."""
+        """Change patient position; venous return, mechanics, ICP, and VAE relief respond over seconds."""
         if not isinstance(position, str) or position not in POSITIONS:
-            raise ValueError("position must be 'supine' or 'left_lateral'")
+            raise ValueError("position must be 'supine', 'left_lateral', or 'trendelenburg'")
         if self.hemo.position == position:
             return
         self.hemo.position = position
@@ -1334,7 +1360,10 @@ class SimulationEngine(DrugControllerMixin):
             return
         model = self.pk[spec.key]
         dose = amount * spec.bolus_model_scale
-        model.state.c1 += dose / model.v1
+        if spec.key == "adenosine" and isinstance(model, AdenosinePK) and self.config.central_line_enabled:
+            model.give_central_bolus(dose)
+        else:
+            model.state.c1 += dose / model.v1
         if spec.key == "epi" and amount >= 1e-6:
             self._intravascular_epidural_epi_active = False
         if spec.key == "dantrolene":
@@ -1694,8 +1723,8 @@ class SimulationEngine(DrugControllerMixin):
                 peep_rebased = True
         if abs(active_lung.peep - prev_peep) > 1e-6:
             peep_rebased = True
-        if self.pneumoperitoneum.iap_mmhg > 1e-6:
-            new_elast = self.pneumoperitoneum.chest_wall_elastance_add_for_peep(self.resp_mech.peep)
+        if self.pneumoperitoneum.iap_mmhg > 1e-6 or self.hemo.trendelenburg_level > 1e-6:
+            new_elast = self._combined_chest_wall_elastance_add()
             if abs(new_elast - self.aeration.chest_wall_elastance_add) > 1e-9:
                 self.aeration.chest_wall_elastance_add = new_elast
                 self._sync_resp_mech_after_aeration_jump()
@@ -1787,7 +1816,7 @@ class SimulationEngine(DrugControllerMixin):
         self.aeration.crisis_shunt = 0.0
         self.aeration.extra_shunt = 0.0
         self.aeration.bronch_absorption_shunt = 0.0
-        self.aeration.closing_pressure_add = 0.0
+        self.aeration.closing_pressure_add = self.hemo.trend_closing_pressure_add_cmh2o
         self.aeration.hpv_keep_factor = 1.0
         self.thermal.extra_heat_w = 0.0
         self._extubation_stimulus_until = 0.0
@@ -1798,6 +1827,7 @@ class SimulationEngine(DrugControllerMixin):
         self._ett_was_anesthetized = self.config.mode == "steady_state"
         self.pk_albuterol.reset()
         self.state.albuterol_ce = 0.0
+        self._adenosine_bronch = 0.0
         self.bronchospasm_manual = 0.0
         self.resp_mech.bronchospasm = 0.0
         self.aeration.bronchospasm = 0.0
@@ -1914,7 +1944,7 @@ class SimulationEngine(DrugControllerMixin):
         )
         self.state.opioid_rigidity = 0.0
         self.aeration.chest_wall_stiffness = 1.0
-        self.aeration.chest_wall_elastance_add = 0.0
+        self.aeration.chest_wall_elastance_add = self._combined_chest_wall_elastance_add()
         self._sync_resp_mech_after_aeration_jump()
         # Rebase respiratory FRC to the restored resting lung volume without diluting alveolar gas.
         self.resp.frc = self.aeration.frc
@@ -1941,6 +1971,7 @@ class SimulationEngine(DrugControllerMixin):
         self._sync_pulmonary_pressures(settle_pulmonary_transit=False)
         self._refresh_hemo_instant_effects()
         self.aeration.hpv_keep_factor = self.hemo.hpv_keep_factor
+        self.aeration.vasodilator_hpv_inhib = self.hemo.vasodilator_hpv_inhib
         self._pk_hemo_scale_cache = None
         if clear_circulation_caches:
             self._last_pk_circulation = None
@@ -1993,9 +2024,8 @@ class SimulationEngine(DrugControllerMixin):
             + self.pneumothorax.chest_wall_stiffness_add
             + self.opioid_toxicity.chest_wall_stiffness_add
         )
-        self.aeration.chest_wall_elastance_add = self.pneumoperitoneum.chest_wall_elastance_add_for_peep(
-            self.resp_mech.peep
-        )
+        self.aeration.chest_wall_elastance_add = self._combined_chest_wall_elastance_add()
+        self.aeration.closing_pressure_add = self._combined_closing_pressure_add()
         if (
             abs(self.aeration.pleural_collapse - prev_collapse) > 1e-9
             or abs(self.aeration.chest_wall_stiffness - prev_stiff) > 1e-9

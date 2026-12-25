@@ -332,7 +332,6 @@ function buildSetup() {
         : "";
     }
     $("gestation-row").hidden = !pregnant;
-    $("position-row").hidden = !pregnant;
   };
   form.elements.sex.onchange = syncPregnancy;
   form.elements.pregnant.onchange = syncPregnancy;
@@ -344,7 +343,7 @@ function buildSetup() {
     for (const button of presetButtons) {
       const preset = PATIENT_PRESETS[button.dataset.preset];
       const matches = Object.entries(preset).every(([key, val]) => {
-        if (!preset.pregnant && (key === "gestational_age_weeks" || key === "position")) return true;
+        if (!preset.pregnant && key === "gestational_age_weeks") return true;
         const field = f[key];
         if (!field) return true;
         return field.type === "checkbox" ? field.checked === Boolean(val) : String(field.value) === String(val);
@@ -390,6 +389,7 @@ function buildSetup() {
     if (Number(f.copd_severity.value) > 0) conditions.push(`${severity(f.copd_severity)} COPD`);
     if (f.type2_diabetes.checked) conditions.push("Type 2 diabetes");
     if (f.surgical_site.value !== "other") conditions.push(`${severity(f.surgical_site)} surgery`);
+    if (f.position.value !== "supine") conditions.push(f.position.selectedOptions[0].textContent.toLowerCase());
     if (f.pregnant.checked) conditions.push(`${f.gestational_age_weeks.value} weeks pregnant`);
     setText($("clinical-conditions-summary"), list(conditions, "None"));
     syncPresetHighlight();
@@ -443,7 +443,7 @@ function readSetup(form) {
   params.copd_severity = Number(f.copd_severity.value);
   params.type2_diabetes = f.type2_diabetes.checked;
   params.surgical_site = f.surgical_site.value;
-  if (f.pregnant.checked) params.position = f.position.value;
+  params.position = f.position.value;
   params.arterial_line_enabled = f.arterial_line_enabled.checked;
   params.central_line_enabled = f.central_line_enabled.checked;
   params.tci_enabled = f.tci_enabled.checked;

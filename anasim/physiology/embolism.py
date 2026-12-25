@@ -288,7 +288,13 @@ class PulmonaryEmbolismModel:
             eff_venous = clamp_finite(float(cvp_mmhg), -4.0, 30.0, 5.0)
         else:
             eff_venous = 5.0 + 0.40 * clamp_finite(peep_cmh2o, 0.0, 30.0, 0.0)
-        pos_head_mmhg = 13.0 if self._last_position != "left_lateral" else 11.0
+        if self._last_position == "trendelenburg":
+            # Head-down tilt reduces the surgical-site-to-RA hydrostatic air entrainment gradient.
+            pos_head_mmhg = 8.5
+        elif self._last_position == "left_lateral":
+            pos_head_mmhg = 11.0
+        else:
+            pos_head_mmhg = 13.0
         entrainment_gradient_scale = clamp((pos_head_mmhg - eff_venous) / 8.0, 0.0, 1.25)
         if not self._pending_thrombolysis:
             self._step_once(

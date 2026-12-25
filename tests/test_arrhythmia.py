@@ -406,3 +406,203 @@ def test_hypokalemia_and_severe_hypocalcemia_raise_vt_vf_risk_modulated_by_mg():
     assert low_k_hypomag > low_k
     assert low_k_mg_tx < low_k
     assert low_ca > 0.15
+
+
+@pytest.mark.clinical
+def test_adenosine_av_pause_route_potency_arrhythmia_selectivity_and_bronchospasm(engine_factory, advance_time):
+    """DiMarco 1990 / Rankin 1989 / McIntosh-Yellin 1993 / Cushley 1983 / Burki 2005:
+    rapid IV adenosine produces a single dt-invariant AV pause without spurious arrest (faster and
+    more potent via central line), converts SVT dose-dependently while sparing VT and leaving AFib
+    unconverted with visible f-waves during pause, is bypassed by VVI pacing, causes albuterol-
+    reversible bronchospasm only in COPD, stimulates awake ventilation, and does not deliver in VF."""
+    import copy
+
+    from anasim.core.action_log import ACTION_CIRCULATION_RESTORED
+    from anasim.monitors.ecg import displayed_rhythm
+
+    # 1. Single unbroken pause, dt-invariance (0.25 vs 0.05 s), and central vs peripheral route.
+    route_stats = {}
+    for label, dose, central, dt in (
+        ("periph_6_025", 6.0, False, 0.25),
+        ("periph_6_005", 6.0, False, 0.05),
+        ("periph_12_025", 12.0, False, 0.25),
+        ("central_3_025", 3.0, True, 0.25),
+        ("central_6_025", 6.0, True, 0.25),
+    ):
+        eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=dt, rng_seed=0), start=True)
+        if central:
+            eng.set_central_line(True)
+        advance_time(eng, 10.0, dt=dt, monitors=False)
+        eng.give_drug_bolus("adenosine", dose)
+        pauses, in_p, pause_s, t_peak, peak_ce = 0, False, 0.0, 0.0, 0.0
+        saw_disp_pause = False
+        for idx in range(round(35.0 / dt)):
+            eng.step(dt)
+            t = (idx + 1) * dt
+            if eng.state.adenosine_ce > peak_ce:
+                peak_ce, t_peak = eng.state.adenosine_ce, t
+            if eng.state.hr == 0.0:
+                pause_s += dt
+                if not in_p:
+                    pauses += 1
+                    in_p = True
+            else:
+                in_p = False
+            if "pause" in displayed_rhythm(
+                eng.state.rhythm_type, 0.0, hr=eng.state.hr, adenosine_av_block=eng.hemo.adenosine_av_block,
+            ).lower():
+                saw_disp_pause = True
+            assert not eng.state.cardiac_arrest
+            assert eng.state.rhythm_type != RhythmType.ASYSTOLE
+        rosc_n = sum(1 for r in eng.actions.records if r.action == ACTION_CIRCULATION_RESTORED)
+        route_stats[label] = (pauses, pause_s, t_peak, peak_ce, rosc_n, saw_disp_pause)
+
+    assert route_stats["periph_6_025"][0] == 1 and route_stats["periph_6_005"][0] == 1
+    assert route_stats["periph_6_025"][4] == 1 and route_stats["periph_6_005"][4] == 1
+    assert route_stats["periph_6_025"][5] is True
+    assert route_stats["periph_6_025"][1] == pytest.approx(route_stats["periph_6_005"][1], abs=0.25)
+    assert route_stats["periph_12_025"][0] == 1 and route_stats["periph_12_025"][4] == 1
+    assert route_stats["central_3_025"][0] == 1 and route_stats["central_6_025"][0] == 1
+    assert route_stats["central_3_025"][2] < route_stats["periph_6_025"][2] - 4.0
+    assert route_stats["central_3_025"][3] == pytest.approx(route_stats["periph_6_025"][3], rel=0.12)
+
+    # 2. SVT conversion scales with dose; AFib shows f-waves during pause with 0% conversion; VT unaffected.
+    conv_counts = {}
+    for dose in (3.0, 12.0):
+        conv = 0
+        for seed in range(25):
+            eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.25, rng_seed=seed + 100), start=True)
+            eng.hemo.rhythm_type = RhythmType.SVT
+            eng.arrhythmias.rhythm = RhythmType.SVT
+            eng.give_drug_bolus("adenosine", dose)
+            advance_time(eng, 30.0, dt=0.25, monitors=False)
+            if eng.state.rhythm_type == RhythmType.SINUS:
+                conv += 1
+        conv_counts[dose] = conv
+    assert conv_counts[12.0] > conv_counts[3.0] + 6 and conv_counts[12.0] >= 18
+
+    af = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.08, rng_seed=1), start=True)
+    af.hemo.rhythm_type = RhythmType.AFIB
+    af.arrhythmias.rhythm = RhythmType.AFIB
+    advance_time(af, 5.0, dt=0.5, monitors=False)
+    af.give_drug_bolus("adenosine", 6.0)
+    af_pause_ecg = []
+    for _ in range(250):
+        af.step(0.08)
+        if af.state.hr == 0.0:
+            af_pause_ecg.append(af.state.ecg_voltage)
+    assert af.state.rhythm_type == RhythmType.AFIB
+    assert len(af_pause_ecg) > 10 and (max(af_pause_ecg) - min(af_pause_ecg)) > 0.05
+
+    vt = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.25, rng_seed=1), start=True)
+    vt.hemo.rhythm_type = RhythmType.VTACH
+    vt.arrhythmias.rhythm = RhythmType.VTACH
+    advance_time(vt, 5.0, dt=0.25, monitors=False)
+    vt_hr0 = vt.state.hr
+    vt.give_drug_bolus("adenosine", 12.0)
+    min_vt_hr = vt_hr0
+    for _ in range(120):
+        vt.step(0.25)
+        min_vt_hr = min(min_vt_hr, vt.state.hr)
+    assert vt.state.rhythm_type == RhythmType.VTACH
+    assert min_vt_hr >= vt_hr0 - 2.0
+
+    # 3. Ventricular pacing bypasses adenosine AV block (including paused SVT), AAI fails during
+    #    AV block, pre-existing VF arrest blocks arrival, and PK decays cleanly to zero with mass conservation.
+    paced = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.25, rng_seed=1), start=True)
+    paced.set_pacing(mode="VVI", route="transcutaneous", rate_bpm=70.0, output_ma=100.0)
+    advance_time(paced, 10.0, dt=0.25, monitors=False)
+    paced.give_drug_bolus("adenosine", 12.0)
+    for _ in range(120):
+        paced.step(0.25)
+        assert paced.state.hr >= 69.0
+
+    # VVI rescue-paces an adenosine AV pause during SVT; AAI loses ventricular capture during AV block.
+    svt_vvi = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.25, rng_seed=1), start=True)
+    svt_vvi.hemo.rhythm_type = RhythmType.SVT
+    svt_vvi.arrhythmias.rhythm = RhythmType.SVT
+    svt_vvi.set_pacing(mode="VVI", route="epicardial", rate_bpm=70.0, output_ma=15.0)
+    svt_vvi.give_drug_bolus("adenosine", 6.0)
+    svt_vvi_zero_s = 0.0
+    svt_vvi_captured_in_svt = False
+    for _ in range(120):
+        svt_vvi.step(0.25)
+        if svt_vvi.state.hr == 0.0:
+            svt_vvi_zero_s += 0.25
+        if svt_vvi.state.rhythm_type == RhythmType.SVT and svt_vvi.state.pacing_capture and svt_vvi.state.hr >= 69.0:
+            svt_vvi_captured_in_svt = True
+    assert svt_vvi_zero_s <= 0.30 and svt_vvi_captured_in_svt
+
+    aai = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.25, rng_seed=1), start=True)
+    aai.set_pacing(mode="AAI", route="epicardial", rate_bpm=70.0, output_ma=15.0)
+    advance_time(aai, 5.0, dt=0.25, monitors=False)
+    aai.give_drug_bolus("adenosine", 12.0)
+    aai_paused = False
+    for _ in range(120):
+        aai.step(0.25)
+        if aai.state.hr == 0.0 and not aai.state.pacing_capture:
+            aai_paused = True
+            break
+    assert aai_paused
+
+    # AdenosinePK clears cleanly to exact 0.0, simulates decay during zero-flow pause, and conserves
+    # transit mass across blood loss and blood-volume shifts.
+    pk_ad = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.25, rng_seed=1), start=True)
+    pk_ad.set_central_line(True)
+    pk_ad.give_drug_bolus("adenosine", 6.0)
+    mass_before = pk_ad._pk_adenosine.total_bolus_concentration * pk_ad._pk_adenosine.v1
+    pk_ad.hemo.add_volume(-1000.0)
+    pk_ad.step(0.01)
+    mass_after = pk_ad._pk_adenosine.total_bolus_concentration * pk_ad._pk_adenosine.v1
+    assert mass_after < mass_before * 0.85
+    pk_ad._pk_adenosine.update_hemodynamics(2.0, 1.0)
+    v1_half_mass = pk_ad._pk_adenosine.total_bolus_concentration * pk_ad._pk_adenosine.v1
+    pk_ad._pk_adenosine.update_hemodynamics(1.0, 1.0)
+    assert pk_ad._pk_adenosine.total_bolus_concentration * pk_ad._pk_adenosine.v1 == pytest.approx(v1_half_mass, rel=1e-6)
+    advance_time(pk_ad, 6.0, dt=0.25, monitors=False)
+    if pk_ad.state.adenosine_ce > 0.0:
+        pk_ad._pk_adenosine.circulation = 0.0
+        assert pk_ad._pk_adenosine.simulate_decay(0.5) < 0.25
+        pk_ad._pk_adenosine.circulation = 1.0
+    advance_time(pk_ad, 120.0, dt=0.5, monitors=False)
+    assert not pk_ad._pk_adenosine.has_mass()
+    assert pk_ad.state.adenosine_ce == 0.0 and pk_ad.hemo.adenosine_av_block == 0.0
+
+    vf = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.25, rng_seed=1), start=True)
+    vf.hemo.rhythm_type = RhythmType.VFIB
+    advance_time(vf, 5.0, dt=0.5, monitors=False)
+    vf.give_drug_bolus("adenosine", 12.0)
+    for _ in range(80):
+        vf.step(0.25)
+        assert vf.state.adenosine_ce == 0.0
+
+    # 4. COPD bronchospasm (reversible by albuterol, cleared by stop_events), normal-lung sparing, and awake hyperventilation.
+    norm = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
+    copd = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True, copd_severity=0.7,
+    )
+    norm.give_drug_bolus("adenosine", 12.0)
+    copd.give_drug_bolus("adenosine", 12.0)
+    advance_time(norm, 30.0, dt=0.25, monitors=False)
+    advance_time(copd, 30.0, dt=0.25, monitors=False)
+    assert norm._adenosine_bronch == 0.0
+    assert copd._adenosine_bronch > 0.20
+    copd_stop = copy.deepcopy(copd)
+    copd_stop.stop_events()
+    assert copd_stop._adenosine_bronch == 0.0 and copd_stop.state.bronchospasm == 0.0
+    copd_alb = copy.deepcopy(copd)
+    copd_alb.give_albuterol(4.0)
+    advance_time(copd, 180.0, dt=1.0, monitors=False)
+    advance_time(copd_alb, 180.0, dt=1.0, monitors=False)
+    assert copd_alb.state.bronchospasm < copd.state.bronchospasm - 0.05
+    assert copd_alb.state.paw_peak < copd.state.paw_peak - 0.5
+
+    awake = engine_factory(config=SimulationConfig(mode="awake", dt=0.25, rng_seed=1), start=True)
+    advance_time(awake, 15.0, dt=0.5, monitors=False)
+    rr0, vt0 = awake.state.rr, awake.state.vt
+    awake.give_drug_bolus("adenosine", 6.0)
+    max_mv = rr0 * vt0
+    for _ in range(120):
+        awake.step(0.25)
+        max_mv = max(max_mv, awake.state.rr * awake.state.vt)
+    assert max_mv > rr0 * vt0 * 1.05

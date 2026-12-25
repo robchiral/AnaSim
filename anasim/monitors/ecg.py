@@ -76,8 +76,9 @@ def displayed_rhythm(
     rhythm: RhythmType, conduction_failure: float, sodium_block: float = 0.0,
     *, hr: float | None = None, magnesium_block: float = 0.0,
     paced_mode: str = "off", paced_capture: bool = False,
+    adenosine_av_block: float = 0.0,
 ) -> str:
-    """Observed rhythm with ischemic slowing, sodium/magnesium conduction block, pacing, or treated bradycardia."""
+    """Observed rhythm with ischemic slowing, sodium/magnesium/adenosine conduction block, pacing, or treated bradycardia."""
     if paced_capture:
         if not isinstance(paced_mode, str):
             raise ValueError(f"paced_mode must be a string, got {type(paced_mode).__name__}")
@@ -87,6 +88,8 @@ def displayed_rhythm(
         return rhythm.value
     if sodium_block >= SILENT_BLOCK or magnesium_block >= SILENT_BLOCK:
         return RhythmType.ASYSTOLE.value
+    if rhythm != RhythmType.VTACH and adenosine_av_block >= 0.72:
+        return "AV block (pause)"
     if rhythm == RhythmType.VTACH:
         if hr is not None and hr < 40.0:
             if conduction_failure >= AGONAL_FAILURE or hr < 20.0:
@@ -268,6 +271,7 @@ class ECGMonitor:
         self._last_hyperk_block = -1.0
         self._last_magnesium_block = -1.0
         self._last_ionized_calcium = -1.0
+        self._last_adenosine_av_block = -1.0
         self._lead = "II"
         self._lead_gains = _LEAD_GAINS["II"]
 
@@ -295,6 +299,7 @@ class ECGMonitor:
         *, paced_wide_qrs: bool = False, pacing_spikes: tuple[float, ...] = (),
         ionized_calcium: float = 1.20,
         previous_rr_s: float | None = None,
+        adenosine_av_block: float = 0.0,
     ) -> None:
         """Lay out the previous, current and next beat around the current R peak."""
         prev_in: float | None = (
@@ -338,10 +343,15 @@ class ECGMonitor:
             p_scale = 0.0
         # Dual-chamber pacing (DDD/DOO) maintains a fixed electronic A-V delay
         # regardless of intrinsic AV-nodal PR prolongation.
+        adeno_pr = (
+            0.12 * clamp01(adenosine_av_block / 0.72)
+            if (adenosine_av_block > 0.0 and rhythm_type != RhythmType.VTACH)
+            else 0.0
+        )
         pr_shift_s = (
             0.0
             if (has_atrial_spike and has_ventricular_spike)
-            else max(0.10 * clamp01(hyperk / 0.4), 0.14 * clamp01(mg / 0.50))
+            else max(0.10 * clamp01(hyperk / 0.4), 0.14 * clamp01(mg / 0.50), adeno_pr)
         )
         ischemic_wide = max(
             _ramp(conduction_failure, _QRS_WIDENING),
@@ -448,6 +458,7 @@ class ECGMonitor:
         self._last_hyperk_block = hyperkalemia_block if hyperkalemia_block > 0.0 else 0.0
         self._last_magnesium_block = magnesium_block if magnesium_block > 0.0 else 0.0
         self._last_ionized_calcium = ionized_calcium if ionized_calcium < 1.10 else 1.20
+        self._last_adenosine_av_block = adenosine_av_block if adenosine_av_block > 0.0 else 0.0
         self._waves = waves
         self._waves_min_t = min_t
         self._waves_max_t = max_t
@@ -566,6 +577,7 @@ class ECGMonitor:
         extra_artifact: float = 0.0,
         ionized_calcium: float = 1.20,
         previous_rr_s: float | None = None,
+        adenosine_av_block: float = 0.0,
     ) -> float:
         """Fast scalar path for batched and single-sample monitor steps."""
         artifact = extra_artifact
@@ -583,8 +595,13 @@ class ECGMonitor:
             self._vulnerable_key = None
             if shock_spike is not None:
                 return shock_spike
+            f_wave_val = 0.0
+            if rhythm_type is RhythmType.AFIB and adenosine_av_block >= 0.72:
+                # Transient AV block pauses QRS complexes while unmasking atrial f-waves.
+                f_amplitude = 0.05 * self._lead_gains[0] * (1.0 + 0.4 * self._f_envelope.step(dt, self.rng))
+                f_wave_val = f_amplitude * self._f_wave.step(dt, self.rng)
             u = self.rng.random() if noise_u is None else noise_u
-            return u * 0.02 - 0.01 + artifact
+            return f_wave_val + u * 0.02 - 0.01 + artifact
 
         if rhythm_type is RhythmType.VFIB:
             self._rhythm = None
@@ -635,6 +652,10 @@ class ECGMonitor:
                 and (ionized_calcium < 1.10 or self._last_ionized_calcium < 1.10)
             )
             or (
+                adenosine_av_block != self._last_adenosine_av_block
+                and (adenosine_av_block > 0.0 or self._last_adenosine_av_block > 0.0)
+            )
+            or (
                 previous_rr_s is not None
                 and previous_rr_s != rr_s[1]
                 and 0.0 < previous_rr_s < _INF
@@ -650,6 +671,7 @@ class ECGMonitor:
                 paced_wide_qrs=paced_wide_qrs, pacing_spikes=pacing_spikes,
                 ionized_calcium=ionized_calcium,
                 previous_rr_s=previous_rr_s,
+                adenosine_av_block=adenosine_av_block,
             )
         elif rr_changed:
             self._latest_rr_s = rr_interval_s
@@ -754,7 +776,8 @@ class ECGMonitor:
              compression_phase: float | None = None,
              paced_wide_qrs: bool = False,
              pacing_spikes: tuple[float, ...] = (),
-             unpaced_spike: bool = False) -> float:
+             unpaced_spike: bool = False,
+             adenosine_av_block: float = 0.0) -> float:
         """Advance timing and noise; return voltage (mV).
 
         compression_phase, 0-1 through each chest compression, adds compression artifact.
@@ -785,4 +808,5 @@ class ECGMonitor:
             extra_artifact=extra_artifact,
             ionized_calcium=ionized_calcium,
             previous_rr_s=cycle.previous_rr_s,
+            adenosine_av_block=adenosine_av_block,
         )

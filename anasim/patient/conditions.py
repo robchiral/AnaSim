@@ -24,7 +24,7 @@ HEART_FAILURE_PROFILES = {
     "hfpef": HeartFailureProfile(output_factor=0.90, filling_pressure=16.1,
                                  stiffness_factor=0.028 / 0.0098, coupling_ratio=0.58, tachycardia_gain=0.22),
 }
-POSITIONS = ("supine", "left_lateral")
+POSITIONS = ("supine", "left_lateral", "trendelenburg")
 COPD_RESISTANCE = 7.5  # cmH2O/(L/s) inspiratory added at severity 1 (Lourens 2000; Jubran 1995)
 COPD_EXPIRATORY_RESISTANCE = 18.0  # cmH2O/(L/s) dynamic expiratory collapse scaling at severity 1
 # Share of anesthetized airway closure that persists after emergence. After

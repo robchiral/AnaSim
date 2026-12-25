@@ -5,9 +5,10 @@ Sources are cited on each model and in docs/REFERENCES.md.
 Units: volumes L, clearances L/min, ke0 1/min, inputs in model units per
 second. Concentrations are µg/mL (mg/L) for propofol, etomidate, ketamine,
 lidocaine, bupivacaine, ropivacaine, amiodarone, dantrolene, rocuronium,
-succinylcholine, esmolol, protamine, methylene blue, and tranexamic acid,
-ng/mL for opioids, midazolam, dexmedetomidine, naloxone, flumazenil,
-vasoactive drugs other than vasopressin, atropine, labetalol, glycopyrrolate,
+succinylcholine, esmolol, protamine, methylene blue, tranexamic acid,
+furosemide, and adenosine, ng/mL for opioids, midazolam, dexmedetomidine,
+naloxone, flumazenil, vasoactive drugs other than vasopressin (including
+nitroglycerin and nicardipine), atropine, labetalol, glycopyrrolate,
 and neostigmine, mU/L for vasopressin and insulin, U/L for saturable
 HeparinPK, and effective delivered MDI puffs for airway-depot AlbuterolPK.
 """
@@ -2393,6 +2394,307 @@ class MilrinonePK(MammillaryPK):
             ke0=0.25,
             renal_fraction=renal_fraction,
         )
+
+
+class NitroglycerinPK(MammillaryPK):
+    """Two-compartment arterial IV nitroglycerin PK (ng/mL, input mcg).
+
+    Extrahepatic vascular denitration produces high arterial clearance (6.2 L/min
+    at 21 mcg/min in Armstrong 1983; 12.0 L/min in Armstrong 1982; short parent
+    half-life 1.4-2.8 min in McNiff 1981 and Noonan 1985), while the peripheral
+    compartment captures the ~10-20 min active dinitrate hemodynamic offset
+    (Armstrong 1982, 1983; Casthely 1982). Fast ke0 (0.80 min^-1) reproduces
+    2-5 min bolus and infusion onset (Cottrell 1980; Imhof 1980). Hypothermia
+    slows clearance through MammillaryPK temperature scaling.
+    """
+
+    def __init__(self, patient: Patient):
+        lean_w = _lean_weight_kg(patient)
+        lean_size = lean_w / 70.0
+        lean_flow = lean_size ** 0.75
+        super().__init__(
+            v1=_pregnancy_v1(patient, 15.0 * lean_size),
+            cl1=7.0 * lean_flow * organ_clearance_scaler(patient, hepatic_fraction=0.05),
+            v2=22.0 * lean_size,
+            cl2=1.6 * lean_flow,
+            ke0=0.80,
+            cl1_co_exponent=0.25,
+            intravascular_clearance=True,
+        )
+
+
+class NicardipinePK(MammillaryPK):
+    """Three-compartment IV nicardipine PK (ng/mL, input mcg).
+
+    Anchored to Cook 1990 (t1/2_alpha 2.7 min, t1/2_beta 45 min, t1/2_gamma
+    14.4 h, CL ~0.49-0.58 L/min, Css ~30-35 ng/mL per mg/h) and Cheung 1999
+    anesthetized bolus kinetics (peak MAP drop at 56-101 s, 50% recovery in
+    3-7 min). Predominantly hepatic CYP3A4 elimination slows markedly in cirrhosis
+    (Razak 1990) with minor renal contribution (Ahmed 1991). Lipophilic deep
+    peripheral volume V3 scales with total weight, yielding prolonged offset after
+    multi-hour infusions (Bernard 1992; Wallin 1989).
+    """
+
+    def __init__(self, patient: Patient):
+        w = patient.weight
+        lean_w = _lean_weight_kg(patient)
+        lean_size = lean_w / 70.0
+        lean_flow = lean_size ** 0.75
+        clearance_scale, renal_fraction = renal_capacity_scaling(
+            patient, 0.10, hepatic_fraction=0.90,
+        )
+        super().__init__(
+            v1=_pregnancy_v1(patient, 8.5 * lean_size),
+            cl1=0.52 * lean_flow * clearance_scale,
+            v2=45.0 * lean_size,
+            cl2=1.60 * lean_flow,
+            v3=480.0 * (w / 70.0),
+            cl3=0.38 * (w / 70.0) ** 0.75,
+            ke0=1.0,
+            cl1_co_exponent=0.50,
+            renal_fraction=renal_fraction,
+        )
+
+
+class FurosemidePK(MammillaryPK):
+    """Two-compartment IV furosemide PK (mcg/mL, input mg) with urinary excretion tracking.
+
+    Anchored to Hammarlund 1984, Andreasen 1983, Beermann 1977, and Van Wart 2014
+    (Vdss ~9.2 L, CL ~0.162 L/min at 70 kg lean with ~70% active proximal tubular
+    secretion and ~30% nonrenal clearance, normal t1/2_beta ~50-60 min prolonging
+    to 3-4 h in severe CKD). Primary ``ce`` tracks luminal transit equilibration
+    (ke0 0.22 min^-1, onset ~5 min, peak 15-30 min) so ``urinary_excretion_rate_mcg_min``
+    drives loop diuresis directly, while ``ce_cv`` (ke0 0.35 min^-1) drives the
+    rapid 5-15 min extrarenal prostaglandin venodilation (Dikshit 1973; Pickkers 1997).
+    """
+
+    def __init__(self, patient: Patient):
+        lean_w = _lean_weight_kg(patient)
+        lean_size = lean_w / 70.0
+        lean_flow = lean_size ** 0.75
+        clearance_scale, renal_fraction = renal_capacity_scaling(
+            patient, 0.70, hepatic_fraction=0.30,
+        )
+        cl1_total = 0.162 * lean_flow * clearance_scale
+        self._renal_perfusion = 1.0
+        super().__init__(
+            v1=_pregnancy_v1(patient, 5.6 * lean_size),
+            cl1=cl1_total,
+            v2=3.6 * lean_size,
+            cl2=0.20 * lean_flow,
+            ke0=0.22,
+            additional_effect_sites=(("ce_cv", 0.35),),
+            cl1_co_exponent=0.35,
+            renal_fraction=renal_fraction,
+        )
+
+    def reset(self) -> None:
+        super().reset()
+        self._renal_perfusion = 1.0
+
+    def _apply_hemodynamics(
+        self, v_ratio: float, co_ratio: float, renal_perfusion: float = 1.0,
+        blood_volume_l: float | None = None, temp_c: float = 37.0,
+        *, temp_met: float | None = None, temp_dist: float | None = None,
+        rescale_c1: bool = True,
+    ) -> None:
+        self._renal_perfusion = clamp_finite(renal_perfusion, 0.0, 5.0, 1.0)
+        super()._apply_hemodynamics(
+            v_ratio, co_ratio, renal_perfusion,
+            blood_volume_l=blood_volume_l, temp_c=temp_c,
+            temp_met=temp_met, temp_dist=temp_dist,
+            rescale_c1=rescale_c1,
+        )
+
+    @property
+    def renal_clearance_l_min(self) -> float:
+        """Active tubular secretion clearance (L/min) scaled by CKD, perfusion, and circulation."""
+        if self._pending_hemo is not None:
+            self._flush_hemodynamics()
+        return (
+            self.cl1_base
+            * self.renal_fraction
+            * self._renal_perfusion
+            * self.circulation
+            * self.cl1_scale
+        )
+
+    @property
+    def urinary_excretion_rate_mcg_min(self) -> float:
+        """Lagged luminal furosemide delivery rate (mcg/min) driving loop diuresis."""
+        if self.state.ce <= 0.0:
+            return 0.0
+        return self.renal_clearance_l_min * self.state.ce * 1000.0
+
+
+class AdenosinePK(MammillaryPK):
+    """Ultra-rapid IV bolus adenosine PK (mcg/mL, input mg) with circulation-gated cardiac transit.
+
+    Whole-blood erythrocyte nucleoside uptake and deamination clear plasma adenosine
+    independently of hepatic/renal function (t1/2 ~1.2 s; Möser 1989; Klabunde 1983).
+    A 6-stage circulation-gated venous transit chain reproduces peripheral IV arrival
+    (~12-15 s; Rankin 1989) with a sharp 3-10 s AV-nodal pulse, while
+    central venous injection bypasses peripheral vein transit for ~5 s onset and
+    ~2.2x effective cardiac potency (McIntosh-Yellin 1993).
+    """
+
+    _TRANSIT_STAGES = 6
+    _K_TRANSIT_PER_SEC = 0.52
+    _KE0_PER_SEC = 0.85
+    _CENTRAL_ENTRY_STAGE = 3
+    _CENTRAL_SURVIVAL_GAIN = 1.15
+
+    def __init__(self, patient: Patient):
+        lean_size = _lean_weight_kg(patient) / 70.0
+        v1 = _pregnancy_v1(patient, 4.5 * lean_size)
+        k10_per_min = math.log(2.0) / (1.2 / 60.0)
+        self._transit = [0.0] * self._TRANSIT_STAGES
+        self._pre_pause_circ = 0.0
+        super().__init__(
+            v1=v1,
+            cl1=k10_per_min * v1,
+            ke0=self._KE0_PER_SEC * 60.0,
+            intravascular_clearance=True,
+            **_NO_CO_COVARIATE,
+        )
+
+    def reset(self) -> None:
+        super().reset()
+        self._transit = [0.0] * self._TRANSIT_STAGES
+        self._pre_pause_circ = 0.0
+
+    def has_mass(self) -> bool:
+        s = self.state
+        if s.c1 > 1e-12 or s.ce > 1e-12:
+            return True
+        return any(val > 1e-12 for val in self._transit)
+
+    def _apply_hemodynamics(
+        self, v_ratio: float, co_ratio: float, renal_perfusion: float = 1.0,
+        blood_volume_l: float | None = None, temp_c: float = 37.0,
+        *, temp_met: float | None = None, temp_dist: float | None = None,
+        rescale_c1: bool = True,
+    ) -> None:
+        old_v1 = self._v1
+        super()._apply_hemodynamics(
+            v_ratio, co_ratio, renal_perfusion,
+            blood_volume_l=blood_volume_l, temp_c=temp_c,
+            temp_met=temp_met, temp_dist=temp_dist,
+            rescale_c1=rescale_c1,
+        )
+        if rescale_c1 and self._v1 > 0.0 and self._v1 != old_v1:
+            scale = old_v1 / self._v1
+            for idx in range(self._TRANSIT_STAGES):
+                self._transit[idx] *= scale
+
+    def give_central_bolus(self, dose_mg: float) -> None:
+        """Inject a central-line bolus directly into the distal cardiac transit pool."""
+        if not math.isfinite(dose_mg) or dose_mg <= 0.0:
+            return
+        self._transit[self._CENTRAL_ENTRY_STAGE] += self._CENTRAL_SURVIVAL_GAIN * dose_mg / max(1e-6, self.v1)
+
+    @property
+    def total_bolus_concentration(self) -> float:
+        """Combined plasma and venous-transit bolus load (mg/L = mcg/mL) across routes."""
+        return max(0.0, float(self.state.c1)) + sum(max(0.0, val) for val in self._transit)
+
+    def projected_bolus_concentration(self, dose_mg: float, *, central: bool = False) -> float:
+        """Projected combined bolus load after an additional peripheral or central dose."""
+        gain = self._CENTRAL_SURVIVAL_GAIN if central else 1.0
+        return self.total_bolus_concentration + gain * max(0.0, float(dose_mg)) / max(1e-6, float(self.v1))
+
+    def remove_blood(self, volume_l: float, baseline_blood_volume_l: float) -> None:
+        if not self.has_mass():
+            return
+        keep = self._blood_loss_keep_fraction(volume_l, baseline_blood_volume_l)
+        self.state.c1 *= keep
+        for idx in range(self._TRANSIT_STAGES):
+            self._transit[idx] *= keep
+
+    def step(self, dt_sec: float, input_rate_per_sec: float) -> PKState:
+        s = self.state
+        if not math.isfinite(dt_sec) or dt_sec <= 0.0 or not math.isfinite(input_rate_per_sec):
+            return s
+        if input_rate_per_sec < 0.0:
+            input_rate_per_sec = 0.0
+        if input_rate_per_sec <= 0.0 and not self.has_mass():
+            return s
+        if self._pending_hemo is not None:
+            self._flush_hemodynamics()
+        dt_eff = min(dt_sec, _MAX_PK_STEP_SEC)
+        v1 = max(1e-6, self.v1)
+        k_clear = self.elimination_clearance / (v1 * 60.0)
+        circ = clamp01(self.circulation)
+        if circ > 0.0:
+            self._pre_pause_circ = circ
+        # Once an adenosine bolus is actively blocking the AV node (ce > 0.05),
+        # keep the local central wave advancing smoothly at the pre-pause flow
+        # rather than chattering across the pause threshold when ventricular CO
+        # momentarily drops to zero; pre-existing arrest (ce == 0) still blocks delivery.
+        flow_circ = self._pre_pause_circ if (circ == 0.0 and s.ce > 0.05 and self._pre_pause_circ > 0.0) else circ
+        k_tr = self._K_TRANSIT_PER_SEC * flow_circ
+        u_conc_s = input_rate_per_sec / v1
+        n_sub = max(1, min(4000, math.ceil(dt_eff / 0.02)))
+        h = dt_eff / n_sub
+        e_clear = math.exp(-k_clear * h) if k_clear > 0.0 else 1.0
+        u_step = (u_conc_s / k_clear) * (1.0 - e_clear) if k_clear > 1e-12 else (u_conc_s * h)
+        a_tr = -math.expm1(-k_tr * h) if k_tr > 0.0 else 0.0
+        e_tr_stasis = math.exp(-0.55 * k_clear * (1.0 - flow_circ) * h) if flow_circ < 1.0 else 1.0
+        k_e0_in = self._KE0_PER_SEC * flow_circ
+        # Local endothelial/erythrocyte uptake and A1 dissociation clear the AV-node
+        # biophase even during transient zero-flow ventricular pauses (Möser 1989;
+        # Belardinelli 1989), preventing arrest deadlock.
+        k_e0_out = self._KE0_PER_SEC
+        e_ce = math.exp(-k_e0_out * h)
+        in_ce_gain = (k_e0_in / k_e0_out) * (1.0 - e_ce)
+        c1 = s.c1
+        ce = s.ce
+        tr = self._transit
+        n_stages = self._TRANSIT_STAGES
+        for _ in range(n_sub):
+            c1_next = c1 * e_clear + u_step
+            if flow_circ > 0.0:
+                src = 0.5 * (c1 + c1_next)
+                for j in range(n_stages):
+                    prev = tr[j]
+                    nxt = (prev + (src - prev) * a_tr) * e_tr_stasis
+                    tr[j] = nxt
+                    src = 0.5 * (prev + nxt)
+                ce = ce * e_ce + src * in_ce_gain
+            else:
+                if e_tr_stasis < 1.0:
+                    for j in range(n_stages):
+                        tr[j] *= e_tr_stasis
+                ce = ce * e_ce
+            c1 = c1_next
+        if c1 <= 1e-12 and ce <= 1e-12 and max(tr) <= 1e-12:
+            s.c1 = 0.0
+            s.ce = 0.0
+            for j in range(n_stages):
+                tr[j] = 0.0
+            self._pre_pause_circ = 0.0
+        else:
+            s.c1 = c1
+            s.ce = ce
+        return s
+
+    def simulate_decay(self, target_fraction: float = 0.5, max_seconds: int = 3600) -> float:
+        import copy
+
+        ce_target = self.state.ce * target_fraction
+        if ce_target <= 0.0:
+            return 0.0
+        horizon = min(max_seconds, 120)
+        if horizon <= 0:
+            return 0.0
+        clone = copy.deepcopy(self)
+        step_s = 0.25
+        n_steps = round(horizon / step_s)
+        for idx in range(1, n_steps + 1):
+            clone.step(step_s, 0.0)
+            if clone.state.ce <= ce_target:
+                return (idx * step_s) / 60.0
+        return horizon / 60.0
 
 
 # Adrenergic and muscarinic antagonists ----------------------------------------

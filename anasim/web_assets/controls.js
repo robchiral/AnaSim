@@ -132,6 +132,10 @@ const ISO_DRUG_CLASS = {
   vaso: "vasopressor",
   dobu: "vasopressor",
   milri: "antihypertensive",
+  nitroglycerin: "antihypertensive",
+  nicardipine: "antihypertensive",
+  furosemide: "misc",
+  adenosine: "misc",
   esmolol: "antihypertensive",
   labetalol: "antihypertensive",
   epi: "vasopressor",
@@ -183,10 +187,10 @@ const medicationGroups = [
   { name: "Opioids", keys: ["fentanyl", "remi", "hydromorphone", "morphine"], open: true },
   { name: "Neuromuscular block and reversal", keys: ["roc", "succinylcholine", "sugammadex", "neostigmine"], open: true },
   { name: "Vasopressors and anticholinergics", keys: ["phenyl", "ephedrine", "nore", "epi", "vaso", "atropine", "glyco"], open: true },
-  { name: "Beta-blockers, inotropes, and antiarrhythmics", keys: ["esmolol", "labetalol", "dobu", "milri", "lidocaine", "amiodarone"], open: false },
+  { name: "Vasodilators, beta-blockers, inotropes, and antiarrhythmics", keys: ["nitroglycerin", "nicardipine", "esmolol", "labetalol", "dobu", "milri", "lidocaine", "amiodarone", "adenosine"], open: false },
   {
     name: "Electrolytes, acid-base, and glucose",
-    keys: ["calcium_chloride", "sodium_bicarbonate", "magnesium_sulfate", "insulin", "d50w", "d10w"],
+    keys: ["furosemide", "calcium_chloride", "sodium_bicarbonate", "magnesium_sulfate", "insulin", "d50w", "d10w"],
     open: false,
   },
   { name: "Anticoagulation and hemostasis", keys: ["heparin", "protamine", "txa"], open: false },
@@ -198,6 +202,10 @@ const medicationGroups = [
 ];
 const neuraxialSearchText = "neuraxial anesthesia spinal epidural catheter bupivacaine ropivacaine lidocaine block level";
 const medicationSearchTerms = {
+  nitroglycerin: "NTG GTN tridil nitrate vasodilator preload angina ischemia pulmonary edema",
+  nicardipine: "cardene CCB calcium channel blocker dihydropyridine vasodilator hypertension",
+  furosemide: "lasix loop diuretic urine pulmonary edema overload hypokalemia",
+  adenosine: "adenocard SVT supraventricular tachycardia AV block pause antiarrhythmic",
   dexmedetomidine: "precedex dex alpha2 sedation shivering bradycardia",
   neostigmine: "reversal anticholinesterase prostigmin",
   dantrolene: "malignant hyperthermia MH",
@@ -2573,7 +2581,7 @@ export class Controls {
       }
       return result;
     };
-    $("c-position-row").hidden = info.patient.gestational_age_weeks === 0;
+    $("c-position-row").hidden = false;
     const posSelect = $("c-position");
     posSelect.onchange = () => this.sendSelect(
       posSelect, "position", { position: posSelect.value },
@@ -2904,15 +2912,7 @@ export class Controls {
     this.syncCrisisProcedures(c);
     const posRow = this.el("c-position-row");
     if (posRow) {
-      const showPosition = Boolean(
-        this.pregnant
-        || c.position === "left_lateral"
-        || c.neuraxial?.active
-        || c.neuraxial?.epidural_catheter
-        || c.embolism?.vae_active
-        || (c.embolism?.vae_air_ml ?? 0) > 1
-      );
-      setHidden(posRow, !showPosition);
+      setHidden(posRow, false);
       const posLabel = this.el("c-position-label");
       if (posLabel) setText(posLabel, this.pregnant ? "Maternal position" : "Patient position");
     }

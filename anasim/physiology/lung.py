@@ -225,6 +225,7 @@ class LungAeration:
         self.chest_wall_elastance_add = 0.0  # Additive Ecw (cmH2O/L at 60 kg PBW), e.g. pneumoperitoneum
         self.closing_pressure_add = 0.0  # Additive dependent airway closing pressure (cmH2O), e.g. pneumoperitoneum
         self.hpv_keep_factor = 1.0  # Intact hypoxic pulmonary vasoconstriction fraction (0.25-1.0)
+        self.vasodilator_hpv_inhib = 0.0  # Direct IV vasodilator HPV inhibition in atelectatic units (0-1)
         self.pressure_transmission = 1.0
         self.pulmonary_circulation = 1.0  # Pulmonary perfusion fraction (0-1) governing gas absorption
         self.elapsed = 0.0
@@ -263,8 +264,14 @@ class LungAeration:
             else 1.0
         )
         hpv_shunt_mult = 1.0 + 0.45 * (1.0 - hpv_keep)
+        vaso_hpv = (
+            clamp01(self.vasodilator_hpv_inhib)
+            if not math.isnan(self.vasodilator_hpv_inhib)
+            else 0.0
+        )
+        vaso_atel_mult = 1.0 + 0.85 * vaso_hpv if vaso_hpv > 0.0 else 1.0
         base_shunt = (
-            self.atelectasis_shunt * self.atelectatic
+            self.atelectasis_shunt * self.atelectatic * vaso_atel_mult
             + (1.0 - self.atelectatic) * self.flooded * hpv_shunt_mult
         )
         if self.collapse_deficit > 0.36:
@@ -274,7 +281,7 @@ class LungAeration:
         else:
             base_shunt = min(0.70, base_shunt)
         if self.closure_absorption_shunt > 0.0:
-            closure_shunt = clamp01(self.closure_absorption_shunt)
+            closure_shunt = clamp01(self.closure_absorption_shunt * vaso_atel_mult)
             base_shunt = min(0.75, base_shunt + (1.0 - base_shunt) * closure_shunt)
         if self.bronch_absorption_shunt > 0.0:
             bronch_shunt = clamp01(self.bronch_absorption_shunt * hpv_shunt_mult)
