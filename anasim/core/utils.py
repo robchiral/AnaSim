@@ -8,6 +8,7 @@ from anasim.core.constants import (
     GAMMA_MAX,
     HILL_EPSILON,
 )
+from anasim.patient.domain import require_bool as require_bool
 
 
 def clamp(value: float, low: float, high: float) -> float:
@@ -56,13 +57,6 @@ def clamp01(value: float) -> float:
 
 _POWERS_600 = np.arange(1, 601, dtype=float)
 _POWERS_600.flags.writeable = False
-
-
-def require_bool(name: str, value: object) -> bool:
-    """Validate that a boolean flag is an actual bool rather than a coerced string or number."""
-    if not isinstance(value, bool):
-        raise ValueError(f"{name} must be a boolean")
-    return value
 
 
 def fill_response_rows(rows: np.ndarray, transition: np.ndarray, target: int) -> None:

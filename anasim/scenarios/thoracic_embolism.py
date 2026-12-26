@@ -14,8 +14,8 @@ from anasim.core.action_log import (
     ACTION_LUNG_ISOLATION,
     ACTION_PERICARDIOCENTESIS,
     ACTION_POSITION,
-    ACTION_TCI_TARGET,
 )
+from anasim.core.monitors import display_int
 from anasim.core.projection import assisted_positive_pressure
 from anasim.core.state import AirwayType
 
@@ -34,6 +34,7 @@ from .base import (
     format_unmet_int,
     full_cpb_bypass,
     has_arterial_ecmo_support,
+    infusion_delivered,
     is_circulating,
     monitor_value,
     patient_stable,
@@ -332,11 +333,18 @@ def create_venous_air_embolism() -> Scenario:
 
     def prepare(engine) -> None:
         phase.reset()
+        if engine.hemo.position != "sitting":
+            engine.set_position("sitting")
         _setup_embolism_fio2(engine)
 
     def start_vae(engine) -> None:
         phase.mark_started()
         engine.start_venous_air_embolism(rate_ml_min=95.0, initial_bolus_ml=25.0)
+
+    def flood_and_lower(engine) -> None:
+        engine.stop_venous_air_embolism()
+        if engine.hemo.position == "sitting":
+            engine.set_position("supine")
 
     def vae_apparent(engine) -> bool:
         return phase.started and engine.embolism.vae_obstruction >= 0.30
@@ -402,7 +410,7 @@ def create_venous_air_embolism() -> Scenario:
                 available=lambda e: e.embolism.vae_active and (
                     phase.visible or vae_apparent(e) or _vae_aspirated(e) or _vae_o2_after_onset(e)
                 ),
-                apply=lambda e: e.stop_venous_air_embolism(),
+                apply=flood_and_lower,
             ),
         ),
         steps=[
@@ -723,7 +731,11 @@ def create_pulmonary_embolism() -> Scenario:
 
 
 def create_olv_hypoxemia() -> Scenario:
+    recovery_since: float | None = None
+
     def prepare(engine) -> None:
+        nonlocal recovery_since
+        recovery_since = None
         engine.set_position("left_lateral")
         equilibrate_maintenance_fio2(engine, target_fio2=0.60, min_air_l_min=1.2, air_vo2_factor=4.0)
         engine.set_vaporizer(3.0)
@@ -732,26 +744,47 @@ def create_olv_hypoxemia() -> Scenario:
         engine.set_lung_isolation("dlt_left", isolated_lung="right", dlt_size_fr=engine.one_lung.default_dlt_size_fr)
         preroll_scenario(engine, 240.0, dt=2.0, settle_s=15.0)
 
+    def _right_olv_active(engine) -> bool:
+        ol = engine.one_lung
+        return (
+            ol.is_intentional_olv
+            and ol.isolated_lung == "right"
+            and ol.ventilated_lung == "left"
+        )
+
     def _peep_optimized(engine) -> bool:
         peep = float(engine.vent.settings.peep)
         return 5.0 <= peep <= 10.0
 
     def _volatile_reduced_or_tiva(engine) -> bool:
         vap_setting = engine.vaporizer.state.setting if engine.vaporizer.state.is_on else 0.0
-        vap_low = vap_setting <= 1.2
-        prop_started = (
+        if vap_setting <= 1.2:
+            return True
+        prop_tci = engine.tci.get("propofol")
+        prop_active = (
             engine.infusion_rates.get("propofol", 0.0) > 0.0
-            or "propofol" in engine.tci
-            or bool(
-                engine.actions.since_case(
-                    ACTION_DRUG_BOLUS, ACTION_INFUSION_RATE, ACTION_TCI_TARGET, labels=("propofol",),
-                )
-            )
+            or (prop_tci is not None and prop_tci.target >= 1.5)
+            or engine.state.propofol_ce >= 1.5
         )
-        return vap_low or (prop_started and vap_setting <= 1.6)
+        return prop_active and vap_setting <= 1.6
 
-    def _cpap_applied(engine) -> bool:
-        return engine.one_lung.is_intentional_olv and engine.one_lung.nondep_cpap_cmh2o >= 3.0
+    def _cpap_delivered_in_range(engine) -> bool:
+        return _right_olv_active(engine) and 3.0 <= engine.one_lung.delivered_nondep_cpap_cmh2o <= 8.0
+
+    def _reinflated_right_lung(engine) -> bool:
+        # Walk isolation history in order so only a successful O2 reinflation while the right lung
+        # was actively isolated counts (reinflate records only when O2 supply succeeded).
+        cur_right = True
+        for rec in engine.actions.since_case(ACTION_LUNG_ISOLATION):
+            if rec.label == "nondep_reinflate":
+                if cur_right:
+                    return True
+            elif rec.label == "nondep_cpap":
+                continue
+            else:
+                mode_part, _, iso_part = rec.label.partition(":")
+                cur_right = mode_part != "none" and iso_part == "right"
+        return False
 
     def check_o2_100(engine) -> tuple[bool, str]:
         return require_oxygen_flow(6.0)(engine)
@@ -761,27 +794,65 @@ def create_olv_hypoxemia() -> Scenario:
         if not _peep_optimized(engine):
             missing.append("Set dependent PEEP to 5-10 cmH₂O (avoid PEEP ≥ 12 cmH₂O)")
         if not _volatile_reduced_or_tiva(engine):
-            missing.append("Reduce sevoflurane (≤ 1.2%) or transition to propofol TIVA to restore HPV")
+            missing.append("Reduce sevoflurane (≤ 1.2%, or ≤ 1.6% with ongoing propofol TIVA) to restore HPV")
         return not missing, "; ".join(missing)
 
     def check_cpap(engine) -> tuple[bool, str]:
-        if not engine.one_lung.is_intentional_olv:
-            return True, ""
-        met = _cpap_applied(engine)
+        if not _right_olv_active(engine):
+            return False, "Restore right-lung isolation (left-lung ventilation) before applying non-dependent CPAP"
+        delivered = engine.one_lung.delivered_nondep_cpap_cmh2o
+        requested = engine.one_lung.nondep_cpap_cmh2o
+        if delivered > 8.0:
+            return False, "Keep non-dependent CPAP within 3-8 cmH₂O to preserve surgical exposure"
+        if requested >= 3.0 and delivered < 3.0:
+            return False, "Restore O₂ supply so non-dependent CPAP delivers 3-8 cmH₂O"
+        met = 3.0 <= delivered <= 8.0
         return met, "" if met else "Open Machine → Airway tools, reinflate non-dep lung, and apply 3-8 cmH₂O Non-dep CPAP"
 
-    def check_olv_recovered(engine) -> tuple[bool, str]:
+    def _olv_recovery_instant(engine) -> tuple[bool, list[str]]:
         missing = []
+        if not _right_olv_active(engine):
+            missing.append("Maintain right-lung isolation (left-lung ventilation)")
         airway_ok, airway_msg = _ventilated_airway(engine)
         if not airway_ok:
             missing.append(airway_msg)
+        if engine.one_lung.surgical_exposure_impaired or engine.one_lung.delivered_nondep_cpap_cmh2o > 8.0:
+            missing.append("Keep non-dependent CPAP ≤ 8 cmH₂O to preserve surgical exposure")
         for check in (require_oxygenation(94.0), require_map_at_least(65.0)):
             ok, msg = check(engine)
             if not ok:
                 missing.append(msg)
         if engine.state.pao2 < 95.0:
-            missing.append(f"PaO₂: {engine.state.pao2:.0f}/95+ mmHg")
-        return not missing, "; ".join(missing)
+            missing.append(f"PaO₂: {format_unmet_int(engine.state.pao2, low=95.0)}/95+ mmHg")
+        return not missing, missing
+
+    def check_olv_recovered(engine) -> tuple[bool, str]:
+        nonlocal recovery_since
+        ok, missing = _olv_recovery_instant(engine)
+        now = engine.state.time
+        if not ok or not patient_stable(engine):
+            recovery_since = None
+            if not missing:
+                missing.append("Reassess oxygenation and perfusion")
+            return False, "; ".join(missing)
+        if recovery_since is None or now < recovery_since:
+            recovery_since = now
+        sustained = now - recovery_since
+        if sustained < 10.0 - 1e-6:
+            return False, f"Sustain OLV oxygenation and stability ({format_unmet_int(sustained, low=10.0)}/10 s)"
+        return True, ""
+
+    def _olv_cue_text(engine) -> str:
+        spo2 = engine.state.display_spo2
+        if math.isfinite(spo2):
+            return (
+                "During right-lung isolation on low dependent PEEP and high-MAC sevoflurane, "
+                f"SpO₂ has dropped to {int(display_int(spo2))}% and arterial PaO₂ is falling."
+            )
+        return (
+            "During right-lung isolation on low dependent PEEP and high-MAC sevoflurane, "
+            "oxygenation is deteriorating and arterial PaO₂ is falling."
+        )
 
     return Scenario(
         id="olv_hypoxemia",
@@ -796,10 +867,8 @@ def create_olv_hypoxemia() -> Scenario:
             CaseEvent(
                 id="olv_cue",
                 at=2.0,
-                cue=(
-                    "During right-lung isolation on low dependent PEEP and high-MAC sevoflurane, "
-                    "SpO₂ has dropped into the upper 80s and arterial PaO₂ is falling."
-                ),
+                when=lambda e: _right_olv_active(e) and e.state.sao2 < 94.0,
+                cue=_olv_cue_text,
                 apply=lambda _e: None,
             ),
         ),
@@ -811,7 +880,7 @@ def create_olv_hypoxemia() -> Scenario:
                     "Confirm unilateral dependent breath sounds (<b>Exam & labs → Chest</b>) and switch "
                     "to <b>100% O₂</b> (O₂ ≥ 6 L/min, air and N₂O 0 L/min).<br><br>"
                     "<i>Because right-to-left shunt through the non-ventilated lung exceeds 30%, 100% O₂ gives "
-                    "only partial relief unless shunt is reduced.</i>"
+                    "only partial relief unless shunt is reduced. Brief two-lung rescue is acceptable if hypoxemia becomes severe.</i>"
                 ),
                 check_requirements=check_o2_100,
                 target_tab="Machine",
@@ -820,9 +889,9 @@ def create_olv_hypoxemia() -> Scenario:
                 id="OPTIMIZE_PEEP_AND_HPV",
                 title="Optimize dependent PEEP and protect HPV",
                 instruction=(
-                    "Increase dependent <b>PEEP to 6-8 cmH₂O</b> (avoiding excessive PEEP ≥ 12-15 cmH₂O, which "
-                    "diverts blood back to the collapsed right lung), and <b>reduce sevoflurane (≤ 1.0%)</b> while "
-                    "transitioning to <b>propofol TIVA</b> to relieve volatile HPV inhibition."
+                    "Increase dependent <b>PEEP to 5-10 cmH₂O</b> (typically 6-8 cmH₂O; avoid excessive PEEP ≥ 12-15 cmH₂O, "
+                    "which diverts blood back to the collapsed right lung), and <b>reduce sevoflurane to ≤ 1.2%</b> "
+                    "(or <b>≤ 1.6% with ongoing propofol TIVA</b>) to relieve volatile HPV inhibition."
                 ),
                 check_requirements=check_peep_and_hpv,
                 target_tab="Machine",
@@ -831,8 +900,8 @@ def create_olv_hypoxemia() -> Scenario:
                 id="APPLY_NONDEP_CPAP",
                 title="Reinflate and apply non-dependent O₂ CPAP",
                 instruction=(
-                    "Open <b>Machine → Airway tools</b>, select <b>Reinflate non-dep</b>, and set "
-                    "<b>Non-dep CPAP to 5 cmH₂O</b> (3-8 cmH₂O avoids obstructing surgical exposure).<br><br>"
+                    "With right-lung isolation active, open <b>Machine → Airway tools</b>, select <b>Reinflate non-dep</b>, "
+                    "and set <b>Non-dep CPAP to 3-8 cmH₂O</b> (e.g. 5 cmH₂O; higher CPAP obstructs surgical exposure).<br><br>"
                     "<i>Apneic oxygenation across patent non-dependent alveoli markedly lowers shunt without depressing CO.</i>"
                 ),
                 check_requirements=check_cpap,
@@ -842,8 +911,8 @@ def create_olv_hypoxemia() -> Scenario:
                 id="CONFIRM_OLV_OXYGENATION",
                 title="Confirm OLV oxygenation and stability",
                 instruction=(
-                    "Verify sustained <b>SpO₂ ≥ 94%</b> (PaO₂ ≥ 95 mmHg, check ABG if desired) and "
-                    "<b>MAP ≥ 65 mmHg</b> while preserving one-lung isolation."
+                    "Verify sustained (≥ 10 s) <b>SpO₂ ≥ 94%</b> (PaO₂ ≥ 95 mmHg, check ABG if desired) and "
+                    "<b>MAP ≥ 65 mmHg</b> while maintaining right-lung isolation and left-lung ventilation."
                 ),
                 check_requirements=check_olv_recovered,
             ),
@@ -867,56 +936,131 @@ def create_olv_hypoxemia() -> Scenario:
                 id="hpv_protected",
                 label="Reduced volatile HPV inhibition (lowered sevoflurane / switched to TIVA)",
                 check=_volatile_reduced_or_tiva,
-                review="High-MAC volatiles attenuate hypoxic pulmonary vasoconstriction; switching toward propofol TIVA lowers OLV shunt and raises PaO₂.",
+                review="High-MAC volatiles attenuate hypoxic pulmonary vasoconstriction; lowering sevoflurane or switching to ongoing propofol TIVA lowers OLV shunt and raises PaO₂.",
                 milestone=True,
             ),
             CaseOutcome(
                 id="nondep_cpap",
-                label="Applied non-dependent lung O₂ CPAP (or reinflated non-dependent lung)",
-                check=lambda e: (
-                    _cpap_applied(e)
-                    or bool(e.actions.since_case(ACTION_LUNG_ISOLATION, labels=("nondep_cpap", "nondep_reinflate")))
-                ),
-                review="Apply 3-6 cmH₂O O₂ CPAP to the non-dependent lung after a brief reinflation breath to maximize apneic oxygenation.",
+                label="Delivered non-dependent lung O₂ CPAP (3-8 cmH₂O) or reinflated right lung",
+                check=lambda e: _cpap_delivered_in_range(e) or _reinflated_right_lung(e),
+                review="Apply 3-8 cmH₂O delivered O₂ CPAP to the isolated right lung after a brief O₂ reinflation breath to maximize apneic oxygenation.",
                 milestone=True,
             ),
             CaseOutcome(
                 id="stabilized",
-                label="Restored oxygenation and perfusion (SpO₂ ≥ 94%, MAP ≥ 65)",
-                check=lambda e: check_olv_recovered(e)[0] and patient_stable(e),
-                review="Verify stable PaO₂, SpO₂, and hemodynamics after stepwise OLV hypoxemia rescue.",
+                label="Sustained OLV oxygenation and perfusion (SpO₂ ≥ 94%, MAP ≥ 65)",
+                check=lambda e: check_olv_recovered(e)[0],
+                review="Verify sustained PaO₂, SpO₂, and hemodynamics under right-lung isolation after stepwise OLV hypoxemia rescue.",
             ),
         ),
     )
 
 
 def create_cardiac_tamponade() -> Scenario:
+    _DRAIN_LABELS = ("pericardiocentesis_drain", "surgical_window", "pericardiocentesis")
+    _BRIDGE_FLUIDS = ("crystalloid", "plasmalyte", "saline", "colloid", "blood")
+    _BRIDGE_DRUGS = ("nore", "epi", "phenyl", "dobu", "ephedrine", "ketamine")
+
     def prepare(engine) -> None:
-        engine.start_tamponade(rate_ml_min=4.0, initial_volume_ml=225.0)
+        if engine.hemo.position != "supine":
+            engine.set_position("supine")
+        scale = engine.tamponade._scale
+        init_vol = round(225.0 * scale, 1)
+        rate_ml_min = round(4.0 * scale, 2)
+        engine.start_tamponade(rate_ml_min=rate_ml_min, initial_volume_ml=init_vol)
         preroll_scenario(engine, 45.0, dt=0.5, settle_s=10.0)
+        # Verify perfusing, awake tamponade with RA systolic and RV early diastolic collapse
+        # across supported body sizes and phenotypes.
+        for _ in range(3):
+            tamp = engine.tamponade
+            p_peri = tamp.pericardial_pressure_mmhg
+            perfusing = (
+                engine.spontaneous_circulation
+                and not engine.state.cardiac_arrest
+                and math.isfinite(engine.state.map)
+                and engine.state.map >= 52.0
+                and engine.state.loc < 0.5
+            )
+            echo_ready = tamp.ra_systolic_collapse and tamp.rv_diastolic_collapse
+            if perfusing and echo_ready and 11.0 <= p_peri <= 17.5:
+                break
+            if not perfusing or p_peri > 17.5:
+                if engine.state.cardiac_arrest or not engine.spontaneous_circulation:
+                    engine._clear_crisis_induced_arrhythmia(force=True)
+                target_p = max(10.5, min(13.5, p_peri - 2.5 if perfusing else 12.5))
+                tamp.effusion_ml = min(tamp.effusion_ml, tamp.volume_for_pressure_mmhg(target_p))
+            else:
+                target_p = min(15.5, max(13.8, p_peri + 1.8))
+                tamp.effusion_ml = max(tamp.effusion_ml, tamp.volume_for_pressure_mmhg(target_p))
+            engine._sync_tamponade_state()
+            preroll_scenario(engine, 10.0, dt=0.5, settle_s=5.0)
+
+    def _first_drain_time(engine) -> float:
+        drains = engine.actions.since_case(ACTION_PERICARDIOCENTESIS, labels=_DRAIN_LABELS)
+        return drains[0].time if drains else math.inf
 
     def _tamponade_drained(engine) -> bool:
-        return engine.tamponade.drained and bool(engine.actions.since_case(ACTION_PERICARDIOCENTESIS))
+        return engine.tamponade.drained and bool(
+            engine.actions.since_case(ACTION_PERICARDIOCENTESIS, labels=_DRAIN_LABELS)
+        )
 
-    def _echo_checked(engine) -> bool:
-        return any(r.label.startswith("cardiac:") for r in engine.actions.since_case(ACTION_EXAM))
+    def _echo_confirmed(engine) -> bool:
+        drain_t = _first_drain_time(engine)
+        return any(
+            r.label.startswith("cardiac:")
+            and r.time <= drain_t + 1e-9
+            and "pericardial effusion" in r.label.lower()
+            for r in engine.actions.since_case(ACTION_EXAM)
+        )
 
     def _hemo_supported(engine) -> bool:
-        fluid_given = sum(r.amount for r in engine.actions.since_case(ACTION_FLUID)) >= 200.0
-        drug_support = bool(
-            engine.actions.since_case(
-                ACTION_DRUG_BOLUS, ACTION_INFUSION_RATE,
-                labels=("nore", "epi", "phenyl", "dobu", "ephedrine", "ketamine"),
-            )
+        drain_t = _first_drain_time(engine)
+        now = engine.state.time
+        cutoff = min(now, drain_t)
+        fluids = [
+            r for r in engine.actions.since_case(ACTION_FLUID, labels=_BRIDGE_FLUIDS)
+            if r.time < cutoff - 1e-9
+        ]
+        ordered_ml = sum(r.amount for r in fluids if r.amount > 0.0)
+        pending_ml = sum(
+            inf.remaining_ml
+            for inf in engine.pending_infusions
+            if inf.label in _BRIDGE_FLUIDS and inf.ordered_at < cutoff - 1e-9
         )
-        return fluid_given or drug_support or _tamponade_drained(engine)
+        # Require fluid ordered before drainage with positive elapsed delivery time.
+        fluid_delivered = ordered_ml >= 200.0 and (ordered_ml - pending_ml) > 1e-3
+
+        bolus_given = any(
+            r.amount > 0.0 and r.time <= drain_t + 1e-9
+            for r in engine.actions.since_case(ACTION_DRUG_BOLUS, labels=_BRIDGE_DRUGS)
+        )
+        infusion_given = any(
+            infusion_delivered(
+                tuple(
+                    r for r in engine.actions.since_case(ACTION_INFUSION_RATE, labels=(drug,))
+                    if r.time <= drain_t + 1e-9
+                ),
+                cutoff,
+                1e-6,
+            )
+            for drug in ("nore", "epi", "phenyl", "dobu", "ketamine")
+        )
+        return fluid_delivered or bolus_given or infusion_given
+
+    def _bridge_exempt(engine) -> bool:
+        return (
+            _tamponade_drained(engine)
+            and engine.tamponade.pericardial_pressure_mmhg < 4.0
+            and math.isfinite(engine.state.map)
+            and engine.state.map >= 65.0
+        )
 
     def check_echo_or_drained(engine) -> tuple[bool, str]:
-        met = _echo_checked(engine) or _tamponade_drained(engine)
+        met = _echo_confirmed(engine) or _tamponade_drained(engine)
         return met, "" if met else "Perform bedside Heart & echo exam under Exam & labs"
 
     def check_support(engine) -> tuple[bool, str]:
-        met = _hemo_supported(engine)
+        met = _hemo_supported(engine) or _tamponade_drained(engine)
         return met, "" if met else "Give cautious IV crystalloid (250-500 mL), vasopressor/inotrope, or ketamine (0.5-1 mg/kg) while preserving spontaneous breathing"
 
     def check_drained(engine) -> tuple[bool, str]:
@@ -952,6 +1096,7 @@ def create_cardiac_tamponade() -> Scenario:
             CaseEvent(
                 id="tamponade_cue",
                 at=2.0,
+                when=lambda e: not e.tamponade.drained and e.tamponade.pericardial_pressure_mmhg >= 7.5,
                 cue=(
                     "The patient is tachycardic and hypotensive with a narrow pulse pressure, elevated CVP, "
                     "and marked inspiratory dips on the arterial waveform (pulsus paradoxus)."
@@ -966,7 +1111,7 @@ def create_cardiac_tamponade() -> Scenario:
                 instruction=(
                     "Elevated CVP, narrow pulse pressure, and respiratory swings on the arterial trace indicate "
                     "<b>cardiac tamponade</b>. Open <b>Exam & labs</b> and perform <b>Heart & echo</b> (and "
-                    "<b>Pulse & skin</b>) to confirm pericardial effusion with RA/RV diastolic collapse and pulsus paradoxus."
+                    "<b>Pulse & skin</b>) to confirm pericardial effusion with RA systolic and RV early diastolic collapse and pulsus paradoxus."
                 ),
                 check_requirements=check_echo_or_drained,
                 target_tab="Labs",
@@ -1011,14 +1156,15 @@ def create_cardiac_tamponade() -> Scenario:
             CaseOutcome(
                 id="echo_confirmed",
                 label="Confirmed pericardial tamponade with bedside echocardiography",
-                check=_echo_checked,
-                review="Perform focused cardiac ultrasound to confirm pericardial effusion, RA/RV diastolic collapse, and IVC plethora.",
+                check=_echo_confirmed,
+                review="Perform focused cardiac ultrasound before drainage to confirm pericardial effusion, RA systolic and RV early diastolic collapse, and IVC plethora.",
                 milestone=True,
             ),
             CaseOutcome(
                 id="hemodynamic_bridge",
                 label="Supported circulation cautiously (fluid, pressor/inotrope, or ketamine)",
                 check=_hemo_supported,
+                exempt_when=_bridge_exempt,
                 review="Maintain preload, sympathetic tone, and spontaneous breathing while preparing immediate drainage; avoid vasodilators and early PPV/PEEP.",
                 milestone=True,
             ),

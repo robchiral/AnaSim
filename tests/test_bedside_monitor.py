@@ -53,13 +53,13 @@ def test_pulse_rate_counts_perfusing_beats_and_shows_a_pulse_deficit():
 
 def test_pulseless_electrical_activity_blanks_pulse_rate_but_not_heart_rate(engine_factory, advance_time):
     """Pulse rate comes from the oximeter, so PEA shows ECG rate with no pulse."""
-    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.05, rng_seed=7), start=True)
-    advance_time(eng, 10.0, dt=0.05)
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=7), start=True)
+    advance_time(eng, 10.0, dt=0.5)
     assert eng.state.pulse_rate == pytest.approx(eng.state.display_hr, abs=3.0)
     assert eng.state.perfusion_index > 0.0
     eng.hemo.sv_tone = 0.0
     eng.hemo.kin_sv = 0.0
-    advance_time(eng, 20.0, dt=0.05)
+    advance_time(eng, 20.0, dt=0.5)
     assert eng.state.display_hr > 20.0
     assert eng.state.pulse_rate == 0.0 and eng.state.perfusion_index == 0.0
 
@@ -417,7 +417,7 @@ def test_paralyzed_last_seizure_keeps_low_bis_emg_and_dantrolene_lowers_emg(adva
 
 
 @pytest.mark.invariant
-def test_spo2_and_arterial_nonfinite_guards_and_light_pulse_rate(engine_factory):
+def test_spo2_and_arterial_nonfinite_guards_and_light_pulse_rate():
     """Arterial renderer and SpO2 light mode reject or sanitize non-finite inputs and keep pulse rate accurate."""
     from anasim.monitors.arterial import (
         ArterialWaveformConfig,
@@ -437,8 +437,8 @@ def test_spo2_and_arterial_nonfinite_guards_and_light_pulse_rate(engine_factory)
     spo2_r.step_raw(0.01, True, True, 0.0, 0.8, 1.0, 98.0, 0.06, 1.0)
     assert len(spo2_r._pulse_times) == 0
 
-    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=46), start=True)
-    assert ArterialWaveformRenderer(40.0).seed(eng.cardiac_cycle.current, math.nan, 70.0).pressure == 0.0
+    cyc = CardiacCycle().seed(70.0, RhythmType.SINUS)
+    assert ArterialWaveformRenderer(40.0).seed(cyc, math.nan, 70.0).pressure == 0.0
 
 
 @pytest.mark.invariant
@@ -513,8 +513,6 @@ def test_spo2_step_light_matches_step_delay_scale_fallback_and_rejects_bool_dt()
 @pytest.mark.invariant
 def test_nmb_monitor_retains_full_30_min_window_at_10s_interval_across_modes():
     """Neuromuscular monitor retains all 180 single-twitch points over 30 min across mode changes."""
-    from anasim.monitors.neuromuscular import NeuromuscularMonitor
-
     nmb = NeuromuscularMonitor()
     nmb.set_mode("single", 0.0)
     nmb.set_repeat(10.0, 0.0)

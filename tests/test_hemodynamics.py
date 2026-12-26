@@ -752,7 +752,10 @@ class TestSepsis:
         for _ in range(60):
             s_n1 = normal_d.step(1.0, 0, 0, 0, -2, 40, 95, ce_dobu=100.0)
             s_s1 = septic_d.step(1.0, 0, 0, 0, -2, 40, 95, ce_dobu=100.0)
-        assert (s_s0.svr - s_s1.svr) / s_s0.svr < (s_n0.svr - s_n1.svr) / s_n0.svr
+        norm_drop = (s_n0.svr - s_n1.svr) / s_n0.svr
+        sep_drop = (s_s0.svr - s_s1.svr) / s_s0.svr
+        assert norm_drop > 0.05
+        assert 0.0 <= sep_drop < norm_drop
 
         normo = HemodynamicModel(Patient(baseline_map=85.0))
         htn = HemodynamicModel(Patient(baseline_map=130.0))
@@ -761,6 +764,7 @@ class TestSepsis:
         for _ in range(30):
             sn = normo.step(1.0, 0, 0, 0, -2, 40, 95)
             sh = htn.step(1.0, 0, 0, 0, -2, 40, 95)
+        assert sn.svr / normo_svr0 < 0.85
         assert sn.svr / normo_svr0 == pytest.approx(sh.svr / htn_svr0, abs=0.05)
 
     def test_sepsis_and_hypoalbuminemia_promote_lung_water(self, patient):
@@ -908,11 +912,14 @@ class TestReflexesAndHypoxia:
             advance_time(vent, 0.5, dt=0.5, monitors=False)
             base_sv.append(vent.state.sv)
         base_osc = max(base_sv[-20:]) - min(base_sv[-20:])
+        hr_pre = vent.state.hr
+        assert base_osc > 0.5
         vent.give_drug_bolus("atropine", 1.0)
         atro_sv = []
         for _ in range(240):
             advance_time(vent, 0.5, dt=0.5, monitors=False)
             atro_sv.append(vent.state.sv)
+        assert vent.state.hr > hr_pre + 8.0
         assert max(atro_sv[-20:]) - min(atro_sv[-20:]) < 1.25 * base_osc
 
     def test_atropine_lowers_hfref_stroke_volume(self, engine_factory, advance_time):
@@ -2346,6 +2353,7 @@ def test_low_va_ecmo_flow_map_continuity_and_arrhythmia_pacing_symmetry():
 
 
 @pytest.mark.clinical
+@pytest.mark.invariant
 def test_trendelenburg_hemodynamics_respiratory_stacking_pregnancy_vae_and_symmetry(engine_factory, advance_time):
     """Trendelenburg gives a transient CO bump that fades over ~10 min and raises intracavitary
     CVP/LAP while preserving transmural filling (Terai 1995; Geerts 2012; Sibbald 1979), stacks

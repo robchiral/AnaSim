@@ -557,3 +557,26 @@ def test_psv_bradypnea_raises_rr_low_and_apnea_backup_matches_light_monitors(eng
     advance_time(ab_light, 0.5, dt=0.5, monitors=False)
     assert ("ApneaBackup" in ab_light.state.alarms) == ("ApneaBackup" in ab_full.state.alarms)
     assert "ApneaBackup" in ab_light.state.alarms
+
+
+@pytest.mark.invariant
+def test_st_max_threshold_rounding_prevents_ieee754_false_alarm(engine_factory):
+    """ST_max limit rounding prevents 1-ULP IEEE-754 false alarms at exact thresholds like 3 * 0.1 mV."""
+    from anasim.core.monitors import _compute_alarm_values
+
+    st_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=88), start=True)
+    for raw_lim, expected in ((3 * 0.1, 0.3), (0.1 + 0.01, 0.11), (0.2 + 0.01, 0.21)):
+        st_eng.alarms.set_limits({"ST_max": raw_lim})
+        assert st_eng.alarms.thresholds["ST_max"] == expected
+        st_eng.state.st_depression_mv = expected
+        vals = _compute_alarm_values(
+            st_eng, sealed=True, loc_val=1.0, mac_sevo=1.0, vent_active=True, bypass_silence=False,
+        )
+        assert vals["ST"] == expected
+        active = st_eng.alarms.update(vals, 60.0)
+        assert "ST" not in active
+        st_eng.state.st_depression_mv = expected + 0.02
+        vals_hi = _compute_alarm_values(
+            st_eng, sealed=True, loc_val=1.0, mac_sevo=1.0, vent_active=True, bypass_silence=False,
+        )
+        assert st_eng.alarms.update(vals_hi, 60.0).get("ST", {}).get("high") is True

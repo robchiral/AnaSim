@@ -336,10 +336,7 @@ class CardioplegiaController:
             self.myocardial_temp_c += (core_t - self.myocardial_temp_c) * -math.expm1(-dt * rewarm_rate)
             if self.protection > 0.0:
                 self.time_since_dose_s += dt * (1.0 - perf)
-                warm_rate = 1.0 + 0.50 * clamp01((self.myocardial_temp_c - 24.0) / 13.0)
-                window = max(300.0, self.protection_window_s / warm_rate)
-                overdue_blend = clamp01((self.time_since_dose_s - 0.95 * window) / (0.10 * window))
-                intrinsic_decay = (1.0 - overdue_blend) / (window * 2.4) + overdue_blend / 180.0
+                intrinsic_decay = self._intrinsic_decay_rate(self._effective_protection_window_s())
                 washout_rate = perf / 15.0 + (1.0 - perf) * intrinsic_decay
                 self.protection = max(0.0, self.protection * math.exp(-dt * washout_rate))
                 if self.protection < 1e-3:
@@ -497,16 +494,21 @@ class CardioplegiaController:
             self.myocardial_temp_c += (core_t - self.myocardial_temp_c) * -math.expm1(-dt / 1800.0)
             if not self.manual_arrest_hold and self.protection > 0.0:
                 self.time_since_dose_s += dt
-                # Warmer myocardium (>24 °C) consumes arrest protection faster (Buckberg 1995; Ad 2018).
-                warm_rate = 1.0 + 0.50 * clamp01((self.myocardial_temp_c - 24.0) / 13.0)
-                # Protection falls slowly during the safe window and drops sharply once overdue.
-                window = max(300.0, self.protection_window_s / warm_rate)
-                overdue_blend = clamp01((self.time_since_dose_s - 0.95 * window) / (0.10 * window))
-                decay_rate = (1.0 - overdue_blend) / (window * 2.4) + overdue_blend / 180.0
+                decay_rate = self._intrinsic_decay_rate(self._effective_protection_window_s())
                 self.protection = max(0.0, self.protection * math.exp(-dt * decay_rate))
                 if self._arrest_achieved and self.protection < 0.25:
                     self.breakthrough = True
         return out
+
+    def _effective_protection_window_s(self) -> float:
+        """Temperature-adjusted safe cardioplegia arrest window (s; Buckberg 1995; Ad 2018)."""
+        warm_rate = 1.0 + 0.50 * clamp01((self.myocardial_temp_c - 24.0) / 13.0)
+        return max(300.0, self.protection_window_s / warm_rate)
+
+    def _intrinsic_decay_rate(self, window_s: float) -> float:
+        """Protection decay rate (1/s): slow within the safe window, sharp once overdue."""
+        overdue_blend = clamp01((self.time_since_dose_s - 0.95 * window_s) / (0.10 * window_s))
+        return (1.0 - overdue_blend) / (window_s * 2.4) + overdue_blend / 180.0
 
     @property
     def arrest_maintained(self) -> bool:
@@ -518,6 +520,4 @@ class CardioplegiaController:
         """Estimated seconds remaining before cardioplegia redose is recommended (0 if due)."""
         if self.manual_arrest_hold or self.protection <= 0.0:
             return 0.0
-        warm_rate = 1.0 + 0.50 * clamp01((self.myocardial_temp_c - 24.0) / 13.0)
-        window = max(300.0, self.protection_window_s / warm_rate)
-        return max(0.0, window - self.time_since_dose_s)
+        return max(0.0, self._effective_protection_window_s() - self.time_since_dose_s)

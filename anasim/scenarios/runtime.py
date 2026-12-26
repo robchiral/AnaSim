@@ -157,8 +157,9 @@ class CaseRun:
             ):
                 self.fired.add(event.id)
                 event.apply(self.engine)
-                if event.cue:
-                    self.observations.append({"time": self.elapsed, "text": event.cue})
+                cue_text = event.cue_for(self.engine)
+                if cue_text:
+                    self.observations.append({"time": self.elapsed, "text": cue_text})
 
     def observe(self, dt: float = 0.0, *, force: bool = False) -> None:
         if self.report is not None:
@@ -243,11 +244,19 @@ class CaseRun:
         self.observe(force=True)
         cue_events = [event for event in self.scenario.events if event.cue]
         silent_events = [event for event in self.scenario.events if not event.cue]
+        passive_ids = (
+            "ventilation",
+            "stability",
+            "stabilized",
+            "avoided_contraindicated",
+            "o2_100",
+            "stopped_n2o",
+        )
         if silent_events:
             silent_onset = min(event.at for event in silent_events)
-            passive_ids = ("ventilation", "stability", "stabilized", "avoided_contraindicated")
             early_treatment = bool(self.used_actions) or any(
-                (o.milestone or o.id not in passive_ids)
+                o.id not in passive_ids
+                and not o.id.startswith("avoided_")
                 and o.id in self.achieved_at
                 and self.achieved_at[o.id] >= silent_onset
                 for o in self.scenario.outcomes
@@ -258,15 +267,17 @@ class CaseRun:
                 and (not self.fired or not early_treatment)
             )
         else:
+            early_treatment = bool(self.used_actions) or any(
+                o.id not in passive_ids
+                and not o.id.startswith("avoided_")
+                and o.id in self.achieved_at
+                for o in self.scenario.outcomes
+            )
             awaiting_onset = (
                 bool(cue_events)
                 and not self.observations
-                and any(
-                    event.id not in self.fired
-                    and self.elapsed <= event.at + 1e-9
-                    and (event.when is None or event.when(self.engine))
-                    for event in cue_events
-                )
+                and not early_treatment
+                and any(event.id not in self.fired for event in cue_events)
             )
         if awaiting_onset:
             text = "Watch the monitors as the case progresses."
@@ -530,12 +541,25 @@ def _describe(record: ActionRecord) -> str | None:
             )
         if label == "nondep_reinflate":
             return "Non-dependent lung reinflated"
+        if label.endswith(":mainstem"):
+            return "Lung isolation stopped (ETT remains in right mainstem)"
         if label in {"bilateral", "none:none"}:
             return "Lung isolation stopped (bilateral ventilation)"
         return f"Lung isolation: {label.replace(':', ' ')}"
     if action == ACTION_PERICARDIOCENTESIS:
-        kind = "Surgical pericardial window" if label == "surgical_window" else "Pericardiocentesis"
-        return f"{kind} performed ({amount:.0f} mL drained)" if amount >= 1.0 else f"{kind} performed"
+        if label == "drainage_completed":
+            return f"Pericardial drainage completed ({amount:.0f} mL removed)"
+        if label == "surgical_window":
+            return "Surgical pericardial window created"
+        if label == "pericardiocentesis_drain":
+            return "Pericardiocentesis drain placed"
+        if label == "pericardiocentesis_tap":
+            return (
+                f"Pericardiocentesis aspiration ordered ({amount:.0f} mL)"
+                if amount >= 1.0
+                else "Pericardiocentesis aspiration performed"
+            )
+        return "Pericardiocentesis performed"
     if action == ACTION_EMBOLISM_TREAT:
         if label == "thrombolysis":
             return "Systemic thrombolysis administered for massive PE"

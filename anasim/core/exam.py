@@ -263,7 +263,7 @@ def _exam_neuro(engine: SimulationEngine) -> ExamFinding:
         )
 
     can_report_symptoms = (
-        circulating
+        (circulating or adeno_pause)
         and not state.cardiac_arrest
         and not state.convulsions
         and ga_unconscious < 0.50
@@ -285,7 +285,7 @@ def _exam_neuro(engine: SimulationEngine) -> ExamFinding:
     elif engine.cerebral.dysfunction >= 0.45:
         status = "critical"
         parts.append("pupils dilated, sluggish")
-    elif state.opioid_ce >= 1.2 and not state.cardiac_arrest and _is_circulating(engine):
+    elif state.opioid_ce >= 1.2 and not state.cardiac_arrest and (circulating or adeno_pause):
         parts.append("pinpoint pupils")
 
     return ExamFinding(
@@ -335,18 +335,29 @@ def _exam_chest(engine: SimulationEngine) -> ExamFinding:
                 parts.append("right hyperresonance")
     elif ptx_tension:
         status = "critical"
-        if any_vent:
+        ol = engine.one_lung
+        tension_tail = "right hyperresonance, tracheal deviation" if ptx.pleural_pressure_mmhg >= 10.0 else "right hyperresonance"
+        if any_vent and ol.is_intentional_olv:
+            dev_label = "DLT" if ol.lung_isolation_mode.startswith("dlt") else "bronchial blocker"
+            if ol.active_nonvent_lung == "right":
+                parts.append(
+                    f"unilateral left breath sounds (intentional OLV via {dev_label}); "
+                    f"absent right breath sounds, {tension_tail}"
+                )
+            else:
+                parts.append(
+                    f"bilaterally absent breath sounds (left lung isolated via {dev_label}, "
+                    f"right tension pneumothorax); {tension_tail}"
+                )
+        elif any_vent and ol.is_endobronchial:
             parts.append(
-                "absent right breath sounds; asymmetric rise, right hyperresonance, tracheal deviation"
-                if ptx.pleural_pressure_mmhg >= 10.0
-                else "absent right breath sounds; asymmetric rise, right hyperresonance"
+                f"bilaterally absent or markedly diminished breath sounds "
+                f"(right mainstem ETT at {ol.ett_depth_cm:.1f} cm with right tension pneumothorax); {tension_tail}"
             )
+        elif any_vent:
+            parts.append(f"absent right breath sounds; asymmetric rise, {tension_tail}")
         else:
-            parts.append(
-                "apneic; absent right breath sounds, right hyperresonance, tracheal deviation"
-                if ptx.pleural_pressure_mmhg >= 10.0
-                else "apneic; absent right breath sounds, right hyperresonance"
-            )
+            parts.append(f"apneic; absent right breath sounds, {tension_tail}")
         if ptx.pleural_pressure_mmhg >= 10.0:
             parts.append("distended neck veins")
     elif state.laryngospasm >= 0.20 and not infraglottic:
@@ -386,7 +397,7 @@ def _exam_chest(engine: SimulationEngine) -> ExamFinding:
         else:
             status = "critical"
             parts.append("apneic; no rise or breath sounds")
-    elif ptx_mild:
+    elif ptx_mild and not (engine.one_lung.is_endobronchial or engine.one_lung.is_intentional_olv):
         status = "caution"
         parts.append(
             "diminished right breath sounds (improving post-decompression)"
@@ -425,6 +436,13 @@ def _exam_chest(engine: SimulationEngine) -> ExamFinding:
                 f"slightly diminished left breath sounds; normal percussion, midline trachea; "
                 f"ETT at {ol.ett_depth_cm:.1f} cm"
             )
+        if ptx_mild:
+            status = _elevate(status, "caution")
+            parts.append(
+                "diminished right breath sounds (improving post-decompression)"
+                if ptx.decompressed
+                else "diminished right breath sounds (mild right pneumothorax)"
+            )
         if state.bronchospasm >= 0.20:
             status = _elevate(status, "critical" if state.bronchospasm >= 0.55 else "caution")
             parts.append("expiratory wheezing over ventilated right lung")
@@ -435,13 +453,26 @@ def _exam_chest(engine: SimulationEngine) -> ExamFinding:
             f"unilateral {ol.ventilated_lung} breath sounds (intentional OLV via {dev_label}); "
             f"absent {ol.active_nonvent_lung} breath sounds"
         )
+        if ptx_mild:
+            if ol.active_nonvent_lung == "right":
+                parts.append("right chest decompressed" if ptx.decompressed else "mild right pneumothorax")
+            else:
+                status = _elevate(status, "caution")
+                parts.append(
+                    "diminished right breath sounds (improving post-decompression)"
+                    if ptx.decompressed
+                    else "diminished right breath sounds (mild right pneumothorax)"
+                )
         if state.bronchospasm >= 0.20:
             status = _elevate(status, "critical" if state.bronchospasm >= 0.55 else "caution")
             parts.append(f"expiratory wheezing over ventilated {ol.ventilated_lung} lung")
         if ol.nondep_cpap_cmh2o > 0.0:
-            cpap_note = f"non-dependent CPAP {ol.nondep_cpap_cmh2o:g} cmH2O"
-            if ol.surgical_exposure_impaired:
-                cpap_note += " (surgical field inflated)"
+            if ol.delivered_nondep_cpap_cmh2o > 0.0:
+                cpap_note = f"non-dependent CPAP {ol.delivered_nondep_cpap_cmh2o:g} cmH2O"
+                if ol.surgical_exposure_impaired:
+                    cpap_note += " (surgical field inflated)"
+            else:
+                cpap_note = f"non-dependent CPAP set to {ol.nondep_cpap_cmh2o:g} cmH2O (no O₂ supply; not delivering)"
             parts.append(cpap_note)
     elif diffuse_crackles:
         status = "caution"
@@ -479,17 +510,18 @@ def _exam_chest(engine: SimulationEngine) -> ExamFinding:
             parts.append("diaphragmatic breathing, weak cough")
 
     motor_strength = min(nmba_twitch_fraction(engine), central_muscle_strength(engine))
+    chest_circ = _is_circulating(engine) or _is_adenosine_pause(engine)
     ett_bucking = (
         state.airway_mode == AirwayType.ETT
         and not state.esophageal_intubation
         and not state.cardiac_arrest
-        and _is_circulating(engine)
+        and chest_circ
         and getattr(engine, "_ett_bucking", 0.0) >= 0.10
     )
     awake_intubated = (
         state.airway_mode in (AirwayType.ETT, AirwayType.FONA)
         and not state.cardiac_arrest
-        and _is_circulating(engine)
+        and chest_circ
         and loss_of_response(engine) < 0.35
         and motor_strength >= 0.60
     )
@@ -535,7 +567,11 @@ def _exam_circulation(engine: SimulationEngine) -> ExamFinding:
     irregular = hemo.rhythm_type == RhythmType.AFIB and not hemo_state.paced_capture
     vasoplegic = (not pump_flow) and svr_ratio < 0.72 and co_ratio >= 0.72
 
-    if state.cardiac_arrest or (not engine.spontaneous_circulation and (not pump_flow or hemo.compressions)):
+    adeno_pause = _is_adenosine_pause(engine)
+    if adeno_pause and not hemo.compressions:
+        status = "caution"
+        parts.append("brief pause in radial pulse (transient AV block)")
+    elif state.cardiac_arrest or (not engine.spontaneous_circulation and (not pump_flow or hemo.compressions)):
         status = "critical"
         parts.append(
             "compression pulse only (no spontaneous pulse)"
@@ -590,7 +626,7 @@ def _exam_circulation(engine: SimulationEngine) -> ExamFinding:
     bv_ratio = _patient_bv_ratio(engine)
     cold_hypoperfused = (
         state.cardiac_arrest
-        or (not pump_flow and (co_ratio < 0.59 or bv_ratio < 0.85))
+        or (not pump_flow and not adeno_pause and (co_ratio < 0.59 or bv_ratio < 0.85))
         or svr_ratio >= 1.55
         or (state.map < 55.0 and svr_ratio >= 0.72)
     )
@@ -818,7 +854,10 @@ def _exam_cardiac(engine: SimulationEngine) -> ExamFinding:
                 status = _elevate(status, "caution")
                 parts.append(f"underfilled/recovering ventricles on CPB ({echo_tag})")
     elif ec.is_va:
-        if state.cardiac_arrest or not engine.spontaneous_circulation:
+        if _is_adenosine_pause(engine):
+            status = _elevate(status, "caution")
+            parts.append("transient complete AV block (adenosine pause) on VA ECMO")
+        elif state.cardiac_arrest or not engine.spontaneous_circulation:
             status = "critical"
             parts.append(_arrest_motion_clause(f" on VA ECMO ({echo_tag})"))
             parts.append(f"aortic valve closed; minimal native ejection, LV distension risk ({echo_tag})")

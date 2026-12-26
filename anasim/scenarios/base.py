@@ -92,9 +92,12 @@ class CaseOutcome:
 class CaseEvent:
     id: str
     at: float  # Earliest simulated seconds after the case starts
-    cue: str  # Empty string for silent physiological onset events
+    cue: Instruction  # Empty string for silent physiological onset events
     apply: Callable[["SimulationEngine"], None]
     when: Condition | None = None  # Optional physiological gate after `at`
+
+    def cue_for(self, engine) -> str:
+        return self.cue(engine) if callable(self.cue) else self.cue
 
 
 @dataclass(frozen=True)
@@ -718,11 +721,9 @@ def preroll_scenario(
     fast_duration = max(0.0, duration_s - settle)
     nibp_interval = max(60.0, float(engine.nibp.interval))
 
-    from anasim.core.monitors import is_nibp_pulsatile
-
     trends: list[dict] = []
     last_nibp: tuple[float, float] | None = (
-        (float(engine.state.map), -duration_s) if is_nibp_pulsatile(engine) else None
+        (float(engine.state.map), -duration_s) if monitor_core.is_nibp_pulsatile(engine) else None
     )
     next_nibp_elapsed = nibp_interval
     next_sample_elapsed = 0.0
@@ -733,7 +734,7 @@ def preroll_scenario(
             return
         rel_time = elapsed - duration_s
         if elapsed >= next_nibp_elapsed - 1e-6:
-            last_nibp = (float(engine.state.map), rel_time) if is_nibp_pulsatile(engine) else None
+            last_nibp = (float(engine.state.map), rel_time) if monitor_core.is_nibp_pulsatile(engine) else None
             next_nibp_elapsed += nibp_interval
         if elapsed >= next_sample_elapsed - 1e-6:
             trends.append(_preroll_trend_point(engine, rel_time, last_nibp=last_nibp))
@@ -790,6 +791,12 @@ def preroll_scenario(
     for key in engine.tci:
         engine._recompute_tci(key, 0.0)
     engine._tci_accumulators.clear()
+    engine._tci_delivered_total.clear()
+    engine._tci_last_delivery_time.clear()
+    engine._tci_delivery_spans.clear()
+    engine._pending_auto_feedback.clear()
+    engine._circulation_lost_logged = False
+    engine.pk_sevo.cumulative_metabolized_l = 0.0
     spec = engine.disturbances.spec
     if engine.disturbance_active and spec is not None:
         if not spec.finite:
@@ -832,6 +839,7 @@ def preroll_scenario(
         hemo.total_colloid_in_ml = 0.0
         hemo.total_blood_in_ml = 0.0
         hemo.total_urine_out_ml = 0.0
+        hemo.total_osmotic_plasma_shift_ml = 0.0
         if not preserve_blood_out:
             hemo.total_blood_out_ml = 0.0
             engine._pk_blood_out_ml = 0.0
@@ -924,12 +932,12 @@ def setup_epidural_topup(engine) -> None:
 def anesthetics_stopped(engine, *, agent_threshold: float = 1e-6) -> bool:
     """Return whether IV anesthetic infusions, vaporizer, N2O, and ECMO volatile are stopped."""
     running_iv = infusion_running(engine, *_ANESTHETIC_INFUSIONS)
-    volatile_on = engine.circuit.vaporizer_on and engine.circuit.vaporizer_setting >= agent_threshold
     if agent_threshold <= 1e-6:
         volatile_on = engine.circuit.vaporizer_on and engine.circuit.vaporizer_setting > agent_threshold
         n2o_on = engine.circuit.fgf_n2o > agent_threshold
         ecmo_volatile = engine.extracorporeal.is_active and engine.extracorporeal.state.sweep_sevo_percent > agent_threshold
     else:
+        volatile_on = engine.circuit.vaporizer_on and engine.circuit.vaporizer_setting >= agent_threshold
         n2o_on = engine.circuit.fgf_n2o >= agent_threshold
         ecmo_volatile = engine.extracorporeal.is_active and engine.extracorporeal.state.sweep_sevo_percent >= agent_threshold
     return not running_iv and not volatile_on and not n2o_on and not ecmo_volatile

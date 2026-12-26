@@ -443,10 +443,12 @@ class GasSupplySystem:
         air_fgf: float,
         n2o_fgf: float,
         drive_demand_l_min: float = 0.0,
+        aux_o2_flow_l_min: float = 0.0,
     ) -> tuple[float, float, float, float]:
         """Consume supplied gases over dt; return delivered (o2_fgf, o2_flush, air_fgf, n2o_fgf)."""
         req_o2_fgf = saturate_nonneg(float(o2_fgf), 1e4)
         req_o2_flush = saturate_nonneg(float(o2_flush), 1e4)
+        req_aux_o2 = saturate_nonneg(float(aux_o2_flow_l_min), 1e4)
         req_air_fgf = saturate_nonneg(float(air_fgf), 1e4)
         req_n2o_fgf = saturate_nonneg(float(n2o_fgf), 1e4)
         req_drive = saturate_nonneg(float(drive_demand_l_min), 1e4)
@@ -454,7 +456,7 @@ class GasSupplySystem:
         drive_src, drive_ok = self.resolve_drive_gas()
         drive_req = req_drive if drive_ok and drive_src in ("o2", "air") else 0.0
         o2_avail_before = self.o2.available
-        o2_total_flow_req = req_o2_fgf + req_o2_flush
+        o2_total_flow_req = req_o2_fgf + req_o2_flush + req_aux_o2
 
         if drive_src == "air":
             deliv_air_fgf, deliv_air_drive = self.air.consume(dt, req_air_fgf, drive_req)

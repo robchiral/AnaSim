@@ -799,6 +799,7 @@ def test_pregnancy_and_obesity_chest_wall_separation(engine_factory, advance_tim
 
 
 @pytest.mark.clinical
+@pytest.mark.invariant
 def test_loring_2014_and_fahy_1995_additive_pneumoperitoneum_elastance_across_bmi(engine_factory, advance_time):
     """Loring 2014 (Table 1, PEEP 7: +9.2 cmH2O/L Ecw at 15 mmHg IAP, EL unchanged) and Fahy 1995:
     pneumoperitoneum adds chest-wall elastance rather than multiplying obese baseline elastance,
@@ -1189,6 +1190,9 @@ def test_lundh_1984_dantzker_1975_high_fio2_closure_shunt_and_eep_absorption(eng
     assert vals_dt[0] > 0.02
     assert vals_dt[1] == pytest.approx(vals_dt[0], abs=1e-6)
     assert vals_dt[2] == pytest.approx(vals_dt[0], abs=1e-6)
+    for _ in range(10):
+        ae.advance(1.0, 45.0, end_expiratory_pressure=15.0)
+    assert ae.closure_absorption_shunt < vals_dt[0] * 0.25
 
     ae_zero = LungAeration(Patient(age=65.0, weight=70.0, height=172.5, sex="male"))
     ae_zero.unconscious = 1.0

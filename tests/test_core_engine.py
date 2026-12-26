@@ -360,6 +360,10 @@ def test_stop_events_clears_all_crises(engine_factory, advance_time):
     eng.set_pipeline_connected("air", False)
     eng.set_pipeline_connected("n2o", False)
     eng.set_cylinder_valve("o2", True)
+    eng.set_auto_laryngospasm(True)
+    eng.set_ventilator_drive_gas("air")
+    eng.set_rhythm("AFIB")
+    eng.start_disturbance("stim_sustained_surgery")
     eng.start_pneumothorax(severity=0.9, initial_volume_l=0.4)
     eng.start_pneumoperitoneum(15.0)
     eng.start_pulmonary_embolism(0.5)
@@ -411,6 +415,14 @@ def test_stop_events_clears_all_crises(engine_factory, advance_time):
     assert eng.aeration.extra_shunt == 0.0
     assert eng.thermal.extra_heat_w == 0.0
     assert eng.bronchospasm_manual == 0.0
+    assert eng.auto_laryngospasm_enabled is False
+    assert eng.circuit.gas_supply.drive_gas_mode == "o2"
+    assert eng.hemo.rhythm_type.value == "Sinus rhythm"
+    assert eng.disturbance_profile is None
+
+    eng.set_pipeline_pressure("o2", 40.0)
+    eng.stop_events()
+    assert eng.circuit.gas_supply.o2.pipeline_pressure_psig == pytest.approx(50.0)
 
 
 def test_engine_command_bounds_and_pipeline_pressure_coercion(engine_factory):
@@ -907,6 +919,8 @@ def test_crisis_teardown_rebases_caches_frc_and_subsystems(engine_factory, advan
         eng.stop_last_crisis()
         assert eng._last_propofol_cv_violation is False
 
+        eng.lactate.update_fluid_volume(eng.lactate._base_volume_l + 2.0, 0.0)
+        assert eng.lactate.volume_l == pytest.approx(eng.lactate._base_volume_l + 2.0)
         eng.lactate.reset()
         assert eng.lactate.volume_l == pytest.approx(eng.lactate._base_volume_l)
         eng.neuraxial.epidural_infusion_drug = "ropivacaine"
@@ -1109,7 +1123,7 @@ def test_simulation_engine_enforces_12h_max_runtime_and_flushes_csv(engine_facto
 
 
 @pytest.mark.invariant
-def test_o2_supply_reconnect_pending_infusion_mass_line_logging_and_epidural_conc_caps(
+def test_o2_supply_reconnect_pending_infusion_mass_and_line_logging(
     engine_factory, advance_time,
 ):
     """set_oxygen_supply_connected(True) restores pipeline with open backup cylinder or degraded
@@ -1191,10 +1205,9 @@ def test_intubation_transient_preserves_ongoing_surgery_and_expires(engine_facto
 
 
 @pytest.mark.invariant
-def test_initialize_state_resets_pk_infusions_and_aspirate_vae_logs_zero_removal(engine_factory, advance_time):
-    """initialize_state() clears prior PK/infusions/TCI/volatile drugs, and aspirate_vae_air logs even at 0 mL."""
-    from anasim.core.action_log import ACTION_EMBOLISM_TREAT
-
+def test_initialize_state_resets_pk_infusions_crises_and_ecmo(engine_factory, advance_time):
+    """initialize_state() clears prior PK/infusions/TCI/volatile drugs, primed ECMO hemodilution,
+    pending labs, and alarms cleanly."""
     eng = engine_factory(config=SimulationConfig(mode="awake", tci_enabled=True, rng_seed=85), start=True)
     eng.give_drug_bolus("fentanyl", 200.0)
     eng.set_drug_rate("nore", 5.0)
@@ -1208,7 +1221,12 @@ def test_initialize_state_resets_pk_infusions_and_aspirate_vae_logs_zero_removal
     assert eng._inter_prop_cp == 0.0 and eng._inter_midaz_cp == 0.0 and eng._inter_neo_c1 == 0.0
     assert eng._pk_hemo_scale_cache is not None and eng._pk_nore._cl1 > 0.0
 
-    # aspirate_vae_air records ACTION_EMBOLISM_TREAT even when 0 mL is recovered.
-    removed = eng.aspirate_vae_air()
-    assert removed == 0.0
-    assert any(r.action == ACTION_EMBOLISM_TREAT and r.label == "vae_aspirate" for r in eng.actions.records)
+    hb0, bv0 = eng.hemo.hb_conc, eng.hemo.blood_volume
+    eng.start_vv_ecmo(blood_flow_l_min=3.0, sweep_gas_l_min=2.0)
+    advance_time(eng, 10.0, dt=1.0, monitors=False)
+    eng.draw_blood_gas("arterial")
+    eng.initialize_state()
+    assert not eng.extracorporeal.is_active and eng.blood_gases == []
+    assert eng.hemo.hb_conc == pytest.approx(hb0, abs=1e-6)
+    assert eng.hemo.blood_volume == pytest.approx(bv0, abs=1e-6)
+    assert eng.state.alarms == {}

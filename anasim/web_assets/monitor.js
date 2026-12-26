@@ -1052,9 +1052,12 @@ export class Monitor {
     }
     this.set("v-temp", fixed(v.temp, 1));
 
-    const net = v.net_fluid ?? 0;
-    const roundedNet = Math.round(net);
-    this.set("v-net", `${roundedNet >= 0 ? "+" : "−"}${Math.abs(roundedNet)} mL`);
+    if (Number.isFinite(v.net_fluid)) {
+      const roundedNet = Math.round(v.net_fluid);
+      this.set("v-net", `${roundedNet >= 0 ? "+" : "−"}${Math.abs(roundedNet)} mL`);
+    } else {
+      this.set("v-net", "-- mL");
+    }
     this.set("v-io",
       `IV\u00a0${fixed(v.fluid_in, 0)} · Blood\u00a0${fixed(v.blood_in, 0)} · Urine\u00a0${fixed(v.urine_out, 0)} · Loss\u00a0${fixed(v.blood_out, 0)}\u00a0mL`);
 

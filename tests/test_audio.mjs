@@ -444,6 +444,7 @@ test("suppressed child alarms do not break an active 2-minute silence", async (t
   };
   const suppressionPairs = [
     [{ alarms: { Apnea: "high" } }, { alarms: { Apnea: "high", EtCO2: "low", RR: "low" } }],
+    [{ alarms: { ApneaBackup: "low" } }, { alarms: { ApneaBackup: "low", RR: "low" } }],
     [{ alarms: { VFIB: "high" } }, { alarms: { VFIB: "high", HR: "low" } }],
     [
       { alarms: { O2Supply: "low" }, controls: o2Disc },
@@ -565,14 +566,6 @@ test("ApneaBackup suppresses RR, parent de-escalation retains silence, unseen hi
   assert.equal(sigs.has("RR"), false);
   const bannerKeys = describeAlarms({ ApneaBackup: "low", RR: "low" }).messages.map((m) => m.key);
   assert.ok(bannerKeys.includes("ApneaBackup") && !bannerKeys.includes("RR"));
-
-  audio.update(snap(0, { alarms: { ApneaBackup: "low" } }));
-  audio.silence.onclick();
-  const afterBackupSilence = notes("alarm").length;
-  advance(500);
-  audio.update(snap(0.5, { alarms: { ApneaBackup: "low", RR: "low" } }));
-  assert.equal(audio.banner.dataset.silenced, "true");
-  assert.equal(notes("alarm").length, afterBackupSilence);
 
   // 2. Silencing MAPExtreme retains silence when suppressed MAP develops and de-escalates to MAP.
   audio.resetSession(0.05);

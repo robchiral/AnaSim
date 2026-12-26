@@ -496,6 +496,7 @@ def test_pairwise_condition_crisis_clinical_invariants(
     elif crisis == "mh":
         eng.start_malignant_hyperthermia()
         advance_time(eng, 180.0, dt=2.0, monitors=False)
+        assert eng.malignant_hyperthermia.severity > 0.30
         eng.set_vaporizer(0.0)
         eng.set_fgf(10.0, 0.0)
         eng.give_drug_bolus("dantrolene", 2.5 * eng.patient.weight)
@@ -1175,10 +1176,11 @@ def test_zero_dt_sync_idempotency_and_zero_flow_baro_setpoint(engine_factory, ad
     assert vf.hemo._baro_setpoint == pytest.approx(sp0, abs=1e-4)
 
 
-def test_new_drugs_positions_zeroing_and_phenotypes_invariants(engine_factory, advance_time):
-    """Default-inactive phenotypes match baseline, positions round-trip symmetrically back to
-    supine, steady_state starts stay settled across all 4 phenotypes, and dt-invariance holds
-    for remimazolam, clevidipine, sitting + brain zeroing, and phenotypes."""
+@pytest.mark.invariant
+def test_positions_zeroing_and_phenotypes_invariants(engine_factory, advance_time):
+    """Positions round-trip symmetrically back to supine, steady_state starts stay settled
+    across all 4 phenotypes and non-supine positions, and dt-invariance holds for remimazolam,
+    clevidipine, sitting + brain zeroing, and arrest continuity."""
     # 1. Position round-trip symmetry (supine -> pos -> supine matches an undisturbed supine control).
     base_pos = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=91), start=True)
     advance_time(base_pos, 60.0, dt=2.0, monitors=False)
@@ -1231,13 +1233,17 @@ def test_new_drugs_positions_zeroing_and_phenotypes_invariants(engine_factory, a
         e.set_arterial_transducer_level("brain")
         e.set_drug_rate("remimazolam", 6.0)
         e.set_drug_rate("clevidipine", 6.0)
-        advance_time(e, 90.0, dt=dt, monitors=False)
+        advance_time(e, 86.0, dt=dt, monitors=False)
+        advance_time(e, 4.0, dt=dt, monitors=True)
         _assert_finite_state(e)
-        snaps.append((e.state.map, e.state.bis, e.state.remimazolam_ce, e.state.clevidipine_ce))
+        snaps.append((e.state.map, e.state.bis, e.state.remimazolam_ce, e.state.clevidipine_ce, e.state.art_map))
+    assert snaps[0][2] > 0.1 and snaps[0][3] > 0.5 and snaps[0][1] < 95.0
+    assert snaps[0][4] < snaps[0][0] - 15.0
     assert snaps[0][0] == pytest.approx(snaps[1][0], abs=1.5)
     assert snaps[0][1] == pytest.approx(snaps[1][1], abs=1.5)
     assert snaps[0][2] == pytest.approx(snaps[1][2], rel=0.03)
     assert snaps[0][3] == pytest.approx(snaps[1][3], rel=0.03)
+    assert snaps[0][4] == pytest.approx(snaps[1][4], abs=3.0)
 
     # Arrest continuity under sitting + brain zeroing keeps art_map non-negative and finite.
     arr = engine_factory(

@@ -469,6 +469,8 @@ class WebSession:
                 params["arterial_line_enabled"] = True
             if spec.central_line:
                 params["central_line_enabled"] = True
+            if spec.position is not None:
+                params["position"] = spec.position
 
         patient = Patient(**{key: params[key] for key in PATIENT_FIELDS if key in params})
         config = SimulationConfig(dt=STEP_S, **{key: params[key] for key in CONFIG_FIELDS if key in params})
@@ -729,6 +731,7 @@ class WebSession:
                     prev_t = engine.state.time
                     engine.step(sim_step if sim_step >= MIN_DT_S else base_step)
                     actual_step = max(0.0, engine.state.time - prev_t)
+                    self._drain_auto_feedback()
                     self._observe_shock()
                 except RecordingError as error:
                     actual_step = max(0.0, engine.state.time - prev_t)
@@ -799,6 +802,7 @@ class WebSession:
         omit_unchanged_controls: bool | None = None,
     ) -> dict:
         """Return monitor values, new waveform samples, and control state."""
+        self._drain_auto_feedback()
         self._update_scenario()
         notice, self.notice = self.notice, None
         download, self._download = self._download, None
@@ -1443,7 +1447,7 @@ class WebSession:
                 "synchronized": engine.defibrillator.waiting_for_r,
                 "energy_j": round(engine.defibrillator.energy_j),
                 "charge_time_s": _num(engine.defibrillator.charge_time_s(engine.defibrillator.energy_j), 1),
-                "charge_remaining": max(0.0, engine.defibrillator.ready_at - engine.state.time)
+                "charge_remaining": _num(max(0.0, engine.defibrillator.ready_at - engine.state.time), 1)
                 if engine.defibrillator.ready_at is not None else 0.0,
                 "last_shock": self._shock_receipt(),
             },
@@ -1552,6 +1556,7 @@ class WebSession:
                 "isolated_lung": engine.one_lung.isolated_lung,
                 "dlt_size_fr": engine.one_lung.dlt_size_fr,
                 "nondep_cpap": _num(engine.one_lung.nondep_cpap_cmh2o, 0),
+                "nondep_cpap_delivered": _num(engine.one_lung.delivered_nondep_cpap_cmh2o, 0),
             },
             "tamponade": {
                 "active": engine.tamponade.active,
@@ -1578,6 +1583,61 @@ class WebSession:
         ec = self.engine.extracorporeal
         st = ec.state
         active = ec.is_active
+        if not active:
+            key = (
+                st.mode.value,
+                st.cannulation.value,
+                st.blood_gas_strategy.value,
+                st.target_blood_flow_l_min,
+                st.sweep_fio2,
+                st.sweep_fco2,
+                bool(st.heater_cooler_on),
+                st.water_target_c,
+                st.venous_clamp_open,
+                st.reservoir_volume_ml,
+                bool(st.reservoir_low_alarm),
+                str(st.cardioplegia_protocol),
+                str(st.cardioplegia_route),
+            )
+            cached = getattr(self, "_inactive_ecmo_controls", None)
+            if cached is not None and cached[0] == key:
+                return cached[1]
+            res = {
+                "mode": st.mode.value,
+                "active": False,
+                "cannulation": st.cannulation.value,
+                "blood_gas_strategy": st.blood_gas_strategy.value,
+                "target_flow": _num(st.target_blood_flow_l_min, 2),
+                "flow": 0.0,
+                "sweep": 0.0,
+                "fio2": _num(st.sweep_fio2 * 100.0, 0),
+                "fco2": _num(st.sweep_fco2 * 100.0, 1),
+                "sevo": 0.0,
+                "heater_cooler_on": bool(st.heater_cooler_on),
+                "water_target_c": _num(st.water_target_c, 1),
+                "venous_clamp": _num(st.venous_clamp_open * 100.0, 0),
+                "cross_clamp": False,
+                "cardioplegia": False,
+                "lv_vent": 0.0,
+                "bypass_alarm_mode": False,
+                "reservoir_ml": _num(st.reservoir_volume_ml, 0),
+                "reservoir_low": False,
+                "pre_so2": 0.0,
+                "cardioplegia_protocol": str(st.cardioplegia_protocol),
+                "cardioplegia_route": str(st.cardioplegia_route),
+                "cardioplegia_active": False,
+                "cardioplegia_protection": 0.0,
+                "cardioplegia_redose_due_s": 0.0,
+                "cardioplegia_breakthrough": False,
+                "cs_pressure": 0.0,
+                "cs_high": False,
+                "myocardial_temp_c": 0.0,
+                "outlet_temp_c": 0.0,
+                "venous_suction": False,
+                "rewarm_gradient": False,
+            }
+            self._inactive_ecmo_controls = (key, res)
+            return res
         return {
             "mode": st.mode.value,
             "active": active,
@@ -1850,8 +1910,13 @@ class WebSession:
         self.engine.set_nondependent_cpap(val, reinflate=reinf)
 
     def _cmd_reinflate_nondependent(self):
-        self.engine.reinflate_nondependent_lung()
-        return {"procedure": {"time": self.engine.state.time, "text": "Non-dependent lung reinflated with O₂"}}
+        reinflated = self.engine.reinflate_nondependent_lung()
+        text = (
+            "Non-dependent lung reinflated with O₂"
+            if reinflated
+            else "Non-dependent lung reinflation failed (no O₂ supply)"
+        )
+        return {"procedure": {"time": self.engine.state.time, "text": text}}
 
     def _cmd_chest_decompress(self):
         was_ptx = (
@@ -1890,21 +1955,34 @@ class WebSession:
     def _cmd_pericardiocentesis(self, volume_ml: float = 150.0, continuous_drain: bool = True):
         vol = domain.bounded_number("pericardiocentesis volume", volume_ml, 10.0, MAX_PERICARDIAL_VOLUME_ML, unit="mL")
         cont = _require_bool("continuous_drain", continuous_drain)
-        removed = self.engine.pericardiocentesis(volume_ml=vol, continuous_drain=cont)
-        text = (
-            f"Pericardiocentesis draining {removed:.0f} mL effusion"
-            if removed >= 1.0
-            else "Pericardiocentesis performed (no significant effusion returned)"
-        )
+        was_drained = self.engine.tamponade.drained
+        had_effusion = self.engine.tamponade.effusion_ml >= 1.0
+        scheduled = self.engine.pericardiocentesis(volume_ml=vol, continuous_drain=cont)
+        if cont:
+            if was_drained:
+                text = "Pericardiocentesis drain already in place"
+            elif had_effusion:
+                text = "Pericardiocentesis drain placed"
+            else:
+                text = "Pericardiocentesis performed (no significant effusion)"
+        elif scheduled >= 1.0:
+            text = f"Pericardiocentesis aspiration ordered ({scheduled:.0f} mL)"
+        elif was_drained:
+            text = "Pericardiocentesis drain already in place"
+        else:
+            text = "Pericardiocentesis performed (no additional effusion available)"
         return {"procedure": {"time": self.engine.state.time, "text": text}}
 
     def _cmd_pericardial_window(self):
-        removed = self.engine.surgical_pericardial_window()
-        text = (
-            f"Surgical pericardial window evacuating {removed:.0f} mL effusion"
-            if removed >= 1.0
-            else "Surgical pericardial window performed (no effusion present)"
-        )
+        was_window = self.engine.tamponade.surgical_window
+        had_effusion = self.engine.tamponade.effusion_ml >= 1.0
+        self.engine.surgical_pericardial_window()
+        if was_window:
+            text = "Surgical pericardial window already open"
+        elif had_effusion:
+            text = "Surgical pericardial window created"
+        else:
+            text = "Surgical pericardial window performed (no effusion present)"
         return {"procedure": {"time": self.engine.state.time, "text": text}}
 
     def _cmd_neuraxial_spinal(
@@ -2028,12 +2106,23 @@ class WebSession:
             return self._clinical_result(None)
         return self._clinical_result(None)
 
+    def _drain_auto_feedback(self) -> None:
+        """Surface any automatic drug ceiling holds recorded during engine stepping."""
+        holds = self.engine.consume_auto_feedback()
+        if not holds:
+            return
+        for hold_time, feedback in holds:
+            self._clinical_result(feedback, feedback_time=hold_time)
+            self._add_timeline(hold_time, feedback.message)
+        self._controls_dirty = True
+
     def _clinical_result(
         self,
         feedback: ActionFeedback | None,
         receipt: dict | None = None,
         *,
         record_safety: bool = True,
+        feedback_time: float | None = None,
     ):
         """Record feedback for the debrief and return what the browser shows now."""
         informational_codes = {
@@ -2059,7 +2148,7 @@ class WebSession:
             "code": shown.code,
             "level": "blocked" if shown.blocked else "warning",
             "message": shown.message,
-            "time": self.engine.state.time,
+            "time": self.engine.state.time if feedback_time is None else feedback_time,
         }
         return {**(receipt or {}), "feedback": self._clinical_feedback}
 
@@ -2120,12 +2209,10 @@ class WebSession:
             return self._clinical_result(check_volatile_in_mh(self.engine, self.engine.vaporizer.state.setting))
         return self._clinical_result(None)
 
-    # Bag-mask and the ventilator are mutually exclusive.
+    # Bag-mask and the ventilator are mutually exclusive (enforced inside SimulationEngine).
     def _cmd_bag_mask(self, active: bool):
         active = _require_bool("active", active)
         assisted = assisted_positive_pressure(self.engine)
-        if active and self.engine.vent.is_on:
-            self.engine.set_vent_power(False)
         self.engine.set_bag_mask_ventilation(active)
         if not active:
             self._reset_loop()
@@ -2150,8 +2237,6 @@ class WebSession:
     def _cmd_vent_power(self, on: bool):
         on = _require_bool("on", on)
         assisted = assisted_positive_pressure(self.engine)
-        if on and self.engine.bag_mask_active:
-            self.engine.set_bag_mask_ventilation(False)
         self.engine.set_vent_power(on)
         if not on:
             self._reset_loop()
@@ -2663,8 +2748,10 @@ class WebSession:
                 raise ValueError("Blood-gas strategy can only be changed during CPB")
             strat = fields["blood_gas_strategy"]
             if not isinstance(strat, BloodGasManagement):
+                if not isinstance(strat, str):
+                    raise ValueError(f"Unsupported blood-gas strategy: {fields['blood_gas_strategy']!r}")
                 try:
-                    strat = BloodGasManagement(str(strat).strip().lower())
+                    strat = BloodGasManagement(strat.strip().lower())
                 except ValueError as exc:
                     raise ValueError(f"Unsupported blood-gas strategy: {fields['blood_gas_strategy']!r}") from exc
             validated["blood_gas_strategy"] = strat
@@ -2732,8 +2819,10 @@ class WebSession:
             raise ValueError("Cardioplegia can only be delivered during active CPB")
         if ecmo.state.blood_flow_l_min <= 1e-6 and ecmo.state.venous_clamp_open <= 1e-9:
             raise ValueError("Cardioplegia cannot be delivered while CPB circuit is isolated")
+        if not isinstance(protocol, str) or not isinstance(phase, str) or not isinstance(route, str):
+            raise ValueError("Cardioplegia protocol, phase, and route must be strings")
         rec = ecmo.cardioplegia.recipe(protocol, phase)
-        norm_route = str(route).strip().lower()
+        norm_route = route.strip().lower()
         if norm_route not in CARDIOPLEGIA_ROUTES:
             choices = ", ".join(CARDIOPLEGIA_ROUTES)
             raise ValueError(f"Unsupported cardioplegia route {route!r}; choose one of: {choices}")
@@ -2751,15 +2840,15 @@ class WebSession:
             if feedback is not None and feedback.blocked:
                 return self._clinical_result(feedback)
         self.engine.give_cardioplegia(
-            protocol,
-            route=route,
-            phase=phase,
+            rec.protocol,
+            route=norm_route,
+            phase=rec.phase,
             volume_ml=volume_ml,
             flow_ml_min=flow_ml_min,
             temp_c=temp_c,
         )
         proto_label = "del Nido" if rec.protocol == "del_nido" else "Buckberg"
-        text = f"{proto_label} {phase} ({route}) cardioplegia started"
+        text = f"{proto_label} {rec.phase} ({norm_route}) cardioplegia started"
         receipt = {"fluid": {"time": self.engine.state.time, "text": text}}
         return self._clinical_result(feedback, receipt)
 
@@ -2825,12 +2914,14 @@ class WebSession:
     def _cmd_difficult_airway(self, profile: str = "none"):
         self.engine.set_difficult_airway(profile)
 
-    def _cmd_esophageal_intubation(self, active: bool = True, armed: bool | None = None):
-        active = _require_bool("active", active)
+    def _cmd_esophageal_intubation(self, active: bool | None = None, armed: bool | None = None):
         if armed is not None:
             self.engine.arm_esophageal_intubation(_require_bool("armed", armed))
-        else:
-            self.engine.set_esophageal_intubation(active)
+        if active is not None:
+            self.engine.set_esophageal_intubation(_require_bool("active", active))
+            self._reset_loop()
+        elif armed is None:
+            self.engine.set_esophageal_intubation(True)
             self._reset_loop()
 
     def _cmd_right_mainstem(self, active: bool = True, depth_cm: float | None = None):

@@ -770,7 +770,8 @@ class NeuraxialModel:
         elif s_lvl >= 27.5:
             note = f"Total spinal block ({s_lbl}); apnea and loss of consciousness; secure airway and support circulation."
         elif s_lvl >= 23.0:
-            note = f"High spinal block to {s_lbl} (motor {m_lbl}, Bromage {bromage}); impending phrenic/respiratory compromise."
+            blk_lbl = "High epidural block" if self.last_mode == "epidural" else "High spinal block"
+            note = f"{blk_lbl} to {s_lbl} (motor {m_lbl}, Bromage {bromage}); impending phrenic/respiratory compromise."
         elif s_lvl >= 19.0:
             note = f"High thoracic block to {s_lbl} (motor {m_lbl}, Bromage {bromage}); cardioaccelerator fibers (T1-T4) involved."
         else:

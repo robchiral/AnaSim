@@ -137,7 +137,7 @@ def _initialize_awake(engine: SimulationEngine) -> None:
         engine.aeration.position_frc_scale = engine.hemo.position_frc_scale
         engine.aeration.prone_vq_homogenization = engine.hemo.prone_level
         engine._sync_resp_mech_after_aeration_jump()
-        engine.resp.frc = engine.aeration.frc
+        engine._sync_lung_frc_from_aeration()
     engine.hemo.initialize_steady_state(
         0.0, 0.0, engine.pk_nore.state.ce,
         pit=awake_pit,
@@ -217,6 +217,11 @@ def _initialize_awake(engine: SimulationEngine) -> None:
         sitting_level=engine.hemo.sitting_level,
         head_hydrostatic_offset_mmhg=engine.hemo.head_hydrostatic_offset_mmhg,
     )
+    engine.one_lung.seed_ventilated_gases(
+        rs_awake.p_alveolar_o2,
+        engine.resp.alveolar_fn2,
+        engine.pk_n2o.state.p_alv,
+    )
     runtime_core.update_pk_covariates(engine, hs_awake.co)
 
 
@@ -248,6 +253,11 @@ def _initialize_steady_state(engine: SimulationEngine) -> None:
     if engine.infusion_rates["nore"] <= 0.0:
         engine.pk_nore.equilibrate_endogenous()
     projection_core.sync_pk_state(engine)
+    engine.one_lung.seed_ventilated_gases(
+        engine.resp.state.p_alveolar_o2,
+        engine.resp.alveolar_fn2,
+        engine.pk_n2o.state.p_alv,
+    )
     engine.state.time = 0.0
     engine._next_nibp_time = 0.0
     if engine.config.tci_enabled:
@@ -453,6 +463,7 @@ def _seed_steady_state_subsystems(
         engine.aeration.position_frc_scale = engine.hemo.position_frc_scale
         engine.aeration.prone_vq_homogenization = engine.hemo.prone_level
         engine._sync_resp_mech_after_aeration_jump()
+        engine._sync_lung_frc_from_aeration()
     pit_init = (
         engine.hemo.config.pit_0
         + CMH2O_TO_MMHG * engine.hemo.config.paw_transmission * (peep_init + 3.0)
@@ -821,6 +832,13 @@ def _run_hidden_settle(
     engine.state.base_excess = float(engine.resp.state.base_excess)
     engine.cerebral.reset_injury_state()
     engine._pulseless_s = 0.0
+    engine._circulation_lost_logged = False
+    engine._tci_delivered_total.clear()
+    engine._tci_last_delivery_time.clear()
+    engine._tci_delivery_spans.clear()
+    engine._pending_auto_feedback.clear()
+    engine.pk_sevo.cumulative_metabolized_l = 0.0
+    engine.hemo.total_osmotic_plasma_shift_ml = 0.0
     engine.vent.breath_count = 0
     engine.state.time = saved_time
     # Refresh hemodynamic caches, pulmonary pressures, cerebral baseline, BIS, and

@@ -1389,7 +1389,9 @@ def test_mifflin_1990_bmr_scales_vco2_and_heat_production_symmetrically():
         pneumo.co2_absorption_for_bsa_ml_min(age75_f.bsa), rel=1e-9
     )
     obese = Patient(age=44.0, weight=135.0, height=168.0, sex="female")
-    assert pneumo.co2_absorption_for_bsa_ml_min(obese.bsa) < 75.0
+    ref_abs = pneumo.co2_absorption_for_bsa_ml_min(age30_m.bsa)
+    obese_abs = pneumo.co2_absorption_for_bsa_ml_min(obese.bsa)
+    assert 30.0 < ref_abs < obese_abs < 75.0
 
 
 @pytest.mark.clinical
@@ -1573,15 +1575,17 @@ def test_propofol_sedation_preserves_respiratory_rate_while_lowering_tidal_volum
 @pytest.mark.invariant
 def test_post_apnea_reopening_with_low_vq_keeps_capillary_gas_bounded():
     """Post-apnea reopening with low V/Q onto FiO2 1.0 or 0.0 keeps capillary O2 and SO2 bounded."""
+    reopen_po2 = {}
     for reopen_fio2 in (1.0, 0.0):
         rm = RespiratoryModel(Patient())
         rm.equilibrate_oxygen(0.21, 1.0, 5.0, fin2=0.79)
         for _ in range(90):
-            rm.step(
+            ap_st = rm.step(
                 1.0, 6.0, 10.0, 0.0, fio2=0.21, fin2=0.79,
                 cardiac_output=4.5, mech_rr=0.0, mech_vt_l=0.0, mech_va_l_min=0.0,
                 shunt_fraction=0.35, vq_mismatch=0.65,
             )
+        assert ap_st.sao2 < 85.0
         st = rm.step(
             1.0, 6.0, 10.0, 0.0, fio2=reopen_fio2, fin2=1.0 - reopen_fio2,
             cardiac_output=4.5, mech_rr=12.0, mech_vt_l=0.5, mech_va_l_min=4.2,
@@ -1590,6 +1594,16 @@ def test_post_apnea_reopening_with_low_vq_keeps_capillary_gas_bounded():
         assert math.isfinite(st.p_arterial_o2) and st.p_arterial_o2 >= 0.0
         assert math.isfinite(st.sao2) and 0.0 <= st.sao2 <= 100.0
         assert math.isfinite(st.pa_co2) and st.pa_co2 > 0.0
+        for _ in range(15):
+            st = rm.step(
+                1.0, 6.0, 10.0, 0.0, fio2=reopen_fio2, fin2=1.0 - reopen_fio2,
+                cardiac_output=4.5, mech_rr=12.0, mech_vt_l=0.5, mech_va_l_min=4.2,
+                shunt_fraction=0.35, vq_mismatch=0.65,
+            )
+            assert math.isfinite(st.p_arterial_o2) and st.p_arterial_o2 >= 0.0
+            assert math.isfinite(st.sao2) and 0.0 <= st.sao2 <= 100.0
+        reopen_po2[reopen_fio2] = st.p_arterial_o2
+    assert reopen_po2[1.0] > reopen_po2[0.0] + 5.0
 
 
 @pytest.mark.clinical

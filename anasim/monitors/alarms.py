@@ -94,7 +94,7 @@ class AlarmSystem:
             bounds = LIMIT_RANGES.get(key)
             if bounds is None:
                 raise ValueError(f"Unknown alarm limit: {key!r}")
-            updated[key] = bounded_number(key, raw, bounds[0], bounds[1])
+            updated[key] = round(bounded_number(key, raw, bounds[0], bounds[1]), 4)
         for name in {key.rsplit("_", 1)[0] for key in limits}:
             low, high = updated.get(f"{name}_min"), updated.get(f"{name}_max")
             if low is not None and high is not None and low >= high:

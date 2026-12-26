@@ -266,6 +266,16 @@ class Defibrillator:
         self.last_shock_energy_j = delivered_energy
 
 
+# (bmi_impedance_slope, e50_j, hill_gamma, upper_cap) normalized to 200 J at BMI <= 25:
+# VF: Mittal 1999; AF: Mittal 2000, Glover 2008, Schmidt 2020; SVT: Stec 2011; VT: default.
+_BIPHASIC_EFFICACY_PARAMS: dict[RhythmType, tuple[float, float, float, float]] = {
+    RhythmType.VFIB: (0.015, 68.0, 2.6, 1.06),
+    RhythmType.AFIB: (0.030, 69.0, 2.0, 1.12),
+    RhythmType.SVT: (0.020, 34.0, 2.4, 1.03),
+}
+_VTACH_EFFICACY_PARAMS: tuple[float, float, float, float] = (0.020, 45.0, 2.4, 1.04)
+
+
 def _biphasic_energy_scale(rhythm: RhythmType, energy_j: float, bmi: float) -> float:
     """Energy- and impedance-dependent conversion efficacy relative to 200 J at BMI <= 25."""
     e_raw = float(energy_j)
@@ -273,39 +283,11 @@ def _biphasic_energy_scale(rhythm: RhythmType, energy_j: float, bmi: float) -> f
         return 0.0
     e = clamp(e_raw, *SHOCK_ENERGY_RANGE_J)
     excess_bmi = max(0.0, clamp_finite(float(bmi), 10.0, 80.0, 25.0) - 25.0)
-    if rhythm == RhythmType.VFIB:
-        # Mittal 1999: rectilinear biphasic high efficacy from 120-200 J, minimal BMI penalty above 120 J;
-        # sub-100 J energies drop sharply. Normalized to 1.0 at (200 J, BMI <= 25).
-        imp = 1.0 + 0.015 * excess_bmi
-        eff_e = e / imp
-        e50 = 68.0
-        ref = (SHOCK_ENERGY_J ** 2.6) / (SHOCK_ENERGY_J ** 2.6 + e50 ** 2.6)
-        raw = (eff_e ** 2.6) / (eff_e ** 2.6 + e50 ** 2.6)
-        return clamp(raw / ref, 0.05, 1.06)
-    if rhythm == RhythmType.AFIB:
-        # Mittal 2000; Glover 2008 (BEST AF); Schmidt 2020 (CHESS): strong energy-response
-        # and BMI/impedance dependence across 70-360 J. Normalized to 1.0 at (200 J, BMI <= 25).
-        imp = 1.0 + 0.030 * excess_bmi
-        eff_e = e / imp
-        e50 = 69.0
-        ref = (SHOCK_ENERGY_J ** 2.0) / (SHOCK_ENERGY_J ** 2.0 + e50 ** 2.0)
-        raw = (eff_e ** 2.0) / (eff_e ** 2.0 + e50 ** 2.0)
-        return clamp(raw / ref, 0.05, 1.12)
-    if rhythm == RhythmType.SVT:
-        # Stec 2011: 50 J ~74%, 100 J ~93%, 200 J ~96%.
-        imp = 1.0 + 0.020 * excess_bmi
-        eff_e = e / imp
-        e50 = 34.0
-        ref = (SHOCK_ENERGY_J ** 2.4) / (SHOCK_ENERGY_J ** 2.4 + e50 ** 2.4)
-        raw = (eff_e ** 2.4) / (eff_e ** 2.4 + e50 ** 2.4)
-        return clamp(raw / ref, 0.05, 1.03)
-    # VTACH synchronized cardioversion
-    imp = 1.0 + 0.020 * excess_bmi
-    eff_e = e / imp
-    e50 = 45.0
-    ref = (SHOCK_ENERGY_J ** 2.4) / (SHOCK_ENERGY_J ** 2.4 + e50 ** 2.4)
-    raw = (eff_e ** 2.4) / (eff_e ** 2.4 + e50 ** 2.4)
-    return clamp(raw / ref, 0.05, 1.04)
+    imp_slope, e50, gamma, cap = _BIPHASIC_EFFICACY_PARAMS.get(rhythm, _VTACH_EFFICACY_PARAMS)
+    eff_e = e / (1.0 + imp_slope * excess_bmi)
+    ref = (SHOCK_ENERGY_J ** gamma) / (SHOCK_ENERGY_J ** gamma + e50 ** gamma)
+    raw = (eff_e ** gamma) / (eff_e ** gamma + e50 ** gamma)
+    return clamp(raw / ref, 0.05, cap)
 
 
 def _r_on_t_probability(energy_j: float, bmi: float = 24.0) -> float:

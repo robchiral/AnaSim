@@ -105,13 +105,14 @@ def test_awake_paralysis_does_not_supply_hypnosis_or_block_the_pressor_response(
 
 @pytest.mark.parametrize(
     "case",
-    ["drug_rate", "small_propofol", "flumazenil_reversal", "tci_propofol_exempt"],
+    ["drug_rate", "small_propofol", "flumazenil_reversal", "tci_propofol_exempt", "tci_remimazolam_reversal"],
 )
 def test_awake_nmba_warning_tracks_infusion_small_dose_and_flumazenil_reversal(
     case, engine_factory, advance_time,
 ):
-    """Awake NMBA checks warn on infusions, tiny propofol doses, and post-flumazenil reversal,
-    while stopping infusions or starting induction-level propofol TCI clears the warning."""
+    """Awake NMBA checks warn on infusions, tiny propofol doses, and post-flumazenil reversal
+    (including remimazolam TCI after reversal for both rocuronium and succinylcholine),
+    while stopping infusions or genuine induction-onset TCI clears the warning."""
     if case == "drug_rate":
         session = WebSession({"tci_enabled": True})
         result = command(session, "drug_rate", key="roc", rate=10)
@@ -132,10 +133,23 @@ def test_awake_nmba_warning_tracks_infusion_small_dose_and_flumazenil_reversal(
         advance_time(flum_eng, 60.0, dt=2.0, monitors=False)
         fb_nmb = check_drug_administration(flum_eng, "roc", amount=50.0)
         assert fb_nmb is not None and fb_nmb.code == "awake_neuromuscular_block"
+    elif case == "tci_remimazolam_reversal":
+        remim = engine_factory(config=SimulationConfig(mode="awake", tci_enabled=True, dt=0.5, rng_seed=4), start=True)
+        remim.set_drug_target("remimazolam", 0.7)
+        assert check_drug_administration(remim, "roc", amount=50.0) is None
+        assert check_drug_administration(remim, "succinylcholine", amount=100.0) is None
+        advance_time(remim, 150.0, dt=0.5, monitors=False)
+        remim.give_drug_bolus("flumazenil", 0.4)
+        advance_time(remim, 130.0, dt=0.5, monitors=False)
+        assert remim.state.loc < 0.1
+        for nmba, dose in (("roc", 50.0), ("succinylcholine", 100.0)):
+            fb = check_drug_administration(remim, nmba, amount=dose)
+            assert fb is not None and fb.code == "awake_neuromuscular_block"
     else:
         tci_eng = engine_factory(config=SimulationConfig(mode="awake", tci_enabled=True, dt=0.5, rng_seed=3), start=True)
         tci_eng.set_drug_target("propofol", 4.0)
         assert check_drug_administration(tci_eng, "roc", amount=50.0) is None
+        assert check_drug_administration(tci_eng, "succinylcholine", amount=100.0) is None
 
 
 @pytest.mark.parametrize("hypnotic,amount", [
@@ -470,23 +484,23 @@ def test_rosc_resets_stacked_shock_window(engine_factory, advance_time, arrest_s
 @pytest.mark.parametrize("weakness_cause", ["succinylcholine", "dantrolene", "hypermagnesemia"])
 def test_sugammadex_feedback_ignores_non_rocuronium_weakness(engine_factory, advance_time, weakness_cause):
     """Sugammadex dose feedback evaluates rocuronium-specific block, tracking infusion exposure
-    while ignoring twitch depression caused by succinylcholine (including Phase II fade),
-    dantrolene, or hypermagnesemia."""
+    while ignoring twitch depression caused by succinylcholine (including Phase II fade or without
+    prior rocuronium), dantrolene, or hypermagnesemia."""
     nmba = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=5), start=True)
-    nmba.set_drug_rate("roc", 0.5)
-    advance_time(nmba, 1.0, dt=1.0, monitors=False)
-    nmba.set_drug_rate("roc", 0.0)
-    advance_time(nmba, 30.0, dt=1.0, monitors=False)
-    if weakness_cause == "succinylcholine":
-        nmba.give_drug_bolus("succinylcholine", 100.0)
-        advance_time(nmba, 60.0, dt=2.0, monitors=False)
-    elif weakness_cause == "dantrolene":
+    if weakness_cause == "dantrolene":
+        nmba.set_drug_rate("roc", 0.5)
+        advance_time(nmba, 1.0, dt=1.0, monitors=False)
+        nmba.set_drug_rate("roc", 0.0)
+        advance_time(nmba, 30.0, dt=1.0, monitors=False)
         nmba.give_drug_bolus("dantrolene", 2.5 * nmba.patient.weight)
         advance_time(nmba, 300.0, dt=2.0, monitors=False)
+    elif weakness_cause == "succinylcholine":
+        nmba.give_drug_bolus("succinylcholine", 100.0)
+        advance_time(nmba, 60.0, dt=2.0, monitors=False)
     else:
-        nmba.give_magnesium_sulfate(16.0)
-        advance_time(nmba, 120.0, dt=2.0, monitors=False)
-    assert nmba.state.twitch < 85.0
+        nmba.give_magnesium_sulfate(20.0)
+        advance_time(nmba, 90.0, dt=2.0, monitors=False)
+    assert nmba.state.twitch < 90.0
     fb_sug = check_sugammadex_dose(nmba, 2.0)
     assert fb_sug is not None and fb_sug.code == "sugammadex_unnecessary"
     if weakness_cause == "succinylcholine":
@@ -498,6 +512,9 @@ def test_sugammadex_feedback_ignores_non_rocuronium_weakness(engine_factory, adv
         assert fb_p2 is not None and fb_p2.code == "sugammadex_unnecessary"
         assert "recovery is already complete" not in fb_p2.message.lower()
         assert "succinylcholine" in fb_p2.message.lower()
+    elif weakness_cause == "hypermagnesemia":
+        assert nmba.state.tof >= 90.0
+        assert "non-steroidal" in fb_sug.message.lower()
 
 
 @pytest.mark.parametrize("arrest_mode", ["asystole", "pea"])
@@ -593,8 +610,11 @@ def test_cpb_low_act_and_protamine_on_bypass_blocks(engine_factory, advance_time
     hep.set_cpb_cross_clamp(True)
     block_clamp = check_extracorporeal_stop(hep)
     assert block_clamp is not None and block_clamp.code == "cpb_stop_while_clamped" and block_clamp.blocked
+    hep.give_cardioplegia(protocol="del_nido", route="antegrade", phase="induction")
+    advance_time(hep, 30.0, dt=2.0, monitors=False)
+    hep.stop_cardioplegia()
     hep.set_cpb_cross_clamp(False)
-    hep.extracorporeal.cardioplegia.protection = 0.5
+    advance_time(hep, 16.0, dt=2.0, monitors=False)
     warn_prot = check_extracorporeal_stop(hep)
     assert warn_prot is not None and warn_prot.code == "cpb_stop_during_washout" and not warn_prot.blocked
     hep.extracorporeal.cardioplegia.protection = 0.0
@@ -659,6 +679,11 @@ def test_cumulative_max_dose_ceilings_block(engine_factory, advance_time):
     assert check_drug_administration(eng, "methylene_blue", amount=2.0 * w) is None
     fb_mb = check_drug_administration(eng, "methylene_blue", amount=6.0 * w)
     assert fb_mb is not None and fb_mb.code == "methylene_blue_max_dose" and fb_mb.blocked
+    eng.methemoglobin.cumulative_mb_mg = 6.5 * w
+    assert check_drug_administration(eng, "methylene_blue", amount=None) is None
+    eng.methemoglobin.cumulative_mb_mg = 7.0 * w
+    fb_mb_none = check_drug_administration(eng, "methylene_blue", amount=None)
+    assert fb_mb_none is not None and fb_mb_none.blocked and fb_mb_none.code == "methylene_blue_max_dose"
 
     eng.give_drug_bolus("dantrolene", 7.5 * w)
     assert check_drug_administration(eng, "dantrolene", amount=2.5 * w) is None
@@ -912,8 +937,8 @@ def test_non_paralyzed_intubation_requires_airway_reflex_suppression(engine_fact
 
 
 @pytest.mark.invariant
-def test_continuous_txa_and_lipid_infusions_autostop_at_cumulative_ceilings(advance_time):
-    """Continuous TXA and 20% lipid infusions auto-stop cleanly when reaching their cumulative ceilings."""
+def test_continuous_txa_and_lipid_infusions_autostop_at_cumulative_ceilings(engine_factory, advance_time):
+    """Continuous TXA and 20% lipid infusions auto-stop cleanly and emit blocked ActionFeedback at ceilings."""
     s_auto = WebSession({"age": 40, "weight": 70, "height": 170, "sex": "male", "mode": "awake"})
     s_auto.engine.start()
     s_auto.engine.toxicity.add_lipid(700.0)
@@ -927,50 +952,17 @@ def test_continuous_txa_and_lipid_infusions_autostop_at_cumulative_ceilings(adva
     assert s_auto.engine.infusion_rates["txa"] == 0.0
     assert s_auto.engine.txa_total_mg == pytest.approx(3500.0, abs=5.0)
 
-
-def test_sugammadex_without_roc_cpb_washout_code_and_methylene_blue_none_amount(
-    engine_factory, advance_time,
-):
-    """check_sugammadex_dose warns on succinylcholine or hypermagnesemia without prior rocuronium,
-    check_extracorporeal_stop returns cpb_stop_during_washout, and methylene_blue warns at >= 7 mg/kg
-    when amount=None."""
-    # 1. Succinylcholine without any rocuronium exposure still warns sugammadex_unnecessary.
-    sux = engine_factory(config=SimulationConfig(mode="steady_state", dt=2.0, rng_seed=85), start=True)
-    sux.give_drug_bolus("succinylcholine", 100.0)
-    advance_time(sux, 60.0, dt=2.0, monitors=False)
-    fb_sux = check_sugammadex_dose(sux, 2.0)
-    assert fb_sux is not None and fb_sux.code == "sugammadex_unnecessary"
-    assert "succinylcholine" in fb_sux.message.lower()
-
-    # 2. Hypermagnesemia weakness without any rocuronium exposure warns non-steroidal weakness.
-    mg = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=86), start=True)
-    mg.give_magnesium_sulfate(20.0)
-    advance_time(mg, 90.0, dt=2.0, monitors=False)
-    assert mg.state.tof >= 90.0 and mg.state.twitch < 90.0
-    fb_mg = check_sugammadex_dose(mg, 2.0)
-    assert fb_mg is not None and fb_mg.code == "sugammadex_unnecessary"
-    assert "non-steroidal" in fb_mg.message.lower()
-
-    # 3. Unclamped CPB during residual cardioplegia washout emits cpb_stop_during_washout.
-    cpb = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=87), start=True)
-    cpb.give_drug_bolus("heparin", 25000.0)
-    cpb.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
-    cpb.set_cpb_cross_clamp(True)
-    cpb.give_cardioplegia(protocol="del_nido", route="antegrade", phase="induction")
-    advance_time(cpb, 30.0, dt=2.0, monitors=False)
-    cpb.stop_cardioplegia()
-    cpb.set_cpb_cross_clamp(False)
-    advance_time(cpb, 16.0, dt=2.0, monitors=False)
-    fb_wash = check_extracorporeal_stop(cpb)
-    assert fb_wash is not None and not fb_wash.blocked and fb_wash.code == "cpb_stop_during_washout"
-
-    # 4. methylene_blue with amount=None warns once cumulative dose reaches >= 7.0 mg/kg.
-    mb = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=88), start=True)
-    mb.methemoglobin.cumulative_mb_mg = 6.5 * mb.patient.weight
-    assert check_drug_administration(mb, "methylene_blue", amount=None) is None
-    mb.methemoglobin.cumulative_mb_mg = 7.0 * mb.patient.weight
-    fb_mb = check_drug_administration(mb, "methylene_blue", amount=None)
-    assert fb_mb is not None and fb_mb.blocked and fb_mb.code == "methylene_blue_max_dose"
+    # Direct engine infusions emit blocked ActionFeedback for each cumulative ceiling independently.
+    ceil_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=87), start=True)
+    ceil_eng.give_drug_bolus("txa", 3495.0)
+    ceil_eng.set_drug_rate("txa", 600.0)
+    advance_time(ceil_eng, 60.0, dt=1.0, monitors=False)
+    assert any(fb.code == "txa_max_dose" and fb.blocked for _, fb in ceil_eng._pending_auto_feedback)
+    ceil_eng._pending_auto_feedback.clear()
+    ceil_eng.toxicity.total_lipid_ml = 12.0 * ceil_eng.patient.weight - 2.0
+    ceil_eng.set_lipid_infusion(20.0)
+    advance_time(ceil_eng, 15.0, dt=1.0, monitors=False)
+    assert any(fb.code == "lipid_max_dose" and fb.blocked for _, fb in ceil_eng._pending_auto_feedback)
 
 
 def test_furosemide_and_adenosine_advisories_and_central_model_ceiling(engine_factory):

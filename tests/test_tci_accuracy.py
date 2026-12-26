@@ -207,34 +207,34 @@ class TestEngineTCI:
         assert engine.prediction_model("propofol").state.ce == pytest.approx(2.0, rel=0.03)
         assert peak > 1.05 * 2.0
 
-    def test_effect_site_induction_reaches_hypnosis_without_overshoot(self, engine_factory, advance_time):
-        """Engine-level effect-site TCI induction achieves BIS hypnosis without overshooting Ce."""
+    @pytest.mark.parametrize(
+        ("drug", "airway", "target", "seconds", "overshoot_factor", "rel_tol", "min_loc", "max_bis"),
+        [
+            pytest.param("propofol", "Mask", 4.0, 300, 1.03, 0.03, 0.90, 60.0, id="propofol"),
+            pytest.param("remimazolam", "ETT", 1.2, 360, 1.04, 0.04, 0.75, None, id="remimazolam"),
+        ],
+    )
+    def test_effect_site_induction_reaches_target_without_overshoot(
+        self, engine_factory, advance_time, drug, airway, target, seconds, overshoot_factor, rel_tol, min_loc, max_bis,
+    ):
+        """Engine-level effect-site TCI induction reaches target hypnosis without overshooting Ce."""
         engine = engine_factory(config=SimulationConfig(mode="awake", tci_enabled=True, dt=1.0, rng_seed=123), start=True)
-        engine.set_airway_mode("Mask")
-        engine.set_fgf(6.0, 0.0)
-        engine.enable_tci("propofol", 4.0)
+        engine.set_airway_mode(airway)
+        if airway == "Mask":
+            engine.set_fgf(6.0, 0.0)
+        else:
+            engine.set_vent_power(True)
+        engine.enable_tci(drug, target)
+        ce_attr = f"{drug}_ce"
         peak = 0.0
-        for _ in range(300):
+        for _ in range(seconds):
             advance_time(engine, 1.0, dt=1.0, monitors=False)
-            peak = max(peak, engine.state.propofol_ce)
-        assert peak < 4.0 * 1.03
-        assert engine.state.propofol_ce == pytest.approx(4.0, rel=0.03)
-        assert engine.state.bis < 60.0
-        assert engine.state.loc > 0.90
-
-    def test_remimazolam_effect_site_tci_reaches_target_without_overshoot(self, engine_factory, advance_time):
-        """Engine-level remimazolam effect-site TCI tracks 1.2 mcg/mL without overshoot."""
-        engine = engine_factory(config=SimulationConfig(mode="awake", tci_enabled=True, dt=1.0, rng_seed=123), start=True)
-        engine.set_airway_mode("ETT")
-        engine.set_vent_power(True)
-        engine.enable_tci("remimazolam", 1.2)
-        peak = 0.0
-        for _ in range(360):
-            advance_time(engine, 1.0, dt=1.0, monitors=False)
-            peak = max(peak, engine.state.remimazolam_ce)
-        assert peak < 1.2 * 1.04
-        assert engine.state.remimazolam_ce == pytest.approx(1.2, rel=0.04)
-        assert engine.state.loc > 0.75
+            peak = max(peak, getattr(engine.state, ce_attr))
+        assert peak < target * overshoot_factor
+        assert getattr(engine.state, ce_attr) == pytest.approx(target, rel=rel_tol)
+        if max_bis is not None:
+            assert engine.state.bis < max_bis
+        assert engine.state.loc > min_loc
 
     @pytest.mark.invariant
     def test_plasma_controller_does_not_bolus_after_resync(self, engine_factory, advance_time):
@@ -376,15 +376,12 @@ class TestEngineTCI:
         advance_time(manual_tiva, 60.0, dt=2.0, monitors=False)
         assert manual_tiva.state.propofol_ce == pytest.approx(ce_start, rel=0.10)
 
-    def test_balanced_steady_state_startup_leaves_fentanyl_pump_pk_empty(self, engine_factory):
-        """Balanced steady-state startup leaves fentanyl pump_pk empty."""
-        bal = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=1))
-        assert bal.pump_pk["fentanyl"].state.c1 == 0.0 and bal.pump_pk["fentanyl"].state.ce == 0.0
-
 
 @pytest.mark.invariant
-def test_controller_rebuilds_on_pk_drift(patient):
-    """TCIController tracks target on fractional control intervals and rebuilds only on PK or temperature drift."""
+def test_controller_rebuilds_on_pk_drift_and_rejects_nan_target(patient):
+    """TCIController tracks target on fractional intervals, rejects NaN atomically, and rebuilds on PK/temp drift."""
+    import math
+
     pk_prop = PropofolPKEleveld(patient)
     ctrl = TCIController(pk_prop, target_compartment="effect_site", sampling_time=0.35, control_time=1.05)
     peak = 0.0
@@ -398,6 +395,14 @@ def test_controller_rebuilds_on_pk_drift(patient):
     assert ctrl.sync_from_pk_model(pk_prop) is True
     assert ctrl.sync_from_pk_model(pk_prop) is False
 
+    nan_ctrl = TCIController(PropofolPKEleveld(patient), "effect_site")
+    nan_ctrl.step(target=3.0, sim_time=10.0)
+    assert nan_ctrl._time == pytest.approx(10.0)
+    with pytest.raises(ValueError):
+        nan_ctrl.step(target=math.nan, sim_time=40.0)
+    assert nan_ctrl._time == pytest.approx(10.0)
+    assert nan_ctrl.target == pytest.approx(3.0)
+
     pk_nore = NorepinephrinePK(patient)
     nore_ctrl = TCIController(pk_nore, target_compartment="plasma", sampling_time=1.0)
     pk_nore.update_hemodynamics(1.0, 1.0, 1.0, temp_c=31.0)
@@ -406,12 +411,15 @@ def test_controller_rebuilds_on_pk_drift(patient):
 
 @pytest.mark.invariant
 def test_manual_dosing_does_not_pollute_pump_pk(engine_factory, advance_time):
-    """Manual boluses and infusions update live PK without polluting population pump_pk."""
+    """Manual dosing and balanced steady-state startup leave population pump_pk unpolluted."""
     tci_eng = engine_factory(config=SimulationConfig(mode="awake", tci_enabled=True, rng_seed=1), start=True)
     tci_eng.set_drug_rate("propofol", 150.0)
     advance_time(tci_eng, 180.0, dt=1.0, monitors=False)
     assert tci_eng.pump_pk["propofol"].state.ce == 0.0
     assert tci_eng.pk["propofol"].simulate_decay(max_seconds=7200) > 1.0
+
+    bal = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=1))
+    assert bal.pump_pk["fentanyl"].state.c1 == 0.0 and bal.pump_pk["fentanyl"].state.ce == 0.0
 
 
 @pytest.mark.invariant

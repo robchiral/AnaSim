@@ -312,7 +312,8 @@ def test_spo2_cpr_invalidation_and_cold_vasoconstriction_dropout(engine_factory,
     advance_time(cold_vaso, 5.0, dt=0.5)
     assert cold_vaso.state.spo2_signal_valid
     cold_vaso.give_drug_bolus("phenyl", 1000.0)
-    advance_time(cold_vaso, 45.0, dt=0.5)
+    advance_time(cold_vaso, 40.0, dt=1.0, monitors=False)
+    advance_time(cold_vaso, 5.0, dt=0.5, monitors=True)
     assert not cold_vaso.state.spo2_signal_valid
 
 
@@ -360,10 +361,10 @@ def test_hyperkalemia_ecg_keeps_upright_t_prolongs_pr_and_improves_with_calcium(
 
     eng = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     eng.hemo.fluids.amounts["potassium"] = 7.8 * eng.hemo.fluids.ecf_l
-    advance_time(eng, 10.0, dt=1.0)
+    advance_time(eng, 10.0, dt=1.0, monitors=False)
     eff_before = eng.hemo.effective_potassium
     eng.give_calcium_chloride(1000.0)
-    advance_time(eng, 90.0, dt=1.0)
+    advance_time(eng, 90.0, dt=1.0, monitors=False)
     assert eng.hemo.effective_potassium < eff_before - 0.5
 
 

@@ -267,25 +267,28 @@ class ArterialWaveformRenderer:
         )
         return (raw_integral - end_value) / (1.0 - end_value)
 
-    def _build_shape(self, rr_interval_s: float, hr: float) -> _PulseShape:
-        rr = float(rr_interval_s)
+    def _shape_geometry(
+        self, rr: float, hr_f: float,
+    ) -> tuple[float, float, float, float, float, float]:
         ejection_add = 0.045 if self._aortic_stenosis else 0.0
-        ejection_s = clamp(0.413 - 0.0016 * float(hr) + ejection_add, 0.18, 0.42)
+        ejection_s = clamp(0.413 - 0.0016 * hr_f + ejection_add, 0.18, 0.42)
         notch_phase = clamp(ejection_s / rr, 0.25, 0.72)
         peak_ratio = 0.56 if self._aortic_stenosis else 0.38
         peak_phase = clamp(peak_ratio * notch_phase, 0.09, notch_phase - 0.06)
         dicrotic_phase = clamp(notch_phase + 0.055 / rr, notch_phase + 0.025, 0.80)
-
         notch_height = self.config.notch_height
         dicrotic_height = self.config.dicrotic_peak_height
+        area = (
+            0.5 * peak_phase
+            + 0.5 * (1.0 + notch_height) * (notch_phase - peak_phase)
+            + 0.5 * (notch_height + dicrotic_height) * (dicrotic_phase - notch_phase)
+            + dicrotic_height * self._diastolic_integral * (1.0 - dicrotic_phase)
+        )
+        return peak_phase, notch_phase, dicrotic_phase, notch_height, dicrotic_height, clamp(area, 1e-6, 1.0 - 1e-6)
 
-        area = 0.5 * peak_phase
-        area += 0.5 * (1.0 + notch_height) * (notch_phase - peak_phase)
-        area += 0.5 * (notch_height + dicrotic_height) * (dicrotic_phase - notch_phase)
-        area += (
-            dicrotic_height
-            * self._diastolic_integral
-            * (1.0 - dicrotic_phase)
+    def _build_shape(self, rr_interval_s: float, hr: float) -> _PulseShape:
+        peak_phase, notch_phase, dicrotic_phase, notch_height, dicrotic_height, mean = (
+            self._shape_geometry(float(rr_interval_s), float(hr))
         )
         return _PulseShape(
             peak_phase=peak_phase,
@@ -293,7 +296,7 @@ class ArterialWaveformRenderer:
             dicrotic_phase=dicrotic_phase,
             notch_height=notch_height,
             dicrotic_height=dicrotic_height,
-            mean=clamp(area, 1e-6, 1.0 - 1e-6),
+            mean=mean,
             inv_peak=1.0 / peak_phase,
             inv_notch_span=1.0 / (notch_phase - peak_phase),
             inv_dicrotic_span=1.0 / (dicrotic_phase - notch_phase),
@@ -314,21 +317,7 @@ class ArterialWaveformRenderer:
         cached = self._shape_mean_cache
         if cached is not None and cached[0] == rr and cached[1] == hr_f:
             return cached[2]
-        ejection_add = 0.045 if self._aortic_stenosis else 0.0
-        ejection_s = clamp(0.413 - 0.0016 * hr_f + ejection_add, 0.18, 0.42)
-        notch_phase = clamp(ejection_s / rr, 0.25, 0.72)
-        peak_ratio = 0.56 if self._aortic_stenosis else 0.38
-        peak_phase = clamp(peak_ratio * notch_phase, 0.09, notch_phase - 0.06)
-        dicrotic_phase = clamp(notch_phase + 0.055 / rr, notch_phase + 0.025, 0.80)
-        notch_height = self.config.notch_height
-        dicrotic_height = self.config.dicrotic_peak_height
-        area = (
-            0.5 * peak_phase
-            + 0.5 * (1.0 + notch_height) * (notch_phase - peak_phase)
-            + 0.5 * (notch_height + dicrotic_height) * (dicrotic_phase - notch_phase)
-            + dicrotic_height * self._diastolic_integral * (1.0 - dicrotic_phase)
-        )
-        mean = clamp(area, 1e-6, 1.0 - 1e-6)
+        mean = self._shape_geometry(rr, hr_f)[5]
         self._shape_mean_cache = (rr, hr_f, mean)
         return mean
 

@@ -22,6 +22,7 @@ from anasim.patient.pd.anesthesia import (
     hypothermia_narcosis_fraction,
 )
 from anasim.patient.pd.nmba import magnesium_muscle_strength
+from anasim.physiology.methemoglobin import methylene_blue_propofol_ec50_scale
 
 from .projection import (
     FLUMAZENIL_KB_NG_ML,
@@ -765,7 +766,7 @@ def check_drug_administration(
             c1_now = max(0.0, float(pk_model.state.c1))
             projected_c1 = c1_now + (amount * spec.bolus_model_scale / v1) if amount is not None else c1_now
         if (amount is not None and projected_c1 > spec.max_c1) or (
-            amount is None and c1_now >= spec.max_c1
+            amount is None and c1_now >= spec.max_c1 - 1e-9
         ):
             warnings.append(ActionFeedback(
                 "drug_model_ceiling",
@@ -890,39 +891,57 @@ def check_ecmo_volatile(engine: SimulationEngine, sweep_sevo_percent: float) -> 
 
 
 def _induction_in_progress(engine: SimulationEngine) -> bool:
-    """Recognize an induction bolus or active induction propofol TCI before effect-site concentration rises.
+    """Recognize an induction bolus or active induction TCI onset before effect-site concentration rises.
 
     Used only to delay the awake-block warning; intubation checks ignore it.
     """
-    if (
-        "propofol" in engine.tci
-        and engine.tci["propofol"].target >= 0.95 * max(0.5, float(engine.bis.c50))
-        and engine.hemo.circulation_fraction() > 0.0
-    ):
-        return True
-    if (
-        "remimazolam" in engine.tci
-        and engine.tci["remimazolam"].target >= 0.95 * max(0.15, float(engine.remimazolam_c50))
-        and engine.hemo.circulation_fraction() > 0.0
-    ):
-        return True
+    circ_ok = engine.hemo.circulation_fraction() > 0.0
+    flum_eff = max(0.0, engine.state.flumazenil_ce, engine.pk["flumazenil"].state.c1)
+    mb_prop_scale = (
+        methylene_blue_propofol_ec50_scale(engine.state.methylene_blue_ce)
+        if engine.state.methylene_blue_ce > 0.0
+        else 1.0
+    )
+    remim_denom = engine._pk_remimazolam.moaas_tolerance_factor
+    if flum_eff > 0.0:
+        remim_denom *= 1.0 + flum_eff / FLUMAZENIL_REMIMAZOLAM_KB_NG_ML
+
+    # Limit the TCI onset exception to active upward equilibration toward an
+    # induction-level target after accounting for antagonism and tolerance.
+    if circ_ok and "propofol" in engine.tci:
+        prop_target = max(0.0, float(engine.tci["propofol"].target))
+        prop_ce_resp = max(0.0, float(engine._pk_propofol.state.ce_response))
+        eff_prop_target = prop_target / max(0.5, mb_prop_scale)
+        if (
+            prop_target > 0.0
+            and prop_ce_resp < 0.85 * prop_target
+            and eff_prop_target >= 0.95 * max(0.5, float(engine.bis.c50))
+        ):
+            return True
+    if circ_ok and "remimazolam" in engine.tci:
+        remim_target = max(0.0, float(engine.tci["remimazolam"].target))
+        remim_ce = max(0.0, float(engine._pk_remimazolam.state.ce))
+        eff_remim_target = remim_target / max(1.0, remim_denom)
+        if (
+            remim_target > 0.0
+            and remim_ce < 0.85 * remim_target
+            and eff_remim_target >= 0.95 * max(0.15, float(engine.remimazolam_c50))
+        ):
+            return True
+
+    prop_c1 = max(0.0, engine.pk["propofol"].state.c1) / max(0.5, mb_prop_scale)
     midaz_c1 = max(0.0, engine.pk["midazolam"].state.c1)
     remim_c1 = max(0.0, engine.pk["remimazolam"].state.c1)
-    flum_eff = max(0.0, engine.state.flumazenil_ce, engine.pk["flumazenil"].state.c1)
     if midaz_c1 > 0.0 and flum_eff > 0.0:
         midaz_c1 /= 1.0 + flum_eff / FLUMAZENIL_KB_NG_ML
-    if remim_c1 > 0.0:
-        denom = engine._pk_remimazolam.moaas_tolerance_factor
-        if flum_eff > 0.0:
-            denom *= 1.0 + flum_eff / FLUMAZENIL_REMIMAZOLAM_KB_NG_ML
-        if denom > 1.0:
-            remim_c1 /= denom
+    if remim_c1 > 0.0 and remim_denom > 1.0:
+        remim_c1 /= remim_denom
     opioid_eff = engine.state.opioid_ce
     nal_eff = max(0.0, engine.state.naloxone_ce, engine.pk["naloxone"].state.c1)
     if opioid_eff > 0.0 and nal_eff > engine.state.naloxone_ce:
         opioid_eff *= naloxone_dose_ratio(engine) / (1.0 + nal_eff / NALOXONE_KB_NG_ML)
     hypnotic = hypnotic_equivalent(
-        PROPOFOL_LOC_TRANSFER * engine.pk["propofol"].state.c1,
+        PROPOFOL_LOC_TRANSFER * prop_c1,
         engine.pk["etomidate"].state.c1,
         midaz_c1,
         engine.midazolam_c50,

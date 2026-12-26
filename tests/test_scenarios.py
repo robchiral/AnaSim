@@ -813,21 +813,21 @@ def test_sepsis_requires_crystalloid_vasopressor_and_retains_vasoplegia(engine_f
     assert se.sepsis.active
 
 
-def test_sepsis_and_anaphylaxis_early_actions_do_not_soft_lock_step1(advance_web_session):
+def test_sepsis_and_anaphylaxis_early_actions_do_not_soft_lock_step1(advance_case):
     """Clicking source control or stop trigger early must still satisfy Guided Step 1."""
     sepsis = WebSession({"scenario_id": "sepsis_response"})
     sepsis.engine.config.dt = 0.5
-    advance_web_session(sepsis, 16.0)
+    advance_case(sepsis, 16.0, dt=1.0)
     sepsis.command("case_action", json.dumps({"action": "source_control"}))
     scen_s = sepsis.snapshot()["scenario"]
     assert scen_s["id"] == "OBSERVE" and scen_s["met"] is True
     # Early source control advances Observe without aborting septic shock progression.
-    advance_web_session(sepsis, 60.0)
+    advance_case(sepsis, 60.0, dt=1.0)
     assert sepsis.engine.sepsis.severity > 0.60 and sepsis.engine.state.map < 65.0
 
     anaph = WebSession({"scenario_id": "anaphylaxis_response"})
     anaph.engine.config.dt = 0.5
-    advance_web_session(anaph, 41.0)
+    advance_case(anaph, 41.0, dt=1.0)
     anaph.command("case_action", json.dumps({"action": "stop_trigger"}))
     scen_a = anaph.snapshot()["scenario"]
     assert scen_a["id"] == "OBSERVE" and scen_a["met"] is True
@@ -1170,7 +1170,7 @@ def test_guided_steps_avoid_leaking_unmeasured_labs_and_physiology(engine_factor
     assert all(num == "90" for num in re.findall(r"\d+", msg_tof))
 
 
-def test_va_ecmo_harlequin_completes_on_hfref_nonpulsatile_flow(advance_web_session):
+def test_va_ecmo_harlequin_completes_on_hfref_nonpulsatile_flow(advance_case):
     """On HFrEF, raising peripheral VA ECMO flow to 5 L/min can close the aortic valve
     and flatten the pleth; a resulted right-radial ABG >= 92% satisfies upper-body oxygenation."""
     session = WebSession({
@@ -1182,7 +1182,7 @@ def test_va_ecmo_harlequin_completes_on_hfref_nonpulsatile_flow(advance_web_sess
     session.engine.config.dt = 0.5
     session.command("blood_gas", json.dumps({"site": "right_radial"}))
     session.command("blood_gas", json.dumps({"site": "femoral"}))
-    advance_web_session(session, 125.0)
+    advance_case(session, 125.0, dt=2.0)
     assert session.snapshot()["scenario"]["met"] is True
     session.command("scenario_next")
     assert session.snapshot()["scenario"]["id"] == "CORRECT_HARLEQUIN"
@@ -1191,13 +1191,14 @@ def test_va_ecmo_harlequin_completes_on_hfref_nonpulsatile_flow(advance_web_sess
     session.command("fgf", json.dumps({"o2": 10.0, "air": 0.0, "n2o": 0.0}))
     session.command("vent", json.dumps({"rr": 14, "tv": 460, "peep": 12}))
     session.command("extracorporeal_settings", json.dumps({"blood_flow": 5.0}))
-    advance_web_session(session, 90.0)
+    advance_case(session, 80.0, dt=2.0)
+    advance_case(session, 10.0, dt=0.5, monitors=True)
     # Nonpulsatile HFrEF VA ECMO flattens pleth so SpO2 is unavailable until confirmatory ABG results.
     assert not session.engine.state.spo2_signal_valid
     assert session.snapshot()["scenario"]["met"] is False
     # Draw confirmatory right-radial ABG and wait 120 s for analyzer result.
     session.command("blood_gas", json.dumps({"site": "right_radial"}))
-    advance_web_session(session, 125.0)
+    advance_case(session, 125.0, dt=2.0)
     assert session.snapshot()["scenario"]["met"] is True
     session.command("scenario_next")
     assert session.snapshot()["scenario"]["complete"] is True
@@ -1441,13 +1442,13 @@ def test_scenario_requirement_helpers_handle_nan_monitor_values_cleanly(engine_f
     assert _preroll_trend_point(nan_eng, -5.0, last_nibp=None)["net"] is None
 
 
-def test_scenario_observe_steps_latch_after_early_resuscitation(advance_web_session):
+def test_scenario_observe_steps_latch_after_early_resuscitation(advance_case):
     """LAST and high-spinal OBSERVE steps latch once met, and pre-onset LAST cannot bypass STABILIZE_LAST."""
     lc = WebSession({"scenario_id": "last_crisis"})
     lc.engine.config.dt = 0.5
     stab = _step(lc.scenario, "STABILIZE_LAST")
     assert not stab.check_requirements(lc.engine)[0]
-    advance_web_session(lc, 30.0)
+    advance_case(lc, 30.0, dt=1.0)
     obs_lc = _step(lc.scenario, "OBSERVE")
     assert obs_lc.check_requirements(lc.engine)[0]
     lc.engine.state.convulsions = False
@@ -1457,7 +1458,7 @@ def test_scenario_observe_steps_latch_after_early_resuscitation(advance_web_sess
 
     hs = WebSession({"scenario_id": "high_spinal"})
     hs.engine.config.dt = 0.5
-    advance_web_session(hs, 60.0)
+    advance_case(hs, 60.0, dt=1.0)
     obs_hs = _step(hs.scenario, "OBSERVE")
     assert obs_hs.check_requirements(hs.engine)[0]
     hs.engine.stop_neuraxial()
@@ -1499,22 +1500,22 @@ def test_proactive_ett_ventilation_satisfies_induction_mask_ventilate():
     assert _step(ind.scenario, "MASK_VENTILATE").check_requirements(ind.engine)[0]
 
 
-def test_last_seizure_step_requires_delivered_midazolam_infusion(advance_web_session):
+def test_last_seizure_step_requires_delivered_midazolam_infusion(advance_case):
     """LAST SEIZURE_O2 requires >= 5 mg/hr midazolam infusion with positive delivery time."""
     lc = WebSession({"scenario_id": "last_crisis"})
     assert lc.scenario is not None
     lc.engine.config.dt = 0.5
-    advance_web_session(lc, 30.0)
+    advance_case(lc, 30.0, dt=1.0)
     outcomes_lc = {o.id: o for o in lc.scenario.outcomes}
     lc.engine.set_airway_mode("Mask")
     lc.engine.set_fgf(10.0, 0.0)
     treatment = _step(lc.scenario, "SEIZURE_O2")
     lc.engine.set_drug_rate("midazolam", 2.0)
-    advance_web_session(lc, 1.0)
+    advance_case(lc, 1.0, dt=0.5)
     assert not treatment.check_requirements(lc.engine)[0]
     lc.engine.set_drug_rate("midazolam", 5.0)
     assert not treatment.check_requirements(lc.engine)[0]
-    advance_web_session(lc, 1.0)
+    advance_case(lc, 1.0, dt=0.5)
     assert treatment.check_requirements(lc.engine)[0]
     assert not outcomes_lc["seizure_control"].check(lc.engine)
 
@@ -1541,13 +1542,13 @@ def test_emergence_does_not_credit_sga_exchange_as_extubation():
     assert _require_tube_removed(em.engine)[0] is True
 
 
-def test_cardiac_arrest_credits_qualifying_va_ecmo_ecpr(advance_web_session):
+def test_cardiac_arrest_credits_qualifying_va_ecmo_ecpr(advance_case):
     """Cardiac arrest credits qualifying VA-ECMO eCPR (Richardson 2021: >= 3 L/min, MAP >= 60, upper SaO2 >= 92%)
     across POST_ARREST and outcomes, prompting stop compressions while CPR remains active."""
     ca = WebSession({"scenario_id": "cardiac_arrest"})
     assert ca.scenario is not None
     ca.engine.config.dt = 0.5
-    advance_web_session(ca, 32.0)
+    advance_case(ca, 32.0, dt=1.0)
     ca.engine.start_va_ecmo(blood_flow_l_min=4.0, sweep_gas_l_min=4.0, prime_volume_ml=0.0)
     ca.engine.set_chest_compressions(False)
     ca.engine.set_airway_mode("ETT")
@@ -1848,11 +1849,12 @@ def test_scenario_delivery_ordering_and_exam_alignment(advance_time):
     ind.engine.set_bag_mask_ventilation(True)
     ind.engine.start()
     ind.engine.give_drug_bolus("propofol", 140.0)
-    advance_time(ind.engine, 60.0, dt=1.0, monitors=True)
+    advance_time(ind.engine, 55.0, dt=1.0, monitors=False)
+    advance_time(ind.engine, 5.0, dt=1.0, monitors=True)
     assert _require_loc(ind.engine)[0]
     assert "unresponsive" in perform_patient_exam(ind.engine, "neuro").summary.lower()
     # During washout, lagging BIS < 65 must not pass while neuro exam is still responsive to voice.
-    advance_time(ind.engine, 420.0, dt=1.0, monitors=True)
+    advance_time(ind.engine, 420.0, dt=2.0, monitors=False)
     ind.engine.state.display_bis = 64.0
     neuro = perform_patient_exam(ind.engine, "neuro").summary.lower()
     assert "unresponsive" not in neuro
@@ -2356,17 +2358,18 @@ def test_early_non_milestone_hint_and_vae_preexisting_durant(advance_time):
     assert "source" in ana_sess.case_run.achieved_at
     assert ana_sess.case_run.request_hint() != "Watch the monitors as the case progresses."
 
-    # 2. venous_air_embolism starting in left_lateral requires a post-onset action before pressor_or_durant.
+    # 2. venous_air_embolism starts seated; moving left_lateral before onset still requires a post-onset action.
     vae = WebSession({
         "scenario_id": "venous_air_embolism",
         "sex": "female",
         "age": 30,
         "gestational_age_weeks": 36,
-        "position": "left_lateral",
     })
     assert vae.scenario is not None
     ve = vae.engine
-    assert ve.hemo.position == "left_lateral"
+    assert ve.hemo.position == "sitting"
+    assert ve.hemo.head_hydrostatic_offset_mmhg > 15.0
+    ve.set_position("left_lateral")
     vae.scenario.events[0].apply(ve)
     pod = next(o for o in vae.scenario.outcomes if o.id == "pressor_or_durant")
     assert pod.check(ve) is False
@@ -2437,3 +2440,153 @@ def test_emergence_spontaneous_stability_briefings_and_extracorporeal_arterial_l
     sep.engine.set_drug_rate("nore", 0.0)
     sep.case_run.observe(force=True)
     assert "vasopressor" not in sep.case_run.achieved_at
+
+
+@pytest.mark.invariant
+def test_tamponade_olv_mainstem_last_and_vae_scenario_integrity(engine_factory, advance_time, advance_case):
+    """Tamponade starts perfusing with RA/RV collapse across sizes and separates bridge/echo from
+    drainage; OLV requires sustained right isolation and delivered CPAP; mainstem orders exam/withdrawal
+    after onset (or genuine prevention); LAST requires delivered remimazolam TCI; VAE starts seated."""
+    # 1. Tamponade body-size parity, gated cue, and separated echo/bridge milestones.
+    for size_kwargs in (
+        {"sex": "female", "height": 155, "weight": 50},
+        {"sex": "male", "height": 190, "weight": 110},
+    ):
+        ts = WebSession({"scenario_id": "cardiac_tamponade", **size_kwargs})
+        te = ts.engine
+        assert te.spontaneous_circulation and not te.state.cardiac_arrest
+        assert te.state.loc < 0.5 and te.state.map >= 52.0
+        assert te.tamponade.ra_systolic_collapse and te.tamponade.rv_diastolic_collapse
+
+    tamp = WebSession({"scenario_id": "cardiac_tamponade", "practice_mode": "independent"})
+    assert tamp.case_run is not None
+    # Paused fluid order and canceled pressor do not earn hemodynamic_bridge; immediate drain marks it exempt.
+    tamp.apply_command("fluid", {"kind": "crystalloid", "volume_ml": 500})
+    tamp.apply_command("drug_rate", {"key": "nore", "rate": 8})
+    tamp.apply_command("drug_rate", {"key": "nore", "rate": 0})
+    tamp.apply_command("pericardiocentesis", {})
+    advance_case(tamp, 45.0, dt=1.0)
+    assert tamp.case_run.observations == []  # Cue gated off after early drainage.
+    tamp.apply_command("patient_exam", {"domain": "cardiac"})  # Post-resolution echo does not confirm.
+    deb = tamp.case_run.finish("completed")
+    by_id = {o["id"]: o for o in deb["outcomes"]}
+    assert by_id["echo_confirmed"]["achieved"] is False
+    assert by_id["hemodynamic_bridge"]["achieved"] is False and by_id["hemodynamic_bridge"]["exempt"] is True
+    assert by_id["pericardial_drainage"]["achieved"] is True
+
+    # Post-drainage fluid order must not revoke credit for pre-drainage delivered bridge fluid.
+    tamp_bridge = WebSession({"scenario_id": "cardiac_tamponade", "practice_mode": "independent"})
+    assert tamp_bridge.scenario is not None
+    tamp_bridge.engine.start()
+    tamp_bridge.apply_command("fluid", {"kind": "crystalloid", "volume_ml": 500})
+    advance_time(tamp_bridge.engine, 20.0, dt=1.0, monitors=False)
+    bridge_outcome = next(o for o in tamp_bridge.scenario.outcomes if o.id == "hemodynamic_bridge")
+    assert bridge_outcome.check(tamp_bridge.engine) is True
+    tamp_bridge.apply_command("pericardiocentesis", {})
+    tamp_bridge.apply_command("fluid", {"kind": "crystalloid", "volume_ml": 500})
+    assert bridge_outcome.check(tamp_bridge.engine) is True
+
+    # 2. OLV rejects bilateral shortcut, CPAP > 8, and paused-and-canceled propofol TIVA; cue uses live SpO2.
+    olv = WebSession({"scenario_id": "olv_hypoxemia"})
+    assert olv.scenario is not None and olv.case_run is not None
+    olv.apply_command("fgf", {"o2": 6, "air": 0, "n2o": 0})
+    olv.apply_command("vent", {"peep": 6})
+    olv.apply_command("vaporizer", {"percent": 1.6})
+    olv.apply_command("drug_rate", {"key": "propofol", "rate": 100})
+    olv.apply_command("drug_rate", {"key": "propofol", "rate": 0})
+    assert _step(olv.scenario, "OPTIMIZE_PEEP_AND_HPV").check_requirements(olv.engine)[0] is False
+    olv.apply_command("vaporizer", {"percent": 0})
+    olv.apply_command("nondependent_cpap", {"cmh2o": 12})
+    assert _step(olv.scenario, "APPLY_NONDEP_CPAP").check_requirements(olv.engine)[0] is False
+    olv.apply_command("nondependent_cpap", {"cmh2o": 0})
+    olv.apply_command("lung_isolation", {"mode": "none"})
+    olv.engine.start()
+    advance_time(olv.engine, 25.0, dt=0.5, monitors=False)
+    assert _step(olv.scenario, "APPLY_NONDEP_CPAP").check_requirements(olv.engine)[0] is False
+    assert _step(olv.scenario, "CONFIRM_OLV_OXYGENATION").check_requirements(olv.engine)[0] is False
+
+    # 3. Mainstem rejects t=0 normal exam and unchanged depth resubmission.
+    ms = WebSession({"scenario_id": "right_mainstem_intubation", "practice_mode": "independent"})
+    assert ms.case_run is not None
+    ms.apply_command("patient_exam", {"domain": "chest"})
+    ms.apply_command("ett_depth", {"depth_cm": ms.engine.one_lung.ett_depth_cm})
+    advance_case(ms, 55.0, dt=1.0)
+    assert ms.engine.one_lung.is_endobronchial
+    assert "auscultated" not in ms.case_run.achieved_at
+    assert "repositioned_ett" not in ms.case_run.achieved_at
+
+    # 4. LAST requires positive post-onset remimazolam TCI delivery (not paused set->cancel).
+    from anasim.scenarios.last_crisis import _benzodiazepine_given
+
+    lc = WebSession({"scenario_id": "last_crisis", "tci_enabled": True})
+    assert lc.case_run is not None
+    advance_case(lc, 6.0, dt=1.0)
+    lc.engine.start()
+    lc.apply_command("drug_target", {"key": "remimazolam", "target": 0.5})
+    lc.apply_command("drug_target", {"key": "remimazolam", "target": 0.0})
+    assert _benzodiazepine_given(lc.engine) is False
+    lc.apply_command("drug_target", {"key": "remimazolam", "target": 0.5})
+    advance_time(lc.engine, 2.0, dt=0.5, monitors=False)
+    assert _benzodiazepine_given(lc.engine) is True
+    # Lowering remimazolam TCI target during weaning preserves prior >=0.3 delivery credit.
+    lc.apply_command("drug_target", {"key": "remimazolam", "target": 0.2})
+    advance_time(lc.engine, 40.0, dt=1.0, monitors=False)
+    assert _benzodiazepine_given(lc.engine) is True
+
+    # 5. VAE starts seated (via WebSession and direct Scenario.setup_engine) and lowers on action.
+    from anasim.scenarios.thoracic_embolism import create_venous_air_embolism
+
+    vae_direct = engine_factory(config=SimulationConfig(mode="steady_state", central_line_enabled=True))
+    vae_scen = create_venous_air_embolism()
+    assert vae_scen.setup_engine is not None
+    vae_scen.setup_engine(vae_direct)
+    assert vae_direct.hemo.position == "sitting"
+    vae = WebSession({"scenario_id": "venous_air_embolism"})
+    assert vae.case_run is not None
+    assert vae.engine.hemo.position == "sitting"
+    assert vae.engine.hemo.head_hydrostatic_offset_mmhg > 18.0
+    assert "sitting" in vae.snapshot()["controls"]["allowed_positions"]
+    vae.apply_command("arterial_transducer_level", {"level": "brain"})
+    assert vae.engine.state.art_map < vae.engine.state.map - 15.0
+    advance_case(vae, 40.0, dt=1.0, until=lambda s: bool(s.case_run.observations))
+    vae.engine.start()
+    vae.apply_command("case_action", {"action": "flood_field_lower_head"})
+    assert vae.engine.hemo.position == "supine"
+    advance_time(vae.engine, 60.0, dt=1.0, monitors=False)
+    assert abs(vae.engine.state.art_map - vae.engine.state.map) < 2.0
+
+    # 6. pulmonary_embolism stays supine, olv_hypoxemia declares left_lateral,
+    #    and vv_ecmo_ards / protamine_reversal preserve credit when a repeat lab is still pending.
+    from anasim.scenarios import SCENARIO_REGISTRY
+    from anasim.scenarios.extracorporeal import (
+        _require_post_protamine_act,
+        _require_vv_abg_confirmed,
+    )
+
+    spec_by_id = {s.id: s for s in SCENARIO_REGISTRY}
+    pe_sess = WebSession({"scenario_id": "pulmonary_embolism"})
+    assert pe_sess.engine.hemo.position == "supine"
+    assert spec_by_id["olv_hypoxemia"].position == "left_lateral"
+    assert spec_by_id["right_mainstem_intubation"].position == "supine"
+    olv_ind = WebSession({"scenario_id": "olv_hypoxemia", "practice_mode": "independent"})
+    assert olv_ind.engine.hemo.position == "left_lateral"
+
+    vv = WebSession({"scenario_id": "vv_ecmo_ards", "practice_mode": "independent"})
+    vv.engine.start()
+    vv.apply_command("extracorporeal_start", {"mode": "vv_ecmo", "blood_flow": 4.5, "sweep_gas": 8.0, "sweep_fio2": 1.0})
+    advance_time(vv.engine, 240.0, dt=1.0, monitors=False)
+    vv.engine.draw_blood_gas("arterial")
+    advance_time(vv.engine, 130.0, dt=1.0, monitors=False)
+    assert _require_vv_abg_confirmed(vv.engine)[0] is True
+    vv.engine.draw_blood_gas("arterial")
+    assert _require_vv_abg_confirmed(vv.engine)[0] is True
+
+    pr = WebSession({"scenario_id": "protamine_reversal", "practice_mode": "independent"})
+    pr.engine.start()
+    pr.engine.give_drug_bolus("protamine", 200.0)
+    advance_time(pr.engine, 90.0, dt=1.0, monitors=False)
+    pr.engine.measure_act()
+    advance_time(pr.engine, 190.0, dt=1.0, monitors=False)
+    assert _require_post_protamine_act(pr.engine)[0] is True
+    pr.engine.measure_act()
+    assert _require_post_protamine_act(pr.engine)[0] is True

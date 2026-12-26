@@ -671,6 +671,7 @@ def test_one_and_two_compartment_zero_hx_continuity():
     tm_dhca2 = ThermalModel(Patient(baseline_temp=25.0))
     t_d1 = tm_dhca1.step_temperature(600.0, 25.0, 43.0, extracorporeal_active=0.0, extracorporeal_heat_w=0.0)
     t_d2 = tm_dhca2.step_temperature(600.0, 25.0, 43.0, extracorporeal_active=1.0, extracorporeal_heat_w=0.0)
+    assert t_d1 > 25.0 and t_d2 > 25.0
     assert (t_d2 - 25.0) < 2.0 * max(0.05, t_d1 - 25.0)
 
 

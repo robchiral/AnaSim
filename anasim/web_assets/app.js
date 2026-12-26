@@ -310,6 +310,12 @@ function buildSetup() {
   let centralLineChoice = centralLine.checked;
   centralLine.addEventListener("change", () => { centralLineChoice = centralLine.checked; });
 
+  const positionField = form.elements.position;
+  let positionChoice = positionField?.value ?? "supine";
+  positionField?.addEventListener("change", () => {
+    if (!positionField.disabled) positionChoice = positionField.value;
+  });
+
   // Cases set their own starting state; open simulation asks for it.
   const syncSession = () => {
     const isCase = form.elements.session.value === "case";
@@ -325,6 +331,11 @@ function buildSetup() {
     const lineInPlace = isCase && Boolean(scenario?.central_line);
     centralLine.checked = lineInPlace || centralLineChoice;
     centralLine.disabled = lineInPlace;
+    if (positionField) {
+      const fixedPos = isCase && scenario?.position ? scenario.position : null;
+      positionField.value = fixedPos ?? positionChoice;
+      positionField.disabled = Boolean(fixedPos);
+    }
   };
   for (const radio of form.elements.session) radio.onchange = syncSession;
   $("case-browser").addEventListener("change", syncSession);

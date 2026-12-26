@@ -320,14 +320,6 @@ def test_targeted_blood_products_and_coag_panel_turnaround(engine_factory, advan
     assert live.state.platelets_10e9_l > plt_before_plt + 40.0
 
 
-@pytest.mark.invariant
-def test_platelet_transfusion_mixes_by_mass_not_raw_addition():
-    """Platelet transfusion mixes by mass rather than unbounded raw addition at high baseline count."""
-    coag = CoagulationModel()
-    coag.record_transfusion("platelets", 250.0, 3000.0, retained_ml=250.0, circulation=1.0)
-    assert 260.0 < coag.state.platelets_10e9_l < 305.0
-
-
 def test_unwarmed_ffp_cools_core_more_than_warmed_ffp(engine_factory, advance_time):
     """Unwarmed refrigerated FFP (6 C) lowers core temperature more than warmed FFP."""
     cold_ffp = _steady_engine(engine_factory, dt=1.0)
@@ -715,27 +707,25 @@ def test_coagulation_mass_conservation_across_hemodilution_transfusion_and_bleed
         )
         assert c_mod.state.fibrinogen_g_l == pytest.approx(fib_post, rel=1e-3)
 
+    # Platelet transfusion mixes by mass rather than unbounded raw addition at high baseline count.
+    coag_plt = CoagulationModel()
+    coag_plt.record_transfusion("platelets", 250.0, 3000.0, retained_ml=250.0, circulation=1.0)
+    assert 260.0 < coag_plt.state.platelets_10e9_l < 305.0
 
-@pytest.mark.invariant
-def test_hemodilution_and_capillary_leak_conserve_coagulation_mass():
-    """Hemodilution and capillary protein leak conserve fibrinogen and platelet mass."""
-    pt = Patient()
-    hep, prot = HeparinPK(pt), ProtaminePK(pt)
-    cm = CoagulationModel()
-    cm.set_baseline_volumes(3000.0, 5000.0)
-    fib0 = cm.state.fibrinogen_g_l
-    plt0 = cm.state.platelets_10e9_l
-    cm.record_hemodilution(3000.0, 4400.0, 5000.0, 6400.0)
-    assert cm.state.fibrinogen_g_l * 4.4 == pytest.approx(fib0 * 3.0, rel=1e-4)
-    assert cm.state.platelets_10e9_l * 6.4 == pytest.approx(plt0 * 5.0, rel=1e-4)
-    cm.step(
+    # Hemodilution conserves both fibrinogen and platelet mass, and capillary leak scales proportionally.
+    cm_hd = CoagulationModel()
+    cm_hd.set_baseline_volumes(3000.0, 5000.0)
+    fib0, plt0 = cm_hd.state.fibrinogen_g_l, cm_hd.state.platelets_10e9_l
+    cm_hd.record_hemodilution(3000.0, 4400.0, 5000.0, 6400.0)
+    assert cm_hd.state.fibrinogen_g_l * 4.4 == pytest.approx(fib0 * 3.0, rel=1e-4)
+    assert cm_hd.state.platelets_10e9_l * 6.4 == pytest.approx(plt0 * 5.0, rel=1e-4)
+    cm_hd.step(
         1.0, hep, prot, temp_c=37.0, ph=7.40,
         hematocrit=0.31, baseline_hct=0.41, circulation=1.0,
         ionized_calcium_mmol_l=1.18, plasma_volume_ml=4400.0, blood_volume_ml=6400.0,
     )
-    assert cm.state.fibrinogen_g_l * 4.4 == pytest.approx(fib0 * 3.0, rel=1e-3)
+    assert cm_hd.state.fibrinogen_g_l * 4.4 == pytest.approx(fib0 * 3.0, rel=1e-3)
 
-    # Capillary protein leak removes plasma and coagulation proteins proportionally.
     cm_leak = CoagulationModel()
     cm_leak.set_baseline_volumes(3000.0, 5000.0)
     fib0_leak = cm_leak.state.fibrinogen_g_l

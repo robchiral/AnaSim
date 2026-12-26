@@ -42,8 +42,18 @@ _EXP = math.exp
 _INF = math.inf
 
 # 1-entry cache for beat-invariant CVP geometry (rr_prev, rr_curr, a_weight, x_scale, y_scale).
-_LAST_GEOM_KEY: tuple[float, float, float, float, float] | None = None
-_LAST_GEOM_VAL: tuple[float, float, float, float, float, float] = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+_LAST_RR_PREV: float = -1.0
+_LAST_RR_CURR: float = -1.0
+_LAST_A_WEIGHT: float = -1.0
+_LAST_X_SCALE: float = -1.0
+_LAST_Y_SCALE: float = -1.0
+_LAST_X_PEAK: float = 0.0
+_LAST_X_AMP: float = 0.0
+_LAST_V_PEAK: float = 0.0
+_LAST_Y_PEAK: float = 0.0
+_LAST_Y_AMP: float = 0.0
+_LAST_Y_MAX: float = 0.0
+_LAST_MEAN_OFFSET: float = 0.0
 
 
 def _systolic_waves_fast(
@@ -91,7 +101,8 @@ def cvp_pressure(
     Cardiac tamponade accentuates the systolic x descent and blunts the
     diastolic y descent (Shabetai 1970).
     """
-    global _LAST_GEOM_KEY, _LAST_GEOM_VAL
+    global _LAST_RR_PREV, _LAST_RR_CURR, _LAST_A_WEIGHT, _LAST_X_SCALE, _LAST_Y_SCALE
+    global _LAST_X_PEAK, _LAST_X_AMP, _LAST_V_PEAK, _LAST_Y_PEAK, _LAST_Y_AMP, _LAST_Y_MAX, _LAST_MEAN_OFFSET
     mean = float(mean_mmhg) if -_INF < mean_mmhg < _INF else 0.0
     comp = float(compression_pulse) if (0.0 < compression_pulse < _INF) else 0.0
     comp_add = COMPRESSION_TRANSMISSION * comp
@@ -127,9 +138,20 @@ def cvp_pressure(
         else (0.0 if y_descent_scale <= 0.0 else (2.0 if y_descent_scale >= 2.0 else float(y_descent_scale)))
     )
 
-    geom_key = (rr_prev, rr_curr, a_weight, x_scale, y_scale)
-    if geom_key == _LAST_GEOM_KEY:
-        x_peak, x_amp, v_peak, y_peak, y_amp, mean_offset = _LAST_GEOM_VAL
+    if (
+        rr_prev == _LAST_RR_PREV
+        and rr_curr == _LAST_RR_CURR
+        and a_weight == _LAST_A_WEIGHT
+        and x_scale == _LAST_X_SCALE
+        and y_scale == _LAST_Y_SCALE
+    ):
+        x_peak = _LAST_X_PEAK
+        x_amp = _LAST_X_AMP
+        v_peak = _LAST_V_PEAK
+        y_peak = _LAST_Y_PEAK
+        y_amp = _LAST_Y_AMP
+        y_max = _LAST_Y_MAX
+        mean_offset = _LAST_MEAN_OFFSET
     else:
         rr_clamped = 0.12 if rr_prev < 0.12 else (10.0 if rr_prev > 10.0 else rr_prev)
         qt = _QTC_S * (rr_clamped ** (1.0 / 3.0))
@@ -138,10 +160,21 @@ def cvp_pressure(
         v_peak = _V_FRACTION * qt
         y_peak = v_peak + _Y_DELAY_S
         y_amp = _Y_AMPLITUDE * y_scale
+        y_max = max(y_peak + _Y_CUTOFF, v_peak + _V_CUTOFF, x_peak + _X_CUTOFF, _C_CENTER + _C_CUTOFF)
         area = (_BASE_AREA + x_amp * _X_WIDTH + y_scale * _Y_AREA + a_weight * _A_AREA) * _SQRT_2PI
         mean_offset = area / (rr_curr if rr_curr > 0.15 else 0.15)
-        _LAST_GEOM_KEY = geom_key
-        _LAST_GEOM_VAL = (x_peak, x_amp, v_peak, y_peak, y_amp, mean_offset)
+        _LAST_RR_PREV = rr_prev
+        _LAST_RR_CURR = rr_curr
+        _LAST_A_WEIGHT = a_weight
+        _LAST_X_SCALE = x_scale
+        _LAST_Y_SCALE = y_scale
+        _LAST_X_PEAK = x_peak
+        _LAST_X_AMP = x_amp
+        _LAST_V_PEAK = v_peak
+        _LAST_Y_PEAK = y_peak
+        _LAST_Y_AMP = y_amp
+        _LAST_Y_MAX = y_max
+        _LAST_MEAN_OFFSET = mean_offset
 
     mean_norm = mean * 0.125
     if mean_norm < 0.0:
@@ -152,11 +185,25 @@ def cvp_pressure(
     t = float(elapsed_s) % rr_curr
 
     # Sum current beat and prior-beat tails (v/y wrap past R at HR >= 120 bpm).
-    wave = _systolic_waves_fast(t, x_peak, x_amp, v_peak, y_peak, y_amp) + _systolic_waves_fast(
-        t + rr_prev, x_peak, x_amp, v_peak, y_peak, y_amp,
-    )
-    if rr_prev < 0.45:
-        wave += _systolic_waves_fast(t + 2.0 * rr_prev, x_peak, x_amp, v_peak, y_peak, y_amp)
+    wave = 0.0
+    if t <= y_max:
+        dc = t - _C_CENTER
+        if -_C_CUTOFF <= dc <= _C_CUTOFF:
+            wave += _C_AMP * _EXP(_C_COEFF * dc * dc)
+        dx = t - x_peak
+        if -_X_CUTOFF <= dx <= _X_CUTOFF:
+            wave += x_amp * _EXP(_X_COEFF * dx * dx)
+        dv = t - v_peak
+        if -_V_CUTOFF <= dv <= _V_CUTOFF:
+            wave += _V_AMPLITUDE * _EXP(_V_COEFF * dv * dv)
+        dy = t - y_peak
+        if -_Y_CUTOFF <= dy <= _Y_CUTOFF:
+            wave += y_amp * _EXP(_Y_COEFF * dy * dy)
+    t_prev = t + rr_prev
+    if t_prev <= y_max:
+        wave += _systolic_waves_fast(t_prev, x_peak, x_amp, v_peak, y_peak, y_amp)
+        if rr_prev < 0.45 and t_prev + rr_prev <= y_max:
+            wave += _systolic_waves_fast(t_prev + rr_prev, x_peak, x_amp, v_peak, y_peak, y_amp)
     if a_weight > 0.0:
         # The a wave straddles the R peak: its tail ends this beat's window.
         a_sum = 0.0

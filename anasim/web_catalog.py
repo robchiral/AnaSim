@@ -25,6 +25,7 @@ def catalog_data() -> dict:
                 "maint_type": spec.maint_type,
                 "arterial_line": spec.arterial_line,
                 "central_line": spec.central_line,
+                "position": spec.position,
             }
             for spec in SCENARIO_REGISTRY
         ],

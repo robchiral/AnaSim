@@ -188,7 +188,7 @@ class GasTransport:
         flow: float,
         shunt: float,
         source: float,
-        relations: tuple[tuple[float, float], ...] = (),
+        relations: tuple[tuple[float, float], tuple[float, float]],
         *,
         pulmonary_flow: float | None = None,
         arterial_source: float = 0.0,
@@ -201,16 +201,6 @@ class GasTransport:
         # so pulmonary + bypass == flow identically and blood advection conserves mass.
         bypass = flow - pulmonary
         rhs_a = va * ca + pulmonary * (cp - ca) + bypass * (cv - ca) + arterial_source
-        if not relations:
-            if flow == 0.0 and source == 0.0 and arterial_source == 0.0:
-                return TransportPlan(ca, 0.0, cv, 0.0)
-            denom_v = vv + flow
-            av = (vv * cv + flow * (ca - cv) + source) / denom_v
-            bv = flow / denom_v
-            denominator = va + flow - bypass * bv
-            aa = (rhs_a + bypass * av) / denominator
-            ba = pulmonary / denominator
-            return TransportPlan(aa, ba, av + bv * aa, bv * ba)
         amount0, amount1 = self.tissue_co2
         cap0, cap1 = self.capacities
         (content0, slope0), (content1, slope1) = relations

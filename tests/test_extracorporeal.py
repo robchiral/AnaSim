@@ -516,12 +516,13 @@ def test_va_ecmo_nonpulsatile_vfib_perfusion_coronary_and_monitors(engine_factor
         patient_kw={"age": 55, "weight": 75, "height": 175, "sex": "male"},
         dt=0.25, seed=17, arterial_line=True,
     )
-    advance_time(eng, 15.0, dt=0.25)
+    advance_time(eng, 15.0, dt=1.0, monitors=False)
     etco2_baseline = eng.state.etco2
 
     eng.start_va_ecmo(blood_flow_l_min=4.5, sweep_gas_l_min=4.0, sweep_fio2=1.0, prime_volume_ml=0.0)
     eng.set_rhythm(RhythmType.VFIB)
-    advance_time(eng, 45.0, dt=0.25)
+    advance_time(eng, 35.0, dt=1.0, monitors=False)
+    advance_time(eng, 10.0, dt=0.25, monitors=True)
 
     s = eng.get_latest_state()
     assert not s.cardiac_arrest
@@ -541,9 +542,9 @@ def test_va_ecmo_nonpulsatile_vfib_perfusion_coronary_and_monitors(engine_factor
     assert eng.state.nibp_measurement_failed
 
     eng.charge_defibrillator()
-    advance_time(eng, 6.0, dt=0.25)
+    advance_time(eng, 6.0, dt=1.0, monitors=False)
     eng.defibrillate(synchronized=False)
-    advance_time(eng, 15.0, dt=0.25)
+    advance_time(eng, 15.0, dt=1.0, monitors=False)
     assert eng.state.rhythm_type == RhythmType.SINUS
     assert eng.state.intrinsic_co > 0.5
     assert eng.state.etco2 > s.etco2 + 3.0
@@ -1343,21 +1344,16 @@ def test_cardioplegia_stall_hold_reclamp_and_zero_blood_supply_guards():
 
 
 @pytest.mark.invariant
-def test_cpb_lv_vent_setting_is_honored(engine_factory):
-    """CPB LV vent setting is honored on start."""
-    cpb_lv = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=3), start=True)
-    cpb_lv.give_drug_bolus("heparin", 25000.0)
-    cpb_lv.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, lv_vent_l_min=2.5)
-    assert cpb_lv.extracorporeal.state.lv_vent_l_min == pytest.approx(2.5)
-
-
-@pytest.mark.invariant
-def test_extracorporeal_sweep_dalton_cap_and_arrested_va_abg_fio2(engine_factory, advance_time):
-    """CPB sweep FiO2 obeys Dalton's law and arrested peripheral VA ECMO ABG reports sweep FiO2."""
+def test_extracorporeal_sweep_dalton_cap_lv_vent_and_arrested_va_abg_fio2(engine_factory, advance_time):
+    """CPB honors LV vent setting and sweep Dalton cap, and arrested peripheral VA ECMO ABG reports sweep FiO2."""
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=19), start=True)
     eng.give_drug_bolus("heparin", 25000.0)
     eng.set_vent_power(False)
-    eng.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=4.0, sweep_fio2=1.0, sweep_fco2=0.05, prime_volume_ml=0.0)
+    eng.start_cpb(
+        blood_flow_l_min=4.5, sweep_gas_l_min=4.0, sweep_fio2=1.0, sweep_fco2=0.05,
+        lv_vent_l_min=2.5, prime_volume_ml=0.0,
+    )
+    assert eng.extracorporeal.state.lv_vent_l_min == pytest.approx(2.5)
     abg_cpb = eng.draw_blood_gas("arterial")
     assert abg_cpb.fio2 <= 0.95 + 1e-6
 
@@ -2333,12 +2329,17 @@ def test_saline_cpb_prime_preserves_corrected_anion_gap(engine_factory, advance_
     """Pure 0.9% NaCl CPB prime produces hyperchloremic dilutional acidosis without a phantom SIG spike."""
     sal = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=18), start=True)
     bg0 = sal.draw_blood_gas()
-    ag_corr0 = (bg0.sodium - bg0.chloride - bg0.hco3) + 0.25 * (42.0 - sal.hemo.fluids.arterial_plasma_albumin_g_l)
+    alb0 = sal.hemo.fluids.arterial_plasma_albumin_g_l
+    ag_corr0 = (bg0.sodium - bg0.chloride - bg0.hco3) + 0.25 * (42.0 - alb0)
     sal.give_drug_bolus("heparin", 25000.0)
     sal.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=1400.0, prime_label="saline")
     advance_time(sal, 5.0, dt=0.5, monitors=False)
     bg1 = sal.draw_blood_gas()
-    ag_corr1 = (bg1.sodium - bg1.chloride - bg1.hco3) + 0.25 * (42.0 - sal.hemo.fluids.arterial_plasma_albumin_g_l)
+    alb1 = sal.hemo.fluids.arterial_plasma_albumin_g_l
+    ag_corr1 = (bg1.sodium - bg1.chloride - bg1.hco3) + 0.25 * (42.0 - alb1)
+    assert bg1.chloride > bg0.chloride + 4.0
+    assert bg1.hco3 < bg0.hco3 - 2.0
+    assert alb1 < alb0 - 5.0
     assert abs(ag_corr1 - ag_corr0) < 2.5
 
 
@@ -2666,14 +2667,14 @@ def test_cpb_cardioplegia_low_reservoir_delivery_limits(engine_factory):
     cpg_sys = cpb.extracorporeal
     cpg_sys.state.reservoir_volume_ml = 0.0
     cpg_sys.state.venous_drainage_l_min = 0.0
-    _, lim_005 = cpg_sys.cardioplegia_delivery_limits(0.8, 0.2, mean_pump_flow_l_min=0.05, dt_s=1.0)
-    _, lim_006 = cpg_sys.cardioplegia_delivery_limits(0.8, 0.2, mean_pump_flow_l_min=0.06, dt_s=1.0)
+    _, lim_005 = cpg_sys.cardioplegia_delivery_limits(0.8, mean_pump_flow_l_min=0.05, dt_s=1.0)
+    _, lim_006 = cpg_sys.cardioplegia_delivery_limits(0.8, mean_pump_flow_l_min=0.06, dt_s=1.0)
     assert lim_005 is not None and lim_006 is not None
     assert lim_006 < 5.0 and abs(lim_006 - lim_005) < 1.0
     res_lims = []
     for res_v in (0.0, 2e-6, 10.0):
         cpg_sys.state.reservoir_volume_ml = res_v
-        _, lim = cpg_sys.cardioplegia_delivery_limits(0.8, 0.2, mean_pump_flow_l_min=0.0, dt_s=1.0)
+        _, lim = cpg_sys.cardioplegia_delivery_limits(0.8, mean_pump_flow_l_min=0.0, dt_s=1.0)
         res_lims.append(lim)
     assert res_lims[0] == 0.0
     assert res_lims[1] is not None and res_lims[1] < 1e-4
@@ -3015,17 +3016,18 @@ def test_va_ecmo_cpr_motion_artifact_and_pseudo_pea_ecpr_continuity(engine_facto
         start=True,
     )
     va_cpr.start_va_ecmo(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
-    advance_time(va_cpr, 10.0, dt=0.2)
+    advance_time(va_cpr, 10.0, dt=1.0, monitors=False)
     va_cpr.set_chest_compressions(True)
     va_cpr.measure_nibp()
-    advance_time(va_cpr, 25.0, dt=0.2)
+    advance_time(va_cpr, 25.0, dt=0.5, monitors=True)
     assert va_cpr.hemo.state.cpr_weight == 0.0
     assert va_cpr.state.nibp_measurement_failed
     assert not va_cpr.state.spo2_signal_valid
     va_cpr.set_chest_compressions(False)
-    advance_time(va_cpr, 25.0, dt=0.2)
+    advance_time(va_cpr, 20.0, dt=1.0, monitors=False)
+    advance_time(va_cpr, 5.0, dt=0.5, monitors=True)
     va_cpr.measure_nibp()
-    advance_time(va_cpr, 25.0, dt=0.2)
+    advance_time(va_cpr, 25.0, dt=0.5, monitors=True)
     assert not va_cpr.state.nibp_measurement_failed
 
     bh = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=52), start=True)

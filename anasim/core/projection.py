@@ -1589,27 +1589,12 @@ def arterial_transducer_offset_mmhg(engine: SimulationEngine) -> float:
     return 0.0
 
 
-def project_arterial(
+def apply_arterial_transducer_offset(
     state: SimulationState,
-    arterial_sample: ArterialPressureSample,
     art_reading: ArterialPressureSample,
-    *,
-    transducer_offset_mmhg: float = 0.0,
+    transducer_offset_mmhg: float,
 ) -> None:
-    """Copy the ideal pulse landmarks and the catheter reading into the public snapshot."""
-    state.sbp = float(arterial_sample.systolic)
-    state.dbp = float(arterial_sample.diastolic)
-    if state.co > 0.0 and state.rhythm_type not in PULSELESS_RHYTHMS and not (state.pump_flow > 0.0 and state.sbp == state.dbp):
-        # Clamp ideal pulse landmarks around live hemodynamic MAP on pulsatile beats.
-        state.sbp = max(state.sbp, state.map)
-        state.dbp = min(state.dbp, state.map)
-    elif not state.chest_compressions and state.sbp == state.dbp and (state.pump_flow > 0.0 or state.co <= 0.0):
-        # Non-pulsatile mechanical pump flow or zero-flow arrest: preserve monotonic
-        # hemodynamic MAP while the catheter channel tracks Windkessel runoff.
-        state.sbp = state.dbp = state.map
-    else:
-        state.sbp = max(state.sbp, state.map)
-        state.dbp = min(state.dbp, state.map)
+    """Project arterial catheter readings into state with optional hydrostatic transducer offset."""
     if transducer_offset_mmhg != 0.0 and math.isfinite(transducer_offset_mmhg):
         state.art_pressure = max(0.0, float(art_reading.pressure) - transducer_offset_mmhg)
         state.art_sbp = (
@@ -1628,6 +1613,26 @@ def project_arterial(
         state.art_sbp = float(art_reading.systolic)
         state.art_dbp = float(art_reading.diastolic)
         state.art_map = float(art_reading.mean)
+
+
+def project_arterial(
+    state: SimulationState,
+    arterial_sample: ArterialPressureSample,
+    art_reading: ArterialPressureSample,
+    *,
+    transducer_offset_mmhg: float = 0.0,
+) -> None:
+    """Copy the ideal pulse landmarks and the catheter reading into the public snapshot."""
+    state.sbp = float(arterial_sample.systolic)
+    state.dbp = float(arterial_sample.diastolic)
+    if not state.chest_compressions and state.sbp == state.dbp and (state.pump_flow > 0.0 or state.co <= 0.0):
+        # Non-pulsatile mechanical pump flow or zero-flow arrest: preserve monotonic
+        # hemodynamic MAP while the catheter channel tracks Windkessel runoff.
+        state.sbp = state.dbp = state.map
+    else:
+        state.sbp = max(state.sbp, state.map)
+        state.dbp = min(state.dbp, state.map)
+    apply_arterial_transducer_offset(state, art_reading, transducer_offset_mmhg)
 
 
 def cached_st_analyzable_scale(
@@ -1913,7 +1918,7 @@ def _project_respiratory_observables(engine: SimulationEngine, snapshot: Physiol
     state.ett_tip_to_carina_cm = float(ol.ett_tip_to_carina_cm)
     state.lung_isolation_mode = ol.lung_isolation_mode
     state.isolated_lung = ol.isolated_lung
-    state.nondep_cpap_cmh2o = float(ol.nondep_cpap_cmh2o)
+    state.nondep_cpap_cmh2o = float(ol.delivered_nondep_cpap_cmh2o)
     state.olv_shunt_fraction = float(ol.olv_shunt_fraction)
     tamp = engine.tamponade
     state.tamponade_active = bool(tamp.active)
@@ -2582,7 +2587,12 @@ def combine_beating_heart_compression_sample(
     return ArterialPressureSample(float(pressure), float(art_sbp), float(art_dbp), float(art_mean))
 
 
-def reference_arterial_pressures(engine: SimulationEngine, hemo_state: HemoState) -> tuple[float, float]:
+def reference_arterial_pressures(
+    engine: SimulationEngine,
+    hemo_state: HemoState,
+    *,
+    include_tamponade: bool = False,
+) -> tuple[float, float]:
     """Return reference (SBP, DBP) mmHg including CPR envelope or pulseless stasis."""
     arterial_static = arterial_static_pressure(hemo_state)
     comp_press = physical_compression_pressures(engine, hemo_state)
@@ -2615,9 +2625,16 @@ def reference_arterial_pressures(engine: SimulationEngine, hemo_state: HemoState
     if hemo_state.rhythm_type in PULSELESS_RHYTHMS or hemo_state.co <= 0.0 or hemo_state.hr <= 0.0:
         p_stat = float(hemo_state.venous_pressure)
         return p_stat, p_stat
+    ref_map = hemo_state.map
+    ref_sv = hemo_state.sv
+    if include_tamponade and engine.tamponade.is_present and ref_sv > 0.0:
+        tamp = engine.tamponade
+        if tamp.arterial_stroke_scale != 1.0 or tamp.arterial_sbp_delta_mmhg != 0.0:
+            ref_map = max(arterial_static, ref_map + 0.65 * tamp.arterial_sbp_delta_mmhg)
+            ref_sv = max(1.0, ref_sv * tamp.arterial_stroke_scale)
     return engine.arterial_waveform.reference_pressures(
-        hemo_state.map,
-        hemo_state.sv,
+        ref_map,
+        ref_sv,
         hemo_state.hr,
         pulse_pressure_factor=hemo_state.pulse_pressure_factor,
         static_pressure=arterial_static,
@@ -2668,10 +2685,17 @@ def build_seeded_arterial_sample(
     if not hemo_state.compressions:
         engine.compression_clock.stop()
     static_p = arterial_static_pressure(hemo_state)
+    seed_map = hemo_state.map if map_mmhg is None else map_mmhg
+    seed_sv = hemo_state.sv if sv_ml is None else sv_ml
+    if engine.tamponade.is_present and not hemo_state.compressions and seed_sv > 0.0:
+        tamp = engine.tamponade
+        if tamp.arterial_stroke_scale != 1.0 or tamp.arterial_sbp_delta_mmhg != 0.0:
+            seed_map = max(static_p, seed_map + 0.65 * tamp.arterial_sbp_delta_mmhg)
+            seed_sv = max(1.0, seed_sv * tamp.arterial_stroke_scale)
     return engine.arterial_waveform.seed(
         cardiac_sample,
-        hemo_state.map if map_mmhg is None else map_mmhg,
-        hemo_state.sv if sv_ml is None else sv_ml,
+        seed_map,
+        seed_sv,
         static_pressure=static_p,
         pulse_pressure_factor=hemo_state.pulse_pressure_factor,
     )

@@ -409,8 +409,8 @@ def test_esmolol_rapidly_slows_anesthetized_tachycardia_gold_1989(engine_factory
         config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=1),
         start=True, age=55.0, weight=75.0, height=172.0, sex="male", baseline_map=125.0, baseline_hr=112.0,
     )
-    gold_eng.infusion_rates["remi"] = 0.0
-    gold_eng.pk["remi"].state.c1 = gold_eng.pk["remi"].state.c2 = gold_eng.pk["remi"].state.c3 = gold_eng.pk["remi"].state.ce = 0.0
+    gold_eng.set_drug_rate("remi", 0.0)
+    gold_eng.pk["remi"].reset()
     advance_time(gold_eng, 180.0, dt=1.0, monitors=False)
     hr0 = gold_eng.state.hr
     gold_eng.give_drug_bolus("esmolol", 80.0)
@@ -464,8 +464,8 @@ def test_esmolol_gray_1987_awake_hyperadrenergic_tachycardia_and_ga_monotonicity
         start=True, age=55.0, weight=75.0, height=172.0, sex="male",
         baseline_map=105.0, baseline_hr=127.0,
     )
-    ga_tachy.infusion_rates["remi"] = 0.0
-    ga_tachy.pk["remi"].state.c1 = ga_tachy.pk["remi"].state.c2 = ga_tachy.pk["remi"].state.c3 = ga_tachy.pk["remi"].state.ce = 0.0
+    ga_tachy.set_drug_rate("remi", 0.0)
+    ga_tachy.pk["remi"].reset()
     advance_time(ga_tachy, 180.0, dt=1.0, monitors=False)
     ga_pre = ga_tachy.state.hr
     assert abs(ga_pre - awake_pres[2]) < 2.0
@@ -695,12 +695,11 @@ def test_kanaya_2002_propofol_enhances_ephedrine_over_sevoflurane(engine_factory
             baseline_map=85.0, baseline_hr=68.0,
         )
         if arm != "awake":
-            eng.infusion_rates["remi"] = 0.0
-            r = eng.pk["remi"]
-            r.state.c1 = r.state.c2 = r.state.c3 = r.state.ce = 0.0
             if arm == "sevo":
                 eng.set_vaporizer(2.3)
             else:
+                eng.set_drug_rate("remi", 0.0)
+                eng.pk["remi"].reset()
                 eng.infusion_rates["propofol"] = 0.100 * 58.0 / 60.0
             advance_time(eng, 360.0, dt=2.0, monitors=False)
         m0 = eng.state.map
@@ -716,11 +715,11 @@ def test_kanaya_2002_propofol_enhances_ephedrine_over_sevoflurane(engine_factory
 
 
 @pytest.mark.clinical
-def test_nitroglycerin_venoselective_coronary_pulmonary_icp_and_tolerance(engine_factory, advance_time):
-    """Miller 1976 / Imhof 1980 / Kaplan 1976 / Anjou-Lindskog 1982, 1984 / Cottrell 1980 / Zimrin 1988:
-    low-dose NTG selectively lowers venous preload, higher doses add SVR reduction, CAD ischemia
-    improves (higher S/D, lower ST depression), HPV inhibition lowers PaO2 (attenuated in COPD),
-    cerebral venodilation raises ICP, and prolonged continuous infusion induces partial tolerance."""
+def test_nitroglycerin_venoselective_icp_hpv_and_tolerance(engine_factory, advance_time):
+    """Miller 1976 / Imhof 1980 / Anjou-Lindskog 1982 / Cottrell 1980 / Zimrin 1988:
+    low-dose NTG selectively lowers venous preload, higher doses add SVR reduction, HPV
+    inhibition lowers PaO2, cerebral venodilation raises ICP, and prolonged continuous
+    infusion induces partial tolerance."""
     low = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
     advance_time(low, 60.0, dt=1.0, monitors=False)
     high = copy.deepcopy(low)
@@ -741,17 +740,39 @@ def test_nitroglycerin_venoselective_coronary_pulmonary_icp_and_tolerance(engine
     assert high.cerebral.icp_mmhg > icp0 + 3.0
     assert high.resp.state.p_arterial_o2 < pao2_0 - 15.0
 
-    # COPD attenuates the NTG PaO2 drop relative to normal lungs.
+    # Continuous 10 h infusion builds tolerance and attenuates the MAP fall.
+    hemo_tol = HemodynamicModel(Patient())
+    hemo_tol.initialize_steady_state(3.5, 2.0, 0.0)
+    for _ in range(90):
+        st_15m = hemo_tol.step(10.0, 3.5, 2.0, 0.0, -1.4, 40.0, 95.0, ce_ntg=15.0)
+    for _ in range(600):
+        st_10h = hemo_tol.step(60.0, 3.5, 2.0, 0.0, -1.4, 40.0, 95.0, ce_ntg=15.0)
+    assert hemo_tol._ntg_tolerance_state > 0.35
+    assert st_10h.map > st_15m.map + 3.0
+
+
+@pytest.mark.clinical
+def test_nitroglycerin_copd_attenuates_pao2_drop(engine_factory, advance_time):
+    """Anjou-Lindskog 1982, 1984: COPD attenuates the NTG HPV-inhibition PaO2 drop relative to normal lungs."""
+    norm = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
     copd = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True, copd_severity=0.8,
     )
+    advance_time(norm, 60.0, dt=5.0, monitors=False)
     advance_time(copd, 60.0, dt=5.0, monitors=False)
+    norm_pao2_0 = norm.resp.state.p_arterial_o2
     copd_pao2_0 = copd.resp.state.p_arterial_o2
+    norm.set_drug_rate("nitroglycerin", 100.0)
     copd.set_drug_rate("nitroglycerin", 100.0)
+    advance_time(norm, 600.0, dt=5.0, monitors=False)
     advance_time(copd, 600.0, dt=5.0, monitors=False)
-    assert (copd_pao2_0 - copd.resp.state.p_arterial_o2) < (pao2_0 - high.resp.state.p_arterial_o2)
+    assert (norm_pao2_0 - norm.resp.state.p_arterial_o2) > 15.0
+    assert (copd_pao2_0 - copd.resp.state.p_arterial_o2) < (norm_pao2_0 - norm.resp.state.p_arterial_o2)
 
-    # Active CAD ischemia: NTG unloads LAP, raises S/D ratio, and lowers ST depression.
+
+@pytest.mark.clinical
+def test_nitroglycerin_unloads_cad_ischemia(engine_factory, advance_time):
+    """Kaplan 1976: in active CAD ischemia, NTG unloads LAP, raises S/D ratio, and lowers ST depression."""
     cad_base = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1),
         start=True, coronary_flow_reserve=1.05, baseline_map=130.0, heart_failure="hfref",
@@ -766,16 +787,6 @@ def test_nitroglycerin_venoselective_coronary_pulmonary_icp_and_tolerance(engine
     assert cad_ntg.hemo.state.lap < cad_ctrl.hemo.state.lap - 2.0
     assert cad_ntg.hemo.coronary.supply_demand_ratio > cad_ctrl.hemo.coronary.supply_demand_ratio + 0.05
     assert cad_ntg.hemo.coronary.st_depression_mv < cad_ctrl.hemo.coronary.st_depression_mv - 0.015
-
-    # Continuous 10 h infusion builds tolerance and attenuates the MAP fall.
-    hemo_tol = HemodynamicModel(Patient())
-    hemo_tol.initialize_steady_state(3.5, 2.0, 0.0)
-    for _ in range(90):
-        st_15m = hemo_tol.step(10.0, 3.5, 2.0, 0.0, -1.4, 40.0, 95.0, ce_ntg=15.0)
-    for _ in range(600):
-        st_10h = hemo_tol.step(60.0, 3.5, 2.0, 0.0, -1.4, 40.0, 95.0, ce_ntg=15.0)
-    assert hemo_tol._ntg_tolerance_state > 0.35
-    assert st_10h.map > st_15m.map + 3.0
 
 
 @pytest.mark.clinical
@@ -846,9 +857,6 @@ def test_nicardipine_terminal_pk_and_coronary_vasodilator_cfr_ceiling(engine_fac
     hyperemia provokes coronary steal in severe CAD while sparing normal coronaries."""
     import math
 
-    import numpy as np
-
-    from anasim.core.enums import RhythmType
     from anasim.patient.pk_models import NicardipinePK
     from anasim.physiology.coronary import CoronaryModel
 

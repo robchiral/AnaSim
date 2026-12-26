@@ -988,6 +988,8 @@ test("monitor formats net fluid balance and blood I/O", (t) => {
   monitor.updateNumerics(makeSnapshot({ net_fluid: -0.2, fluid_in: 500, blood_in: 600 }).vitals);
   assert.equal(elements.get("v-net").textContent, "+0 mL");
   assert.match(elements.get("v-io").textContent, /Blood\u00a0600/);
+  monitor.updateNumerics(makeSnapshot({ net_fluid: null }).vitals);
+  assert.equal(elements.get("v-net").textContent, "-- mL");
   monitor.destroy();
 });
 
@@ -1014,30 +1016,33 @@ test("alarm limits enforce input bounds in display units, guard session switch, 
   const { elements } = setupPage(t);
   dialogMethods(elements.get("limits-dialog"));
 
-  // HR_min clamps at min=15 during stepping; ST errors render in mm.
+  // HR_min clamps at min from alarm_limit_ranges during stepping; ST errors render in mm.
+  const [hrMinLo] = BASE_INFO.alarm_limit_ranges.HR_min;
+  const [stLo, stHi] = BASE_INFO.alarm_limit_ranges.ST_max.map((v) => (v * 10).toFixed(1));
+  const [apneaLo, apneaHi] = BASE_INFO.alarm_limit_ranges.Apnea_max;
   let resolveSlow;
   const limA = new AlarmLimits(BASE_INFO, () => new Promise((done) => { resolveSlow = done; }), () => {});
   limA.open("HR");
   const hrLow = elements.get("limits-fields").querySelectorAll("input")[1];
-  assert.equal(hrLow.min, "15");
-  hrLow.value = "20";
+  assert.equal(hrLow.min, String(hrMinLo));
+  hrLow.value = String(hrMinLo + 5);
   nudgeNumber(hrLow, -1, true);
-  assert.equal(hrLow.value, "15");
+  assert.equal(hrLow.value, String(hrMinLo));
 
   limA.open("ST");
   const stInput = elements.get("limits-fields").querySelectorAll("input")[0];
-  assert.equal(stInput.min, "0.5");
-  assert.equal(stInput.max, "5.0");
-  stInput.value = "8.0";
+  assert.equal(stInput.min, stLo);
+  assert.equal(stInput.max, stHi);
+  stInput.value = String(Number(stHi) + 3);
   await limA.apply();
   assert.equal(elements.get("limits-error").hidden, false);
-  assert.match(elements.get("limits-error").textContent, /0\.5 and 5\.0 mm/);
+  assert.equal(elements.get("limits-error").textContent, `ST depression high limit must be between ${stLo} and ${stHi} mm.`);
 
   limA.open("RR");
   const apneaInput = elements.get("limits-fields").querySelectorAll("input")[1];
-  apneaInput.value = "5";
+  apneaInput.value = String(apneaLo - 5);
   await limA.apply();
-  assert.equal(elements.get("limits-error").textContent, "Apnea delay must be between 10 and 60 s.");
+  assert.equal(elements.get("limits-error").textContent, `Apnea delay must be between ${apneaLo} and ${apneaHi} s.`);
   limA.open("ST");
   const stInput2 = elements.get("limits-fields").querySelectorAll("input")[0];
 
@@ -1174,4 +1179,34 @@ test("monitor displays Brain transducer badge when arterial line is zeroed at br
   });
   assert.equal(badge.textContent, "");
   monitor.destroy();
+});
+
+test("trends draw whole-second NIBP dots and isolated non-null continuous points between gaps", (t) => {
+  const { elements } = setupPage(t);
+  const dialog = elements.get("trends-dialog");
+  dialogMethods(dialog);
+  const mapCanvas = dialog.querySelector('[data-trend="map"]');
+  const hrCanvas = dialog.querySelector('[data-trend="hr"]');
+  mapCanvas.clientWidth = hrCanvas.clientWidth = 240;
+  mapCanvas.clientHeight = hrCanvas.clientHeight = 100;
+  const trends = new Trends({
+    ...BASE_INFO,
+    arterial_line: false,
+    trends: [
+      { time: 10, map: 82, map_time: 10, hr: null },
+      { time: 20, map: 82, map_time: 10, hr: 72 },
+      { time: 30, map: null, map_time: null, hr: null },
+      { time: 40, map: 78, map_time: 40, hr: 74 },
+      { time: 50, map: null, map_time: null, hr: null },
+    ],
+  });
+  let mapDots = 0;
+  let hrDots = 0;
+  mapCanvas.getContext = () => ({ ...makeCanvasContext(), arc() { mapDots++; } });
+  hrCanvas.getContext = () => ({ ...makeCanvasContext(), arc() { hrDots++; } });
+  trends.contexts.clear();
+  trends.drawGraphs([mapCanvas, hrCanvas]);
+  assert.equal(mapDots, 2, "whole-second NIBP readings render as dots");
+  assert.equal(hrDots, 2, "isolated single HR points between gaps render as dots");
+  trends.destroy();
 });

@@ -363,6 +363,8 @@ class CoagulationModel:
         self._last_central_hep_u_ml = 0.0
         self._last_central_prot_ug_ml = 0.0
         self._last_central_txa_mg_l = 0.0
+        self._last_hct = 0.42
+        self._last_baseline_hct = 0.42
         self._circulation = 1.0
         self._last_temp_c = 37.0
         self._last_ph = 7.4
@@ -1607,7 +1609,6 @@ class CoagulationModel:
 
         for _ in range(substeps):
             if has_hep:
-                heparin_pk.update_nonlinear_clearance()
                 heparin_pk.step(h, heparin_rate_u_s)
             if has_prot:
                 protamine_pk.step(h, protamine_rate_mg_s)

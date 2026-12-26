@@ -106,6 +106,8 @@ def test_epinephrine_without_circulation_does_not_drive_tissue_lactate_productio
         assert engine.state.co == engine.state.epi_ce == 0
     assert dosed.state.lactate == pytest.approx(control.state.lactate, abs=1e-10)
     assert dosed.state.base_excess == pytest.approx(control.state.base_excess, abs=1e-10)
+    assert dosed.lactate.concentration == pytest.approx(control.lactate.concentration, abs=1e-10)
+    assert dosed.lactate.base_removed_mmol == pytest.approx(control.lactate.base_removed_mmol, abs=1e-10)
 
 
 @pytest.mark.clinical

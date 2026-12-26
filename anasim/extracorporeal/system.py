@@ -6,7 +6,11 @@ import math
 
 from anasim.core.utils import clamp, clamp01, clamp_finite
 from anasim.patient.domain import bounded_number, require_bool
-from anasim.physiology.blood_gas_math import resolve_blood_contents
+from anasim.physiology.blood_gas_math import (
+    temperature_o2_solubility,
+    temperature_p50,
+    temperature_pco2_scale,
+)
 
 from .cardioplegia import (
     CORONARY_SINUS_HIGH_MMHG,
@@ -15,6 +19,7 @@ from .cardioplegia import (
 )
 from .oxygenator import (
     MembraneOxygenator,
+    _resolve_oxygenator_contents,
     volatile_membrane_conductance,
 )
 from .sequestration import CircuitSequestration
@@ -489,7 +494,12 @@ class ExtracorporealSystem:
         *,
         allowed: tuple[CannulationType, ...],
     ) -> CannulationType:
-        cann = value if isinstance(value, CannulationType) else CannulationType(str(value))
+        if isinstance(value, CannulationType):
+            cann = value
+        elif isinstance(value, str):
+            cann = CannulationType(value.strip().lower())
+        else:
+            raise ValueError(f"Unsupported cannulation {value!r}")
         if cann not in allowed:
             choices = ", ".join(item.value for item in allowed)
             raise ValueError(f"Unsupported cannulation {cann.value!r}; choose one of: {choices}")
@@ -497,11 +507,19 @@ class ExtracorporealSystem:
 
     @staticmethod
     def _parse_membrane(value: MembraneType | str) -> MembraneType:
-        return value if isinstance(value, MembraneType) else MembraneType(str(value))
+        if isinstance(value, MembraneType):
+            return value
+        if isinstance(value, str):
+            return MembraneType(value.strip().lower())
+        raise ValueError(f"Unsupported membrane type {value!r}")
 
     @staticmethod
     def _parse_bg_strategy(value: BloodGasManagement | str) -> BloodGasManagement:
-        return value if isinstance(value, BloodGasManagement) else BloodGasManagement(str(value))
+        if isinstance(value, BloodGasManagement):
+            return value
+        if isinstance(value, str):
+            return BloodGasManagement(value.strip().lower())
+        raise ValueError(f"Unsupported blood-gas strategy {value!r}")
 
     def set_blood_flow(self, l_min: float) -> None:
         if not self.is_active:
@@ -621,7 +639,10 @@ class ExtracorporealSystem:
         methb = clamp01(methb_fraction)
         frac_scale = 1.0 - methb
         hb_o2 = max(0.0, float(hb_g_dl)) * frac_scale
-        pco2_37, ph_37, po2_out, sat_out, _, _ = resolve_blood_contents(
+        temp_p50 = temperature_p50(temp_c)
+        pco2_scale = temperature_pco2_scale(temp_c)
+        solubility = temperature_o2_solubility(temp_c)
+        pco2_37, ph_37, po2_out, sat_out, _, _ = _resolve_oxygenator_contents(
             chemistry,
             co2_blend,
             o2_blend,
@@ -631,6 +652,9 @@ class ExtracorporealSystem:
             pco2_guess=lp.pre_pco2_37 + w * (lp.pco2_out_37 - lp.pre_pco2_37),
             ph_guess=lp.pre_ph_37 + w * (lp.ph_out_37 - lp.pre_ph_37),
             po2_guess=lp.pre_po2 + w * (lp.post_po2 - lp.pre_po2),
+            temp_p50=temp_p50,
+            pco2_scale=pco2_scale,
+            solubility=solubility,
             methb_fraction=methb,
         )
         post_so2 = float(sat_out * frac_scale * 100.0)
@@ -648,7 +672,7 @@ class ExtracorporealSystem:
             elif recirc > 0.0:
                 pre_co2_eff = pre_co2_mmol_l + recirc * (co2_blend - pre_co2_mmol_l)
                 pre_o2_eff = pre_o2_l_l + recirc * (o2_blend - pre_o2_l_l)
-                p_pre_co2, p_pre_ph, p_pre_po2, sat_pre, _, _ = resolve_blood_contents(
+                p_pre_co2, p_pre_ph, p_pre_po2, sat_pre, _, _ = _resolve_oxygenator_contents(
                     chemistry,
                     pre_co2_eff,
                     pre_o2_eff,
@@ -658,6 +682,9 @@ class ExtracorporealSystem:
                     pco2_guess=lp.pre_pco2_37,
                     ph_guess=lp.pre_ph_37,
                     po2_guess=lp.pre_po2,
+                    temp_p50=temp_p50,
+                    pco2_scale=pco2_scale,
+                    solubility=solubility,
                     methb_fraction=methb,
                 )
                 pre_po2 = float(p_pre_po2)
@@ -764,7 +791,7 @@ class ExtracorporealSystem:
             rec = cpg.recipe(cpg.protocol, cpg.phase)
             blood_frac = 1.0 - rec.crystalloid_fraction
             blood_avail, max_delivered = self.cardioplegia_delivery_limits(
-                blood_frac, rec.crystalloid_fraction, isolated=isolated,
+                blood_frac, isolated=isolated,
             )
             can_infuse = (blood_frac <= 0.0 or blood_avail) and (
                 max_delivered is None or max_delivered > 1e-6
@@ -810,7 +837,6 @@ class ExtracorporealSystem:
     def cardioplegia_delivery_limits(
         self,
         blood_frac: float,
-        cryst_frac: float,
         *,
         mean_pump_flow_l_min: float | None = None,
         isolated: bool = False,
@@ -823,7 +849,7 @@ class ExtracorporealSystem:
         open venous drainage returns autologous blood and adds crystalloid to the reservoir,
         while a clamped venous line draws autologous blood out of the reservoir into the patient.
         """
-        if isolated or not (math.isfinite(blood_frac) and math.isfinite(cryst_frac)):
+        if isolated or not math.isfinite(blood_frac):
             return False, 0.0
         st = self.state
         if mean_pump_flow_l_min is None:
@@ -875,9 +901,7 @@ class ExtracorporealSystem:
             raise ValueError("Cardioplegia cannot be delivered while CPB circuit is isolated")
         rec_preview = self.cardioplegia.recipe(protocol, phase)
         blood_frac = 1.0 - rec_preview.crystalloid_fraction
-        blood_avail, max_delivered = self.cardioplegia_delivery_limits(
-            blood_frac, rec_preview.crystalloid_fraction,
-        )
+        blood_avail, max_delivered = self.cardioplegia_delivery_limits(blood_frac)
         can_infuse = (blood_frac <= 0.0 or blood_avail) and (
             max_delivered is None or max_delivered > 1e-6
         )

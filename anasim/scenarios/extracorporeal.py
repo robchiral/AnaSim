@@ -51,6 +51,7 @@ def _latest_blood_gas(
     since: float = -1.0,
     since_action_index: int | None = None,
     sites: tuple[str, ...] | None = None,
+    ready_only: bool = False,
 ):
     """Return the most recent drawn blood gas matching optional start time/order and site filter."""
     paired = ordered_action_samples(engine, ACTION_BLOOD_GAS, engine.blood_gases)
@@ -64,6 +65,8 @@ def _latest_blood_gas(
         elif sample.drawn_at < since - 1e-6:
             continue
         if sites is not None and sample.site not in sites:
+            continue
+        if ready_only and sample.ready_at > engine.state.time + 1e-6:
             continue
         return sample
     return None
@@ -198,12 +201,17 @@ def _require_vv_abg_confirmed(engine) -> tuple[bool, str]:
     if start_idx is None:
         return False, "Start VV ECMO and draw an ABG in Exam & labs to verify PaCO₂"
     latest = _latest_blood_gas(
-        engine, since=since, since_action_index=start_idx, sites=("arterial", "right_radial", "femoral"),
+        engine, since=since, since_action_index=start_idx,
+        sites=("arterial", "right_radial", "femoral"), ready_only=True,
     )
     if latest is None:
+        pending = _latest_blood_gas(
+            engine, since=since, since_action_index=start_idx,
+            sites=("arterial", "right_radial", "femoral"),
+        )
+        if pending is not None:
+            return False, "Wait for the ABG result in Exam & labs"
         return False, "Draw an ABG in Exam & labs to verify PaCO₂"
-    if latest.ready_at > engine.state.time + 1e-6:
-        return False, "Wait for the ABG result in Exam & labs"
     if not math.isfinite(latest.pa_co2) or latest.pa_co2 > 50.0:
         shown_co2 = format_unmet_int(latest.pa_co2, high=50.0)
         return False, f"Latest ABG PaCO₂: {shown_co2}/≤50 mmHg; increase sweep gas and recheck ABG"
@@ -476,8 +484,8 @@ def create_va_ecmo_harlequin() -> Scenario:
                 lambda engine: (
                     (
                         require_tracheal_ventilation(engine)[0]
-                        and engine.circuit.composition.fio2 >= 0.80
                         and ventilator_delivers_positive_pressure(engine)
+                        and (engine.circuit.composition.fio2 >= 0.80 or engine.state.upper_sao2 >= 94.0)
                     )
                     or (
                         (_harlequin_escalated(engine) or full_cpb_bypass(engine))
@@ -849,9 +857,10 @@ def _require_post_protamine_act(engine) -> tuple[bool, str]:
     ]
     if not post_acts:
         return False, "Measure a confirmatory ACT in Exam & labs"
-    latest = post_acts[-1]
-    if latest.ready_at > engine.state.time + 1e-6:
+    ready_acts = [sample for sample in post_acts if sample.ready_at <= engine.state.time + 1e-6]
+    if not ready_acts:
         return False, "Wait for the confirmatory ACT result in Exam & labs"
+    latest = ready_acts[-1]
     if not math.isfinite(latest.act_s) or latest.act_s > 150.0:
         shown_act = format_unmet_int(latest.act_s, high=150.0)
         return (

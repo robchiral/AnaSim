@@ -257,3 +257,38 @@ def advance_web_session():
         return snap
 
     return _advance_web
+
+
+@pytest.fixture
+def advance_case(advance_time):
+    """Advance a WebSession case loop cleanly without 100 Hz waveform rendering unless requested."""
+    def _advance_case(
+        session,
+        seconds: float,
+        *,
+        dt: float = 2.0,
+        monitors: bool = False,
+        force: bool = False,
+        until=None,
+    ) -> None:
+        assert session.case_run is not None
+        if seconds <= 0.0:
+            return
+        was_running = session.engine.running
+        if not was_running:
+            session.engine.start()
+        try:
+            remaining = float(seconds)
+            while remaining > 1e-9:
+                step = min(dt, remaining)
+                session.case_run.before_step()
+                advance_time(session.engine, step, dt=step, monitors=monitors)
+                session.case_run.observe(step, force=force)
+                remaining -= step
+                if until is not None and until(session):
+                    break
+        finally:
+            if not was_running:
+                session.engine.stop()
+
+    return _advance_case

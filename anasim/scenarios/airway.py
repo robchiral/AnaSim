@@ -6,6 +6,8 @@ from anasim.core.action_log import (
     ACTION_AIRWAY_TOOL,
     ACTION_DRUG_BOLUS,
     ACTION_ETT_DEPTH,
+    ACTION_EVENT_START,
+    ACTION_EVENT_STOP,
     ACTION_EXAM,
 )
 from anasim.core.projection import (
@@ -471,10 +473,11 @@ def create_esophageal_intubation() -> Scenario:
 
 def create_right_mainstem_intubation() -> Scenario:
     baseline_ppeak = 18.0
+    initial_depth = 25.9
     phase = CrisisPhase()
 
     def prepare(engine) -> None:
-        nonlocal baseline_ppeak
+        nonlocal baseline_ppeak, initial_depth
         phase.reset()
         equilibrate_maintenance_fio2(engine, target_fio2=0.45, min_air_l_min=1.2, air_vo2_factor=4.5)
         # Seed a borderline-deep ETT (~0.1 cm above neutral carina) with normal bilateral
@@ -482,6 +485,7 @@ def create_right_mainstem_intubation() -> Scenario:
         # into the right mainstem bronchus (Lobato 1998; Kim 2007b).
         engine.one_lung.migration_sensitivity = 1.35
         borderline_depth = round(engine.one_lung.carina_neutral_cm - 0.1, 1)
+        initial_depth = borderline_depth
         engine.set_ett_depth(borderline_depth)
         baseline_ppeak = float(engine.state.paw_peak)
 
@@ -496,16 +500,61 @@ def create_right_mainstem_intubation() -> Scenario:
             or engine.state.paw_peak >= baseline_ppeak + 7.0
         )
 
-    def _ett_withdrawn(engine) -> bool:
+    def _mainstem_starts(engine):
+        return engine.actions.since_case(ACTION_EVENT_START, labels=("right_mainstem",))
+
+    def _bilateral_ett(engine) -> bool:
         return (
-            phase.started
-            and engine.state.airway_mode == AirwayType.ETT
+            engine.state.airway_mode == AirwayType.ETT
             and not engine.airway_crisis.esophageal_intubation
             and not engine.one_lung.is_endobronchial
-            and bool(engine.actions.since_case(ACTION_ETT_DEPTH))
+            and engine.one_lung.ventilated_lung == "both"
+        )
+
+    def _prevented_before_insufflation(engine) -> bool:
+        if not phase.started or _mainstem_starts(engine):
+            return False
+        if engine.pneumoperitoneum.iap_mmhg < 10.0 or not _bilateral_ett(engine):
+            return False
+        if engine.one_lung.ett_tip_to_carina_cm < 0.5:
+            return False
+        return any(
+            r.label == "repositioned" or r.amount <= initial_depth - 1.0
+            for r in engine.actions.since_case(ACTION_ETT_DEPTH)
+        )
+
+    def _ett_corrected_after_onset(engine) -> bool:
+        starts = _mainstem_starts(engine)
+        if not starts or not _bilateral_ett(engine):
+            return False
+        onset_rec = starts[-1]
+        depth_at_onset = onset_rec.amount if onset_rec.amount > 0.0 else initial_depth
+        return any(
+            r.time >= onset_rec.time - 1e-9
+            and (r.label == "repositioned" or r.amount < depth_at_onset - 0.1)
+            for r in engine.actions.since_case(ACTION_ETT_DEPTH)
+        )
+
+    def _ett_withdrawn(engine) -> bool:
+        return _ett_corrected_after_onset(engine) or _prevented_before_insufflation(engine)
+
+    def _auscultated_during_mainstem(engine) -> bool:
+        starts = _mainstem_starts(engine)
+        if not starts:
+            return False
+        stops = engine.actions.since_case(ACTION_EVENT_STOP, labels=("right_mainstem",))
+        first_start = starts[0].time
+        first_stop_after = next((r.time for r in stops if r.time >= first_start - 1e-9), math.inf)
+        return any(
+            r.label.startswith("chest:")
+            and first_start - 1e-9 <= r.time <= first_stop_after + 1e-9
+            and "left breath sounds" in r.label.lower()
+            for r in engine.actions.since_case(ACTION_EXAM)
         )
 
     def check_o2_and_assess(engine) -> tuple[bool, str]:
+        if _prevented_before_insufflation(engine):
+            return True, ""
         return require_oxygen_flow(6.0)(engine)
 
     def check_repositioned(engine) -> tuple[bool, str]:
@@ -596,28 +645,29 @@ def create_right_mainstem_intubation() -> Scenario:
             CaseOutcome(
                 id="auscultated",
                 label="Confirmed unilateral absent breath sounds on bedside chest exam",
-                check=lambda e: any(r.label.startswith("chest:") for r in e.actions.since_case(ACTION_EXAM)),
-                review="Auscultate the chest to distinguish right mainstem migration from bronchospasm or tension pneumothorax.",
+                check=_auscultated_during_mainstem,
+                exempt_when=_prevented_before_insufflation,
+                review="Auscultate the chest after airway pressures rise to distinguish right mainstem migration from bronchospasm or tension pneumothorax.",
                 milestone=True,
             ),
             CaseOutcome(
                 id="o2_100",
                 label="Increased inspired oxygen to 100% O₂",
-                check=lambda e: phase.started and require_oxygen_flow(6.0)(e)[0],
+                check=lambda e: bool(_mainstem_starts(e)) and require_oxygen_flow(6.0)(e)[0],
+                exempt_when=_prevented_before_insufflation,
                 review="Deliver 100% O₂ immediately while diagnosing and correcting acute intraoperative hypoxemia.",
                 milestone=True,
             ),
             CaseOutcome(
                 id="repositioned_ett",
-                label="Withdrew ETT out of the right mainstem bronchus",
+                label="Withdrew ETT to maintain or restore bilateral tracheal ventilation",
                 check=_ett_withdrawn,
                 review="Pull the ETT back ~2-3 cm to restore tip-to-carina clearance and bilateral ventilation.",
-                milestone=True,
             ),
             CaseOutcome(
                 id="stabilized",
                 label="Restored bilateral oxygenation and perfusion (SpO₂ ≥ 95%, MAP ≥ 65)",
-                check=lambda e: _ett_withdrawn(e) and patient_stable(e) and e.state.sao2 >= 95.0,
+                check=lambda e: check_recovered(e)[0],
                 review="Verify sustained recovery of SpO₂, airway pressures, and bilateral breath sounds.",
             ),
         ),

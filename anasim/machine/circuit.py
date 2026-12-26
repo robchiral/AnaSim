@@ -158,6 +158,7 @@ class CircleSystem:
         rebreathed_share: float = 1.0,
         *,
         drive_gas_l_min: float = 0.0,
+        aux_o2_flow_l_min: float = 0.0,
         vaporizer=None,
     ):
         """Advance dt seconds. Uptakes are L/min and negative during washout.
@@ -169,13 +170,16 @@ class CircleSystem:
         """
         if not math.isfinite(dt) or dt <= 0.0:
             return
-        if math.isfinite(uptake_o2 + uptake_agent + uptake_n2o + uptake_n2 + leak_l_min + drive_gas_l_min):
+        if math.isfinite(
+            uptake_o2 + uptake_agent + uptake_n2o + uptake_n2 + leak_l_min + drive_gas_l_min + aux_o2_flow_l_min
+        ):
             uptake_o2 = -1e4 if uptake_o2 < -1e4 else (1e4 if uptake_o2 > 1e4 else uptake_o2)
             uptake_agent = -1e4 if uptake_agent < -1e4 else (1e4 if uptake_agent > 1e4 else uptake_agent)
             uptake_n2o = -1e4 if uptake_n2o < -1e4 else (1e4 if uptake_n2o > 1e4 else uptake_n2o)
             uptake_n2 = -1e4 if uptake_n2 < -1e4 else (1e4 if uptake_n2 > 1e4 else uptake_n2)
             leak_l_min = 0.0 if leak_l_min < 0.0 else (1e4 if leak_l_min > 1e4 else leak_l_min)
             drive_gas_l_min = 0.0 if drive_gas_l_min < 0.0 else (1e4 if drive_gas_l_min > 1e4 else drive_gas_l_min)
+            aux_o2_flow_l_min = 0.0 if aux_o2_flow_l_min < 0.0 else (1e4 if aux_o2_flow_l_min > 1e4 else aux_o2_flow_l_min)
         else:
             uptake_o2 = clamp_finite(uptake_o2, -1e4, 1e4, 0.0)
             uptake_agent = clamp_finite(uptake_agent, -1e4, 1e4, 0.0)
@@ -183,6 +187,7 @@ class CircleSystem:
             uptake_n2 = clamp_finite(uptake_n2, -1e4, 1e4, 0.0)
             leak_l_min = clamp_finite(leak_l_min, 0.0, 1e4, 0.0)
             drive_gas_l_min = clamp_finite(drive_gas_l_min, 0.0, 1e4, 0.0)
+            aux_o2_flow_l_min = clamp_finite(aux_o2_flow_l_min, 0.0, 1e4, 0.0)
         delivered_o2, delivered_flush, delivered_air, delivered_n2o = self.gas_supply.step(
             dt,
             o2_fgf=self.fgf_o2,
@@ -190,6 +195,7 @@ class CircleSystem:
             air_fgf=self.fgf_air,
             n2o_fgf=self.fgf_n2o,
             drive_demand_l_min=drive_gas_l_min,
+            aux_o2_flow_l_min=aux_o2_flow_l_min,
         )
         self.last_o2_flush_flow = delivered_flush
         total_fgf = max(0.0, delivered_o2 + delivered_air + delivered_n2o)
@@ -207,34 +213,29 @@ class CircleSystem:
         dt_min = dt / 60.0
         prev_reservoir = self.reservoir_volume
         # Record pre-debit capacity so downstream lung exchange receives this step's gas.
-        reservoir_rate = (
-            prev_reservoir * 60.0 / dt
-            if dt > 0.0
-            else (math.inf if prev_reservoir > 0.0 else 0.0)
-        )
+        reservoir_rate = prev_reservoir * 60.0 / dt
         self.deliverable_flow_l_min = total_fgf + delivered_flush + vapor_flow + reservoir_rate
         o2_flow = delivered_o2 + delivered_flush + 0.21 * delivered_air
         n2_flow = 0.79 * delivered_air
         eff_volume = max(1e-6, self.volume - (self.reservoir_capacity - prev_reservoir))
-        if dt_min > 0.0:
-            inv_dt_vol = eff_volume / dt_min
-            comp = self.composition
-            if uptake_o2 > 0.0:
-                max_o2 = o2_flow + comp.fio2 * inv_dt_vol
-                if uptake_o2 > max_o2:
-                    uptake_o2 = max_o2
-            if uptake_agent > 0.0:
-                max_agent = vapor_flow + comp.fi_agent * inv_dt_vol
-                if uptake_agent > max_agent:
-                    uptake_agent = max_agent
-            if uptake_n2o > 0.0:
-                max_n2o = delivered_n2o + comp.fin2o * inv_dt_vol
-                if uptake_n2o > max_n2o:
-                    uptake_n2o = max_n2o
-            if uptake_n2 > 0.0:
-                max_n2 = n2_flow + comp.fin2 * inv_dt_vol
-                if uptake_n2 > max_n2:
-                    uptake_n2 = max_n2
+        inv_dt_vol = eff_volume / dt_min
+        comp = self.composition
+        if uptake_o2 > 0.0:
+            max_o2 = o2_flow + comp.fio2 * inv_dt_vol
+            if uptake_o2 > max_o2:
+                uptake_o2 = max_o2
+        if uptake_agent > 0.0:
+            max_agent = vapor_flow + comp.fi_agent * inv_dt_vol
+            if uptake_agent > max_agent:
+                uptake_agent = max_agent
+        if uptake_n2o > 0.0:
+            max_n2o = delivered_n2o + comp.fin2o * inv_dt_vol
+            if uptake_n2o > max_n2o:
+                uptake_n2o = max_n2o
+        if uptake_n2 > 0.0:
+            max_n2 = n2_flow + comp.fin2 * inv_dt_vol
+            if uptake_n2 > max_n2:
+                uptake_n2 = max_n2
         avail = (
             self.deliverable_flow_l_min
             - min(0.0, uptake_o2)
@@ -271,7 +272,7 @@ class CircleSystem:
             self.reservoir_capacity,
             max(0.0, self.reservoir_volume + bag_flow * dt_min),
         )
-        bag_change_rate = (self.reservoir_volume - prev_reservoir) / dt_min if dt_min > 0.0 else 0.0
+        bag_change_rate = (self.reservoir_volume - prev_reservoir) / dt_min
         spill_bulk = max(0.0, bag_flow - max(0.0, bag_change_rate))
         self.last_spill_flow = spill_bulk
         bypassed_n2 = (
@@ -282,7 +283,7 @@ class CircleSystem:
         spill = spill_bulk - bypassed_n2
         total_vent = spill + leak_l_min
         next_eff_volume = max(1e-6, self.volume - (self.reservoir_capacity - self.reservoir_volume))
-        eff_change_rate = (next_eff_volume - eff_volume) / dt_min if dt_min > 0.0 else 0.0
+        eff_change_rate = (next_eff_volume - eff_volume) / dt_min
         outflow = total_vent + eff_change_rate
         # Exact constant-rate integration of d(V F)/dt = inflow - uptake - total_vent * F.
         if abs(eff_change_rate) <= 1e-9:

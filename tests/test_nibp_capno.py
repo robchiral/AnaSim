@@ -111,6 +111,9 @@ class TestNIBP:
             p_map, p_sys, p_dia = (8.0, 8.0, 8.0) if rhythm == RhythmType.VFIB else (80.0, 105.0, 65.0)
             mon.step(0.5, t, p_map, p_sys, p_dia, rhythm)
         assert mon.measurement_failed and mon.latest_reading.timestamp is None
+        mon.reset()
+        assert mon.measurement_failed is False
+        assert mon.failed_timestamp is None
 
     def test_afib_oscillometric_scatter_and_pressure_ordering(self):
         """AFib exhibits oscillometric scatter, occasional retry failure, and DBP <= MAP <= SBP."""
@@ -148,15 +151,6 @@ class TestNIBP:
                 assert r.diastolic <= r.map <= r.systolic
             t += 5.0
         assert valid >= 20
-
-    def test_reset_clears_failure_flags_and_timestamp(self):
-        """NIBPMonitor.reset() clears failure flags and timestamp cleanly."""
-        monitor = NIBPMonitor()
-        monitor.measurement_failed = True
-        monitor.failed_timestamp = 123.0
-        monitor.reset()
-        assert monitor.measurement_failed is False
-        assert monitor.failed_timestamp is None
 
 
 class TestCapnography:
@@ -986,8 +980,6 @@ def test_cardiogenic_oscillations_vanish_under_complete_obstruction(engine_facto
 @pytest.mark.invariant
 def test_capnograph_does_not_latch_curare_cleft_reentry_after_prolonged_apnea():
     """Curare-cleft re-entry latches after a brief pause (<= 1.5 s) but not after prolonged apnea (> 1.5 s)."""
-    from anasim.monitors.capno import EtCO2Readout, step_capno_batch
-
     def _run_scalar(pause_s: float) -> float:
         cap = Capnograph(0.15)
         cap.step(1.0, 0.50, 40.0, 0.0)

@@ -846,10 +846,6 @@ _NO_CO_COVARIATE: _CoExponents = {"cl1_co_exponent": 0.0, "distribution_co_expon
 ANESTHETIZED_OUTPUT = 0.82
 
 
-def _sigmoid(x: float, x50: float, gamma: float) -> float:
-    return hill_function(x, x50, gamma)
-
-
 def janmahasatian_ffm(weight: float, height: float, male: bool) -> float:
     """Adult fat-free mass, kg; height is in cm."""
     if not (math.isfinite(weight) and math.isfinite(height)) or weight <= 0.0 or height <= 0.0:
@@ -908,11 +904,11 @@ class PropofolPKEleveld(MammillaryPK):
         eta = patient.variability.propofol
 
         pma, pma_ref = age * 52 + 40, age_ref * 52 + 40
-        cl_maturation = _sigmoid(pma, 42.2760190602615, 9.0548452392807) / _sigmoid(pma_ref, 42.2760190602615, 9.0548452392807)
-        q3_maturation = _sigmoid(pma, 68.2767978846832, 1) / _sigmoid(pma_ref, 68.2767978846832, 1)
+        cl_maturation = hill_function(pma, 42.2760190602615, 9.0548452392807) / hill_function(pma_ref, 42.2760190602615, 9.0548452392807)
+        q3_maturation = hill_function(pma, 68.2767978846832, 1) / hill_function(pma_ref, 68.2767978846832, 1)
         v2_ref, v3_ref = 25.5013145036879, 272.8166615043603
 
-        v1 = 6.2830780766822 * _sigmoid(w, 33.5531248778544, 1) / _sigmoid(w_ref, 33.5531248778544, 1) * eta.v1
+        v1 = 6.2830780766822 * hill_function(w, 33.5531248778544, 1) / hill_function(w_ref, 33.5531248778544, 1) * eta.v1
         v2 = v2_ref * (w / w_ref) * math.exp(-0.015633 * (age - age_ref)) * eta.v2
         v3 = v3_ref * _eleveld_ffm(age, w, patient.height, male) / _eleveld_ffm(35.0, 70.0, 170.0, True) * eta.v3
         if concomitant_opioids:
@@ -924,7 +920,7 @@ class PropofolPKEleveld(MammillaryPK):
             "v1": _pregnancy_v1(patient, v1),
             "cl1": cl_ref * (w / w_ref) ** 0.75 * cl_maturation * eta.cl,
             "v2": v2,
-            "cl2": 1.7500983738779 * (v2 / v2_ref) ** 0.75 * (1.0 + 1.3042680471360 * (1.0 - _sigmoid(pma, 68.2767978846832, 1)))
+            "cl2": 1.7500983738779 * (v2 / v2_ref) ** 0.75 * (1.0 + 1.3042680471360 * (1.0 - hill_function(pma, 68.2767978846832, 1)))
             * eta.q2,
             "v3": v3,
             "cl3": 1.1085424008536 * (v3 / v3_ref) ** 0.75 * q3_maturation * eta.q3,
@@ -1000,7 +996,7 @@ class RemifentanilPKEleveld(MammillaryPK):
         aging_slow = math.exp(-0.00327 * (age - 35.0))
         sex_factor = 1.0
         if patient.sex == "female":
-            sex_factor += 0.470 * _sigmoid(age, 12.0, 6.0) * (1.0 - _sigmoid(age, 45.0, 6.0))
+            sex_factor += 0.470 * hill_function(age, 12.0, 6.0) * (1.0 - hill_function(age, 45.0, 6.0))
         v2 = 8.82 * size * aging_slow * sex_factor * eta.v2
         # Cap weight in Eleveld's V3 negative exponential at its adult training ceiling
         # (106 kg) so extreme obesity retains lean/FFM-scaled peripheral volume (Egan 1998).
@@ -1009,7 +1005,7 @@ class RemifentanilPKEleveld(MammillaryPK):
             v1=_pregnancy_v1(patient, 5.81 * size * aging_fast * eta.v1),
             v2=v2,
             v3=v3,
-            cl1=2.58 * size**0.75 * _sigmoid(weight, 2.88, 2.0) / _sigmoid(70.0, 2.88, 2.0) * sex_factor * aging_slow
+            cl1=2.58 * size**0.75 * hill_function(weight, 2.88, 2.0) / hill_function(70.0, 2.88, 2.0) * sex_factor * aging_slow
             * eta.cl,
             cl2=1.72 * (v2 / 8.82)**0.75 * aging_fast * sex_factor * eta.q2,
             cl3=0.124 * (v3 / 5.03)**0.75 * aging_fast * eta.q3,
@@ -1737,7 +1733,7 @@ class RemimazolamPK(MammillaryPK):
         is_female = 1.0 if patient.sex == "female" else 0.0
         has_opioids = 1.0 if concomitant_opioids else 0.0
         f_size = w / 70.0
-        sev_hep = clamp01((0.75 - patient.hepatic_function) / 0.35)
+        sev_hep = clamp01((0.75 - patient.hepatic_function) / 0.25)
         mild_mod_hep = clamp01((1.0 - patient.hepatic_function) / 0.25)
         f_hep_cl = (1.0 - 0.08 * mild_mod_hep) * ((0.619 / 0.92) ** sev_hep)
         f_hep_v3 = math.exp(0.824 * sev_hep)
@@ -1756,7 +1752,8 @@ class RemimazolamPK(MammillaryPK):
         ke0_bis = clamp(0.145 * math.exp(-0.0106 * (age - 35.0)), 0.04, 0.35)
 
         f_size_m = f_size ** 0.518
-        self._m_v1 = 6.85 * f_size_m
+        self._m_v1_base = _pregnancy_v1(patient, 6.85 * f_size_m)
+        self._m_v1 = self._m_v1_base
         self._m_v2 = 5.12 * f_size_m
         self._m_cl_base = 0.0665 * (f_size_m ** 0.75)
         self._m_q2_base = (
@@ -1785,11 +1782,6 @@ class RemimazolamPK(MammillaryPK):
         )
 
     @property
-    def cns7054_c1(self) -> float:
-        """Central CNS7054 metabolite concentration (mcg/mL)."""
-        return self._cns7054_c1
-
-    @property
     def bis_tolerance_factor(self) -> float:
         """Competitive CNS7054 BIS Ce50 multiplier (>= 1.0; Eleveld 2025)."""
         return 1.0 + self._cns7054_c1 / self.CNS7054_CA50_BIS if self._cns7054_c1 > 0.0 else 1.0
@@ -1801,6 +1793,7 @@ class RemimazolamPK(MammillaryPK):
 
     def reset(self) -> None:
         super().reset()
+        self._m_v1 = self._m_v1_base
         self._m_renal_perfusion = 1.0
         self._m_remi_cp = 0.0
         self._cns7054_depot = 0.0
@@ -1840,6 +1833,18 @@ class RemimazolamPK(MammillaryPK):
         rescale_c1: bool = True,
     ) -> None:
         self._m_renal_perfusion = clamp_finite(renal_perfusion, 0.0, 5.0, 1.0)
+        v_r = clamp_finite(v_ratio, 0.1, 10.0, 1.0)
+        bv_l = (
+            None
+            if blood_volume_l is None or not math.isfinite(blood_volume_l) or blood_volume_l <= 0.0
+            else blood_volume_l
+        )
+        m_vasc = self._m_v1_base if bv_l is None else min(self._m_v1_base, bv_l)
+        new_m_v1 = max(1e-3, self._m_v1_base + m_vasc * (v_r - 1.0))
+        if abs(new_m_v1 - self._m_v1) > 1e-12:
+            if rescale_c1 and self._cns7054_c1:
+                self._cns7054_c1 *= self._m_v1 / new_m_v1
+            self._m_v1 = new_m_v1
         # Eleveld 2025 clearances apply at normal/anesthetized output; low CI (<2.4 L/min/m^2,
         # co_ratio < 0.80) slows hepatic CES1 clearance (Inoue 2026; Ohno 2026).
         low_co_ratio = min(1.0, clamp_finite(co_ratio, 0.0, 10.0, 1.0) / 0.80)
@@ -1850,10 +1855,52 @@ class RemimazolamPK(MammillaryPK):
             rescale_c1=rescale_c1,
         )
 
+    @staticmethod
+    def _phi1(x: float) -> float:
+        """Return (exp(x) - 1) / x accurately for all x <= 0."""
+        if abs(x) < 1e-5:
+            return 1.0 + x * (0.5 + x * (1.0 / 6.0 + x / 24.0))
+        return math.expm1(x) / x
+
+    @staticmethod
+    def _simplex_phi2(a: float, b: float) -> float:
+        """Return integral_{x,y>=0, x+y<=1} exp(a*x + b*y) dx dy for a, b <= 0."""
+        if a < b:
+            a, b = b, a
+        if b > -1e-3:
+            s = a + b
+            a2 = a * a
+            b2 = b * b
+            ab = a * b
+            return (
+                0.5
+                + s / 6.0
+                + (a2 + ab + b2) / 24.0
+                + s * (a2 + b2) / 120.0
+                + (a2 * a2 + a2 * ab + a2 * b2 + ab * b2 + b2 * b2) / 720.0
+            )
+        phi_a = RemimazolamPK._phi1(a)
+        exp_a = math.exp(a)
+        phi_ba = RemimazolamPK._phi1(b - a)
+        return (phi_a - exp_a * phi_ba) / (-b)
+
     def _step_cns7054(self, dt_min: float, parent_elim_mg_min: float) -> None:
         if dt_min <= 0.0:
             return
+        d0 = self._cns7054_depot
+        c1_0 = self._cns7054_c1
+        c2_0 = self._cns7054_c2
         circ = self.circulation
+        if circ <= 0.0:
+            self._cns7054_depot = max(0.0, d0 + parent_elim_mg_min * dt_min)
+            if parent_elim_mg_min <= 1e-12:
+                if self._cns7054_depot < 1e-12:
+                    self._cns7054_depot = 0.0
+                if self._cns7054_c1 < 1e-12:
+                    self._cns7054_c1 = 0.0
+                if self._cns7054_c2 < 1e-12:
+                    self._cns7054_c2 = 0.0
+            return
         k_dep = self._CNS7054_K_DEPOT * circ * self._temp_met_scale
         eff_renal = self._CNS7054_NONRENAL_SHARE + (1.0 - self._CNS7054_NONRENAL_SHARE) * clamp(
             self._m_renal_capacity * self._m_renal_perfusion, 0.0, 2.0,
@@ -1863,22 +1910,55 @@ class RemimazolamPK(MammillaryPK):
         q2_m = self._m_q2_base * circ * self._temp_dist_scale
         v1_m = self._m_v1
         v2_m = self._m_v2
-        # Exact matrix exponential on the linear 3-state CNS7054 system (depot_mg, c1_m, c2_m)
-        # guarantees step-size invariance and non-negativity across all dt.
-        aug = np.zeros((4, 4), dtype=float)
-        aug[0, 0] = -k_dep * dt_min
-        aug[0, 3] = dt_min
-        aug[1, 0] = (k_dep / v1_m) * dt_min
-        aug[1, 1] = -((cl_m + q2_m) / v1_m) * dt_min
-        aug[1, 2] = (q2_m / v1_m) * dt_min
-        aug[2, 1] = (q2_m / v2_m) * dt_min
-        aug[2, 2] = -(q2_m / v2_m) * dt_min
-        trans = expm(aug)
-        vec = np.array([self._cns7054_depot, self._cns7054_c1, self._cns7054_c2, parent_elim_mg_min], dtype=float)
-        nxt = trans @ vec
-        self._cns7054_depot = max(0.0, float(nxt[0]))
-        self._cns7054_c1 = max(0.0, float(nxt[1]))
-        self._cns7054_c2 = max(0.0, float(nxt[2]))
+
+        # Exact closed-form integration of the linear 3-state block-triangular CNS7054 ODE
+        # (depot_mg, c1_m, c2_m) with constant parent elimination input: step-size invariant
+        # and non-negative across all dt without per-step 4x4 matrix exponentials.
+        phi1 = self._phi1
+        simplex_phi2 = self._simplex_phi2
+        kd_t = k_dep * dt_min
+        d_next = d0 * math.exp(-kd_t) + parent_elim_mg_min * dt_min * phi1(-kd_t)
+        k10 = cl_m / v1_m
+        k12 = q2_m / v1_m
+        k21 = q2_m / v2_m
+        scale_in = k_dep / v1_m
+        dt2 = dt_min * dt_min
+
+        if q2_m <= 1e-15:
+            e10 = math.exp(-k10 * dt_min)
+            m_min = k10 if k10 < k_dep else k_dep
+            e1_10 = math.exp(-m_min * dt_min) * dt_min * phi1(-abs(k10 - k_dep) * dt_min)
+            i_10 = d0 * e1_10 + parent_elim_mg_min * dt2 * simplex_phi2(-k10 * dt_min, -kd_t)
+            c1_next = c1_0 * e10 + scale_in * i_10
+            c2_next = c2_0
+        else:
+            s_tr = k10 + k12 + k21
+            p_det = k10 * k21
+            diff_k = k10 + k12 - k21
+            root_disc = math.sqrt(diff_k * diff_k + 4.0 * k12 * k21)
+            alpha = 0.5 * (s_tr + root_disc)
+            beta = (p_det / alpha) if alpha > 0.0 else 0.0
+            # Homogeneous 2-compartment step: exp(M*t) = exp(-beta*t)*I + E1(alpha,beta,t)*(M + beta*I).
+            exp_b = math.exp(-beta * dt_min)
+            e1_ab = exp_b * dt_min * phi1(-root_disc * dt_min)
+            m11_b = -(k10 + k12) + beta
+            m22_b = -k21 + beta
+            c1_hom = exp_b * c1_0 + e1_ab * (m11_b * c1_0 + k12 * c2_0)
+            c2_hom = exp_b * c2_0 + e1_ab * (k21 * c1_0 + m22_b * c2_0)
+            # Forced depot -> central/peripheral step via exact simplex integrals I(alpha), I(beta).
+            m_a = alpha if alpha < k_dep else k_dep
+            m_b = beta if beta < k_dep else k_dep
+            e1_a = math.exp(-m_a * dt_min) * dt_min * phi1(-abs(alpha - k_dep) * dt_min)
+            e1_b = math.exp(-m_b * dt_min) * dt_min * phi1(-abs(beta - k_dep) * dt_min)
+            i_a = d0 * e1_a + parent_elim_mg_min * dt2 * simplex_phi2(-alpha * dt_min, -kd_t)
+            i_b = d0 * e1_b + parent_elim_mg_min * dt2 * simplex_phi2(-beta * dt_min, -kd_t)
+            inv_diff = 1.0 / root_disc
+            c1_next = c1_hom + scale_in * ((k21 - beta) * i_b + (alpha - k21) * i_a) * inv_diff
+            c2_next = c2_hom + scale_in * k21 * (i_b - i_a) * inv_diff
+
+        self._cns7054_depot = max(0.0, d_next)
+        self._cns7054_c1 = max(0.0, c1_next)
+        self._cns7054_c2 = max(0.0, c2_next)
         if parent_elim_mg_min <= 1e-12:
             if self._cns7054_depot < 1e-12:
                 self._cns7054_depot = 0.0
@@ -2117,21 +2197,12 @@ class _EpiduralAbsorptionPK(MammillaryPK):
         self._epi_slow_mg += slow
 
     def has_mass(self) -> bool:
-        s = self.state
-        if (
-            s.c1 or s.ce or s.c2 or s.c3
+        return (
+            super().has_mass()
             or self._epi_fast_mg > 1e-12
             or self._epi_fast_epi_mg > 1e-12
             or self._epi_slow_mg > 1e-12
-        ):
-            return True
-        if self._extra_0 is not None and self._extra_1 is not None:
-            return bool(self._extra_0(s) or self._extra_1(s))
-        if self._extra_site_0 is not None:
-            return bool(self._extra_site_0(s))
-        if self._extra_getter is not None:
-            return any(self._extra_getter(s))
-        return False
+        )
 
     def clear_epidural_depot(self) -> None:
         """Clear unabsorbed epidural local anesthetic pools without disturbing plasma drug."""
@@ -2149,10 +2220,11 @@ class _EpiduralAbsorptionPK(MammillaryPK):
         if input_rate_per_sec < 0.0:
             input_rate_per_sec = 0.0
         absorbed_rate = 0.0
+        dt_eff = min(dt_sec, _MAX_PK_STEP_SEC)
         if self.circulation > 0.0 and (
             self._epi_fast_mg > 0.0 or self._epi_fast_epi_mg > 0.0 or self._epi_slow_mg > 0.0
         ):
-            dt_eff_min = (dt_sec / 60.0) * self.circulation
+            dt_eff_min = (dt_eff / 60.0) * self.circulation
             k_fast = math.log(2.0) / self._EPI_T_HALF_FAST_MIN
             k_slow = math.log(2.0) / self._EPI_T_HALF_SLOW_MIN
             absorbed_mg = 0.0
@@ -2167,8 +2239,8 @@ class _EpiduralAbsorptionPK(MammillaryPK):
                     rem = max(0.0, rem - dm)
                     setattr(self, attr, 0.0 if rem < 1e-12 else rem)
                     absorbed_mg += dm
-            absorbed_rate = absorbed_mg / dt_sec
-        return super().step(dt_sec, input_rate_per_sec + absorbed_rate)
+            absorbed_rate = absorbed_mg / dt_eff
+        return super().step(dt_eff, input_rate_per_sec + absorbed_rate)
 
     def simulate_decay(self, target_fraction: float = 0.5, max_seconds: int = 3600) -> float:
         """Return minutes for Ce to fall to `target_fraction`, accounting for epidural depot absorption."""
@@ -2521,6 +2593,8 @@ class NorepinephrinePK(MammillaryPK):
 
     def reset(self) -> None:
         super().reset()
+        self._last_propofol_cp = 0.0
+        self._last_propofol_scale = 1.0
         self.basal_input_rate = self.endogenous_ug_min / 60.0
         self.equilibrate_endogenous()
 
@@ -3218,16 +3292,11 @@ class HeparinPK(MammillaryPK):
         )
         hemo = self._last_hemo_args
         assert hemo is not None
-        v_r, co_r, renal_p = hemo[0], hemo[1], hemo[2]
+        co_r, renal_p = hemo[1], hemo[2]
         if hemo != prev_hemo:
             self._temp_met = self._temp_met_scale
             self._co_scale = _pow(co_r, self.cl1_co_exponent)
-            deficit = v_r if v_r < 1.0 else 1.0
-            self._deficit_scale = (
-                _pow(deficit, self.cl1_deficit_exponent)
-                if deficit < 1.0 and self.cl1_deficit_exponent
-                else 1.0
-            )
+            self._deficit_scale = 1.0
         self._renal_perf = renal_p
         self.update_nonlinear_clearance()
 

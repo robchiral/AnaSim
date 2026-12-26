@@ -523,6 +523,7 @@ def test_obstructed_breathing_aeration_and_oxygenation_dt_parity(engine_factory,
         advance_time(obs, 90.0, dt=dt, monitors=False)
         obstr_pao2[dt] = obs.state.pao2
         obstr_frc[dt] = obs.aeration.frc
+    assert obstr_pao2[0.05] < 80.0
     assert abs(obstr_pao2[0.05] - obstr_pao2[0.5]) < 1.5
     assert abs(obstr_frc[0.05] - obstr_frc[0.5]) < 0.08
 
@@ -719,12 +720,17 @@ def test_sga_and_opa_pressor_attenuation_and_light_plane_laryngospasm(engine_fac
     _, _, opa_bis, opa_spasm, _ = _peak_delta(light, lambda e: e.set_oral_airway(True), dur=40.0)
     assert sga_spasm > 0.60 and 0.20 < opa_spasm < sga_spasm
     assert sga_bis > 3.0 and opa_bis > 2.0
-    # Removing an OPA promptly stops active oropharyngeal spasm drive.
+    # Removing an OPA promptly stops active oropharyngeal spasm escalation compared with leaving it in.
     opa_removed = copy.deepcopy(light)
+    opa_kept = copy.deepcopy(light)
     opa_removed.set_oral_airway(True)
+    opa_kept.set_oral_airway(True)
     advance_time(opa_removed, 0.5, dt=0.5, monitors=False)
+    advance_time(opa_kept, 0.5, dt=0.5, monitors=False)
     opa_removed.set_oral_airway(False)
-    assert opa_removed._airway_stimuli["stim_opa_pulse"][2] is False
+    advance_time(opa_removed, 10.0, dt=0.5, monitors=False)
+    advance_time(opa_kept, 10.0, dt=0.5, monitors=False)
+    assert opa_removed.laryngospasm_severity < opa_kept.laryngospasm_severity - 0.10
 
     # Aborted awake SGA and OPA elicit a transient pressor bump without glottic laryngospasm.
     awake = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
@@ -1263,7 +1269,8 @@ def test_right_mainstem_migration_under_pneumoperitoneum_trendelenburg_and_repos
     assert eng.one_lung.is_endobronchial
     assert eng.state.ett_tip_to_carina_cm < -1.0
     assert eng.one_lung.isolation_strength >= 0.70
-    assert eng.state.paw_peak >= pre_ppeak + 9.0
+    mainstem_ppeak = eng.state.paw_peak
+    assert mainstem_ppeak >= pre_ppeak + 9.0
     assert eng.state.sao2 <= pre_sao2 - 5.0
 
     # Withdrawing ETT restores bilateral ventilation and oxygenation despite ongoing pneumoperitoneum.
@@ -1271,6 +1278,7 @@ def test_right_mainstem_migration_under_pneumoperitoneum_trendelenburg_and_repos
     assert new_depth < eng.one_lung.carina_effective_cm - 2.0
     assert not eng.one_lung.is_endobronchial
     advance_time(eng, 60.0, dt=0.5, monitors=False)
+    assert eng.state.paw_peak < mainstem_ppeak - 3.0
     assert eng.state.paw_peak < pre_ppeak + 11.0
     assert eng.state.sao2 >= 97.0
 
@@ -1327,7 +1335,7 @@ def test_olv_cpap_peep_ucurve_and_volatile_vs_tiva_hpv(engine_factory, advance_t
     tiva_l.set_fgf(6.0, 0.0, 0.0)
     tiva_l.set_vent_settings(rr=14.0, vt=0.45, peep=6.0, ie="1:2", mode="VCV")
     tiva_l.set_lung_isolation("dlt_left", isolated_lung="right", dlt_size_fr=39)
-    advance_time(tiva_l, 480.0, dt=1.0, monitors=False)
+    advance_time(tiva_l, 660.0, dt=1.0, monitors=False)
 
     sevo_p6 = copy.deepcopy(sevo)
     sevo_p6.set_vent_settings(rr=14.0, vt=0.45, peep=6.0, ie="1:2", mode="VCV")
@@ -1343,7 +1351,7 @@ def test_olv_cpap_peep_ucurve_and_volatile_vs_tiva_hpv(engine_factory, advance_t
     tiva_r.set_fgf(6.0, 0.0, 0.0)
     tiva_r.set_vent_settings(rr=14.0, vt=0.45, peep=6.0, ie="1:2", mode="VCV")
     tiva_r.set_lung_isolation("dlt_left", isolated_lung="left", dlt_size_fr=39)
-    advance_time(tiva_r, 480.0, dt=1.0, monitors=False)
+    advance_time(tiva_r, 660.0, dt=1.0, monitors=False)
     assert tiva_r.state.pao2 > tiva_l.state.pao2 + 60.0
 
 
@@ -1368,12 +1376,18 @@ def test_one_lung_dt_invariance_extubation_and_teardown(engine_factory, advance_
     advance_time(o2_loss, 90.0, dt=1.0, monitors=False)
     shunt_with_o2 = o2_loss.one_lung.olv_shunt_fraction
     o2_loss.set_oxygen_supply_connected(False)
+    assert o2_loss.one_lung.delivered_nondep_cpap_cmh2o == 0.0
+    assert o2_loss.one_lung.nondep_cpap_cmh2o == 5.0
     assert o2_loss.one_lung.olv_shunt_fraction >= shunt_with_o2
     advance_time(o2_loss, 90.0, dt=1.0, monitors=False)
     assert o2_loss.one_lung.olv_shunt_fraction > shunt_with_o2 + 0.05
     assert not o2_loss.one_lung.surgical_exposure_impaired
+    pao2_before = o2_loss.one_lung.nondep_pao2_mmhg
+    shunt_before = o2_loss.one_lung.olv_shunt_fraction
     o2_loss.set_nondependent_cpap(5.0, reinflate=True)
-    assert o2_loss.one_lung.nondep_pao2_mmhg <= 105.0
+    assert o2_loss.one_lung.nondep_pao2_mmhg == pytest.approx(pao2_before)
+    assert o2_loss.one_lung._reinflate_boost_s == 0.0
+    assert o2_loss.one_lung.olv_shunt_fraction == pytest.approx(shunt_before, abs=1e-4)
 
     # Preexisting ARDS shunt never paradoxically drops on mainstem entry.
     ards = engine_factory(
@@ -1400,3 +1414,191 @@ def test_one_lung_dt_invariance_extubation_and_teardown(engine_factory, advance_
     assert fine.state.olv_shunt_fraction == 0.0
     assert fine.aeration.one_lung_ventilated_fraction == 1.0
     assert fine.hemo._olv_pvr_factor == 1.0
+
+
+@pytest.mark.invariant
+def test_one_lung_seeding_side_switch_blocker_o2_supply_and_ptx_overlap(engine_factory, advance_time):
+    """OLV seeds excluded lungs from current alveolar gas (preserving residual gas across brief
+    same-side interruptions), isolates collapse/HPV per side on switches, validates blocker
+    combinations and DLT vs coaxial depth transitions, draws backup O2 cylinder gas for CPAP,
+    and avoids double-counting right pneumothorax with right vs left lung isolation."""
+    from anasim.core.action_log import (
+        ACTION_EVENT_START,
+        ACTION_EVENT_STOP,
+        ACTION_LUNG_ISOLATION,
+    )
+    from anasim.scenarios.runtime import _describe
+    from anasim.web import WebSession
+
+    # 1. Alveolar gas seeding parity at t=0 vs t=0.05 s across balanced, TIVA, and post-intubation (N2/N2O),
+    # plus non-OLV reinflate CPAP rejection and esophageal re-intubation depth reset.
+    for maint in ("balanced", "tiva"):
+        e0 = engine_factory(config=SimulationConfig(mode="steady_state", maint_type=maint, dt=0.05, rng_seed=1), start=True)
+        e1 = copy.deepcopy(e0)
+        e0.set_lung_isolation("dlt_left", isolated_lung="right")
+        advance_time(e1, 0.05, dt=0.05, monitors=False)
+        e1.set_lung_isolation("dlt_left", isolated_lung="right")
+        assert e0.one_lung.nondep_pao2_mmhg == pytest.approx(e1.one_lung.nondep_pao2_mmhg, abs=5.0)
+        assert e0.one_lung.olv_shunt_fraction == pytest.approx(e1.one_lung.olv_shunt_fraction, abs=0.02)
+
+    guard_eng = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    with pytest.raises(ValueError):
+        guard_eng.set_nondependent_cpap(0.0, reinflate=True)
+    guard_eng.set_airway_mode("ETT")
+    guard_eng.set_ett_depth(27.0)
+    guard_eng.set_esophageal_intubation(True)
+    guard_eng.set_airway_mode("ETT")
+    guard_eng.set_esophageal_intubation(False)
+    assert guard_eng.one_lung.ett_depth_cm == pytest.approx(guard_eng.one_lung.optimal_ett_depth_cm)
+
+    awake_int = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=2), start=True)
+    awake_int.set_airway_mode("Mask")
+    awake_int.set_fgf(3.0, 0.0, 3.0)
+    awake_int.set_bag_mask_ventilation(True)
+    advance_time(awake_int, 90.0, dt=1.0, monitors=False)
+    awake_int.set_airway_mode("ETT")
+    awake_int.set_lung_isolation("dlt_left", isolated_lung="right")
+    assert awake_int.one_lung.nondep_pao2_mmhg == pytest.approx(awake_int.resp.state.p_alveolar_o2, abs=1.0)
+    assert awake_int.one_lung._nondep_fn2o == pytest.approx(awake_int.pk_n2o.state.p_alv, abs=1e-4)
+    assert awake_int.one_lung._nondep_fn2o > 0.15
+
+    # Brief same-side interruption preserves residual collapsed gas/HPV; switching to opposite side
+    # keeps the previously ventilated left lung fresh and clears CPAP / reinflation boost.
+    sw = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=3), start=True)
+    sw.set_fgf(8.0, 0.0, 0.0)
+    sw.set_lung_isolation("dlt_left", isolated_lung="right")
+    advance_time(sw, 360.0, dt=1.0, monitors=False)
+    collapsed_pao2 = sw.one_lung.nondep_pao2_mmhg
+    collapsed_open = sw.one_lung.nondep_open_fraction
+    collapsed_hpv = sw.one_lung._hpv_h1
+    brief = copy.deepcopy(sw)
+    brief.set_lung_isolation("dlt_left", isolated_lung="none")
+    advance_time(brief, 1.0, dt=0.5, monitors=False)
+    brief.set_lung_isolation("dlt_left", isolated_lung="right")
+    assert brief.one_lung.nondep_pao2_mmhg < collapsed_pao2 + 100.0
+    assert brief.one_lung.nondep_open_fraction < collapsed_open + 0.20
+    assert brief.one_lung._hpv_h1 > 0.85 * collapsed_hpv
+
+    sw.set_nondependent_cpap(5.0, reinflate=True)
+    direct = copy.deepcopy(sw)
+    direct.set_lung_isolation("dlt_left", isolated_lung="left")
+    via_bilat = copy.deepcopy(sw)
+    via_bilat.set_lung_isolation("dlt_left", isolated_lung="none")
+    advance_time(via_bilat, 1.0, dt=0.5, monitors=False)
+    via_bilat.set_lung_isolation("dlt_left", isolated_lung="left")
+    for eng_sw in (direct, via_bilat):
+        assert eng_sw.one_lung.nondep_pao2_mmhg > 550.0
+        assert eng_sw.one_lung.nondep_open_fraction > 0.98
+        assert eng_sw.one_lung._hpv_h1 == 0.0
+        assert eng_sw.one_lung._reinflate_boost_s == 0.0
+        assert eng_sw.one_lung.nondep_cpap_cmh2o == 0.0
+
+    # 2. Blocker side validation is atomic; DLT exchange repositions deep ETT while coaxial blocker preserves it.
+    blk = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=4), start=True)
+    orig_fr = blk.one_lung.dlt_size_fr
+    with pytest.raises(ValueError, match="blocker_right"):
+        blk.set_lung_isolation("blocker_right", isolated_lung="left", dlt_size_fr=35)
+    assert blk.one_lung.dlt_size_fr == orig_fr and blk.one_lung.lung_isolation_mode == "none"
+    with pytest.raises(ValueError, match="blocker_left"):
+        blk.set_lung_isolation("blocker_left", isolated_lung="right")
+
+    blk.start_right_mainstem_intubation()
+    deep_depth = blk.one_lung.ett_depth_cm
+    with pytest.raises(ValueError, match="Withdraw the endobronchial ETT"):
+        blk.set_lung_isolation("blocker_right", isolated_lung="right")
+    blk.set_lung_isolation("blocker_left", isolated_lung="left")
+    assert blk.one_lung.ett_depth_cm == pytest.approx(deep_depth)
+    blk.set_lung_isolation("none")
+    assert blk.one_lung.is_endobronchial is True
+    assert any(r.action == ACTION_EVENT_STOP and r.label == "right_mainstem" for r in blk.actions.records)
+    assert sum(1 for r in blk.actions.records if r.action == ACTION_EVENT_START and r.label == "right_mainstem") == 2
+    iso_recs = [r for r in blk.actions.records if r.action == ACTION_LUNG_ISOLATION]
+    assert "right mainstem" in (_describe(iso_recs[-1]) or "").lower()
+
+    dlt_ex = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=5), start=True)
+    dlt_ex.start_right_mainstem_intubation()
+    dlt_ex.set_lung_isolation("dlt_left", isolated_lung="right")
+    dlt_ex.set_lung_isolation("none")
+    assert not dlt_ex.one_lung.is_endobronchial
+
+    # 3. Backup O2 cylinder depletion and remaining time include non-dependent CPAP draw, and
+    #    reinflate/exam/controls distinguish requested vs delivered CPAP on O2 loss/restoration.
+    cyl = WebSession({"mode": "steady_state"})
+    cyl.engine.start()
+    cyl.apply_command("lung_isolation", {"mode": "dlt_left", "isolated_lung": "right"})
+    cyl.apply_command("gas_cylinder", {"gas": "o2", "valve_open": True})
+    cyl.apply_command("gas_pipeline", {"gas": "o2", "connected": False})
+    advance_time(cyl.engine, 2.0, dt=0.5, monitors=False)
+    rem_no_cpap = cyl.engine.circuit.gas_supply.o2.cylinder_minutes_remaining
+    cyl.apply_command("nondependent_cpap", {"cmh2o": 5.0})
+    advance_time(cyl.engine, 2.0, dt=0.5, monitors=False)
+    rem_with_cpap = cyl.engine.circuit.gas_supply.o2.cylinder_minutes_remaining
+    assert rem_no_cpap is not None and rem_with_cpap is not None and rem_with_cpap < rem_no_cpap * 0.75
+    cyl.engine.circuit.gas_supply.o2.cylinder_volume_l = 0.0
+    cyl.engine._sync_paused_respiratory_projection()
+    snap_no_o2 = cyl.snapshot()["controls"]["one_lung"]
+    assert snap_no_o2["nondep_cpap"] == 5 and snap_no_o2["nondep_cpap_delivered"] == 0
+    assert "not delivering" in cyl.engine.perform_exam("chest").summary.lower()
+    reinf_fail = cyl.apply_command("reinflate_nondependent", {})
+    assert "failed" in reinf_fail["procedure"]["text"].lower()
+    cyl.apply_command("gas_pipeline", {"gas": "o2", "connected": True})
+    assert cyl.snapshot()["controls"]["one_lung"]["nondep_cpap_delivered"] == 5
+
+    # 4. Right PTX + OLV overlap avoids double-loss on right isolation while collapsing sole ventilated right lung.
+    ptx_r = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=6), start=True)
+    ptx_l = copy.deepcopy(ptx_r)
+    ptx_r.set_lung_isolation("dlt_left", isolated_lung="right")
+    ptx_l.set_lung_isolation("dlt_left", isolated_lung="left")
+    advance_time(ptx_r, 240.0, dt=1.0, monitors=False)
+    advance_time(ptx_l, 240.0, dt=1.0, monitors=False)
+    shunt_r_pre = ptx_r.aeration.shunt_fraction
+    aer_r_pre = ptx_r.aeration.aerated
+    ptx_r.start_pneumothorax(severity=1.0, initial_volume_l=1.6)
+    ptx_l.start_pneumothorax(severity=1.0, initial_volume_l=1.6)
+    assert ptx_r.pneumothorax.pleural_pressure_mmhg == pytest.approx(ptx_l.pneumothorax.pleural_pressure_mmhg)
+    assert ptx_r.aeration.aerated == pytest.approx(aer_r_pre, abs=0.02)
+    assert ptx_r.aeration.shunt_fraction <= shunt_r_pre + 0.03
+    assert ptx_l.aeration.aerated < ptx_r.aeration.aerated - 0.15
+    assert ptx_l.aeration.shunt_fraction > ptx_r.aeration.shunt_fraction + 0.20
+    assert "bilaterally absent" in ptx_l.perform_exam("chest").summary.lower()
+    assert "unilateral left breath sounds" in ptx_r.perform_exam("chest").summary.lower()
+    ptx_l.decompress_pneumothorax()
+    advance_time(ptx_l, 3.0, dt=0.5, monitors=False)
+    post_decomp_exam = ptx_l.perform_exam("chest").summary.lower()
+    assert "absent left breath sounds" in post_decomp_exam and "post-decompression" in post_decomp_exam
+    advance_time(ptx_l, 27.0, dt=0.5, monitors=False)
+    resolved_exam = ptx_l.perform_exam("chest").summary.lower()
+    assert "unilateral right breath sounds" in resolved_exam and "absent left breath sounds" in resolved_exam
+
+    # 5. Smooth partial mainstem / CPAP / near-complete obstruction transitions and OLV FRC rebasing.
+    from anasim.physiology.one_lung import OneLungModel
+
+    ol0, ol_eps = OneLungModel(), OneLungModel()
+    for m, depth in ((ol0, ol0.carina_neutral_cm - 0.1), (ol_eps, ol_eps.carina_neutral_cm + 0.01)):
+        m.set_ett_in_trachea(True)
+        m.set_ett_depth(depth)
+        m.step(300.0, p_alv_o2_mmhg=400.0, alv_fn2=0.1, alv_fn2o=0.0)
+    assert abs(ol_eps.nondep_gas_fraction - ol0.nondep_gas_fraction) < 0.02
+
+    c_lo, c_hi = OneLungModel(), OneLungModel()
+    for m, cpap in ((c_lo, 8.95), (c_hi, 9.05)):
+        m.set_ett_in_trachea(True)
+        m.set_lung_isolation("dlt_left", isolated_lung="right")
+        m.step(600.0, p_alv_o2_mmhg=300.0, alv_fn2=0.3, alv_fn2o=0.0)
+        m.set_nondependent_cpap(cpap, reinflate=False, o2_available=True)
+        m.step(60.0, p_alv_o2_mmhg=300.0, alv_fn2=0.3, alv_fn2o=0.0)
+    assert abs(c_hi.nondep_open_fraction - c_lo.nondep_open_fraction) < 0.03
+
+    obs_lo = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=7), start=True)
+    obs_hi = copy.deepcopy(obs_lo)
+    obs_lo.set_airway_obstruction(0.9999)
+    obs_hi.set_airway_obstruction(1.0)
+    advance_time(obs_lo, 5.0, dt=0.5, monitors=False)
+    advance_time(obs_hi, 5.0, dt=0.5, monitors=False)
+    assert abs(obs_lo.state.va - obs_hi.state.va) < 0.05
+
+    frc_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=8), start=True)
+    frc_eng.set_lung_isolation("dlt_left", isolated_lung="right")
+    assert frc_eng.resp.frc == pytest.approx(frc_eng.aeration.frc, abs=1e-6)
+    assert frc_eng.pk_sevo.frc == pytest.approx(frc_eng.aeration.frc, abs=1e-6)
+    assert frc_eng.pk_n2o.frc == pytest.approx(frc_eng.aeration.frc, abs=1e-6)

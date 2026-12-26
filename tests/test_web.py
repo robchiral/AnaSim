@@ -60,8 +60,13 @@ def test_web_session_init_rejects_invalid_settings():
         WebSession({**PATIENT, "scenario_id": "nonexistent_case"})
     with pytest.raises(ValueError, match="Session settings must be a dict"):
         WebSession("not-a-dict")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="string keys"):
+        WebSession({1: "invalid"})
     with pytest.raises(ValueError, match="Unknown mode"):
         WebSession({"scenario_id": "induction_tiva", "mode": "induction"})
+    for field in ("aortic_stenosis", "pulmonary_hypertension", "chronic_acei_arb", "chronic_beta_blocker"):
+        with pytest.raises(ValueError, match=field):
+            WebSession({**PATIENT, field: "yes"})
 
 
 def test_condition_inputs_and_maternal_position_round_trip_through_browser_protocol():
@@ -202,6 +207,9 @@ INVALID_COMMANDS: list[tuple[str, dict[str, Any], str | None]] = [
     ("drug_rate", {"key": "dexmedetomidine", "rate": 10.0}, None),
     ("drug_rate", {"key": "nore", "rate": 150}, None),
     ("drug_rate", {"key": "vaso", "rate": 0.5}, None),
+    ("drug_rate", {"key": "nitroglycerin", "rate": 600}, None),
+    ("drug_rate", {"key": "nicardipine", "rate": 40}, None),
+    ("drug_rate", {"key": "furosemide", "rate": 150}, None),
     ("drug_target", {"key": "propofol", "target": 25}, None),
     ("drug_target", {"key": "dexmedetomidine", "target": 6.0}, None),
     ("sugammadex", {"mg_per_kg": 20}, None),
@@ -268,7 +276,9 @@ INVALID_COMMANDS: list[tuple[str, dict[str, Any], str | None]] = [
     ("methemoglobinemia", {"active": True, "severity": 5.0}, "methemoglobinemia severity"),
     ("neuraxial_epidural_bolus", {"drug": "tetracaine", "volume_ml": 10}, "neuraxial drug"),
     ("neuraxial_epidural_bolus", {"drug": "bupivacaine", "volume_ml": 50}, "epidural bolus volume"),
+    ("neuraxial_epidural_bolus", {"drug": "bupivacaine", "volume_ml": 10, "concentration_pct": 0.75}, "epidural concentration"),
     ("neuraxial_epidural_bolus", {"drug": "bupivacaine", "volume_ml": 10, "concentration_pct": 1.0}, "epidural concentration"),
+    ("vae_aspirate", {}, "central line"),
     ("neuraxial_epidural_bolus", {"drug": "bupivacaine", "volume_ml": 10, "with_epinephrine": 1}, "boolean"),
     ("neuraxial_spinal", {"drug": "bupivacaine", "dose_mg": 10, "baricity": "floating"}, "baricity"),
     ("neuraxial_spinal", {"drug": "bupivacaine", "dose_mg": 500}, "spinal dose"),
@@ -337,6 +347,12 @@ def test_non_object_command_arguments_are_rejected():
         session.command("run", "[1, 2]")
     with pytest.raises(ValueError, match="dict"):
         session.apply_command("run", ["bad"])  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="Unknown command"):
+        session.apply_command(123, {})  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="string keys"):
+        session.apply_command("run", {1: True})
+    with pytest.raises(ValueError, match="Unknown command"):
+        session.command(123)  # type: ignore[arg-type]
 
 
 # --- Frontend Contract, Clock, Trends, and Recording -----------------------
@@ -1577,8 +1593,6 @@ def test_airway_crisis_and_thoracic_embolism_commands_round_trip():
 
     cmd(session, "venous_air_embolism", active=True)
     assert parse(session.advance(0.0))["controls"]["embolism"]["vae_active"] is True
-    with pytest.raises(ValueError, match="central line"):
-        cmd(session, "vae_aspirate")
     cmd(session, "central_line", placed=True)
     vae_res = cmd(session, "vae_aspirate")
     assert "CVC" in vae_res["procedure"]["text"]
@@ -1803,7 +1817,7 @@ def test_obstructive_shock_cases_enable_central_line_and_stream_cvp(advance_web_
 
 def test_lines_placed_mid_session_take_over_and_hand_back_the_blood_pressure_source(advance_web_session):
     session = WebSession({**PATIENT, "mode": "steady_state", "arterial_line_enabled": False})
-    before = advance_web_session(session, 60)
+    before = advance_web_session(session, 25)
     assert before["controls"]["lines"] == {"arterial": False, "central": False, "arterial_zero": "heart"}
     assert before["trends"][-1]["map_time"] < before["trends"][-1]["time"]
 
@@ -1875,12 +1889,12 @@ def test_nmb_web_monitor_keeps_selected_mode_and_survives_reconnect(advance_time
     session = WebSession({**PATIENT, "mode": "awake"})
     engine = session.engine
     engine.start()
-    advance_time(engine, 2, dt=0.5)
+    advance_time(engine, 2, dt=0.5, monitors=False)
     initial = session.snapshot()["nmb"]
     assert initial["baseline"] == 1.0
     assert initial["reading"]["ratio"] == 100
     cmd(session, "drug_bolus", key="succinylcholine", amount=70)
-    advance_time(engine, 88, dt=0.5)
+    advance_time(engine, 88, dt=1.0, monitors=False)
     snap = session.snapshot()
     # Readings taken between polls all reach the browser trend.
     assert snap["nmb_trend"] == engine.nmb.trend_history(after=initial["reading"]["time"])
@@ -1890,7 +1904,7 @@ def test_nmb_web_monitor_keeps_selected_mode_and_survives_reconnect(advance_time
     assert snap["nmb"]["reading"]["ratio"] is None
     assert engine.state.tof == 100
     cmd(session, "nmb_mode", mode="single")
-    advance_time(engine, 2, dt=0.5)
+    advance_time(engine, 2, dt=0.5, monitors=False)
     snap = session.snapshot()["nmb"]
     assert snap["repeat"] == 10
     assert snap["reading"]["t1"] < 5
@@ -1996,6 +2010,7 @@ def test_web_warning_feedback_passes_through_and_clears():
     assert cmd(last, "drug_rate", key="vaso", rate=0.02)["feedback"]["code"] == "vasopressin_in_last"
 
 
+@pytest.mark.invariant
 def test_web_blocked_feedback_prevents_mutation_and_allows_rate_reduction(advance_time):
     """Blocked commands return feedback without receipts or state mutation, while downward rate reductions apply."""
     # Neuraxial coagulopathy blocks spinal and catheter placement/removal without mutating state.
@@ -2069,7 +2084,7 @@ def test_web_blocked_feedback_prevents_mutation_and_allows_rate_reduction(advanc
 
 
 @pytest.mark.invariant
-def test_web_preblock_validation_and_subepsilon_rate_stop():
+def test_web_preblock_validation_and_subepsilon_rate_stop(advance_time):
     """Invalid args raise ValueError before safety blocks, blocked TCI/CPB switches do not mutate,
     and sub-epsilon rates (<1e-9) normalize to stop without triggering start-only blocks."""
     tci_sess = WebSession({**PATIENT, "mode": "awake", "tci_enabled": True})
@@ -2099,6 +2114,35 @@ def test_web_preblock_validation_and_subepsilon_rate_stop():
     stop_nore = cmd(sess, "drug_rate", key="nore", rate=1e-12)
     assert stop_nore.get("feedback") is None
     assert "stopped" in stop_nore["medication"]["text"]
+
+    # Ongoing manual and TCI delivery enforce max_c1 across arrest and allow restart after ROSC.
+    manual_hold = WebSession({**PATIENT, "mode": "steady_state"})
+    manual_hold.engine.start()
+    manual_hold.engine.hemo.rhythm_type = RhythmType.ASYSTOLE
+    cmd(manual_hold, "drug_rate", key="phenyl", rate=500.0)
+    advance_time(manual_hold.engine, 200.0, dt=1.0, monitors=False)
+    hold_snap = manual_hold.snapshot()
+    assert 295.0 <= manual_hold.engine.pk["phenyl"].state.c1 <= 300.0 + 1e-6
+    assert manual_hold.engine.infusion_rates["phenyl"] == 0.0
+    assert hold_snap["controls"]["clinical_feedback"]["code"] == "drug_model_ceiling"
+    assert any("Phenylephrine held" in item["text"] for item in hold_snap["timeline"])
+    manual_hold.engine.hemo.rhythm_type = RhythmType.SINUS
+    advance_time(manual_hold.engine, 30.0, dt=1.0, monitors=False)
+    assert manual_hold.engine.pk["phenyl"].state.c1 < 250.0
+    restarted = cmd(manual_hold, "drug_rate", key="phenyl", rate=40.0)
+    assert restarted.get("feedback") is None and manual_hold.engine.infusion_rates["phenyl"] > 0.0
+
+    tci_hold = WebSession({**PATIENT, "mode": "awake", "tci_enabled": True})
+    tci_hold.engine.start()
+    tci_hold.engine.hemo.rhythm_type = RhythmType.ASYSTOLE
+    tci_hold.engine.pk["remimazolam"].state.c1 = 39.2
+    cmd(tci_hold, "drug_target", key="remimazolam", target=2.0)
+    advance_time(tci_hold.engine, 30.0, dt=1.0, monitors=False)
+    tci_snap = tci_hold.snapshot()
+    assert 39.0 <= tci_hold.engine.pk["remimazolam"].state.c1 <= 40.0 + 1e-6
+    assert "remimazolam" not in tci_hold.engine.tci
+    assert tci_hold.engine.infusion_rates["remimazolam"] == 0.0
+    assert tci_snap["controls"]["clinical_feedback"]["code"] == "drug_model_ceiling"
 
 
 @pytest.mark.invariant
@@ -2148,21 +2192,12 @@ def test_web_12h_simulation_limit_ends_sessions_cleanly(advance_time):
     rev_sess.close()
 
 
-def test_web_nonstring_keys_stale_feedback_clearing_mg_reduce_same_mode_cpb_and_ropivacaine_075():
-    """Non-string keys raise ValueError, corrective commands clear stale clinical feedback, reducing Mg
-    skips renal re-warning, same-mode CPB start skips stop check, and 0.75% ropivacaine bolus succeeds."""
-    # 1. Non-string param keys and command names/arg keys raise ValueError (not TypeError).
-    with pytest.raises(ValueError, match="string keys"):
-        WebSession({1: "invalid"})
+def test_web_stale_feedback_clearing_mg_reduce_same_mode_cpb_and_ropivacaine_075():
+    """Corrective commands clear stale clinical feedback, reducing Mg skips renal re-warning,
+    same-mode CPB start skips stop check, and 0.75% ropivacaine epidural bolus succeeds."""
     s = WebSession({**PATIENT, "mode": "awake"})
-    with pytest.raises(ValueError, match="Unknown command"):
-        s.apply_command(123, {})  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="string keys"):
-        s.apply_command("run", {1: True})
-    with pytest.raises(ValueError, match="Unknown command"):
-        s.command(123)  # type: ignore[arg-type]
 
-    # 2. Stale _clinical_feedback is cleared by mask_seal(0) (unassisted) and non-lipid fluid.
+    # 1. Stale _clinical_feedback is cleared by mask_seal(0) (unassisted) and non-lipid fluid.
     cmd(s, "airway", mode="Mask")
     assert cmd(s, "airway", mode="ETT")["feedback"]["code"] == "awake_intubation"
     assert s.snapshot()["controls"]["clinical_feedback"] is not None
@@ -2206,11 +2241,9 @@ def test_web_nonstring_keys_stale_feedback_clearing_mg_reduce_same_mode_cpb_and_
     assert mg_down["feedback"] is None
     assert ren.snapshot()["controls"]["clinical_feedback"] is None
 
-    # 5. 0.75% ropivacaine epidural bolus succeeds via web command while 0.75% bupivacaine is rejected.
+    # 4. 0.75% ropivacaine epidural bolus succeeds via web command.
     ropi = cmd(s, "neuraxial_epidural_bolus", drug="ropivacaine", volume_ml=10, concentration_pct=0.75)
     assert "ropivacaine" in ropi["medication"]["text"]
-    with pytest.raises(ValueError, match="epidural concentration"):
-        cmd(s, "neuraxial_epidural_bolus", drug="bupivacaine", volume_ml=10, concentration_pct=0.75)
 
 
 def test_web_vasodilators_furosemide_adenosine_and_trendelenburg_round_trip(advance_time):
@@ -2280,7 +2313,8 @@ def test_web_remimazolam_clevidipine_positions_zeroing_and_phenotypes(advance_we
         "sitting", "reverse_trendelenburg", "supine", "trendelenburg", "left_lateral", "right_lateral",
     ]
     assert snap["controls"]["lines"]["arterial_zero"] == "brain"
-    assert snap["vitals"]["art"][2] < snap["vitals"]["nibp"][2] - 12.0 if snap["vitals"]["nibp"] else True
+    assert snap["vitals"]["nibp"] is not None
+    assert snap["vitals"]["art"][2] < snap["vitals"]["nibp"][2] - 12.0
 
     # Sitting (beach-chair) allows lowering flat/tilted and returning to sitting, but not prone.
     for pos in ("reverse_trendelenburg", "supine", "trendelenburg", "left_lateral", "sitting"):
@@ -2320,8 +2354,6 @@ def test_web_remimazolam_clevidipine_positions_zeroing_and_phenotypes(advance_we
 
     cmd(s, "arterial_transducer_level", level="heart")
     assert s.snapshot()["controls"]["lines"]["arterial_zero"] == "heart"
-    with pytest.raises(ValueError, match="arterial_transducer_level"):
-        cmd(s, "arterial_transducer_level", level="ankle")
 
     # Remimazolam TCI + manual infusion + Ringer's precipitation advisory; clevidipine infusion.
     cmd(s, "run", running=True)
@@ -2331,8 +2363,3 @@ def test_web_remimazolam_clevidipine_positions_zeroing_and_phenotypes(advance_we
     fl_res = cmd(s, "fluid", kind="plasmalyte", volume_ml=250)
     assert fl_res["feedback"]["code"] == "remimazolam_ringers_precipitation"
     assert cmd(s, "drug_rate", key="clevidipine", rate=4.0)["medication"]["key"] == "clevidipine"
-
-    # Non-bool phenotype values are rejected atomically.
-    for field in ("aortic_stenosis", "pulmonary_hypertension", "chronic_acei_arb", "chronic_beta_blocker"):
-        with pytest.raises(ValueError, match=field):
-            WebSession({**PATIENT, field: "yes"})

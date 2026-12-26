@@ -255,7 +255,7 @@ class CardiacCycle:
             if (self._initialized and rhythm_type is self._rhythm_type)
             else (rhythm_type is RhythmType.SINUS or rhythm_type in ORGANIZED_RHYTHMS)
         )
-        organized = rhythm_org and hr > 0.0
+        organized = rhythm_org and hr >= 1e-3
         seeded_beat = False
         self._last_beats_started = 0
         if self._last_beat_events:

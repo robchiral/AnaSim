@@ -580,7 +580,8 @@ def test_small_hfref_hemorrhagic_pea_blanks_spo2(engine_factory, advance_time):
         heart_failure="hfref",
     )
     pea.hemo.add_volume(-0.75 * pea.hemo.blood_volume)
-    advance_time(pea, 45, dt=1.0)
+    advance_time(pea, 40, dt=1.0, monitors=False)
+    advance_time(pea, 5, dt=1.0, monitors=True)
     assert pea.state.cardiac_arrest
     assert not pea.state.spo2_signal_valid and pea.state.pleth_voltage == 0.0
 
@@ -696,7 +697,8 @@ def test_standstill_pea_equilibrates_lap_and_arterial_pressure(engine_factory, a
     pea = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
     lung_0 = pea.hemo.lung_water_ml
     pea.hemo.coronary.injury = 1.0
-    advance_time(pea, 45.0, dt=0.5)
+    advance_time(pea, 40.0, dt=1.0, monitors=False)
+    advance_time(pea, 5.0, dt=0.5, monitors=True)
     assert pea.state.lap == pytest.approx(pea.hemo._last_mcfp, abs=0.8)
     assert pea.hemo.lung_water_ml == pytest.approx(lung_0, abs=0.1)
     assert pea.state.art_map >= pea.hemo.state.venous_pressure - 0.5
@@ -732,11 +734,12 @@ def test_pulseless_vt_intubation_and_shock_gating(engine_factory, advance_time):
     pvt = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     pvt.give_drug_bolus("lidocaine", 1600.0)
     pvt.set_rhythm("VTACH")
-    advance_time(pvt, 20.0, dt=1.0)
+    advance_time(pvt, 15.0, dt=1.0, monitors=False)
+    advance_time(pvt, 5.0, dt=1.0, monitors=True)
     assert not pvt.spontaneous_circulation
     assert pvt.attempt_intubation() is None and pvt.state.airway_mode.value == "ETT"
     pvt.charge_defibrillator()
-    advance_time(pvt, CHARGE_TIME_S, dt=1.0)
+    advance_time(pvt, CHARGE_TIME_S, dt=1.0, monitors=False)
     assert pvt.defibrillate(synchronized=False) == ShockResult.DELIVERED
     assert pvt._last_shock_feedback is None
     assert not pvt.state.spo2_signal_valid and pvt.state.spo2 == 0.0
@@ -861,7 +864,7 @@ def test_variable_cpr_quality_scales_output_rap_cpp_and_etco2(engine_factory, ad
     Yannopoulos 2005; Zuercher 2010), and slow/overly rapid rates degrade output (canine Feneley 1988; Meaney 2013).
     """
     base = _vf_engine(engine_factory, shock_succeeds)
-    advance_time(base, 15.0, dt=1.0)
+    advance_time(base, 15.0, dt=1.0, monitors=False)
 
     def run_cpr(*, rate=110.0, depth_cm=5.5, recoil=1.0):
         eng = copy.deepcopy(base)

@@ -245,7 +245,7 @@ def test_exsanguinated_cpr_generates_negligible_pulse(engine_factory, advance_ti
     empty = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     empty.hemo.add_volume(-4500.0)
     empty.set_rhythm("ASYSTOLE")
-    advance_time(empty, 15.0, dt=0.5)
+    advance_time(empty, 15.0, dt=1.0, monitors=False)
     empty.set_chest_compressions(True)
     advance_time(empty, 15.0, dt=0.5)
     assert empty.state.sbp - empty.state.dbp < 5.0

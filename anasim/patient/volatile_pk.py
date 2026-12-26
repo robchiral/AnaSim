@@ -151,6 +151,7 @@ class VolatilePK:
     def reset(self) -> None:
         """Clear volatile anesthetic compartments and exchange history."""
         self.state = VolatileState()
+        self.frc = self.patient.functional_residual_capacity()
         self._temp_c = float(self.patient.baseline_temp)
         self.last_blood_uptake_l_min = 0.0
         self.last_metabolism_l_min = 0.0
@@ -630,37 +631,25 @@ class VolatilePK:
                         p_art_lower += (p_art_target - p_art_lower) * art_lag
             if regional_va or abs(p_art_upper - p_art_lower) > 1e-9:
                 p_art_vrg = _UPPER_VRG_SHARE * p_art_upper + (1.0 - _UPPER_VRG_SHARE) * p_art_lower
+                p_art_brain = p_art_upper
                 p_art_mus = _UPPER_MUS_SHARE * p_art_upper + (1.0 - _UPPER_MUS_SHARE) * p_art_lower
                 p_art_fat = _UPPER_FAT_SHARE * p_art_upper + (1.0 - _UPPER_FAT_SHARE) * p_art_lower
-                diff_vrg_pvf = p_vrg - p_pvf
-                if k_met_dt > 0.0:
-                    metabolized_btps_l += cl_hep_lambda_dt * p_vrg
-                    p_vrg = max(
-                        0.0,
-                        p_vrg + k_vrg_dt * (p_art_vrg - p_vrg) - k_met_dt * p_vrg - k_vrg_pvf_dt * diff_vrg_pvf,
-                    )
-                else:
-                    p_vrg = max(0.0, p_vrg + k_vrg_dt * (p_art_vrg - p_vrg) - k_vrg_pvf_dt * diff_vrg_pvf)
-                p_brain += k_brain_dt * (p_art_upper - p_brain)
-                p_mus += k_mus_dt * (p_art_mus - p_mus)
-                p_fat += k_fat_dt * (p_art_fat - p_fat)
-                if k_pvf_vrg_dt > 0.0:
-                    p_pvf = max(0.0, p_pvf + k_pvf_vrg_dt * diff_vrg_pvf)
             else:
-                diff_vrg_pvf = p_vrg - p_pvf
-                if k_met_dt > 0.0:
-                    metabolized_btps_l += cl_hep_lambda_dt * p_vrg
-                    p_vrg = max(
-                        0.0,
-                        p_vrg + k_vrg_dt * (p_art - p_vrg) - k_met_dt * p_vrg - k_vrg_pvf_dt * diff_vrg_pvf,
-                    )
-                else:
-                    p_vrg = max(0.0, p_vrg + k_vrg_dt * (p_art - p_vrg) - k_vrg_pvf_dt * diff_vrg_pvf)
-                p_brain += k_brain_dt * (p_art - p_brain)
-                p_mus += k_mus_dt * (p_art - p_mus)
-                p_fat += k_fat_dt * (p_art - p_fat)
-                if k_pvf_vrg_dt > 0.0:
-                    p_pvf = max(0.0, p_pvf + k_pvf_vrg_dt * diff_vrg_pvf)
+                p_art_vrg = p_art_brain = p_art_mus = p_art_fat = p_art
+            diff_vrg_pvf = p_vrg - p_pvf
+            if k_met_dt > 0.0:
+                metabolized_btps_l += cl_hep_lambda_dt * p_vrg
+                p_vrg = max(
+                    0.0,
+                    p_vrg + k_vrg_dt * (p_art_vrg - p_vrg) - k_met_dt * p_vrg - k_vrg_pvf_dt * diff_vrg_pvf,
+                )
+            else:
+                p_vrg = max(0.0, p_vrg + k_vrg_dt * (p_art_vrg - p_vrg) - k_vrg_pvf_dt * diff_vrg_pvf)
+            p_brain += k_brain_dt * (p_art_brain - p_brain)
+            p_mus += k_mus_dt * (p_art_mus - p_mus)
+            p_fat += k_fat_dt * (p_art_fat - p_fat)
+            if k_pvf_vrg_dt > 0.0:
+                p_pvf = max(0.0, p_pvf + k_pvf_vrg_dt * diff_vrg_pvf)
         p_ven = f_vrg * p_vrg + f_mus * p_mus + f_fat * p_fat
         if v_frc > 0.0 and alveolar_vent > 0.0:
             va_ds_total = alveolar_vent / max(0.05, 1.0 - alv_ds)
@@ -675,8 +664,7 @@ class VolatilePK:
                 else 0.0
             )
             if not ecmo_is_arterial and ecmo_active:
-                f_ecmo = clamp01(q_ecmo / q_co) if q_co > 1e-6 else 0.0
-                p_pa_out = (1.0 - f_ecmo) * p_ven + f_ecmo * p_post_oxy
+                p_pa_out = one_minus_f_ecmo * p_ven + f_ecmo * p_post_oxy
         elif q_sweep > 1e-6:
             exhaust_frac = clamp01(ecmo_fi_agent)
         return _IntegrationResult(

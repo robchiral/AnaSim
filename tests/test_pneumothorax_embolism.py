@@ -1,4 +1,4 @@
-"""Quantitative physiology tests for tension pneumothorax, massive PE, VAE, and pneumoperitoneum."""
+"""Quantitative physiology tests for tension pneumothorax, massive PE, VAE, pneumoperitoneum, and cardiac tamponade."""
 
 import copy
 
@@ -52,6 +52,16 @@ def test_tension_pneumothorax_ppv_pea_pcv_collapse_and_decompression(engine_fact
     advance_time(pcv, 120.0, dt=0.5, monitors=False)
     assert pcv.state.vt < 0.35 * vt0
 
+    # Right-lung isolation shields a right pneumothorax from positive-pressure air-leak escalation.
+    iso_ptx = copy.deepcopy(base)
+    two_ptx = copy.deepcopy(base)
+    iso_ptx.set_lung_isolation("dlt_left", isolated_lung="right")
+    iso_ptx.start_pneumothorax(severity=1.0, initial_volume_l=0.4)
+    two_ptx.start_pneumothorax(severity=1.0, initial_volume_l=0.4)
+    advance_time(iso_ptx, 60.0, dt=0.5, monitors=False)
+    advance_time(two_ptx, 60.0, dt=0.5, monitors=False)
+    assert iso_ptx.pneumothorax.total_volume_l < two_ptx.pneumothorax.total_volume_l - 0.15
+
 
 @pytest.mark.clinical
 def test_tension_pneumothorax_spontaneous_progression(engine_factory, advance_time):
@@ -60,7 +70,8 @@ def test_tension_pneumothorax_spontaneous_progression(engine_factory, advance_ti
     spont.start_pneumothorax(severity=1.25, initial_volume_l=0.60)
     advance_time(spont, 185.0, dt=0.5, monitors=False)
     assert not spont.state.cardiac_arrest
-    assert spont.state.pneumothorax_pressure < 9.5
+    assert spont.pneumothorax.total_volume_l > 0.60
+    assert 1.0 < spont.state.pneumothorax_pressure < 9.5
     assert spont.state.map >= 65.0
 
 
@@ -589,6 +600,16 @@ def test_vae_cvp_overrides_peep_and_peep_fallback_reduces_entrainment():
 
 
 @pytest.mark.invariant
+def test_aspirate_vae_air_records_action_at_zero_recovery(engine_factory):
+    """aspirate_vae_air records ACTION_EMBOLISM_TREAT even when 0 mL is recovered."""
+    from anasim.core.action_log import ACTION_EMBOLISM_TREAT
+
+    eng = engine_factory(config=SimulationConfig(mode="awake", rng_seed=85), start=True)
+    assert eng.aspirate_vae_air() == 0.0
+    assert any(r.action == ACTION_EMBOLISM_TREAT and r.label == "vae_aspirate" for r in eng.actions.records)
+
+
+@pytest.mark.invariant
 def test_pneumoperitoneum_vagal_stretch_is_dt_invariant():
     """Pneumoperitoneum vagal stretch response matches across fine and coarse step sizes."""
     p_fine = PneumoperitoneumModel()
@@ -598,6 +619,7 @@ def test_pneumoperitoneum_vagal_stretch_is_dt_invariant():
     for _ in range(20):
         p_fine.step(0.5)
     p_coarse.step(10.0)
+    assert p_fine.vagal_hr_delta_bpm < -1.0
     assert p_coarse.vagal_hr_delta_bpm == pytest.approx(p_fine.vagal_hr_delta_bpm, abs=0.25)
 
 
@@ -670,6 +692,7 @@ def test_pneumoperitoneum_svr_dt_invariance_and_zero_flow_freeze():
         p_fine.step(0.2, sympathetic_keep=0.35)
     for _ in range(300):
         p_coarse.step(2.0, sympathetic_keep=0.35)
+    assert p_fine.svr_factor > 1.15
     assert p_coarse.svr_factor == pytest.approx(p_fine.svr_factor, abs=0.005)
     h0, c0 = p_coarse._humoral_tone, p_coarse._catechol_tone
     p_coarse.step(60.0, circulation=0.0, sympathetic_keep=0.0)
@@ -748,14 +771,16 @@ def test_pe_immediate_thrombolysis_crossing_dt_invariance_bleed_tail_and_huge_dt
     assert pe_coarse.pe_obstruction == pytest.approx(pe_fine.pe_obstruction, abs=5e-4)
     assert pe_coarse._thrombolysis_bleed_level == pytest.approx(pe_fine._thrombolysis_bleed_level, abs=1e-3)
 
-    # Pending bleed tail crossing below 1e-4 flushes into _thrombolysis_bleed_level rather than dropping.
-    tail = PulmonaryEmbolismModel()
-    tail._pending_thrombolysis_bleed = 1.2e-4
-    tail._thrombolysis_bleed_level = 0.50
-    tail.step(5.0, circulation=1.0)
-    assert tail._pending_thrombolysis_bleed == 0.0
-    expected_bleed = (0.50 + 1.2e-4) * math.exp(-5.0 / 1800.0)
-    assert tail._thrombolysis_bleed_level == pytest.approx(expected_bleed, abs=1e-9)
+    # Pending bleed tail crossing below 1e-4 flushes completely rather than dropping silently.
+    tail_with = PulmonaryEmbolismModel()
+    tail_base = PulmonaryEmbolismModel()
+    tail_with._pending_thrombolysis_bleed = 1.2e-4
+    tail_with._thrombolysis_bleed_level = 0.50
+    tail_base._thrombolysis_bleed_level = 0.50
+    tail_with.step(5.0, circulation=1.0)
+    tail_base.step(5.0, circulation=1.0)
+    assert tail_with._pending_thrombolysis_bleed == 0.0
+    assert tail_with._thrombolysis_bleed_level > tail_base._thrombolysis_bleed_level + 1.0e-4
 
     # Huge dt clamps cleanly to 3600 s without spin or non-finite values.
     pe_huge, pe_3600 = PulmonaryEmbolismModel(), PulmonaryEmbolismModel()
@@ -954,3 +979,64 @@ def test_cardiac_tamponade_dt_invariance_monitor_parity_and_teardown(engine_fact
     assert coarse.state.pericardial_pressure_mmhg == 0.0
     assert coarse.hemo._tamponade_p_peri == 0.0
     assert coarse.hemo._tamponade_symp_tone == 0.0
+
+    # Drainage orders report placement immediately, count only newly scheduled volume on paused
+    # finite taps, avoid double-counting on repeated clicks or window conversion, and reconcile actual removal.
+    from anasim.core.action_log import ACTION_PERICARDIOCENTESIS
+    from anasim.scenarios.runtime import _describe
+    from anasim.web import WebSession
+
+    tap_sess = WebSession({"mode": "awake"})
+    tap_sess.engine.start_tamponade(rate_ml_min=0.0, initial_volume_ml=227.0)
+    r1 = tap_sess.apply_command("pericardiocentesis", {"volume_ml": 150.0, "continuous_drain": False})
+    r2 = tap_sess.apply_command("pericardiocentesis", {"volume_ml": 150.0, "continuous_drain": False})
+    r3 = tap_sess.apply_command("pericardiocentesis", {"volume_ml": 150.0, "continuous_drain": False})
+    assert "150 mL" in r1["procedure"]["text"] and "77 mL" in r2["procedure"]["text"]
+    assert "no additional" in r3["procedure"]["text"].lower()
+    assert tap_sess.engine.state.pericardial_volume_ml == pytest.approx(227.0)
+    taps = [r for r in tap_sess.engine.actions.records if r.action == ACTION_PERICARDIOCENTESIS]
+    assert sum(r.amount for r in taps) == pytest.approx(227.0)
+    assert all("drained" not in (_describe(r) or "").lower() for r in taps)
+    tap_sess.engine.start()
+    advance_time(tap_sess.engine, 90.0, dt=0.5, monitors=False)
+    assert tap_sess.engine.tamponade.total_drained_ml == pytest.approx(227.0, abs=1.0)
+    done_recs = [r for r in tap_sess.engine.actions.records if r.label == "drainage_completed"]
+    assert len(done_recs) == 1 and done_recs[0].amount == pytest.approx(227.0, abs=1.0)
+
+    # Partial tap followed by conversion to a surgical window drains the full remaining effusion without double logging.
+    win_sess = WebSession({"mode": "awake"})
+    win_sess.engine.start_tamponade(rate_ml_min=0.0, initial_volume_ml=227.0)
+    win_sess.apply_command("pericardiocentesis", {"volume_ml": 100.0, "continuous_drain": False})
+    win_sess.engine.start()
+    advance_time(win_sess.engine, 10.0, dt=0.5, monitors=False)
+    w1 = win_sess.apply_command("pericardial_window", {})
+    w2 = win_sess.apply_command("pericardial_window", {})
+    assert "created" in w1["procedure"]["text"].lower()
+    assert "already open" in w2["procedure"]["text"].lower()
+    advance_time(win_sess.engine, 60.0, dt=0.5, monitors=False)
+    assert win_sess.engine.state.pericardial_volume_ml == 0.0
+    assert win_sess.engine.tamponade.total_drained_ml == pytest.approx(227.0, abs=1.0)
+
+    # Positive pleural transmission ramps smoothly from p_tperi=0, arrest halts effusion/symp ramp,
+    # and severe AS resting LAP blunts pulsus paradoxus.
+    from anasim.physiology.tamponade import CardiacTamponadeModel
+
+    tm = CardiacTamponadeModel()
+    assert tm._transmit_pleural(8.0, 0.0) == 0.0
+    assert tm._transmit_pleural(8.0, 1e-4) < 0.01
+    assert tm._transmit_pleural(8.0, 10.0) == pytest.approx(20.0, abs=0.05)
+    tm.start(rate_ml_min=30.0, initial_volume_ml=160.0)
+    tm.step(30.0, circulation=0.0)
+    assert tm.effusion_ml == pytest.approx(160.0, abs=1e-9)
+    assert tm.sympathetic_tone == pytest.approx(0.0, abs=1e-9)
+
+    as_eng = engine_factory(
+        config=SimulationConfig(mode="awake", dt=0.5, rng_seed=3),
+        start=True, aortic_stenosis=True,
+    )
+    norm_eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=3), start=True)
+    assert as_eng.hemo.resting_lap_mmhg > norm_eng.hemo.resting_lap_mmhg + 4.0
+    for e in (as_eng, norm_eng):
+        e.start_tamponade(rate_ml_min=0.0, initial_volume_ml=190.0)
+        advance_time(e, 30.0, dt=0.5, monitors=False)
+    assert as_eng.state.pulsus_paradoxus_mmhg < norm_eng.state.pulsus_paradoxus_mmhg

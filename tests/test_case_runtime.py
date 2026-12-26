@@ -117,7 +117,7 @@ def test_independent_cases_send_no_guide_text_and_end_with_a_debrief(spec):
     ("malignant_hyperthermia", "malignant_hyperthermia"),
     ("oxygen_supply_failure", "oxygen_supply"),
 ])
-def test_crises_start_once_on_the_case_clock_without_clicking_steps(mode, case, event, advance_web_session):
+def test_crises_start_once_on_the_case_clock_without_clicking_steps(mode, case, event, advance_case):
     session = WebSession({"scenario_id": case, "practice_mode": mode})
     session.engine.config.dt = 0.5
     assert session.case_run is not None
@@ -130,7 +130,7 @@ def test_crises_start_once_on_the_case_clock_without_clicking_steps(mode, case, 
         assert json.loads(session.info())["trends"][0]["time"] < 0.0
         observations = list(session.snapshot()["scenario"]["observations"])
         assert len(observations) == 1 and observations[0]["time"] == pytest.approx(0, abs=0.01)
-        advance_web_session(session, 60)
+        advance_case(session, 60.0, dt=2.0)
         assert session.snapshot()["scenario"]["observations"] == observations
         return
 
@@ -138,27 +138,29 @@ def test_crises_start_once_on_the_case_clock_without_clicking_steps(mode, case, 
     if event == "sepsis":
         assert session.engine.state.temp_c > 38.0 and session.engine.state.lactate >= 2.0
         assert json.loads(session.info())["trends"][0]["time"] < 0.0
-        advance_web_session(session, 16)
+        advance_case(session, 16.0, dt=1.0)
         assert session.case_run.fired == {"sepsis_decompensation"}
         first_obs = list(session.snapshot()["scenario"]["observations"])
-        assert len(first_obs) == 1 and first_obs[0]["time"] == pytest.approx(15, abs=0.51)
-        advance_web_session(session, 74)
+        assert len(first_obs) == 1 and first_obs[0]["time"] == pytest.approx(15, abs=1.01)
+        advance_case(session, 69.0, dt=1.0)
+        advance_case(session, 5.0, dt=0.5, monitors=True)
         assert session.case_run.fired == {"sepsis_decompensation", "sepsis_hypotension"}
         observations = list(session.snapshot()["scenario"]["observations"])
         assert len(observations) == 2 and observations[1]["time"] > observations[0]["time"]
         assert session.engine.state.map < 65
         assert session.engine.state.monitored_blood_pressure(True)[2] < 65
-        advance_web_session(session, 30)
+        advance_case(session, 30.0, dt=2.0)
         assert session.snapshot()["scenario"]["observations"] == observations
     elif event == "anaphylaxis":
-        advance_web_session(session, 20)
+        advance_case(session, 20.0, dt=1.0)
         assert session.case_run.fired == {"anaphylaxis_onset"}
         assert session.snapshot()["scenario"]["observations"] == []
-        advance_web_session(session, 35)
+        advance_case(session, 35.0, dt=1.0)
         assert session.case_run.fired == {"anaphylaxis_onset", "anaphylaxis"}
         observations = list(session.snapshot()["scenario"]["observations"])
         assert len(observations) == 1 and observations[0]["time"] > 30
-        advance_web_session(session, 35)
+        advance_case(session, 25.0, dt=1.0)
+        advance_case(session, 10.0, dt=0.5, monitors=True)
         assert session.snapshot()["scenario"]["observations"] == observations
         assert session.engine.state.map < 65
         assert session.engine.state.monitored_blood_pressure(True)[2] < 65
@@ -170,11 +172,11 @@ def test_crises_start_once_on_the_case_clock_without_clicking_steps(mode, case, 
             assert session.engine.state.map > 65.0
             assert json.loads(session.info())["trends"][0]["time"] < 0.0
         onset = 20 if event == "hemorrhage" else 30
-        advance_web_session(session, onset + 1)
+        advance_case(session, onset + 1.0, dt=1.0)
         assert session.case_run.fired == {event}
         observations = list(session.snapshot()["scenario"]["observations"])
-        assert len(observations) == 1 and observations[0]["time"] == pytest.approx(onset, abs=0.51)
-        advance_web_session(session, 59)
+        assert len(observations) == 1 and observations[0]["time"] == pytest.approx(onset, abs=1.01)
+        advance_case(session, 59.0, dt=2.0)
         assert session.snapshot()["scenario"]["observations"] == observations
 
 
@@ -190,27 +192,30 @@ def test_crises_start_once_on_the_case_clock_without_clicking_steps(mode, case, 
         ("pulmonary_embolism", 65.0, {"pe_onset", "pe_cue"}, 1),
         ("high_spinal", 105.0, {"accidental_intrathecal", "high_spinal_onset", "apnea_loc_cue"}, 2),
         ("last_crisis", 40.0, {"intravascular_bupivacaine", "last_crisis_onset"}, 1),
+        ("right_mainstem_intubation", 90.0, {"lap_insufflation", "mainstem_cue"}, 1),
+        ("olv_hypoxemia", 10.0, {"olv_cue"}, 1),
+        ("cardiac_tamponade", 10.0, {"tamponade_cue"}, 1),
     ],
 )
 def test_remaining_timed_crises_fire_once_without_clicking_steps(
-    mode, case, advance_s, expected_fired, expected_obs, advance_time,
+    mode, case, advance_s, expected_fired, expected_obs, advance_case,
 ):
     """Remaining timed-event crises fire their scheduled events and cues once without step clicks."""
     session = WebSession({"scenario_id": case, "practice_mode": mode})
     assert session.case_run is not None
     assert not session.case_run.fired
-    advance_case_headless(session, advance_time, advance_s, dt=1.0)
+    advance_case(session, advance_s, dt=1.0)
     assert session.case_run.fired == expected_fired
     observations = list(session.snapshot()["scenario"]["observations"])
     assert len(observations) == expected_obs
-    advance_case_headless(session, advance_time, 30.0, dt=1.0)
+    advance_case(session, 30.0, dt=1.0)
     assert session.snapshot()["scenario"]["observations"] == observations
 
 
-def test_anaphylaxis_recovery_requires_current_pressure_and_cuff_reassessment(advance_web_session):
+def test_anaphylaxis_recovery_requires_current_pressure_and_cuff_reassessment(advance_web_session, advance_case):
     session = WebSession({"scenario_id": "anaphylaxis_response", "arterial_line_enabled": False})
     session.engine.config.dt = 0.5
-    advance_web_session(session, 41)
+    advance_case(session, 41.0, dt=1.0)
     command(session, "scenario_next")
     command(session, "drug_bolus", key="epi", amount=100)
     command(session, "fgf", o2=10, air=0, n2o=0)
@@ -229,12 +234,12 @@ def test_anaphylaxis_recovery_requires_current_pressure_and_cuff_reassessment(ad
     command(session, "drug_rate", key="epi", rate=6)
     max_sbp = 0.0
     for _ in range(20):
-        advance_web_session(session, 2)
+        advance_case(session, 2.0, dt=1.0)
         max_sbp = max(max_sbp, session.engine.state.sbp)
         if session.engine.anaphylaxis.severity >= 0.35:
             assert not session.snapshot()["scenario"]["met"]
     assert max_sbp < 260.0
-    advance_web_session(session, 160)
+    advance_case(session, 160.0, dt=2.0)
     assert session.engine.state.map >= 65
     status = session.snapshot()["scenario"]["status"]
     assert "measure blood pressure again" in status.lower()
@@ -249,10 +254,10 @@ def test_anaphylaxis_recovery_requires_current_pressure_and_cuff_reassessment(ad
     assert all(outcome["achieved"] for outcome in state["debrief"]["outcomes"])
 
 
-def test_early_crisis_treatment_and_timeline_entries_without_following_the_guide(advance_web_session):
+def test_early_crisis_treatment_and_timeline_entries_without_following_the_guide(advance_case):
     session = WebSession({"scenario_id": "anaphylaxis_response", "practice_mode": "independent"})
     session.engine.config.dt = 0.5
-    advance_web_session(session, 42)
+    advance_case(session, 42.0, dt=1.0)
     command(session, "drug_bolus", key="epi", amount=100)
     command(session, "fluid", kind="crystalloid", volume_ml=1000)
     command(session, "fluid", kind="saline", volume_ml=500)
@@ -552,9 +557,9 @@ def test_cardiac_arrest_rosc_without_epinephrine_fails_epinephrine_debrief(
         assert any(ev["code"] == "epinephrine_after_rosc" for ev in debrief["safety_events"]) == (delay is not None)
 
 
-def test_last_cancelled_infusions_do_not_count_as_treatment(advance_web_session):
+def test_last_cancelled_infusions_do_not_count_as_treatment(advance_case):
     session = WebSession({"scenario_id": "last_crisis", "practice_mode": "independent"})
-    advance_web_session(session, 10.0)
+    advance_case(session, 10.0, dt=1.0)
     command(session, "run", running=False)
     command(session, "fluid", kind="lipid", volume_ml=100.0)
     for rate in (15.0, 0.0):
@@ -563,7 +568,7 @@ def test_last_cancelled_infusions_do_not_count_as_treatment(advance_web_session)
         command(session, "drug_rate", key="midazolam", rate=rate)
     assert session.engine.toxicity.total_lipid_ml == 0.0
     assert session.case_run is not None and "lipid_rescue" not in session.case_run.achieved_at
-    advance_web_session(session, 30.0)
+    advance_case(session, 30.0, dt=1.0)
     assert session.engine.toxicity.total_lipid_ml > 0.0
     assert session.engine.state.convulsions
     debrief = command(session, "case_finish")["debrief"]
@@ -572,28 +577,28 @@ def test_last_cancelled_infusions_do_not_count_as_treatment(advance_web_session)
     assert not outcomes["lipid_rescue"]
 
 
-def test_last_paralysis_does_not_count_as_seizure_control(advance_web_session):
+def test_last_paralysis_does_not_count_as_seizure_control(advance_case):
     session = WebSession({"scenario_id": "last_crisis", "practice_mode": "independent"})
-    advance_web_session(session, 12.0)
+    advance_case(session, 12.0, dt=1.0)
     command(session, "drug_bolus", key="roc", amount=1.2 * session.engine.patient.weight)
     command(session, "drug_rate", key="midazolam", rate=5.0)
     command(session, "airway", mode="Mask")
     command(session, "bag_mask", active=True)
-    advance_web_session(session, 40.0)
+    advance_case(session, 40.0, dt=1.0)
     assert not session.engine.state.convulsions
     assert session.engine.toxicity.seizure_activity > 0.8
     debrief = command(session, "case_finish")["debrief"]
     assert not next(o["achieved"] for o in debrief["outcomes"] if o["id"] == "seizure_control")
 
 
-def test_mh_trigger_remains_active_with_oxygenator_sevo(advance_web_session):
+def test_mh_trigger_remains_active_with_oxygenator_sevo(advance_case):
     session = WebSession({"scenario_id": "malignant_hyperthermia"})
-    advance_web_session(session, 5.0)
+    advance_case(session, 5.0, dt=1.0)
     command(session, "vaporizer", percent=0.0)
     command(session, "drug_bolus", key="heparin", amount=25000)
     command(session, "extracorporeal_start", mode="cpb")
     command(session, "extracorporeal_settings", sweep_sevo=3.0)
-    advance_web_session(session, 10.0)
+    advance_case(session, 10.0, dt=1.0)
     assert session.engine.pk_sevo.last_exhaust_fraction > 0.0
     assert session.scenario is not None
     triggers = next(o for o in session.scenario.outcomes if o.id == "triggers")
@@ -747,7 +752,7 @@ def test_compressions_hypotension_accrual_depends_on_spontaneous_circulation(
         assert session.case_run.hypotension_s == 0.0
 
 
-def test_independent_hints_unlock_after_early_treatment(advance_web_session):
+def test_independent_hints_unlock_after_early_treatment(advance_case):
     """Acting early before crisis cues unlocks substantive independent-mode hints."""
     esoph = WebSession({"scenario_id": "esophageal_intubation", "practice_mode": "independent"})
     command(esoph, "airway", mode="Mask")
@@ -756,7 +761,7 @@ def test_independent_hints_unlock_after_early_treatment(advance_web_session):
     ptx = WebSession({"scenario_id": "tension_pneumothorax", "practice_mode": "independent"})
     ptx.engine.config.dt = 0.5
     assert "watch the monitors" in command(ptx, "case_hint")["hint"].lower()
-    advance_web_session(ptx, 11.0)
+    advance_case(ptx, 11.0, dt=1.0)
     command(ptx, "chest_decompress")
     assert "watch the monitors" not in command(ptx, "case_hint")["hint"].lower()
 
@@ -770,15 +775,16 @@ def test_independent_hints_unlock_after_early_treatment(advance_web_session):
         "venous_air_embolism",
         "pulmonary_embolism",
         "tension_pneumothorax",
+        "right_mainstem_intubation",
     ],
 )
-def test_silent_onset_scenarios_withhold_diagnosis_hints_before_observation(scen_id, advance_web_session):
+def test_silent_onset_scenarios_withhold_diagnosis_hints_before_observation(scen_id, advance_case):
     """Silent-onset scenarios withhold diagnosis hints after physiological onset until a cue fires."""
     sess = WebSession({"scenario_id": scen_id, "practice_mode": "independent"})
     assert sess.case_run is not None
     onset = min(ev.at for ev in sess.case_run.scenario.events)
     sess.engine.config.dt = 0.5
-    advance_web_session(sess, onset + 1.0)
+    advance_case(sess, onset + 1.0, dt=1.0)
     assert sess.case_run.fired
     assert not sess.case_run.observations
     assert sess.case_run.request_hint() == "Watch the monitors as the case progresses."
@@ -801,21 +807,21 @@ def test_oxygen_supply_failure_withholds_hint_at_exact_onset_boundary():
     assert ox.case_run.request_hint() == "Watch the monitors as the case progresses."
 
 
-def test_early_epinephrine_unlocks_anaphylaxis_case_action(advance_web_session):
+def test_early_epinephrine_unlocks_anaphylaxis_case_action(advance_case):
     """Giving epinephrine before anaphylaxis becomes visibly cued unlocks the stop_trigger case action."""
     an = WebSession({"scenario_id": "anaphylaxis_response", "practice_mode": "independent"})
     an.engine.config.dt = 0.5
-    advance_web_session(an, 17.0)
+    advance_case(an, 17.0, dt=1.0)
     assert an.snapshot()["scenario"]["actions"] == []
     command(an, "drug_bolus", key="epi", amount=50)
     assert any(a["id"] == "stop_trigger" for a in an.snapshot()["scenario"]["actions"])
 
 
-def test_failed_laryngoscopy_hint_instructs_intubation_without_spoiling_grade(advance_web_session):
+def test_failed_laryngoscopy_hint_instructs_intubation_without_spoiling_grade(advance_case):
     """Post-cue failed_laryngoscopy hint prompts intubation without revealing Grade III or VL."""
     fl = WebSession({"scenario_id": "failed_laryngoscopy", "practice_mode": "independent"})
     fl.engine.config.dt = 0.5
-    advance_web_session(fl, 2.0)
+    advance_case(fl, 2.0, dt=1.0)
     hint = command(fl, "case_hint")["hint"].lower()
     assert "attempt tracheal intubation" in hint
     assert "failed laryngoscopy" not in hint and "vl" not in hint

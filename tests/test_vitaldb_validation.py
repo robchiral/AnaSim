@@ -761,14 +761,8 @@ def test_induction_ventilation_profile_and_two_stage_replay():
     assert abs(out_pause[200, 0] - out_pause[170, 0]) < 3.0
 
 
-def test_vitaldb_vasopressor_step_anchor_patient_clustering_and_12h_clock_limit(engine_factory, monkeypatch):
-    """Step-up detection anchors to the exact pump change, rejects gradual ramps, clusters CIs by patient,
-    and headless replay stops cleanly at the 12-hour simulation limit."""
-    from anasim.core import engine as engine_mod
-    from anasim.core.constants import MAX_SIMULATION_TIME_S
-    from anasim.core.state import SimulationConfig
-    from validation.vitaldb.vitaldb_data import Excluded, patient_from_case
-    from validation.vitaldb.vitaldb_replay import run_hemodynamic_replay, step_headless
+def test_vitaldb_vasopressor_step_anchor_and_patient_clustering():
+    """Step-up detection anchors to the exact pump change, rejects gradual ramps, and clusters CIs by patient."""
     from validation.vitaldb.vitaldb_vasopressors import _find_step_ups, report
 
     # Acute step at 600 s anchors at 600 s (not 540 s); a 60 s linear ramp is rejected.
@@ -812,7 +806,16 @@ def test_vitaldb_vasopressor_step_anchor_patient_clustering_and_12h_clock_limit(
     )
     assert "3 step-ups in 2 patients" in md
 
-    # Headless stepping stops at MAX_SIMULATION_TIME_S and run_hemodynamic_replay flags truncation.
+
+@pytest.mark.invariant
+def test_headless_replay_enforces_12h_clock_limit(engine_factory, monkeypatch):
+    """Headless stepping stops at MAX_SIMULATION_TIME_S and run_hemodynamic_replay flags truncation."""
+    from anasim.core import engine as engine_mod
+    from anasim.core.constants import MAX_SIMULATION_TIME_S
+    from anasim.core.state import SimulationConfig
+    from validation.vitaldb.vitaldb_data import Excluded, patient_from_case
+    from validation.vitaldb.vitaldb_replay import run_hemodynamic_replay, step_headless
+
     eng = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     eng.state.time = MAX_SIMULATION_TIME_S - 0.5
     assert step_headless(eng, 1.0) is True

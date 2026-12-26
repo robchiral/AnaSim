@@ -2,6 +2,7 @@
 import { clockTime, minutesSeconds } from "./display.js";
 
 function elapsedLabel(seconds) {
+  if (!Number.isFinite(seconds)) return "--";
   if (Math.abs(seconds) < 0.5) return "0:00";
   if (seconds < 0) return `-${minutesSeconds(Math.abs(Math.round(seconds)))}`;
   return minutesSeconds(seconds);
@@ -412,7 +413,8 @@ export class Trends {
         ctx.textAlign = alignment;
         ctx.fillText(this.timeLabel(time), x(time), height - 5);
       }
-      let connected = false;
+      let runLen = 0;
+      let prevPt = null;
       const points = [];
       ctx.strokeStyle = color(series.color);
       ctx.fillStyle = color(series.color);
@@ -422,20 +424,26 @@ export class Trends {
         const value = sample[valueKey];
         const time = sample[timeKey];
         if (!Number.isFinite(value) || time === null || time === undefined || time < start || time > end) {
-          connected = false;
+          if (runLen === 1 && prevPt && prevPt[0] !== points.at(-1)?.[0]) points.push(prevPt);
+          runLen = 0;
+          prevPt = null;
           continue;
         }
         const px = left + (time - start) * xScale;
         const py = bottom - (value - low) * yScale;
         if (nmb || time !== sample.time) {
+          if (runLen === 1 && prevPt && prevPt[0] !== time && prevPt[0] !== points.at(-1)?.[0]) points.push(prevPt);
           if (time !== points.at(-1)?.[0]) points.push([time, px, py]);
-          connected = false;
+          runLen = 0;
+          prevPt = null;
         } else {
-          if (connected) ctx.lineTo(px, py);
+          if (runLen > 0) ctx.lineTo(px, py);
           else ctx.moveTo(px, py);
-          connected = true;
+          runLen++;
+          prevPt = [time, px, py];
         }
       }
+      if (runLen === 1 && prevPt && prevPt[0] !== points.at(-1)?.[0]) points.push(prevPt);
       ctx.stroke();
       if (count === 1 && !points.length) points.push([lastSample[timeKey], x(lastSample[timeKey]), y(lastSample[valueKey])]);
       if (points.length) {
@@ -506,7 +514,7 @@ export class Trends {
         tr.append(text);
       } else {
         for (const key of TABLE_COLUMNS) tr.append(cell(formatValue(key, row.sample[key])));
-        tr.append(cell(row.tof === null ? "--" : `${Math.floor(row.tof)}%`));
+        tr.append(cell(Number.isFinite(row.tof) ? `${Math.floor(row.tof)}%` : "--"));
       }
       return tr;
     }));

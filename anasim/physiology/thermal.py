@@ -398,14 +398,14 @@ class ThermalModel:
         ):
             warmer_target_c = clamp(warmer_target_c, 0.0, 45.0)
             extracorporeal_heat_w = clamp(extracorporeal_heat_w, -5000.0, 5000.0)
-            neuraxial_vc_shift_c = clamp(neuraxial_vc_shift_c, -5.0, 5.0)
-            neuraxial_sweat_shift_c = clamp(neuraxial_sweat_shift_c, -5.0, 5.0)
+            neuraxial_vc_shift_c = clamp(neuraxial_vc_shift_c, 0.0, 5.0)
+            neuraxial_sweat_shift_c = clamp(neuraxial_sweat_shift_c, 0.0, 5.0)
             dex_vc_shift_c = clamp(dex_vc_shift_c, 0.0, 5.0)
         else:
             warmer_target_c = clamp_finite(warmer_target_c, 0.0, 45.0, 0.0)
             extracorporeal_heat_w = clamp_finite(extracorporeal_heat_w, -5000.0, 5000.0, 0.0)
-            neuraxial_vc_shift_c = clamp_finite(neuraxial_vc_shift_c, -5.0, 5.0, 0.0)
-            neuraxial_sweat_shift_c = clamp_finite(neuraxial_sweat_shift_c, -5.0, 5.0, 0.0)
+            neuraxial_vc_shift_c = clamp_finite(neuraxial_vc_shift_c, 0.0, 5.0, 0.0)
+            neuraxial_sweat_shift_c = clamp_finite(neuraxial_sweat_shift_c, 0.0, 5.0, 0.0)
             dex_vc_shift_c = clamp_finite(dex_vc_shift_c, 0.0, 5.0, 0.0)
         opioid_effect = clamp01(opioid_effect)
         sepsis_severity = clamp01(sepsis_severity)
@@ -465,8 +465,7 @@ class ThermalModel:
         sweating_w = 0.0
         if thermo_scale > 0.0:
             febrile_setpoint = self._base_ref_temp + 1.8 * sepsis_severity
-            safe_nx_sweat = clamp_finite(neuraxial_sweat_shift_c, 0.0, 5.0, 0.0)
-            sweat_threshold = febrile_setpoint + 0.25 + 1.2 * ga_depth + safe_nx_sweat
+            sweat_threshold = febrile_setpoint + 0.25 + 1.2 * ga_depth + neuraxial_sweat_shift_c
             if temp_c > sweat_threshold:
                 sweating_w = (
                     140.0

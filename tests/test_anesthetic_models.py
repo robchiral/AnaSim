@@ -1084,3 +1084,24 @@ def test_lidocaine_cv_attenuation_saturates_at_ceiling():
     for bad in (float("nan"), float("inf"), -3.0):
         pb, hb = crm.cardiovascular_response_fractions(3.0, 0.0, ce_lidocaine=bad, intensity=1.64)
         assert 0.0 <= pb <= 1.0 and 0.0 <= hb <= 1.0
+
+
+@pytest.mark.invariant
+def test_dual_benzodiazepine_hypnotic_equivalent_and_bis_are_monotonic():
+    """Adding remimazolam on top of midazolam and GABA hypnotics monotonically raises equivalent depth and lowers BIS."""
+    from anasim.patient.pd.anesthesia import hypnotic_equivalent
+
+    bis_m = BISModel(Patient())
+    for gaba in (0.0, 2.0):
+        for m in (0.0, 0.2, 1.0, 5.0):
+            prev_eq = -1.0
+            prev_bis = 101.0
+            for r in (0.0, 0.05, 0.3, 1.0, 4.0):
+                eq = hypnotic_equivalent(gaba, 0.0, m, 1.0, ce_remimazolam=r)
+                assert eq >= prev_eq - 1e-12
+                prev_eq = eq
+                b = bis_m.compute_bis(
+                    bis_m._effective_hypnotic_ce(gaba, 0.0, 0.0, m, ce_remimazolam=r), 0.0, 0.0, 0.0,
+                )
+                assert b <= prev_bis + 1e-9
+                prev_bis = b

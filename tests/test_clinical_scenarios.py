@@ -347,6 +347,7 @@ def test_age_blunts_reflex_tachycardia(engine_factory, advance_time):
         advance_time(engine, 300.0, dt=2.0, monitors=False)
         rises[age] = engine.state.hr - baseline_hr
 
+    assert rises[30] > 5.0
     assert 0.6 < rises[68] / rises[30] < 0.9
 
 
@@ -887,7 +888,8 @@ def test_atrial_fibrillation_then_sinus_bradycardia(engine_factory, advance_time
     baseline_map, baseline_co, baseline_svr = engine.state.map, engine.hemo.state.co, engine.hemo.state.svr
 
     engine.set_rhythm("AFIB")
-    advance_time(engine, 30.0, dt=0.5, monitors=True)
+    advance_time(engine, 25.0, dt=1.0, monitors=False)
+    advance_time(engine, 5.0, dt=0.5, monitors=True)
     shown = []
     art = []
     for _ in range(600):
@@ -897,6 +899,7 @@ def test_atrial_fibrillation_then_sinus_bradycardia(engine_factory, advance_time
 
     rate = engine.hemo.state.hr
     each_second = shown[::10]
+    assert max(shown) > min(shown)
     assert max(abs(value - rate) for value in shown) < 0.2 * rate
     assert max(abs(b - a) for a, b in itertools.pairwise(each_second)) < 15.0
     art_sbp, art_map_error = zip(*art, strict=True)
@@ -906,7 +909,8 @@ def test_atrial_fibrillation_then_sinus_bradycardia(engine_factory, advance_time
     assert engine.state.map < baseline_map
 
     engine.set_rhythm("SINUS_BRADY")
-    advance_time(engine, 60.0, dt=0.5, monitors=True)
+    advance_time(engine, 50.0, dt=2.0, monitors=False)
+    advance_time(engine, 10.0, dt=0.5, monitors=True)
     assert engine.state.display_hr == pytest.approx(50.0, abs=1.0)
     assert engine.hemo.state.svr > 1.05 * baseline_svr
     assert 0.75 * baseline_map < engine.state.map < 0.9 * baseline_map

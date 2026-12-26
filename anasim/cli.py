@@ -137,10 +137,15 @@ def run_headless(args):
     final_hr_text, final_map_text, final_spo2_text = _format_status_vitals(
         state, sim_config.arterial_line_enabled,
     )
-    final_etco2_text = f"{state.display_etco2:.1f}" if state.etco2_signal_valid else "--"
+    final_etco2_text = (
+        f"{state.display_etco2:.1f}"
+        if state.etco2_signal_valid and math.isfinite(state.display_etco2)
+        else "--"
+    )
+    final_bis_text = f"{state.display_bis:.1f}" if math.isfinite(state.display_bis) else "--"
     print(
         f"Final ({state.time:.2f}s) | HR: {final_hr_text} | MAP: {final_map_text} "
-        f"| SpO2: {final_spo2_text} | EtCO2: {final_etco2_text} | BIS: {state.display_bis:.1f}"
+        f"| SpO2: {final_spo2_text} | EtCO2: {final_etco2_text} | BIS: {final_bis_text}"
     )
     print(f"Simulation completed in {end_real - start_real:.2f} seconds of real time")
 

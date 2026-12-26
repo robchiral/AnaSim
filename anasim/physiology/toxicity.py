@@ -891,6 +891,23 @@ class OpioidToxicityModel:
         self.heart_rate_increase = 0.0  # bpm
         self.svr_increase = 0.0         # Wood units
 
+    @staticmethod
+    def _effective_opioid_exposure(
+        fentanyl_ce: float,
+        remi_ce: float,
+        opioid_ce_raw: float,
+        naloxone_ce: float,
+    ) -> tuple[float, float]:
+        fent = saturate_nonneg(fentanyl_ce, 1e6)
+        remi = saturate_nonneg(remi_ce, 1e6)
+        opioid_raw = saturate_nonneg(opioid_ce_raw, 1e6)
+        nal = saturate_nonneg(naloxone_ce, 1e6)
+        nal_dr = 1.0 + nal / NALOXONE_KB_NG_ML if nal > 0.0 else 1.0
+        eff_fast = (1.4 * fent + remi) / nal_dr
+        eff_total = opioid_raw / nal_dr
+        curr_occ = hill_function(eff_total, 1.5, 1.5) if eff_total > 0.0 else 0.0
+        return eff_fast, curr_occ
+
     def clear_active_effects(
         self,
         *,
@@ -900,25 +917,16 @@ class OpioidToxicityModel:
         naloxone_ce: float = 0.0,
     ) -> None:
         """Clear active rigidity/withdrawal manifestations while preserving adaptation to onboard opioids."""
-        fent = saturate_nonneg(fentanyl_ce, 1e6)
-        remi = saturate_nonneg(remi_ce, 1e6)
-        opioid_raw = saturate_nonneg(opioid_ce_raw, 1e6)
-        nal = saturate_nonneg(naloxone_ce, 1e6)
-        nal_dr = 1.0 + nal / NALOXONE_KB_NG_ML if nal > 0.0 else 1.0
-        eff_fast = (1.4 * fent + remi) / nal_dr
-        eff_total = opioid_raw / nal_dr
-        curr_occ = hill_function(eff_total, 1.5, 1.5) if eff_total > 0.0 else 0.0
+        eff_fast, curr_occ = self._effective_opioid_exposure(
+            fentanyl_ce, remi_ce, opioid_ce_raw, naloxone_ce,
+        )
         # Keep adaptation at least equal to current fast-opioid exposure so stop_events()
         # never manufactures new wooden-chest rigidity on steady maintenance opioids.
         self._adapted_fast_opioid = max(self._adapted_fast_opioid, eff_fast)
         self._prior_opioid_occ = curr_occ
-        self.central_rigidity = 0.0
-        self.rigidity = 0.0
-        self.glottic_obstruction = 0.0
-        self.chest_wall_stiffness_add = 0.0
-        self.withdrawal_surge = 0.0
-        self.heart_rate_increase = 0.0
-        self.svr_increase = 0.0
+        self.central_rigidity = self.rigidity = 0.0
+        self.glottic_obstruction = self.chest_wall_stiffness_add = 0.0
+        self.withdrawal_surge = self.heart_rate_increase = self.svr_increase = 0.0
 
     def step(
         self,
@@ -1073,15 +1081,11 @@ class OpioidToxicityModel:
         naloxone_ce: float = 0.0,
     ) -> None:
         """Seed opioid adaptation and baseline receptor occupancy for steady-state startup."""
-        fent = saturate_nonneg(fentanyl_ce, 1e6)
-        remi = saturate_nonneg(remi_ce, 1e6)
-        opioid_raw = saturate_nonneg(opioid_ce_raw, 1e6)
-        nal = saturate_nonneg(naloxone_ce, 1e6)
-        nal_dr = 1.0 + nal / NALOXONE_KB_NG_ML if nal > 0.0 else 1.0
-        eff_fast = (1.4 * fent + remi) / nal_dr
-        eff_total = opioid_raw / nal_dr
+        eff_fast, curr_occ = self._effective_opioid_exposure(
+            fentanyl_ce, remi_ce, opioid_ce_raw, naloxone_ce,
+        )
         self._adapted_fast_opioid = eff_fast
-        self._prior_opioid_occ = hill_function(eff_total, 1.5, 1.5) if eff_total > 0.0 else 0.0
+        self._prior_opioid_occ = curr_occ
         self.central_rigidity = self.rigidity = 0.0
         self.glottic_obstruction = self.chest_wall_stiffness_add = 0.0
         self.withdrawal_surge = self.heart_rate_increase = self.svr_increase = 0.0

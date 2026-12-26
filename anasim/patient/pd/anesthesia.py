@@ -363,24 +363,26 @@ def hypnotic_equivalent(
     u_bdz = u_m + u_r
     if u_bdz <= 0.0:
         return ce_prop
-    w_r = u_r / u_bdz
-    w_m = 1.0 - w_r
     if ventilation:
-        bdz_max = w_m * MIDAZOLAM_RESPIRATORY_MAX_PROPOFOL_EQUIVALENT + w_r * REMIMAZOLAM_RESPIRATORY_MAX_PROPOFOL_EQUIVALENT
+        max_m, max_r = MIDAZOLAM_RESPIRATORY_MAX_PROPOFOL_EQUIVALENT, REMIMAZOLAM_RESPIRATORY_MAX_PROPOFOL_EQUIVALENT
     elif airway_reflex:
-        bdz_max = w_m * MIDAZOLAM_NOXIOUS_MAX_PROPOFOL_EQUIVALENT + w_r * REMIMAZOLAM_AIRWAY_MAX_PROPOFOL_EQUIVALENT
+        max_m, max_r = MIDAZOLAM_NOXIOUS_MAX_PROPOFOL_EQUIVALENT, REMIMAZOLAM_AIRWAY_MAX_PROPOFOL_EQUIVALENT
     elif noxious:
-        bdz_max = w_m * MIDAZOLAM_NOXIOUS_MAX_PROPOFOL_EQUIVALENT + w_r * REMIMAZOLAM_NOXIOUS_MAX_PROPOFOL_EQUIVALENT
+        max_m, max_r = MIDAZOLAM_NOXIOUS_MAX_PROPOFOL_EQUIVALENT, REMIMAZOLAM_NOXIOUS_MAX_PROPOFOL_EQUIVALENT
     else:
-        bdz_max = w_m * MIDAZOLAM_MAX_PROPOFOL_EQUIVALENT + w_r * REMIMAZOLAM_MAX_PROPOFOL_EQUIVALENT
-    bdz_syn = w_m * MIDAZOLAM_PROPOFOL_SYNERGY + w_r * REMIMAZOLAM_PROPOFOL_SYNERGY
-    bdz_frac = u_bdz / (u_bdz + 1.0)
-    bdz_eq = bdz_max * age_f * bdz_frac
+        max_m, max_r = MIDAZOLAM_MAX_PROPOFOL_EQUIVALENT, REMIMAZOLAM_MAX_PROPOFOL_EQUIVALENT
     propofol_share = min(ce_prop / loss_of_response, 1.0)
     sevo_val = _nonneg_drug_value(mac_sevo)
     sevo_share = sevo_val / (sevo_val + MIDAZOLAM_SEVO_SYNERGY_MAC50) if sevo_val > 0.0 else 0.0
     gaba_share = 1.0 - (1.0 - propofol_share) * (1.0 - sevo_share)
-    return ce_prop + bdz_eq * (1.0 + bdz_syn * gaba_share)
+    eff_m = max_m * age_f * (1.0 + MIDAZOLAM_PROPOFOL_SYNERGY * gaba_share)
+    eff_r = max_r * age_f * (1.0 + REMIMAZOLAM_PROPOFOL_SYNERGY * gaba_share)
+    bdz_blend = (eff_m * u_m + eff_r * u_r) / (u_bdz + 1.0)
+    if u_m > 0.0 and u_r > 0.0:
+        bdz_eq = max(bdz_blend, eff_m * (u_m / (u_m + 1.0)), eff_r * (u_r / (u_r + 1.0)))
+    else:
+        bdz_eq = bdz_blend
+    return ce_prop + bdz_eq
 
 
 def opioid_equivalent(remi: float, fentanyl: float, morphine: float = 0.0, hydromorphone: float = 0.0) -> float:
@@ -626,8 +628,19 @@ class BISModel:
                     if u_tot > CONCENTRATION_RATIO_SATURATION * 1e6
                     else plat + (self.baseline - plat) / (1.0 + u_tot**gam)
                 )
-                bdz_peq = self._propofol_ce_for_bis(bdz_bis)
-                base_iv += bdz_peq * (1.0 + MIDAZOLAM_PROPOFOL_BIS_SYNERGY * gaba_share)
+                solo_m_bis = self._midazolam_bis(midaz)
+                solo_r_bis = self._remimazolam_bis(remim, ce_opioid=ce_opioid)
+                bdz_bis = min(bdz_bis, solo_m_bis, solo_r_bis)
+                bdz_syn = (
+                    (1.0 - w_r) * MIDAZOLAM_PROPOFOL_BIS_SYNERGY
+                    + w_r * REMIMAZOLAM_PROPOFOL_BIS_SYNERGY
+                )
+                bdz_peq = max(
+                    self._propofol_ce_for_bis(bdz_bis) * (1.0 + bdz_syn * gaba_share),
+                    self._propofol_ce_for_bis(solo_m_bis) * (1.0 + MIDAZOLAM_PROPOFOL_BIS_SYNERGY * gaba_share),
+                    self._propofol_ce_for_bis(solo_r_bis) * (1.0 + REMIMAZOLAM_PROPOFOL_BIS_SYNERGY * gaba_share),
+                )
+                base_iv += bdz_peq
             elif midaz > 0.0:
                 midaz_peq = self._propofol_ce_for_bis(self._midazolam_bis(midaz))
                 base_iv += midaz_peq * (1.0 + MIDAZOLAM_PROPOFOL_BIS_SYNERGY * gaba_share)
@@ -771,13 +784,43 @@ class BISModel:
         if abs(ce - self.c50) < 0.45:
             lo = max(0.0, self.c50 - 0.45)
             hi = self.c50 + 0.45
-            for _ in range(28):
-                mid = 0.5 * (lo + hi)
-                if self._propofol_bis(mid) > target_bis:
-                    lo = mid
+            c50 = self.c50
+            inv_c50 = 1.0 / c50
+            base = self.baseline
+            g_below = self.gamma_below
+            g_diff = self.gamma_above - g_below
+            x = min(max(ce, lo), hi)
+            for _ in range(12):
+                if x <= 0.0:
+                    f_val = base - target_bis
+                    slope = 0.0
                 else:
-                    hi = mid
-            ce = 0.5 * (lo + hi)
+                    arg = 30.0 * max(-20.0, min(20.0, x - c50))
+                    switch = 1.0 / (1.0 + math.exp(-arg))
+                    gamma = g_below + switch * g_diff
+                    ratio = x * inv_c50
+                    rg = ratio**gamma
+                    bis_x = base / (1.0 + rg)
+                    f_val = bis_x - target_bis
+                    dgamma = 30.0 * switch * (1.0 - switch) * g_diff
+                    slope = -(bis_x * rg / (1.0 + rg)) * (gamma / x + dgamma * math.log(ratio))
+                if abs(f_val) <= 1e-11:
+                    ce = x
+                    break
+                if f_val > 0.0:
+                    lo = x
+                else:
+                    hi = x
+                if hi - lo <= 1e-12:
+                    ce = 0.5 * (lo + hi)
+                    break
+                if slope < -1e-15:
+                    cand = x - f_val / slope
+                    x = cand if (lo < cand < hi) else 0.5 * (lo + hi)
+                else:
+                    x = 0.5 * (lo + hi)
+            else:
+                ce = 0.5 * (lo + hi)
         return min(ce, ce_sat)
 
     @staticmethod
@@ -1000,6 +1043,7 @@ class BISModel:
         sevo_eeg = self._sevo_eeg_mac
         if hist and hist[-1][0] == clock:
             last = hist[-1]
+            entry = (clock, adj_in, eto_in, midaz_in, sevo_eeg, ket_in, opioid_in, temp_in, dist_in, last[9], dex_in, relax_in, remim_in)
             if (
                 len(hist) >= 2
                 and hist[-2][0] < prev_clock < clock
@@ -1017,33 +1061,35 @@ class BISModel:
                     or last[12] != remim_in
                 )
             ):
-                hist[-1] = (prev_clock, last[1], last[2], last[3], last[4], last[5], last[6], last[7], last[8], last[9], last[10], last[11], last[12])
-                hist.append((clock, adj_in, eto_in, midaz_in, sevo_eeg, ket_in, opioid_in, temp_in, dist_in, last[9], dex_in, relax_in, remim_in))
+                hist[-1] = (prev_clock, *last[1:])
+                hist.append(entry)
             else:
-                hist[-1] = (clock, adj_in, eto_in, midaz_in, sevo_eeg, ket_in, opioid_in, temp_in, dist_in, last[9], dex_in, relax_in, remim_in)
-        elif len(hist) >= 2:
-            last = hist[-1]
-            prev = hist[-2]
-            if (
-                last[9] == 0.0
-                and prev[9] == 0.0
-                and last[1] == adj_in == prev[1]
-                and last[2] == eto_in == prev[2]
-                and last[3] == midaz_in == prev[3]
-                and last[4] == sevo_eeg == prev[4]
-                and last[5] == ket_in == prev[5]
-                and last[6] == opioid_in == prev[6]
-                and last[7] == temp_in == prev[7]
-                and last[8] == dist_in == prev[8]
-                and last[10] == dex_in == prev[10]
-                and last[11] == relax_in == prev[11]
-                and last[12] == remim_in == prev[12]
-            ):
-                hist[-1] = (clock, adj_in, eto_in, midaz_in, sevo_eeg, ket_in, opioid_in, temp_in, dist_in, 0.0, dex_in, relax_in, remim_in)
-            else:
-                hist.append((clock, adj_in, eto_in, midaz_in, sevo_eeg, ket_in, opioid_in, temp_in, dist_in, 0.0, dex_in, relax_in, remim_in))
+                hist[-1] = entry
         else:
-            hist.append((clock, adj_in, eto_in, midaz_in, sevo_eeg, ket_in, opioid_in, temp_in, dist_in, 0.0, dex_in, relax_in, remim_in))
+            entry = (clock, adj_in, eto_in, midaz_in, sevo_eeg, ket_in, opioid_in, temp_in, dist_in, 0.0, dex_in, relax_in, remim_in)
+            if len(hist) >= 2:
+                last = hist[-1]
+                prev = hist[-2]
+                if (
+                    last[9] == 0.0
+                    and prev[9] == 0.0
+                    and last[1] == adj_in == prev[1]
+                    and last[2] == eto_in == prev[2]
+                    and last[3] == midaz_in == prev[3]
+                    and last[4] == sevo_eeg == prev[4]
+                    and last[5] == ket_in == prev[5]
+                    and last[6] == opioid_in == prev[6]
+                    and last[7] == temp_in == prev[7]
+                    and last[8] == dist_in == prev[8]
+                    and last[10] == dex_in == prev[10]
+                    and last[11] == relax_in == prev[11]
+                    and last[12] == remim_in == prev[12]
+                ):
+                    hist[-1] = entry
+                else:
+                    hist.append(entry)
+            else:
+                hist.append(entry)
         target = clock - self.monitor_delay
         while len(hist) > 1 and hist[1][0] <= target:
             hist.popleft()

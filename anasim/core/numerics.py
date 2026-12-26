@@ -520,7 +520,7 @@ def minimize_bounded(
         if np.any(free):
             sub_h = inv_h[np.ix_(free, free)]
             direction[free] = -(sub_h @ g[free])
-        if float(g @ direction) >= 0.0:
+        if not np.all(np.isfinite(direction)) or not (float(g @ direction) < 0.0):
             inv_h = eye.copy()
             direction = -pg
 
@@ -573,8 +573,13 @@ def minimize_bounded(
                     sy = float(step_vec @ y_vec)
                     if sy > 1e-14 * float(np.linalg.norm(step_vec) * np.linalg.norm(y_vec)):
                         rho = 1.0 / sy
-                        v_mat = eye - rho * np.outer(step_vec, y_vec)
-                        inv_h = v_mat @ inv_h @ v_mat.T + rho * np.outer(step_vec, step_vec)
+                        if math.isfinite(rho):
+                            with np.errstate(over="ignore", invalid="ignore"):
+                                v_mat = eye - rho * np.outer(step_vec, y_vec)
+                                inv_h_cand = v_mat @ inv_h @ v_mat.T + rho * np.outer(step_vec, step_vec)
+                            inv_h = inv_h_cand if np.all(np.isfinite(inv_h_cand)) else eye.copy()
+                        else:
+                            inv_h = eye.copy()
                     else:
                         inv_h = eye.copy()
                     f_drop = abs(fx - f_new)

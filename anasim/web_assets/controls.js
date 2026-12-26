@@ -636,10 +636,12 @@ export class Controls {
     }
     const manualMod = $("manual-vent-module");
     if (manualMod) {
-      manualMod.ontoggle = () => {
-        if ($("manual-vent-summary")) $("manual-vent-summary").hidden = manualMod.open;
-        this.onViewChanged?.();
-      };
+      manualMod.ontoggle = () => this.onViewChanged?.();
+    }
+    const manualSummary = $("manual-vent-summary");
+    if (manualSummary) {
+      manualSummary.hidden = true;
+      setText(manualSummary, "");
     }
     const bair = $("c-bair");
     bair.onchange = () => this.sendSelect(
@@ -1439,7 +1441,7 @@ export class Controls {
     setData(this.el("defib-module"), "status", status);
     const energySelect = this.el("c-defib-energy");
     if (energySelect) {
-      setValue(energySelect, String(energy));
+      this.syncObservedSelect("c-defib-energy", String(energy), "observedDefibEnergy");
       setDisabled(energySelect, Boolean(this.ended) || status !== "idle");
     }
     const syncButtons = (this.syncButtons ??= [...this.el("c-sync").querySelectorAll("button")]);
@@ -1648,7 +1650,7 @@ export class Controls {
         const val = Number(ettDepth.value);
         if (!Number.isFinite(val)) return;
         return this.send("ett_depth", { depth_cm: val });
-      }, $("c-ett-depth-row") || ettDepth.closest(".airway-tools-panel"));
+      }, $("c-ett-depth-row") || ettDepth.closest(".airway-tools-drawer"));
     }
     const reposEtt = $("c-reposition-ett");
     if (reposEtt) reposEtt.onclick = () => this.performAction(reposEtt, "reposition_ett");
@@ -1731,6 +1733,12 @@ export class Controls {
     const isoLungSel = this.el("c-isolated-lung");
     const hasIsoDevice = intratrachealEtt && ol.mode && ol.mode !== "none";
     if (isoLungSel && ol.isolated_lung !== undefined) {
+      for (const opt of isoLungSel.options || []) {
+        opt.disabled = (
+          (ol.mode === "blocker_right" && opt.value === "left")
+          || (ol.mode === "blocker_left" && opt.value === "right")
+        );
+      }
       setValue(isoLungSel, ol.isolated_lung);
       setDisabled(isoLungSel, Boolean(this.ended || !hasIsoDevice));
     }
@@ -1771,7 +1779,14 @@ export class Controls {
       if (ac.two_hand_mask) tags.push("2-hand");
       if (intentionalOlv) {
         tags.push(`OLV (${ol.isolated_lung === "right" ? "L" : "R"})`);
-        if (ol.nondep_cpap > 0) tags.push(`CPAP ${round(ol.nondep_cpap, 0)}`);
+        if (ol.nondep_cpap > 0) {
+          const delivered = ol.nondep_cpap_delivered ?? ol.nondep_cpap;
+          tags.push(
+            delivered > 0
+              ? `CPAP ${round(delivered, 0)}`
+              : `CPAP ${round(ol.nondep_cpap, 0)} (no O₂)`,
+          );
+        }
       } else if (intratrachealEtt && ol.endobronchial) {
         tags.push(`ETT ${ol.ett_depth_cm} cm`);
       }
@@ -2143,7 +2158,7 @@ export class Controls {
     if (ec.heater_cooler_on && ec.outlet_temp_c !== undefined && ec.outlet_temp_c !== null) {
       readings.push([ec.rewarm_gradient ? "Outlet high" : "Outlet temp", Number(ec.outlet_temp_c).toFixed(1), "°C", ec.rewarm_gradient]);
     }
-    if ((isVV || isVA) && ec.pre_so2 !== undefined) readings.push(["Pre-O₂ SvO₂", Math.round(ec.pre_so2), "%"]);
+    if ((isVV || isVA) && Number.isFinite(ec.pre_so2)) readings.push(["Pre-O₂ SvO₂", Math.round(ec.pre_so2), "%"]);
     if (isCPB) readings.push([ec.reservoir_low ? "Reservoir low" : "Reservoir", Math.round(ec.reservoir_ml), "mL", ec.reservoir_low]);
     this.showReadings(this.el("ecmo-readout"), readings);
     setHidden(this.el("ecmo-suction"), !ec.venous_suction);
@@ -3158,11 +3173,17 @@ export class Controls {
       }
       const manualSummary = this.el("manual-vent-summary");
       if (manualSummary) {
-        const mText = c.bag_mask
-          ? `Bagging ${c.bag.rr}/min · ${c.bag.tv} mL`
-          : `Bag ${bagLabel.toLowerCase()} · APL ${aplStandby ? "standby" : c.apl === 0 ? "open" : `${c.apl}`}`;
-        setHidden(manualSummary, manualMod.open || (vent.on && !c.bag_mask && reservoir.state === "normal"));
-        setText(manualSummary, mText);
+        const mParts = [];
+        const bagSummary = bagLabel !== "Normal" ? `Bag ${bagLabel[0].toLowerCase()}${bagLabel.slice(1)}` : "";
+        if (c.bag_mask) {
+          mParts.push(`Bagging ${c.bag.rr}/min · ${c.bag.tv} mL`);
+          if (bagSummary) mParts.push(bagSummary);
+        } else {
+          if (bagSummary) mParts.push(bagSummary);
+          if (!aplStandby && c.apl > 0) mParts.push(`APL ${c.apl}`);
+        }
+        setHidden(manualSummary, mParts.length === 0);
+        setText(manualSummary, mParts.join(" · "));
       }
     }
     this.lastVentOn = vent.on;
@@ -3204,7 +3225,7 @@ export class Controls {
     }
     setHidden(this.el("running-infusions"), !running);
 
-    setValue(this.el("c-bair"), String(c.bair_hugger));
+    this.syncObservedSelect("c-bair", String(c.bair_hugger), "observedBair");
     setPressed(this.el("c-fluid-warmer"), c.fluid_warmer, c.fluid_warmer ? "Fluid warmer: On (37 °C)" : "Fluid warmer: Off");
     const tempSummary = this.el("temperature-summary");
     if (tempSummary) {
@@ -3219,7 +3240,7 @@ export class Controls {
     if (c.surface_cooling && tempMod && !tempMod.open) tempMod.open = true;
     const nibpIntEl = this.el("c-nibp-interval");
     if (nibpIntEl && c.nibp_interval !== undefined) {
-      setValue(nibpIntEl, String(c.nibp_interval));
+      this.syncObservedSelect("c-nibp-interval", String(c.nibp_interval), "observedNibpInterval");
     }
     setValue(this.el("c-maint"), round(c.maintenance_ml_hr, 0));
     const pendingFluid = Math.round(c.pending_infusions?.fluid_ml ?? 0);
@@ -3309,7 +3330,7 @@ export class Controls {
       setPressed(pneumoBtn, pActive, pActive ? "Desufflate" : "Insufflate CO₂");
       const pneumoIap = this.el("c-pneumo-iap");
       if (pActive && pneumoIap && c.pneumoperitoneum.target_iap !== undefined) {
-        setValue(pneumoIap, String(round(c.pneumoperitoneum.target_iap, 0)));
+        this.syncObservedSelect("c-pneumo-iap", String(round(c.pneumoperitoneum.target_iap, 0)), "observedPneumoIap");
       }
     }
     const peBtn = this.el("c-pe");
@@ -3389,7 +3410,10 @@ export class Controls {
     this.syncEventSection("airway", airway);
     // The disabled profile select already names active stimulation; list IAP when pneumoperitoneum is active.
     const stim = [];
-    if (c.disturbance.active) stim.push(disturbSelect.selectedOptions[0].text);
+    if (c.disturbance.active) {
+      const disturbLabel = disturbSelect.selectedOptions?.[0]?.text || profile;
+      if (disturbLabel) stim.push(disturbLabel);
+    }
     if (c.pneumoperitoneum?.active) stim.push(`IAP ${round(c.pneumoperitoneum.iap, 0)} mmHg`);
     this.syncEventSection("stimulation", stim, Boolean(c.pneumoperitoneum?.active));
     const equip = [];

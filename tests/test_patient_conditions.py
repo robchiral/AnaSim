@@ -837,8 +837,8 @@ def test_reverse_trendelenburg_prone_and_sitting_physiology_and_zeroing(engine_f
     """Hirvonen 2000 / Perilli 2000 / Ramos 2024 / Pelosi 1995, 1996 / Roth 2014 /
     Vieillard-Baron 2007 / Mazer 2003 / Buhre 2000 / Drummond 2019 / McCulloch 2010 /
     Liguori 1998 / Loke 2002: reverse Trendelenburg, prone, and sitting positions alter
-    venous return, FRC/Crs/ARDS shunt, ICP/CBF, prone CPR pressure, VAE entrainment,
-    hyperbaric spinal spread, and brain-level arterial transducer zeroing."""
+    venous return, FRC/Crs/ARDS shunt, ICP/CBF, prone CPR pressure, hyperbaric spinal
+    spread, and brain-level arterial transducer zeroing."""
     # 1. Reverse Trendelenburg: lowers CVP/CO/MAP/ICP; obese RT raises FRC & Crs; lowers hyperbaric spinal.
     rt = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
     advance_time(rt, 60.0, dt=2.0, monitors=False)
@@ -914,10 +914,11 @@ def test_reverse_trendelenburg_prone_and_sitting_physiology_and_zeroing(engine_f
         config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1, arterial_line_enabled=True),
         start=True,
     )
-    advance_time(sit, 60.0, dt=1.0)
+    advance_time(sit, 60.0, dt=2.0, monitors=False)
     s_co0, s_hr0, s_o2_0 = sit.state.co, sit.state.hr, sit.cerebral.tissue_oxygen
     sit.set_position("sitting")
-    advance_time(sit, 120.0, dt=1.0)
+    advance_time(sit, 110.0, dt=2.0, monitors=False)
+    advance_time(sit, 10.0, dt=0.5)
     assert sit.state.co < s_co0 * 0.90
     assert 56.0 <= sit.state.map <= 66.0
     assert sit.state.hr < s_hr0 + 2.5
@@ -1008,13 +1009,18 @@ def test_chronic_pulmonary_hypertension_vasopressors_fluid_overload_and_rv_ische
     res = {}
     for drug, rate in (("phenyl", 50.0), ("nore", 6.0), ("vaso", 0.04)):
         e = copy.deepcopy(ph)
-        pvr0, co0 = e.hemo._last_pvr, e.state.co
+        pvr0, co0, map0 = e.hemo._last_pvr, e.state.co, e.state.map
         e.set_drug_rate(drug, rate)
         advance_time(e, 300.0, dt=2.0, monitors=False)
-        res[drug] = (e.hemo._last_pvr / pvr0, e.state.co / co0, e.hemo.estimated_mpap_mmhg / e.state.map)
+        res[drug] = (
+            e.hemo._last_pvr / pvr0,
+            e.state.co / co0,
+            e.hemo.estimated_mpap_mmhg / e.state.map,
+            e.state.map - map0,
+        )
     assert res["phenyl"][0] > 1.08 and res["phenyl"][1] < 0.93
-    assert res["nore"][1] > res["phenyl"][1] + 0.06
-    assert res["vaso"][0] <= 1.01 and res["vaso"][2] < res["phenyl"][2]
+    assert res["nore"][1] > res["phenyl"][1] + 0.06 and res["nore"][3] > 5.0
+    assert res["vaso"][0] <= 1.01 and res["vaso"][2] < res["phenyl"][2] and res["vaso"][3] > 5.0
 
     # Rapid volume overload raises CVP >12 mmHg and drops CO via RV overdistension/septal shift.
     fl = copy.deepcopy(ph)

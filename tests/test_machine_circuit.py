@@ -369,7 +369,10 @@ def test_closed_circuit_multigas_transport_is_dt_invariant(engine_factory, advan
             e.pk_sevo.state.p_alv,
             e.pk_n2o.state.p_alv,
         ))
-    assert endpoints[1] == pytest.approx(endpoints[0], abs=0.004)
+    assert endpoints[0][0] < 0.018 and endpoints[0][1] < 0.28
+    assert endpoints[0][2] > 0.004 and endpoints[0][3] > 0.05
+    assert endpoints[1][0] == pytest.approx(endpoints[0][0], abs=5e-4)
+    assert endpoints[1][1:] == pytest.approx(endpoints[0][1:], abs=0.004)
 
 
 @pytest.mark.invariant
@@ -597,14 +600,16 @@ def test_gas_supply_failsafe_cutoff_pipeline_restore_and_low_pressure_flush():
 def test_gas_supply_switchover_and_drive_failover_dt_invariance():
     """Pipeline-to-cylinder switchover and O2-to-Air ventilator drive failover are dt-invariant."""
     vols = []
+    init_vol = O2_CYLINDER_CAPACITY_L * (44.0 / O2_CYLINDER_FULL_PSIG)
     for dt in (0.5, 20.0):
         g = GasSupplySystem()
         g.o2.set_pipeline(True, pressure_psig=42.0)
         g.o2.set_cylinder_valve(True)
-        g.o2.cylinder_volume_l = O2_CYLINDER_CAPACITY_L * (44.0 / O2_CYLINDER_FULL_PSIG)
+        g.o2.cylinder_volume_l = init_vol
         for _ in range(round(20.0 / dt)):
             g.step(dt, o2_fgf=6.0, o2_flush=0.0, air_fgf=0.0, n2o_fgf=0.0)
         vols.append(g.o2.cylinder_volume_l)
+    assert vols[0] < init_vol - 0.5
     assert vols[0] == pytest.approx(vols[1], abs=1e-3)
 
     # Mid-step ventilator drive-gas failover (O2 cylinder exhausting -> Air cylinder) is dt-invariant.
@@ -754,3 +759,22 @@ def test_vaporizer_sub_epsilon_snaps_to_zero(engine_factory):
     vap.set_vaporizer(2.0)
     assert vap.vaporizer.state.setting == pytest.approx(2.0)
     assert vap.circuit.vaporizer_on is True
+
+
+@pytest.mark.invariant
+def test_o2_flush_circuit_enrichment_is_dt_invariant(engine_factory, advance_time):
+    """Triggering a 1.3 s O2 flush enriches FiO2 identically across fine (0.1 s) and coarse (1.0 s) steps."""
+    fl_base = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=86), start=True)
+    fl_base.set_fgf(0.5, 2.0, 0.0)
+    advance_time(fl_base, 30.0, dt=0.5, monitors=False)
+    pre_flush_fio2 = fl_base.circuit.composition.fio2
+    fl_fine = copy.deepcopy(fl_base)
+    fl_coarse = copy.deepcopy(fl_base)
+    fl_fine.config.dt = 0.1
+    fl_coarse.config.dt = 1.0
+    fl_fine.trigger_o2_flush(1.3)
+    fl_coarse.trigger_o2_flush(1.3)
+    advance_time(fl_fine, 3.0, dt=0.1, monitors=False)
+    advance_time(fl_coarse, 3.0, dt=1.0, monitors=False)
+    assert fl_fine.circuit.composition.fio2 > pre_flush_fio2 + 0.04
+    assert fl_coarse.circuit.composition.fio2 == pytest.approx(fl_fine.circuit.composition.fio2, abs=0.015)

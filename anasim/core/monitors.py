@@ -204,16 +204,17 @@ def _capno_sampling_possible(engine: SimulationEngine, *, esophageal: bool | Non
     )
 
 
-def compute_capno_value(
+def _prepare_capno_inputs(
     engine: SimulationEngine,
     resp_state,
     dt: float,
-    substeps: int = 1,
-    *,
-    cpr_oscillating: bool = False,
-    port_share: float | None = None,
-) -> list[float]:
-    """Advance the capnograph with the gas that crossed the Y-piece; return CO2 at each waveform sample."""
+    port_share: float | None,
+) -> tuple[
+    bool,
+    tuple[float, float, float, float] | None,
+    tuple[float, float, float, float | None] | None,
+]:
+    """Return (esophageal, et_gases, (end_tidal, obstruction, port_share, expected_period_s) or None if interrupted)."""
     state = engine.state
     readout = engine.etco2_readout
     esophageal = is_esophageal_intubation(engine)
@@ -228,31 +229,56 @@ def compute_capno_value(
             disconnected=disconnected,
             idle_airway=disconnected and not (engine.vent.is_on or engine.bag_mask_active),
         )
+        return esophageal, et_gases, None
+    airway = engine.airway_status
+    end_tidal = engine.airway_crisis.esophageal_co2_mmhg if esophageal else resp_state.etco2
+    obstruction = 0.55 if esophageal else airway.capno_obstruction
+    # Gas lost around a facemask never passes the sampling port, so a
+    # large leak leaves dead-space gas at the port.
+    eff_port_share = 1.0 if esophageal else (delivered_fraction(engine) if port_share is None else port_share)
+    mandatory_period = engine.vent.mandatory_period_s
+    expected_period_s: float | None = (
+        mandatory_period
+        if mandatory_period is not None
+        else (60.0 / resp_state.rr if resp_state.rr > 0.0 else None)
+    )
+    return esophageal, et_gases, (end_tidal, obstruction, eff_port_share, expected_period_s)
+
+
+def _commit_capno_readout(engine: SimulationEngine, esophageal: bool) -> None:
+    state = engine.state
+    readout = engine.etco2_readout
+    state.display_etco2 = float(readout.value)
+    state.etco2_signal_valid = readout.valid
+    state.et_o2, state.et_sevo, state.et_n2o, state.et_mac = (
+        readout.et_gases if (readout.gas_valid and not esophageal) else (0.0, 0.0, 0.0, 0.0)
+    )
+
+
+def compute_capno_value(
+    engine: SimulationEngine,
+    resp_state,
+    dt: float,
+    substeps: int = 1,
+    *,
+    cpr_oscillating: bool = False,
+    port_share: float | None = None,
+) -> list[float]:
+    """Advance the capnograph with the gas that crossed the Y-piece; return CO2 at each waveform sample."""
+    esophageal, et_gases, params = _prepare_capno_inputs(engine, resp_state, dt, port_share)
+    if params is None:
         waves = [0.0] * substeps
     else:
+        end_tidal, obstruction, eff_port_share, expected_period_s = params
         capno = engine.capno
-        airway = engine.airway_status
-        end_tidal = engine.airway_crisis.esophageal_co2_mmhg if esophageal else resp_state.etco2
-        obstruction = 0.55 if esophageal else airway.capno_obstruction
-        # Gas lost around a facemask never passes the sampling port, so a
-        # large leak leaves dead-space gas at the port.
-        if esophageal:
-            port_share = 1.0
-        elif port_share is None:
-            port_share = delivered_fraction(engine)
-        mandatory_period = engine.vent.mandatory_period_s
-        expected_period_s: float | None = (
-            mandatory_period
-            if mandatory_period is not None
-            else (60.0 / resp_state.rr if resp_state.rr > 0.0 else None)
-        )
+        readout = engine.etco2_readout
         samples = engine.vent.samples
         if len(samples) <= 1:
             if not samples:
                 duration, vol_change = dt, 0.0
             else:
                 duration, raw_change, _, _, _ = samples[0]
-                vol_change = raw_change * port_share
+                vol_change = raw_change * eff_port_share
             value = capno.step(
                 duration,
                 vol_change,
@@ -280,7 +306,7 @@ def compute_capno_value(
                 samples,
                 dt=dt,
                 substeps=substeps,
-                port_share=port_share,
+                port_share=eff_port_share,
                 end_tidal=end_tidal,
                 obstruction=obstruction,
                 et_gases=et_gases,
@@ -288,11 +314,7 @@ def compute_capno_value(
                 cpr_oscillating=cpr_oscillating,
                 accept_decaying=esophageal,
             )
-    state.display_etco2 = readout.value
-    state.etco2_signal_valid = readout.valid
-    state.et_o2, state.et_sevo, state.et_n2o, state.et_mac = (
-        readout.et_gases if (readout.gas_valid and not esophageal) else (0.0, 0.0, 0.0, 0.0)
-    )
+    _commit_capno_readout(engine, esophageal)
     return waves
 
 
@@ -305,69 +327,56 @@ def compute_capno_light(
     port_share: float | None = None,
 ) -> float:
     """Advance live capnograph and EtCO2 readout from coarse ventilator volume intervals."""
-    state = engine.state
-    readout = engine.etco2_readout
-    esophageal = is_esophageal_intubation(engine)
-    et_gases = None if esophageal else (state.et_o2, state.et_sevo, state.et_n2o, state.et_mac)
-    if not _capno_sampling_possible(engine, esophageal=esophageal):
-        engine.capno.reset()
-        sealed_y = circuit_connected(engine)
-        mask_off = state.airway_mode == AirwayType.MASK and effective_mask_seal(engine) < 0.05
-        disconnected = (not sealed_y) or mask_off
-        readout.interrupt(
-            dt,
-            disconnected=disconnected,
-            idle_airway=disconnected and not (engine.vent.is_on or engine.bag_mask_active),
-        )
+    esophageal, et_gases, params = _prepare_capno_inputs(engine, resp_state, dt, port_share)
+    if params is None:
         co2_val = 0.0
     else:
+        end_tidal, obstruction, eff_port_share, expected_period_s = params
         capno = engine.capno
-        airway = engine.airway_status
-        end_tidal = engine.airway_crisis.esophageal_co2_mmhg if esophageal else resp_state.etco2
-        obstruction = 0.55 if esophageal else airway.capno_obstruction
-        if esophageal:
-            port_share = 1.0
-        elif port_share is None:
-            port_share = delivered_fraction(engine)
-        mandatory_period = engine.vent.mandatory_period_s
-        expected_period_s: float | None = (
-            mandatory_period
-            if mandatory_period is not None
-            else (60.0 / resp_state.rr if resp_state.rr > 0.0 else None)
-        )
+        readout = engine.etco2_readout
         deltas: list[tuple[float, float]] | tuple[tuple[float, float], ...] = engine.vent.flow_deltas or ((dt, 0.0),)
-        capno_step = capno.step
-        readout_update = readout.update
-        dead_space = capno.dead_space
-        for duration, raw_change in deltas:
-            if duration <= 0.0:
-                continue
-            value = capno_step(
-                duration,
-                raw_change * port_share,
-                end_tidal,
+        if len(deltas) == 1:
+            duration, raw_change = deltas[0]
+            if duration > 0.0:
+                value = capno.step(
+                    duration,
+                    raw_change * eff_port_share,
+                    end_tidal,
+                    obstruction=obstruction,
+                    cpr_oscillating=cpr_oscillating,
+                )
+                readout.update(
+                    duration,
+                    capno.exhaling,
+                    value,
+                    inhaled_l=capno._inhaled,
+                    dead_space_l=capno.dead_space,
+                    breath_index=capno.breath_index,
+                    et_gases=et_gases,
+                    expected_period_s=expected_period_s,
+                    cpr_oscillating=cpr_oscillating,
+                    accept_decaying=esophageal,
+                )
+        else:
+            step_capno_batch(
+                capno,
+                readout,
+                deltas,
+                dt=dt,
+                substeps=1,
+                port_share=eff_port_share,
+                end_tidal=end_tidal,
                 obstruction=obstruction,
-                cpr_oscillating=cpr_oscillating,
-            )
-            readout_update(
-                duration,
-                capno.exhaling,
-                value,
-                inhaled_l=capno._inhaled,
-                dead_space_l=dead_space,
-                breath_index=capno.breath_index,
                 et_gases=et_gases,
                 expected_period_s=expected_period_s,
                 cpr_oscillating=cpr_oscillating,
                 accept_decaying=esophageal,
+                coalesce=False,
+                emit_waves=False,
             )
         co2_val = float(capno.co2)
-    state.capno_co2 = co2_val
-    state.display_etco2 = float(readout.value)
-    state.etco2_signal_valid = readout.valid
-    state.et_o2, state.et_sevo, state.et_n2o, state.et_mac = (
-        readout.et_gases if (readout.gas_valid and not esophageal) else (0.0, 0.0, 0.0, 0.0)
-    )
+    engine.state.capno_co2 = co2_val
+    _commit_capno_readout(engine, esophageal)
     return co2_val
 
 
@@ -780,6 +789,10 @@ def step_cardiac_monitors(
             co_gate = clamp01((hemo_state.intrinsic_co - 0.05) / 0.35)
             perfusion_co = 0.0 if (physical_compressions or co_gate <= 0.0) else perfusion * co_gate
             arterial_static = arterial_static_pressure(hemo_state)
+            if tamp.is_present and not physical_compressions and hemo_sv > 0.0:
+                if tamp.arterial_stroke_scale != 1.0 or tamp.arterial_sbp_delta_mmhg != 0.0:
+                    hemo_map = max(arterial_static, hemo_map + 0.65 * tamp.arterial_sbp_delta_mmhg)
+                    hemo_sv = max(1.0, hemo_sv * tamp.arterial_stroke_scale)
             venous_mean = float(hemo_state.venous_pressure) if math.isfinite(hemo_state.venous_pressure) else 0.0
             cvp_mech_scale = (
                 co_gate
@@ -1458,27 +1471,30 @@ def _compute_alarm_values(
         st_alarm = (
             None
             if st_scale <= 0.01
-            else display_tenths(max(0.0, state.st_depression_mv) * 10.0) / 10.0
+            else round(display_tenths(max(0.0, state.st_depression_mv) * 10.0) / 10.0, 4)
         )
-    if bypass_silence or (not sealed and display_int(state.fio2 * 100.0) >= 18.0):
+    if bypass_silence:
         fio2_alarm: float | None = None
     else:
         fio2_pct = display_int(state.fio2 * 100.0)
-        fio2_min = engine.alarms.thresholds["FiO2_min"]
-        if update_bis_latch and fio2_pct >= fio2_min:
-            engine._fio2_armed = True
-        if not getattr(engine, "_fio2_armed", True) and 21.0 <= fio2_pct < fio2_min:
-            circuit = engine.circuit
-            inflow_total = circuit.fgf_total() + circuit.delivered_o2_flush_flow()
-            inflow_o2 = (
-                circuit.delivered_o2_flow()
-                + 0.21 * circuit.delivered_air_flow()
-                + circuit.delivered_o2_flush_flow()
-            )
-            washing_in = inflow_total >= 0.5 and (100.0 * inflow_o2 / inflow_total) >= fio2_min
-            fio2_alarm = None if washing_in else fio2_pct
+        if not sealed and fio2_pct >= 18.0:
+            fio2_alarm = None
         else:
-            fio2_alarm = fio2_pct
+            fio2_min = engine.alarms.thresholds["FiO2_min"]
+            if update_bis_latch and fio2_pct >= fio2_min:
+                engine._fio2_armed = True
+            if not getattr(engine, "_fio2_armed", True) and 21.0 <= fio2_pct < fio2_min:
+                circuit = engine.circuit
+                inflow_total = circuit.fgf_total() + circuit.delivered_o2_flush_flow()
+                inflow_o2 = (
+                    circuit.delivered_o2_flow()
+                    + 0.21 * circuit.delivered_air_flow()
+                    + circuit.delivered_o2_flush_flow()
+                )
+                washing_in = inflow_total >= 0.5 and (100.0 * inflow_o2 / inflow_total) >= fio2_min
+                fio2_alarm = None if washing_in else fio2_pct
+            else:
+                fio2_alarm = fio2_pct
     vals = getattr(engine, "_alarm_values", None)
     if vals is None:
         vals = {}

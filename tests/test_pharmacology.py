@@ -1130,10 +1130,13 @@ def test_repeat_rocuronium_after_sugammadex_recovers_like_naive(patient):
         r_prev.step(2.0, 0.0)
         t_prev.step_recovery(2.0, r_prev)
     r_prev.state.c1 += 42.0 / r_prev.v1
+    min_repeat_tof = 100.0
     for _ in range(1800):  # 60 min
         r_prev.step(2.0, 0.0)
         tof_repeat = t_prev.step_recovery(2.0, r_prev)
-    assert tof_repeat >= tof_naive - 2.0
+        min_repeat_tof = min(min_repeat_tof, tof_repeat)
+    assert min_repeat_tof < 5.0
+    assert tof_repeat == pytest.approx(tof_naive, abs=5.0)
 
 
 @pytest.mark.clinical
@@ -1666,19 +1669,8 @@ def test_pk_models_and_tof_handle_extreme_rates_huge_dt_and_nan_temp(engine_fact
 
 
 @pytest.mark.invariant
-def test_tci_nan_target_is_atomic_and_young_adult_crcl_matches_validation(patient):
-    """TCIController.step rejects NaN target without advancing _time, and young-adult
-    Patient.creatinine_clearance aligns with _validate_organ_function."""
-    from anasim.core.tci import TCIController
-
-    ctrl = TCIController(PropofolPKEleveld(patient), "effect_site")
-    ctrl.step(target=3.0, sim_time=10.0)
-    assert ctrl._time == pytest.approx(10.0)
-    with pytest.raises(ValueError):
-        ctrl.step(target=math.nan, sim_time=40.0)
-    assert ctrl._time == pytest.approx(10.0)
-    assert ctrl.target == pytest.approx(3.0)
-
+def test_young_adult_crcl_matches_organ_function_validation():
+    """Young-adult Patient.creatinine_clearance aligns with _validate_organ_function."""
     expected_crcl = 183.0 - 1.34 * 25.0
     young_default = Patient(age=25.0, weight=70.0, height=175.0, sex="male")
     assert young_default.creatinine_clearance() == pytest.approx(expected_crcl)
@@ -1735,3 +1727,9 @@ def test_ntg_zero_co_clearance_morphine_sux_large_dt_and_singular_decay(patient)
     deg.state.c1 = deg.state.ce = 2.0
     t_dec = deg.simulate_decay(0.5, max_seconds=30)
     assert math.isfinite(t_dec) and t_dec >= 0.5
+
+    # 4. Lidocaine epidural absorption stays finite and non-negative across extreme dt.
+    lido_big = LidocainePK(patient)
+    lido_big.add_epidural_dose(100.0)
+    lido_big.step(1e7, 0.0)
+    assert math.isfinite(lido_big.state.c1) and lido_big.state.c1 >= 0.0

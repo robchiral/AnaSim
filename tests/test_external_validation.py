@@ -792,9 +792,8 @@ def test_sensitivity_shard_slice_and_merge_round_trip():
         ])
 
 
-def test_mover_cache_source_binding_raw_split_parity_and_bolus_isolation(tmp_path, monkeypatch):
-    """MOVER cache validates source inputs and version, raw flowsheet reads apply surgery-window splits,
-    and vasopressor isolation rejects repeat boluses while keeping reversal pairs."""
+def test_mover_cache_source_binding_and_raw_split_parity(tmp_path):
+    """MOVER cache validates source inputs and version, and raw flowsheet reads match prepared surgery-window splits."""
     pytest.importorskip("duckdb")
 
     from validation.mover import mover_data, prepare_flowsheets

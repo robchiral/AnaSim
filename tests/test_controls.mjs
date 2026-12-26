@@ -430,8 +430,40 @@ test("every control section is available from the start, and starting the ventil
 
   controls.sync(makeState({ vent: { ...BASE_CONTROLS.vent, on: false } }), 10);
   assert.equal($("manual-vent-module").open, true);
+  assert.equal($("manual-vent-summary").hidden, true);
   controls.sync(makeState({ vent: { ...BASE_CONTROLS.vent, on: true } }), 20);
   assert.equal($("manual-vent-module").open, false);
+  // Async <details> toggle after folding must not reveal a normal/standby summary.
+  $("manual-vent-module").ontoggle?.();
+  assert.equal($("manual-vent-summary").hidden, true);
+  assert.equal($("manual-vent-summary").textContent, "");
+
+  // Active non-zero APL, abnormal bag, and continuous bagging surface concise tags.
+  controls.sync(makeState({ airway: "Mask", bag_mask: false, apl: 0, vent: { ...BASE_CONTROLS.vent, on: false } }), 25);
+  assert.equal($("manual-vent-summary").hidden, true);
+  controls.sync(makeState({ airway: "Mask", bag_mask: false, apl: 20, vent: { ...BASE_CONTROLS.vent, on: false } }), 30);
+  assert.equal($("manual-vent-summary").hidden, false);
+  assert.equal($("manual-vent-summary").textContent, "APL 20");
+  controls.sync(makeState({ airway: "None", bag_mask: false, apl: 20, vent: { ...BASE_CONTROLS.vent, on: false } }), 35);
+  assert.equal($("manual-vent-summary").hidden, true);
+  controls.sync(makeState({
+    airway: "ETT", bag_mask: false, apl: 70, vent: { ...BASE_CONTROLS.vent, on: true },
+    reservoir: { fill: 1, pressure: 48, state: "high" },
+  }), 40);
+  assert.equal($("manual-vent-summary").hidden, false);
+  assert.equal($("manual-vent-summary").textContent, "Bag high · 48 cmH₂O");
+  controls.sync(makeState({
+    airway: "Mask", bag_mask: true, apl: 20, bag: { rr: 12, tv: 500 },
+    vent: { ...BASE_CONTROLS.vent, on: false },
+  }), 45);
+  assert.equal($("manual-vent-summary").hidden, false);
+  assert.equal($("manual-vent-summary").textContent, "Bagging 12/min · 500 mL");
+  controls.sync(makeState({
+    airway: "Mask", bag_mask: true, apl: 0, bag: { rr: 12, tv: 500 },
+    vent: { ...BASE_CONTROLS.vent, on: false },
+  }), 50);
+  assert.equal($("manual-vent-summary").hidden, false);
+  assert.equal($("manual-vent-summary").textContent, "Bagging 12/min · 500 mL · Bag no pressure");
 });
 
 test("lines are placed and removed during the session, and air aspiration needs a central line", async (t) => {
@@ -767,7 +799,25 @@ test("airway tools and crisis procedures bind, reset on re-bind, and sync state"
     airway: "ETT",
     one_lung: {
       ett_depth_cm: 28.0, tip_to_carina_cm: 2.0, endobronchial: false,
-      mode: "dlt_left", isolated_lung: "right", dlt_size_fr: 39, nondep_cpap: 4,
+      mode: "dlt_left", isolated_lung: "right", dlt_size_fr: 39, nondep_cpap: 5, nondep_cpap_delivered: 0,
+    },
+  }), 0);
+  assert.match($("airway-tools-summary").textContent, /CPAP 5 \(no O₂\)/);
+  controls.sync(makeState({
+    airway: "ETT",
+    one_lung: {
+      ett_depth_cm: 28.0, tip_to_carina_cm: 2.0, endobronchial: false,
+      mode: "blocker_right", isolated_lung: "right", dlt_size_fr: 39, nondep_cpap: 0, nondep_cpap_delivered: 0,
+    },
+  }), 0);
+  const isoOpts = [...$("c-isolated-lung").options];
+  assert.equal(isoOpts.find((o) => o.value === "left").disabled, true);
+  assert.equal(isoOpts.find((o) => o.value === "right").disabled, false);
+  controls.sync(makeState({
+    airway: "ETT",
+    one_lung: {
+      ett_depth_cm: 28.0, tip_to_carina_cm: 2.0, endobronchial: false,
+      mode: "dlt_left", isolated_lung: "right", dlt_size_fr: 39, nondep_cpap: 4, nondep_cpap_delivered: 4,
     },
   }), 0);
   assert.equal($("c-nondep-cpap").value, "4");
@@ -1521,10 +1571,13 @@ test("Controls destroyed or ended blocks send and stops mid-sequence airway upda
     bronchospasm: 0,
     ards_shunt: 0,
   }), 10);
-  // Direct send while ended is ignored.
+  // Direct send while ended is ignored except dismiss_feedback.
   controls.ended = true;
   assert.equal(await controls.send("airway", { mode: "Mask" }), undefined);
   assert.equal(sent.length, 0);
+  assert.notEqual(await controls.send("dismiss_feedback", {}), undefined);
+  assert.deepEqual(sent, [["dismiss_feedback", {}]]);
+  sent.length = 0;
   // Mid-sequence airway editor submit aborts before sending the second command once ended flips true.
   controls.ended = false;
   $("c-obstruction").value = "40";
@@ -1578,10 +1631,14 @@ test("CasePanel freezeControls disables panel inputs, buttons, and ECG lead sele
   $("case-review-dialog").showModal = () => {};
 
   const panel = new CasePanel(async () => ({}), () => {}, BASE_INFO);
-  const ids = ["ecg-lead", "c-vent-power", "c-spinal-dose", "c-o2-flush"];
+  const ids = ["run", "ecg-lead", "c-vent-power", "c-spinal-dose", "c-o2-flush"];
   for (const id of ids) assert.equal($(id).disabled, false);
   panel.freezeControls();
   for (const id of ids) assert.equal($(id).disabled, true);
+  // Repeating freezeControls while already frozen still hides stale #clinical-feedback.
+  $("clinical-feedback").hidden = false;
+  panel.freezeControls();
+  assert.equal($("clinical-feedback").hidden, true);
   panel.destroy();
   for (const id of ids) assert.equal($(id).disabled, false);
 });
@@ -1738,36 +1795,13 @@ test("practice cases disable #c-vent-drive, session end hides feedback while all
   controls.sync(makeState({ gas_supply: { vent_drive_mode: "o2_only" } }), 1, false, {});
   assert.equal($("c-vent-drive").disabled, true);
 
-  // Ending the session hides #clinical-feedback and blocks normal commands while still allowing dismiss_feedback.
+  // Ending the session hides #clinical-feedback and ignores late showClinicalFeedback calls.
   controls.showClinicalFeedback({ level: "warning", message: "Check ventilation." });
   assert.equal($("clinical-feedback").hidden, false);
   controls.sync(makeState({ clinical_feedback: { level: "warning", message: "Check ventilation." } }), 5, true, {});
   assert.equal($("clinical-feedback").hidden, true);
   controls.showClinicalFeedback({ level: "blocked", message: "Late feedback." });
   assert.equal($("clinical-feedback").hidden, true);
-
-  const blockedCmd = await controls.send("airway", { mode: "Mask" });
-  assert.equal(blockedCmd, undefined);
-  assert.equal(sent.length, 0);
-  const dismissed = await controls.send("dismiss_feedback", {});
-  assert.notEqual(dismissed, undefined);
-  assert.deepEqual(sent, [["dismiss_feedback", {}]]);
-
-  // CasePanel.freezeControls disables #run and always hides #clinical-feedback even if already frozen.
-  const prevWin = globalThis.window;
-  globalThis.window = { addEventListener: () => {}, print: () => {} };
-  t.after(() => { globalThis.window = prevWin; });
-  $("case-review-dialog").close = () => {};
-  $("case-review-dialog").showModal = () => {};
-  const panel = new CasePanel(async () => ({}), () => {}, BASE_INFO);
-  assert.equal($("run").disabled, false);
-  panel.freezeControls();
-  assert.equal($("run").disabled, true);
-  $("clinical-feedback").hidden = false;
-  panel.freezeControls();
-  assert.equal($("clinical-feedback").hidden, true);
-  panel.destroy();
-  assert.equal($("run").disabled, false);
 });
 
 test("focused select reverts on rejection, pace-route defers output cap, ASRA clears epidural draft, and ropivacaine offers 0.75%", async (t) => {

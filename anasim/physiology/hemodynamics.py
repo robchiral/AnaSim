@@ -269,7 +269,7 @@ class HemodynamicModel:
         self.delta_tpr_vasopressors = 0.0
         self._reset_transient_effects()
         # Adrenoceptor occupancy and muscarinic block, 0-1.
-        self._beta_occupancy = 0.0
+        self._beta_occupancy = self._default_blockade.beta_occ
         self._vagal_block = 0.0
 
         # Fast HR effects (chemoreflex, baroreflex, vasoactive chronotropy).
@@ -324,7 +324,6 @@ class HemodynamicModel:
         # compensated chronic RV hypertrophy at rest sitting near the Ees/Ea 0.805 uncoupling cliff
         # (Tello 2019; Trip 2015; Oakland 2021).
         self._ph_base_pvr_factor = 6.0 if self._pulmonary_hypertension else 1.0
-        self._rv_ischemia = 0.0
         self._last_mpap_mmhg = 15.0 + (30.0 if self._pulmonary_hypertension else 0.0)
         self._delivery_alpha_dt: float = -1.0
         self._delivery_alphas: tuple[float, float, float, float, float, float, float, float] = (
@@ -705,6 +704,11 @@ class HemodynamicModel:
     def normal_base_co_l_min(self) -> float:
         """Resting cardiac output before heart-failure scaling (L/min)."""
         return self.base_co_l_min / self.failure.output_factor
+
+    @property
+    def resting_lap_mmhg(self) -> float:
+        """Patient resting left atrial / LV filling pressure (mmHg), including AS diastolic stiffness."""
+        return float(self._resting_lap)
 
     def circulation_fraction(self, co: float | None = None) -> float:
         """Transport scaling fraction (0-1) relative to the 30% low-flow threshold."""
@@ -1847,9 +1851,16 @@ class HemodynamicModel:
             return clamp(base_hct_visc * temp_visc, 0.55, 1.85)
         return clamp(base_hct_visc, 0.55, 1.15)
 
+    def _effective_hct_viscosity_tpr(self, current_hct: float, temp_c: float, *, hct_drop: float | None = None) -> float:
+        """Combined viscosity and acute normovolemic anemia vasodilatory TPR multiplier (Ickx 2000)."""
+        if hct_drop is None:
+            normo_gate = clamp01((self.patient_blood_volume / max(1.0, self.blood_volume_0) - 0.80) / 0.15)
+            hct_drop = clamp01((self._hct_ref - current_hct) / 0.12) * normo_gate * self._hf_anemia_reserve
+        return self._compute_blood_viscosity_tpr(current_hct, temp_c) * (1.0 - 0.22 * hct_drop)
+
     def sync_blood_viscosity(self, temp_c: float = 37.0) -> None:
         """Recompute hematocrit/temperature blood viscosity TPR factor immediately."""
-        new_visc = self._compute_blood_viscosity_tpr(self.arterial_hematocrit, temp_c)
+        new_visc = self._effective_hct_viscosity_tpr(self.arterial_hematocrit, temp_c)
         if abs(new_visc - self._hct_viscosity_tpr) > 1e-7:
             self._hct_viscosity_tpr = new_visc
             self.invalidate_state_cache()
@@ -2156,37 +2167,43 @@ class HemodynamicModel:
         prone_target = 1.0 if self.position == "prone" else 0.0
         sit_target = 1.0 if self.position == "sitting" else 0.0
         if dt > 0.0:
-            pos_alpha = -math.expm1(-dt / 12.0)
-            if self._trendelenburg_level != trend_target:
-                self._trendelenburg_level += (trend_target - self._trendelenburg_level) * pos_alpha
-                if trend_target == 0.0 and self._trendelenburg_level < 1e-5:
-                    self._trendelenburg_level = 0.0
-                elif trend_target == 1.0 and 1.0 - self._trendelenburg_level < 1e-5:
-                    self._trendelenburg_level = 1.0
+            if (
+                self._trendelenburg_level != trend_target
+                or self._reverse_trend_level != rt_target
+                or self._prone_level != prone_target
+                or self._sitting_level != sit_target
+            ):
+                pos_alpha = -math.expm1(-dt / 12.0)
+                if self._trendelenburg_level != trend_target:
+                    self._trendelenburg_level += (trend_target - self._trendelenburg_level) * pos_alpha
+                    if trend_target == 0.0 and self._trendelenburg_level < 1e-5:
+                        self._trendelenburg_level = 0.0
+                    elif trend_target == 1.0 and 1.0 - self._trendelenburg_level < 1e-5:
+                        self._trendelenburg_level = 1.0
+                if self._reverse_trend_level != rt_target:
+                    self._reverse_trend_level += (rt_target - self._reverse_trend_level) * pos_alpha
+                    if rt_target == 0.0 and self._reverse_trend_level < 1e-5:
+                        self._reverse_trend_level = 0.0
+                    elif rt_target == 1.0 and 1.0 - self._reverse_trend_level < 1e-5:
+                        self._reverse_trend_level = 1.0
+                if self._prone_level != prone_target:
+                    self._prone_level += (prone_target - self._prone_level) * pos_alpha
+                    if prone_target == 0.0 and self._prone_level < 1e-5:
+                        self._prone_level = 0.0
+                    elif prone_target == 1.0 and 1.0 - self._prone_level < 1e-5:
+                        self._prone_level = 1.0
+                if self._sitting_level != sit_target:
+                    self._sitting_level += (sit_target - self._sitting_level) * pos_alpha
+                    if sit_target == 0.0 and self._sitting_level < 1e-5:
+                        self._sitting_level = 0.0
+                    elif sit_target == 1.0 and 1.0 - self._sitting_level < 1e-5:
+                        self._sitting_level = 1.0
             if self._trendelenburg_adapted != self._trendelenburg_level:
                 self._trendelenburg_adapted += (self._trendelenburg_level - self._trendelenburg_adapted) * -math.expm1(
                     -dt / 300.0
                 )
                 if self._trendelenburg_level == 0.0 and self._trendelenburg_adapted < 1e-5:
                     self._trendelenburg_adapted = 0.0
-            if self._reverse_trend_level != rt_target:
-                self._reverse_trend_level += (rt_target - self._reverse_trend_level) * pos_alpha
-                if rt_target == 0.0 and self._reverse_trend_level < 1e-5:
-                    self._reverse_trend_level = 0.0
-                elif rt_target == 1.0 and 1.0 - self._reverse_trend_level < 1e-5:
-                    self._reverse_trend_level = 1.0
-            if self._prone_level != prone_target:
-                self._prone_level += (prone_target - self._prone_level) * pos_alpha
-                if prone_target == 0.0 and self._prone_level < 1e-5:
-                    self._prone_level = 0.0
-                elif prone_target == 1.0 and 1.0 - self._prone_level < 1e-5:
-                    self._prone_level = 1.0
-            if self._sitting_level != sit_target:
-                self._sitting_level += (sit_target - self._sitting_level) * pos_alpha
-                if sit_target == 0.0 and self._sitting_level < 1e-5:
-                    self._sitting_level = 0.0
-                elif sit_target == 1.0 and 1.0 - self._sitting_level < 1e-5:
-                    self._sitting_level = 1.0
         eff_mcfp = self._effective_mcfp(mcfp)
         p_peri_tamp = self._tamponade_p_peri
         if p_peri_tamp > 0.0:
@@ -4884,7 +4901,7 @@ class HemodynamicModel:
             hb_drop = clamp01((self._hb_ref - self._arterial_hb_conc) / 4.0) * normo_gate * self._hf_anemia_reserve
             # Acute normovolemic anemia lowers SVR via reduced viscosity and hypoxic
             # metabolic vasodilation, letting CO rise without elevating MAP (Ickx 2000).
-            self._hct_viscosity_tpr = self._compute_blood_viscosity_tpr(current_hct, temp_c) * (1.0 - 0.22 * hct_drop)
+            self._hct_viscosity_tpr = self._effective_hct_viscosity_tpr(current_hct, temp_c, hct_drop=hct_drop)
             self._anemia_sv_factor = 1.0 + 0.55 * hct_drop
             anemia_hr_target = 22.0 * hb_drop * (1.0 - 0.85 * anesthetic_depth) * sympathetic_hr_response * viability
 
@@ -5751,7 +5768,7 @@ class HemodynamicModel:
                 else raw_hr_fb
             )
             eff_hemorrhage_hr = (
-                1.0 + (hemorrhage_hr_mult - 1.0) * anoxic_intact * (sympathetic_hr_response if self._chronic_beta_blocker else 1.0)
+                1.0 + (hemorrhage_hr_mult - 1.0) * anoxic_intact
                 if hemorrhage_hr_mult > 1.0
                 else hemorrhage_hr_mult
             )
@@ -5921,6 +5938,8 @@ class HemodynamicModel:
         shiver = clamp_finite(float(shivering), 0.0, 1.0, 0.0)
         self._shiver_level = shiver
         self._reset_transient_effects()
+        init_blockade = self._default_blockade
+        self._beta_occupancy = init_blockade.beta_occ
         remi_vagal_raw = (
             cp_remi_pos
             if remifentanil_cp is None
@@ -5972,13 +5991,15 @@ class HemodynamicModel:
         tachycardia_depth = clamp01(mac_sevo_pos + prop_tachy_depth + total_opioid_cv / self.config.opioid_reflex_ce)
         # Venous return at the drug's stressed volume, relative to the reference
         # that keeps Su's response, sets the steady-state preload before evaluating NE.
-        self._update_venous_drug_effects(ce_prop, 0.0, 1.0, cn, nore_scale=self.acidosis_factor)
+        self._update_venous_drug_effects(
+            ce_prop, 0.0, 1.0, cn, nore_scale=self.acidosis_factor / init_blockade.alpha_dr,
+        )
         self._last_mcfp = self._calc_stressed_volume() / self.cv
         init_nore_preload_reserve, init_nore_basal_reserve = self._nore_preload_reserves()
         nore_delta_hr, nore_sv_factor, nore_svr_factor = self._calc_nore_effects(
             cn,
-            beta1_dr=self._default_blockade.beta1_dr,
-            alpha_dr=self._default_blockade.alpha_dr,
+            beta1_dr=init_blockade.beta1_dr,
+            alpha_dr=init_blockade.alpha_dr,
             anesthetic_depth=anesthetic_depth,
             nore_scale=self.acidosis_factor,
             preload_reserve=init_nore_preload_reserve,
@@ -6006,7 +6027,7 @@ class HemodynamicModel:
             return delta_p / self.venous_return_resistance * self._inv_base_co_l_min, s_keep
 
         shiver_hr, shiver_sv_factor, shiver_svr_factor = self._shivering_drive(
-            shiver, self._age_chronotropy, 1.0,
+            shiver, init_blockade.sympathetic_hr_response, init_blockade.beta_response,
         )
         base_temp = (
             float(temp_c)
@@ -6042,16 +6063,17 @@ class HemodynamicModel:
                 need_co2_keep=(d_co2_init > 0.0),
             )
         )
-        init_symp_hr = self._default_blockade.sympathetic_hr_response
+        init_symp_hr = init_blockade.sympathetic_hr_response
         init_chemo_hr = raw_chemo_hr * init_symp_hr
         init_chemo_tpr = 1.0 + raw_chemo_tpr
-        init_co2_sv = 1.0 + raw_chemo_sv * self._hf_anemia_reserve
+        init_co2_sv = 1.0 + raw_chemo_sv * self._hf_anemia_reserve * init_blockade.beta_response
         init_co2_tpr = 1.0 / (
             1.0
             + (
                 self.config.k_tpr_co2 * (0.55 + 0.45 * self._hf_beta_sv) * co2_vaso_drive
                 + self.config.k_tpr_co2_beta2
                 * hill_function(d_co2_init, self.config.paco2_beta2_c50, self.config.paco2_beta2_gamma)
+                * (1.0 / init_blockade.beta2_dr)
                 * (co2_symp_keep * co2_symp_keep)
                 if d_co2_init > 0.0
                 else 0.0
@@ -6151,7 +6173,7 @@ class HemodynamicModel:
         init_hct = self.get_hematocrit()
         self._arterial_hct = self._last_central_hct = init_hct
         self._arterial_hb_conc = self._last_central_hb_conc = self.hb_conc
-        self._hct_viscosity_tpr = self._compute_blood_viscosity_tpr(init_hct, base_temp)
+        self._hct_viscosity_tpr = self._effective_hct_viscosity_tpr(init_hct, base_temp)
         hypo_hr, hypo_sv = self._hypothermia_factors(base_temp)
         if vasoconstriction_threshold_c is not None and math.isfinite(vasoconstriction_threshold_c):
             vasoconstriction_threshold = float(vasoconstriction_threshold_c)
@@ -6189,7 +6211,14 @@ class HemodynamicModel:
                 else raw_hr_fb_z
             )
             hr_tone_z = min(self.base_hr * hr_fb_z, 1.85 * self.base_hr)
-            sinus_raw = hr_tone_z * self._drug_hr + init_delta_hr
+            hr_star_z = hr_tone_z * self._drug_hr
+            beta_hr_z = (
+                self.config.beta_block_hr_excess
+                * max(0.0, hr_star_z - self.config.beta_block_hr_ref)
+                * init_blockade.beta_occ
+                * self._age_chronotropy
+            )
+            sinus_raw = hr_star_z + init_delta_hr - beta_hr_z
             if sinus_raw > self._sinus_knee:
                 sinus_span = max(1.0, self._sinus_ceil - self._sinus_knee)
                 sinus_raw = self._sinus_knee + sinus_span * math.tanh((sinus_raw - self._sinus_knee) / sinus_span)

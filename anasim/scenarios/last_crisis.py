@@ -70,17 +70,23 @@ def _last_onset_reached(engine) -> bool:
     )
 
 
+def _remimazolam_tci_delivered(engine) -> bool:
+    starts = engine.actions.since_case(ACTION_EVENT_START, labels=("last_crisis",))
+    if not starts:
+        return False
+    return engine.tci_delivered_since("remimazolam", starts[-1].time, min_target=0.3)
+
+
 def _benzodiazepine_given(engine) -> bool:
     boluses = engine.actions.since_event("last_crisis", ACTION_DRUG_BOLUS, labels=("midazolam", "remimazolam"))
     midaz_inf = engine.actions.since_event("last_crisis", ACTION_INFUSION_RATE, labels=("midazolam",))
     remim_inf = engine.actions.since_event("last_crisis", ACTION_INFUSION_RATE, labels=("remimazolam",))
-    remim_tci = engine.actions.since_event("last_crisis", ACTION_TCI_TARGET, labels=("remimazolam",))
     bolus_total = sum(r.amount for r in boluses if r.amount > 0.0)
     return (
         bolus_total >= 1.0
         or infusion_delivered(midaz_inf, engine.state.time, 5.0)
         or infusion_delivered(remim_inf, engine.state.time, 0.5)
-        or any(r.amount >= 0.3 for r in remim_tci)
+        or _remimazolam_tci_delivered(engine)
     )
 
 
@@ -224,7 +230,17 @@ def create_last_crisis() -> Scenario:
         if not _benzodiazepine_given(engine):
             midaz_rates = engine.actions.since_event("last_crisis", ACTION_INFUSION_RATE, labels=("midazolam",))
             remim_rates = engine.actions.since_event("last_crisis", ACTION_INFUSION_RATE, labels=("remimazolam",))
-            if (midaz_rates and midaz_rates[-1].amount >= 5.0) or (remim_rates and remim_rates[-1].amount >= 0.5):
+            remim_ctrl = engine.tci.get("remimazolam")
+            remim_tci_pending = (
+                remim_ctrl is not None
+                and remim_ctrl.target >= 0.3
+                and engine.infusion_rates.get("remimazolam", 0.0) > 0.0
+            )
+            if (
+                (midaz_rates and midaz_rates[-1].amount >= 5.0)
+                or (remim_rates and remim_rates[-1].amount >= 0.5)
+                or remim_tci_pending
+            ):
                 missing.append("Await benzodiazepine delivery")
             else:
                 missing.append("Give midazolam or remimazolam IV to treat LAST seizures")

@@ -978,7 +978,7 @@ class FluidBalance:
                 u_before = self._strong_ion_unmixed[ion]
                 c_p = c_ecf + (u_before / vc_before if (u_before != 0.0 and vc_before > 0.0) else 0.0)
                 shed_u = (
-                    min(1.0, actual_volume / vc_before) * u_before
+                    min(1.0, water / vc_before) * u_before
                     if (u_before != 0.0 and vc_before > 0.0)
                     else 0.0
                 )

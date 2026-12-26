@@ -2,6 +2,7 @@
 
 import math
 from collections import deque
+from collections.abc import Sequence
 
 from anasim.core.utils import clamp_finite
 
@@ -786,7 +787,7 @@ class EtCO2Readout:
 def step_capno_batch(
     capno: Capnograph,
     readout: EtCO2Readout,
-    samples: list[tuple[float, float, float, float, float]],
+    samples: Sequence[tuple[float, float] | tuple[float, float, float, float, float]],
     *,
     dt: float,
     substeps: int,
@@ -797,6 +798,8 @@ def step_capno_batch(
     expected_period_s: float | None = None,
     cpr_oscillating: bool = False,
     accept_decaying: bool = False,
+    coalesce: bool = True,
+    emit_waves: bool = True,
 ) -> list[float]:
     """Fused Capnograph + EtCO2Readout batch advance across ventilator sub-samples."""
     _inf = math.inf
@@ -847,9 +850,9 @@ def step_capno_batch(
     waves: list[float] = []
     waves_append = waves.append
     elapsed = 0.0
-    substep_dt = dt / substeps
+    substep_dt = dt / substeps if substeps > 0 else dt
     next_t = substep_dt - 1e-9
-    max_hold = substeps - 1
+    max_hold = (substeps - 1) if emit_waves else 0
 
     c_inhaled = capno._inhaled
     c_inhale_dur_s = capno._inhale_dur_s
@@ -901,7 +904,7 @@ def step_capno_batch(
         raw_change = item[1]
         if not (0.0 < d < _inf and -_inf < raw_change < _inf):
             continue
-        if not cpr_oscillating:
+        if coalesce and not cpr_oscillating:
             tot_t += d
             if s_idx < n_samples and tot_t < bin_end - 1e-12:
                 nxt0 = samples[s_idx]
@@ -1109,10 +1112,7 @@ def step_capno_batch(
                     if d != last_nf_dt:
                         last_nf_dt = d
                         last_nf_decay = _exp(-d / 1.8)
-                    capno._window_volume = c_win_vol
-                    capno._window_co2 = c_win_co2
                     capno._decay_window(last_nf_decay)
-                    c_win_vol = capno._window_volume
                     c_win_co2 = capno._window_co2
                     c_port_co2 *= last_nf_decay
                     c_reentry_co2 *= last_nf_decay
@@ -1127,11 +1127,8 @@ def step_capno_batch(
             s0 = sample + diff0 * last_decay
             s1 = sample + (s1 - sample + last_z * diff0) * last_decay
             if c_no_flow_s > 1.5 and s1 < 0.25 and sample < 0.25:
-                capno._window_volume = c_win_vol
-                capno._window_co2 = c_win_co2
                 capno._decay_window(0.0)
-                c_win_vol = capno._window_volume
-                c_win_co2 = capno._window_co2
+                c_win_co2 = 0.0
                 c_port_co2 = 0.0
                 c_reentry_co2 = 0.0
                 s0 = s1 = 0.0
@@ -1232,7 +1229,7 @@ def step_capno_batch(
             r_exhale_dur_s = 0.0
         if exhaling_r and not r_exhaling and not cpr_oscillating:
             if r_insp_max_l > 0.0:
-                if dead_space <= 0.0 or r_insp_max_l > full_dead_space:
+                if r_insp_max_l > full_dead_space:
                     r_breath_was_full = True
                     r_had_shallow_insp = False
                 else:
@@ -1363,7 +1360,7 @@ def step_capno_batch(
                 r_had_shallow_insp = False
         if not exhaling_r:
             if new_inspiration:
-                if cpr_oscillating or dead_space <= 0.0 or inhaled_r > full_dead_space:
+                if cpr_oscillating or inhaled_r > full_dead_space:
                     r_breath_was_full = True
                     r_had_shallow_insp = False
                 else:
@@ -1446,7 +1443,8 @@ def step_capno_batch(
     capno._last_decay = last_decay
     capno._last_noflow_dt = last_nf_dt
     capno._last_noflow_decay = last_nf_decay
-    rem_waves = substeps - len(waves)
-    if rem_waves > 0:
-        waves.extend([s1] * rem_waves)
+    if emit_waves:
+        rem_waves = substeps - len(waves)
+        if rem_waves > 0:
+            waves.extend([s1] * rem_waves)
     return waves

@@ -363,13 +363,21 @@ def step_intravascular_volume(
     furo_veno = clamp01(furo_venous_eff) if math.isfinite(furo_venous_eff) else 0.0
     delivered_loop_ml_min = (loop_out_ml / dt_min) if (loop_out_ml > 0.0 and dt_min > 0.0) else 0.0
     furo_active = clamp01(max(furo_veno, delivered_loop_ml_min / 6.0))
-    if cfg.vol_clearance is None and inflam_leak_keep > 0.0 and circulation > 0.0:
+    plasma_alb_g_l = (
+        model.fluids.plasma_albumin_g_l if model.fluids.active_plasma_l > 0.0 else 42.0
+    )
+    if (
+        cfg.vol_clearance is None
+        and inflam_leak_keep > 0.0
+        and circulation > 0.0
+        and (vol_deficit_ml > 50.0 or furo_active > 0.0)
+    ):
         interstitial_avail_ml = max(0.0, (model.fluids.interstitial_l - 6.0) * 1000.0)
         initial_isf_l = max(1.0, model.fluids.initial_ecf_l - model.fluids.initial_plasma_l)
         isf_excess_ml = max(0.0, (model.fluids.interstitial_l - initial_isf_l) * 1000.0)
         isf_frac = (model.fluids.interstitial_l - initial_isf_l) / initial_isf_l
         size_scale = model.fluids.lean_mass_kg / 70.0
-        alb_p = model.fluids.plasma_albumin_g_l if model.fluids.active_plasma_l > 0.0 else 42.0
+        alb_p = plasma_alb_g_l
         hemo_rate_ml_min = 0.0
         starling_rate_2a = 0.0
         excess_isf_rate = 0.0
@@ -471,12 +479,15 @@ def step_intravascular_volume(
         if autotransfusion_ml > 0.0:
             model.fluids.shift_water(autotransfusion_ml)
             blood_volume += autotransfusion_ml
-            if edema_refill_ml > 0.0 and isf_excess_ml > 0.0:
+            plasma_alb_g_l = (
+                model.fluids.plasma_albumin_g_l if model.fluids.active_plasma_l > 0.0 else 42.0
+            )
+            if isf_excess_ml > 0.0:
                 cryst_i = max(0.0, model.crystalloid.interstitial_ml)
                 non_prot_third = max(0.0, model.total_third_space_ml - model._protein_third_space_ml)
                 tracked_isf = cryst_i + non_prot_third
                 if tracked_isf > 1e-9:
-                    from_tracked = min(edema_refill_ml, autotransfusion_ml, isf_excess_ml, tracked_isf)
+                    from_tracked = min(autotransfusion_ml, isf_excess_ml, tracked_isf)
                     cryst_share = cryst_i / tracked_isf
                     model.crystalloid.interstitial_ml = max(0.0, cryst_i - from_tracked * cryst_share)
                     model.total_third_space_ml = max(
@@ -488,9 +499,6 @@ def step_intravascular_volume(
     # returns over hours; hypoalbuminemia (<34 g/L) lowers colloid osmotic pressure
     # and inflammatory states (sepsis/anaphylaxis) increase alveolar-capillary permeability.
     eff_lap = model._effective_lap_tm()
-    plasma_alb_g_l = (
-        model.fluids.plasma_albumin_g_l if model.fluids.active_plasma_l > 0.0 else 42.0
-    )
     oncotic_drop = min(8.0, 0.28 * max(0.0, 34.0 - plasma_alb_g_l)) if plasma_alb_g_l < 34.0 else 0.0
     inflam = max(sepsis_sev, 0.7 * anaph_sev)
     eff_threshold = max(8.0, model._lung_water_threshold - oncotic_drop - 5.0 * inflam)

@@ -175,7 +175,7 @@ export class AlarmLimits {
         input.focus();
         return;
       }
-      limits[input.dataset.key] = value / Number(input.dataset.scale);
+      limits[input.dataset.key] = Number((value / Number(input.dataset.scale)).toFixed(4));
     }
     try {
       const result = await this.send("alarm_limits", { limits });

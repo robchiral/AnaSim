@@ -260,6 +260,7 @@ def test_neuraxial_block_spares_laryngoscopy_stimulus(engine_factory, advance_ti
     eff_unblocked = stimulus_effects(air, 0.5)
     air.give_spinal("bupivacaine", 15.0)
     advance_time(air, 400.0, dt=2.0, monitors=False)
+    assert air.neuraxial.sensory_level > 12.0
     air.start_disturbance("stim_intubation_pulse")
     air.state.time += 40.0
     eff_blocked = stimulus_effects(air, 0.5)
@@ -366,8 +367,6 @@ def test_cse_density_continuous_at_epidural_onset():
 def test_spinal_baricity_covariates_schnider_1996_and_norris_1990():
     """Hyperbaric spinal is height/weight-agnostic (Norris 1990), whereas isobaric/plain spinal
     spread falls with greater height and rises with greater weight (Schnider 1996)."""
-    from anasim.physiology.neuraxial import NeuraxialModel
-
     short_heavy = NeuraxialModel(age=40.0, height_cm=155.0, weight_kg=95.0)
     tall_light = NeuraxialModel(age=40.0, height_cm=195.0, weight_kg=70.0)
     for model in (short_heavy, tall_light):
@@ -417,8 +416,6 @@ def test_multi_drug_epidural_independent_pools_preserve_mixed_kinetics():
 @pytest.mark.invariant
 def test_spinal_split_dose_additivity_badheka_2017():
     """Equal-total split spinal boluses match single-bolus sensory spread across micro, routine, and high doses (Badheka 2017)."""
-    from anasim.physiology.neuraxial import NeuraxialModel
-
     for single_dose, half_dose, duration_s, tol in (
         (10.0, 5.0, 900.0, 0.05),
         (0.2, 0.1, 600.0, 0.05),
@@ -561,8 +558,6 @@ def test_kurz_1993_vassilieff_1995_spinal_thermoregulation():
 @pytest.mark.invariant
 def test_cross_drug_neuraxial_topup_stays_monotonic():
     """Cross-drug spinal/epidural top-ups preserve established block height and high-spinal depth."""
-    from anasim.physiology.neuraxial import NeuraxialModel
-
     for first_drug, second_drug in (
         ("bupivacaine", "lidocaine"),
         ("lidocaine", "bupivacaine"),
@@ -601,7 +596,6 @@ def test_cross_drug_neuraxial_topup_stays_monotonic():
 def test_gestational_age_scales_neuraxial_spread_and_aortocaval_guidance(engine_factory):
     """Pregnancy neuraxial spread rises smoothly with gestational age (Fagraeus 1983;
     Hirabayashi 1995; Lee 2009b) without requiring left-lateral tilt at 8 wk."""
-    from anasim.physiology.neuraxial import NeuraxialModel
     from anasim.scenarios.neuraxial import create_high_spinal
 
     spinal_levels = []
@@ -898,46 +892,80 @@ def test_epidural_surgical_topup_is_monotone_in_block_density():
     assert nm.density > dens_before + 0.10
     assert nm.surgical_analgesia("lower_abdominal") > 0.7
 
+    # Cross-drug lidocaine bolus + bupivacaine infusion shares the summed pool ceiling without double-stacking.
+    cross = NeuraxialModel(age=40.0, height_cm=170.0, weight_kg=70.0)
+    cross.place_epidural(True)
+    cross.give_epidural_bolus(drug="lidocaine", volume_ml=15.0, concentration_pct=2.0)
+    cross.set_epidural_infusion(10.0, drug="bupivacaine", concentration_pct=0.125)
+    for _ in range(180):
+        cross.step(10.0)
+    assert cross.sensory_level < 21.0
+    assert cross.unconsciousness == 0.0
+
+
+def _run_spinal_fixation(
+    baricity: str,
+    tilt_at_s: float | None,
+    *,
+    return_supine_at_s: float | None = None,
+    dt: float = 1.0,
+) -> tuple[float, float]:
+    nm = NeuraxialModel()
+    nm.give_spinal("bupivacaine", 12.5, baricity=baricity)
+    peak = 0.0
+    level = 0.0
+    n_steps = round(2400.0 / dt)
+    for idx in range(n_steps):
+        t = idx * dt
+        if tilt_at_s is not None and t >= tilt_at_s and (return_supine_at_s is None or t < return_supine_at_s):
+            level = 1.0
+        else:
+            level = 0.0
+        nm.step(dt, circulation=1.0, trendelenburg_level=level)
+        peak = max(peak, nm.sensory_level)
+    return peak, nm.sensory_level
+
 
 @pytest.mark.clinical
 def test_hyperbaric_spinal_early_trendelenburg_spread_and_fixation(engine_factory, advance_time):
     """Early head-down Trendelenburg advances hyperbaric spinal cephalad spread ~1.5-2.3
     dermatomes and retains the gained level after returning supine (Sinclair 1982), tapers as
-    CSF fixation progresses over 5-30 min (Kim 2007a; Ariyama 2009; Veering 1988), leaves
-    isobaric spinal unchanged, and is dt-invariant."""
-    def _run_spinal(baricity: str, tilt_at_s: float | None, *, return_supine_at_s: float | None = None, dt: float = 1.0):
-        eng = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
-        eng.give_spinal("bupivacaine", 12.5, baricity=baricity)
-        peak = 0.0
-        for s in range(0, 2400, 10):
-            if tilt_at_s is not None and s == int(tilt_at_s):
-                eng.set_position("trendelenburg")
-            if return_supine_at_s is not None and s == int(return_supine_at_s):
-                eng.set_position("supine")
-            advance_time(eng, 10.0, dt=dt, monitors=False)
-            peak = max(peak, eng.neuraxial.sensory_level)
-        return peak, eng.neuraxial.sensory_level
-
-    sup_peak, sup_end = _run_spinal("hyperbaric", None)
-    t0_peak, _ = _run_spinal("hyperbaric", 0.0)
-    t0_ret_peak, _ = _run_spinal("hyperbaric", 0.0, return_supine_at_s=600.0)
-    t5_peak, _ = _run_spinal("hyperbaric", 300.0)
-    t30_peak, t30_end = _run_spinal("hyperbaric", 1800.0)
-    t0_dt02_peak, _ = _run_spinal("hyperbaric", 0.0, dt=0.2)
-    t0_dt20_peak, _ = _run_spinal("hyperbaric", 0.0, dt=2.0)
+    CSF fixation progresses over 5-30 min (Kim 2007a; Ariyama 2009; Veering 1988), and leaves
+    isobaric spinal unchanged."""
+    sup_peak, sup_end = _run_spinal_fixation("hyperbaric", None)
+    t0_peak, _ = _run_spinal_fixation("hyperbaric", 0.0)
+    t0_ret_peak, _ = _run_spinal_fixation("hyperbaric", 0.0, return_supine_at_s=600.0)
+    t5_peak, _ = _run_spinal_fixation("hyperbaric", 300.0)
+    t30_peak, t30_end = _run_spinal_fixation("hyperbaric", 1800.0)
 
     assert 1.5 <= (t0_peak - sup_peak) <= 2.4
     assert t0_ret_peak == pytest.approx(t0_peak, abs=0.10)
     assert sup_peak + 0.6 < t5_peak < t0_peak - 0.5
     assert abs(t30_peak - sup_peak) < 0.05 and (t30_end - sup_end) < 0.25
-    assert t0_dt02_peak == pytest.approx(t0_dt20_peak, abs=0.05)
 
-    iso_sup_peak, iso_sup_end = _run_spinal("isobaric", None)
-    iso_t0_peak, iso_t0_end = _run_spinal("isobaric", 0.0)
+    iso_sup_peak, iso_sup_end = _run_spinal_fixation("isobaric", None)
+    iso_t0_peak, iso_t0_end = _run_spinal_fixation("isobaric", 0.0)
     assert iso_t0_peak == pytest.approx(iso_sup_peak, abs=1e-9)
     assert iso_t0_end == pytest.approx(iso_sup_end, abs=1e-9)
 
-    # Multi-drug hyperbaric top-ups under Trendelenburg respect the 54.0 aggregate depot ceiling.
+    # Full-engine position wiring: Trendelenburg advances hyperbaric spinal sensory spread.
+    eng_sup = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    eng_tilt = copy.deepcopy(eng_sup)
+    eng_sup.give_spinal("bupivacaine", 12.5, baricity="hyperbaric")
+    eng_tilt.give_spinal("bupivacaine", 12.5, baricity="hyperbaric")
+    eng_tilt.set_position("trendelenburg")
+    advance_time(eng_sup, 600.0, dt=2.0, monitors=False)
+    advance_time(eng_tilt, 600.0, dt=2.0, monitors=False)
+    assert 1.2 <= (eng_tilt.neuraxial.sensory_level - eng_sup.neuraxial.sensory_level) <= 2.5
+
+
+@pytest.mark.invariant
+def test_hyperbaric_spinal_trendelenburg_dt_invariance_and_depot_cap():
+    """Hyperbaric spinal Trendelenburg spread is dt-invariant and multi-drug top-ups respect the 54.0 ceiling."""
+    t0_dt02_peak, _ = _run_spinal_fixation("hyperbaric", 0.0, dt=0.2)
+    t0_dt20_peak, _ = _run_spinal_fixation("hyperbaric", 0.0, dt=2.0)
+    assert t0_dt02_peak == pytest.approx(t0_dt20_peak, abs=0.05)
+
     nm = NeuraxialModel()
     nm.give_spinal("bupivacaine", 50.0, baricity="hyperbaric")
     nm.give_spinal("lidocaine", 200.0, baricity="hyperbaric")

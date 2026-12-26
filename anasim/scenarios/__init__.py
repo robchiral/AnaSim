@@ -53,6 +53,7 @@ class ScenarioSpec:
     category: Literal["routine", "crisis"] | None = None  # Defaults to crisis when surgery=True
     arterial_line: bool = False  # Case starts with an invasive arterial line in place
     central_line: bool = False  # Case starts with a central line in place
+    position: str | None = None  # Required starting surgical position, if any
 
 
 def _lazy_builder(module: str, attr: str, *args: object) -> Callable[[], Scenario]:
@@ -215,6 +216,7 @@ SCENARIO_REGISTRY = (
         "balanced",
         _lazy_builder("airway", "create_right_mainstem_intubation"),
         surgery=True,
+        position="supine",
     ),
     ScenarioSpec(
         "olv_hypoxemia",
@@ -225,6 +227,7 @@ SCENARIO_REGISTRY = (
         _lazy_builder("thoracic_embolism", "create_olv_hypoxemia"),
         surgery=True,
         arterial_line=True,
+        position="left_lateral",
     ),
     ScenarioSpec(
         "tension_pneumothorax",
@@ -245,6 +248,7 @@ SCENARIO_REGISTRY = (
         _lazy_builder("thoracic_embolism", "create_venous_air_embolism"),
         surgery=True,
         central_line=True,
+        position="sitting",
     ),
     ScenarioSpec(
         "pulmonary_embolism",
@@ -265,6 +269,7 @@ SCENARIO_REGISTRY = (
         category="crisis",
         arterial_line=True,
         central_line=True,
+        position="supine",
     ),
     ScenarioSpec(
         "high_spinal",

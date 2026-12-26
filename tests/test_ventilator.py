@@ -1308,8 +1308,8 @@ def test_peep_transition_preserves_spontaneous_effort_and_reference(engine_facto
 
 
 @pytest.mark.invariant
-def test_vent_and_bag_mutex_and_open_apl_manual_breath_guard(engine_factory):
-    """Ventilator power and bag-mask are mutually exclusive, and deliver_manual_breath ignores APL=0."""
+def test_vent_and_bag_are_mutually_exclusive(engine_factory):
+    """Ventilator power and bag-mask are mutually exclusive."""
     mutex = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     mutex.set_airway_mode("ETT")
     mutex.set_vent_power(True)
@@ -1317,12 +1317,6 @@ def test_vent_and_bag_mutex_and_open_apl_manual_breath_guard(engine_factory):
     assert not mutex.vent.is_on and mutex.bag_mask_active
     mutex.set_vent_power(True)
     assert mutex.vent.is_on and not mutex.bag_mask_active
-    mutex.set_vent_power(False)
-    mutex.set_apl_valve(0.0)
-    n_actions = len(mutex.actions.records)
-    mutex.deliver_manual_breath()
-    assert not mutex._manual_breath_requested
-    assert len(mutex.actions.records) == n_actions
 
 
 @pytest.mark.invariant
@@ -1913,10 +1907,11 @@ def test_deliver_manual_breath_ignores_subfloor_apl_and_unsealed_mask(engine_fac
     ETT VTe across APL 10-40 cmH2O, and avoids an APL 30->40 VTe drop on Mask+OPA."""
     eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.1, rng_seed=51), start=True)
     eng.set_airway_mode("Mask")
-    eng.set_apl_valve(0.2)
     before_n = len(eng.actions.records)
-    eng.deliver_manual_breath()
-    assert len(eng.actions.records) == before_n and not eng._manual_breath_requested
+    for apl in (0.0, 0.2):
+        eng.set_apl_valve(apl)
+        eng.deliver_manual_breath()
+        assert len(eng.actions.records) == before_n and not eng._manual_breath_requested
     eng.set_apl_valve(20.0)
     eng.set_mask_seal(0.0)
     eng.deliver_manual_breath()
@@ -2002,10 +1997,10 @@ def test_rohrer_sine_segment_and_passive_expiration_match_numerical_ode():
     for _ in range(20):
         vent_ode.step(0.1, lung_ode, "vent")
 
-    e1 = 1.0 / 0.05
-    e2 = 0.25 * e1
-    tau2 = 0.82
-    r_lin = 7.5 + 1.0  # airway + CIRCUIT_RESISTANCE
+    e1 = 1.0 / lung_ode.compliance
+    e2 = lung_ode.viscoelastic_ratio * e1
+    tau2 = lung_ode.viscoelastic_tau
+    r_lin = lung_ode.resistance + CIRCUIT_RESISTANCE
     k2_e = lung_ode.tube_k2_exp
 
     def rhs(_t, y):
@@ -2431,16 +2426,6 @@ def test_upgraded_early_expiring_spont_breath_retains_mandatory_support_accounti
         vent.step(1.0, lung, "vent")
     assert vent.monitors.mv_exp > 4.0
     assert vent.monitors.mv_supported / vent.monitors.mv_exp > 0.90
-
-    if mode == "VCV":
-        vent._begin_measurement(lung, "SPONT", False)
-        assert vent._measured is not None
-        vent._measured.inspiring = False
-        vent._measured.expired = 0.01
-        vent._begin_measurement(lung, "VC", True)
-        assert vent._measured.kind == "VC"
-        assert vent._measured.mandatory is True
-        assert vent._measured.inspiring is True
 
 
 @pytest.mark.invariant

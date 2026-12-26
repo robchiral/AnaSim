@@ -463,18 +463,13 @@ class LungAeration:
             absorption = absorption_p = 0.0
 
         comp_rate_base = self._obesity_comp_rate
-        comp_deficit = (
-            min(1.0, (eff_closing_p - eep_pressure) / eff_closing_p)
-            if (eep_pressure < eff_closing_p and eff_closing_p > 0.0)
-            else 0.0
-        )
         onset = self.OBESITY_COMPRESSION_ONSET_DEFICIT
-        if comp_deficit > onset and comp_rate_base > 0.0 and closed_max > 0.0:
-            spatial_frac = (comp_deficit - onset) / (self.OBESITY_COMPRESSION_SAT_DEFICIT - onset)
+        if deficit_frac > onset and comp_rate_base > 0.0 and closed_max > 0.0:
+            spatial_frac = (deficit_frac - onset) / (self.OBESITY_COMPRESSION_SAT_DEFICIT - onset)
             if spatial_frac > 1.0:
                 spatial_frac = 1.0
             comp_target = self.OBESITY_COMPRESSION_SHARE * closed_max * spatial_frac
-            raw_comp = comp_rate_base * comp_deficit
+            raw_comp = comp_rate_base * deficit_frac
             compression = raw_comp if atel < comp_target else 0.0
             compression_p = raw_comp if p_atel < s * comp_target else 0.0
         else:
@@ -666,21 +661,23 @@ class LungAeration:
             return self.distending_recoil_scale
         return self.distending_recoil_scale * (c_open / raw_open)
 
-    @property
-    def effective_chest_wall_stiffness(self) -> float:
-        """Total elastance ratio combining baseline, multiplicative, and additive chest-wall elastance."""
+    def _chest_wall_stiffness_for(self, c_open: float) -> float:
         cw_s = self.chest_wall_stiffness
-        base_stiff = (max(0.2, cw_s) if math.isfinite(cw_s) else 1.0) * self.baseline_chest_wall_stiffness
+        base_stiff = ((cw_s if cw_s > 0.2 else 0.2) if math.isfinite(cw_s) else 1.0) * self.baseline_chest_wall_stiffness
         ecw_add = self.chest_wall_elastance_add
         if not (0.0 < ecw_add < math.inf):
             if math.isinf(ecw_add) and ecw_add > 0.0:
                 ecw_add = 1e4
             else:
                 return base_stiff
-        c_open = self._open_compliance
         if c_open <= 0.0:
             return base_stiff
         return base_stiff + c_open * ecw_add * self._lean_elastance_scale
+
+    @property
+    def effective_chest_wall_stiffness(self) -> float:
+        """Total elastance ratio combining baseline, multiplicative, and additive chest-wall elastance."""
+        return self._chest_wall_stiffness_for(self._open_compliance)
 
     @property
     def static_compliance(self) -> float:
@@ -688,15 +685,7 @@ class LungAeration:
         c_open = self._open_compliance
         if c_open <= 0.0:
             return 0.0
-        cw_s = self.chest_wall_stiffness
-        base_stiff = (max(0.2, cw_s) if math.isfinite(cw_s) else 1.0) * self.baseline_chest_wall_stiffness
-        ecw_add = self.chest_wall_elastance_add
-        if not (0.0 < ecw_add < math.inf):
-            if math.isinf(ecw_add) and ecw_add > 0.0:
-                ecw_add = 1e4
-            else:
-                return c_open / base_stiff
-        return c_open / (base_stiff + c_open * ecw_add * self._lean_elastance_scale)
+        return c_open / self._chest_wall_stiffness_for(c_open)
 
     def static_mechanics(self, volume: float) -> tuple[float, float]:
         """Static recoil and tangent compliance at an absolute gas volume (L)."""
@@ -715,18 +704,7 @@ class LungAeration:
                 compliance = 1e-4
                 c_open = 1e-4
             else:
-                base_stiff = (
-                    (cw_s if cw_s > 0.2 else 0.2) if math.isfinite(cw_s) else 1.0
-                ) * self.baseline_chest_wall_stiffness
-                if not (0.0 < ecw_add < math.inf):
-                    stiff = (
-                        base_stiff + raw_c_open * 1e4 * self._lean_elastance_scale
-                        if (math.isinf(ecw_add) and ecw_add > 0.0)
-                        else base_stiff
-                    )
-                else:
-                    stiff = base_stiff + raw_c_open * ecw_add * self._lean_elastance_scale
-                static_c = raw_c_open / stiff
+                static_c = raw_c_open / self._chest_wall_stiffness_for(raw_c_open)
                 compliance = static_c if static_c > 1e-4 else 1e-4
                 c_open = raw_c_open if raw_c_open > compliance else compliance
             self._sm_raw_c_open = raw_c_open

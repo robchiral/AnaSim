@@ -409,6 +409,7 @@ def test_hypokalemia_and_severe_hypocalcemia_raise_vt_vf_risk_modulated_by_mg():
 
 
 @pytest.mark.clinical
+@pytest.mark.invariant
 def test_adenosine_av_pause_route_potency_arrhythmia_selectivity_and_bronchospasm(engine_factory, advance_time):
     """Rapid IV adenosine produces a single dt-invariant AV pause without flagging arrest, with
     faster, stronger central-line block (McIntosh-Yellin 1993), dose-dependent SVT conversion
@@ -729,7 +730,7 @@ def test_adenosine_route_potency_under_hypothermia_st_blanking_and_pea_to_vf_log
     vf_eng.set_rhythm("VFIB")
     vf_eng.give_drug_bolus("adenosine", 12.0)
     for _ in range(80):
-        vf_eng.step(0.25)
+        advance_time(vf_eng, 0.25, dt=0.25, monitors=False)
         assert vf_eng.state.adenosine_ce == 0.0
 
     # 4. PEA (<15 s) degenerating into VF logs ACTION_CIRCULATION_LOST once.

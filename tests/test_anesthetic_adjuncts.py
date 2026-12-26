@@ -835,7 +835,6 @@ def test_ketamine_blunted_under_established_volatile_and_tiva(engine_factory, ad
         config=SimulationConfig(mode="steady_state", maint_type="balanced", maintenance_fluid_ml_hr=0.0, rng_seed=1),
         start=True, age=40.0, weight=70.0, height=175.0, sex="male",
     )
-    sevo.set_drug_rate("remi", 0.0)
     sevo.set_vaporizer(2.4)
     advance_time(sevo, 900.0, dt=5.0, monitors=False)
     s_min_m, s_max_m, _, s_max_hr = _ketamine_delta_vs_ctrl(advance_time, sevo, 140.0)
@@ -1107,7 +1106,8 @@ def test_remimazolam_induction_hemodynamics_bis_thermoregulation_and_hepatic_pk(
     assert eng.state.hr > hr0 * 1.10
     assert eng.state.co >= co0 * 0.96
     assert eng.state.svr < svr0 * 0.92
-    assert eng.event_active("malignant_hyperthermia") is False
+    with pytest.raises(ValueError, match=r"sevoflurane|succinylcholine"):
+        eng.start_malignant_hyperthermia()
 
     # 2. Remimazolam + remifentanil preserves higher MAP, BIS, and VC threshold than propofol TIVA (Lee 2022b).
     rmz = engine_factory(
@@ -1152,15 +1152,14 @@ def test_remimazolam_induction_hemodynamics_bis_thermoregulation_and_hepatic_pk(
 
 
 @pytest.mark.clinical
-def test_remimazolam_flumazenil_reversal_resedation_ecmo_and_ringers_advisory(
+def test_remimazolam_flumazenil_reversal_resedation_and_ringers_advisory(
     engine_factory, advance_time,
 ):
-    """Oh 2023 / Li 2026 / Nørholt 2026 / Sasaki 2021: flumazenil promptly reverses remimazolam
-    hypnosis, high-dose infusions can partially re-sedate as flumazenil washes out, ECMO circuit
-    sequestration lowers plasma concentration, and Ringer's co-administration triggers an advisory."""
+    """Oh 2023 / Li 2026 / Sasaki 2021: flumazenil promptly reverses remimazolam hypnosis,
+    high-dose infusions can partially re-sedate as flumazenil washes out, and Ringer's
+    co-administration triggers a non-blocking precipitation advisory."""
     from anasim.core.clinical_actions import check_fluid_administration
 
-    # Flumazenil reversal and partial re-sedation after prolonged high-rate infusion.
     eng = _awake(engine_factory, advance_time, age=45.0, weight=70.0, height=172.0, sex="male")
     eng.set_airway_mode("ETT")
     eng.set_vent_settings(mode="VCV", vt=0.50, rr=12, peep=5.0, ie="1:2")
@@ -1168,7 +1167,7 @@ def test_remimazolam_flumazenil_reversal_resedation_ecmo_and_ringers_advisory(
     eng.set_drug_rate("remimazolam", 12.0)
     advance_time(eng, 90.0, dt=1.0, monitors=False)
     eng.set_drug_rate("remimazolam", 2.0)
-    advance_time(eng, 1800.0, dt=5.0, monitors=False)
+    advance_time(eng, 1800.0, dt=10.0, monitors=False)
     assert eng.state.loc > 0.85
     # Sasaki 2021 Ringer's precipitation advisory while remimazolam is infusing.
     fb_ringers = check_fluid_administration(eng, "plasmalyte")
@@ -1184,16 +1183,46 @@ def test_remimazolam_flumazenil_reversal_resedation_ecmo_and_ringers_advisory(
     assert awake_loc < 0.25 and awake_bis > 75.0
     # After 25-40 min as flumazenil clears faster than residual deep-tissue remimazolam, LOC rises again.
     peak_resed = awake_loc
-    for _ in range(180):
-        advance_time(eng, 15.0, dt=5.0, monitors=False)
+    for _ in range(90):
+        advance_time(eng, 30.0, dt=10.0, monitors=False)
         peak_resed = max(peak_resed, eng.state.loc)
     assert peak_resed > awake_loc + 0.04
 
-    # Nørholt 2026: VV-ECMO circuit sequestration lowers remimazolam Cp vs non-ECMO control.
+
+@pytest.mark.clinical
+def test_remimazolam_vv_ecmo_sequestration(engine_factory, advance_time):
+    """Nørholt 2026: VV-ECMO circuit sequestration lowers remimazolam Cp vs non-ECMO control."""
     ctrl = engine_factory(config=SimulationConfig(mode="steady_state", dt=2.0, rng_seed=1), start=True)
     ecmo = copy.deepcopy(ctrl)
     ecmo.start_vv_ecmo(blood_flow_l_min=4.0, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
     for e in (ctrl, ecmo):
         e.set_drug_rate("remimazolam", 1.5)
-        advance_time(e, 600.0, dt=2.0, monitors=False)
+        advance_time(e, 600.0, dt=5.0, monitors=False)
     assert ecmo.state.remimazolam_cp < ctrl.state.remimazolam_cp * 0.92
+
+
+@pytest.mark.invariant
+def test_remimazolam_cns7054_mass_conservation_and_ceiling_dt_invariance(engine_factory):
+    """RemimazolamPK CNS7054 scales V1 in pregnancy, conserves metabolite mass across fluid volume shifts,
+    and preserves auxiliary depot state across ceiling-crossing step sizes."""
+    from anasim.patient.pk_models import RemimazolamPK
+
+    rm_pk = RemimazolamPK(Patient())
+    rm_preg = RemimazolamPK(Patient(sex="female", gestational_age_weeks=38.0))
+    assert rm_preg._m_v1 > rm_pk._m_v1
+    rm_pk._cns7054_c1 = 2.0
+    m0 = rm_pk._cns7054_c1 * rm_pk._m_v1
+    rm_pk.update_hemodynamics(1.25, 1.0, blood_volume_l=5.0)
+    assert rm_pk._cns7054_c1 * rm_pk._m_v1 == pytest.approx(m0, rel=1e-9)
+
+    rem_coarse = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    rem_fine = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    for eng in (rem_coarse, rem_fine):
+        eng.give_drug_bolus("remimazolam", 171.0)
+        eng.set_drug_rate("remimazolam", 200.0)
+    rem_coarse._advance_step(2.0, update_monitors=False)
+    for _ in range(20):
+        rem_fine._advance_step(0.1, update_monitors=False)
+    assert rem_coarse._pk_remimazolam._cns7054_depot == pytest.approx(
+        rem_fine._pk_remimazolam._cns7054_depot, rel=0.05, abs=0.05,
+    )
