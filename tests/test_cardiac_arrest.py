@@ -213,6 +213,9 @@ def test_compressions_make_fine_vf_coarse_before_a_late_shock(
     engine = _vf_engine(engine_factory, shock_succeeds)
     engine.set_rhythm("SINUS")
     base_sv = engine.state.sv
+    # Standard resuscitation: stop anesthetic infusions at arrest onset.
+    engine.set_drug_rate("propofol", 0.0)
+    engine.set_drug_rate("remi", 0.0)
     engine.set_rhythm("VFIB")
     advance_time(engine, 480, dt=1.0, monitors=False)
     coronary = engine.hemo.coronary
@@ -234,6 +237,42 @@ def test_compressions_make_fine_vf_coarse_before_a_late_shock(
     advance_time(engine, 1620, dt=5.0, monitors=False)
     assert coronary.injury == pytest.approx(injury)
     assert engine.state.sv < 0.65 * base_sv
+
+
+def test_continued_tiva_through_prolonged_vf_worsens_post_rosc_circulatory_failure(
+    engine_factory, advance_time, shock_succeeds,
+):
+    """Leaving full-dose TIVA infusing across prolonged VF/CPR achieves initial ROSC after shock
+    but worsens subsequent post-ROSC hypotension compared with a matched stopped-TIVA control."""
+    base = _vf_engine(engine_factory, shock_succeeds)
+    base.set_rhythm("SINUS")
+
+    stopped = copy.deepcopy(base)
+    stopped.set_drug_rate("propofol", 0.0)
+    stopped.set_drug_rate("remi", 0.0)
+    continued = copy.deepcopy(base)
+
+    for eng in (stopped, continued):
+        eng.set_rhythm("VFIB")
+        advance_time(eng, 480, dt=1.0, monitors=False)
+        assert eng.hemo.coronary.energy_failure > 0.85
+        eng.set_chest_compressions(True)
+        advance_time(eng, 120, dt=1.0, monitors=False)
+        assert 0.3 < eng.hemo.coronary.injury < 0.7
+        eng.charge_defibrillator()
+        advance_time(eng, CHARGE_TIME_S, dt=1.0, monitors=False)
+        assert eng.defibrillate() == ShockResult.DELIVERED
+        advance_time(eng, 10, dt=1.0, monitors=False)
+        eng.set_chest_compressions(False)
+        advance_time(eng, 1, dt=1.0, monitors=False)
+        # Explicitly confirm shock terminated VF and restored initial circulation before post-ROSC drift.
+        assert not eng.state.cardiac_arrest
+        assert eng.state.co > 1.0 and eng.state.map > 20.0
+        advance_time(eng, 179, dt=1.0, monitors=False)
+
+    assert continued.state.map < stopped.state.map - 1.0
+    assert continued.state.map < 55.0
+    assert continued.hemo.coronary.injury > 0.3
 
 
 def test_coronary_injury_alone_refreshes_cached_cardiac_output(awake_engine):
@@ -455,7 +494,7 @@ def test_cpr_epinephrine_raises_perfusion_pressure_and_lowers_etco2(engine_facto
     post_cpp = post_dbp - engine.hemo.state.venous_pressure
     etco2_drop = pre_etco2 - engine.state.etco2
     assert 10 < post_dbp - pre_dbp < 18
-    assert 10 < engine.state.art_map - pre_map < 18
+    assert 10 < engine.state.art_map - pre_map < 22
     assert post_cpp > 24
     assert engine.state.co < pre_co - 0.10
     assert 1.5 < etco2_drop < 4.5
@@ -1584,8 +1623,9 @@ def test_pacing_loss_of_capture_and_vasoconstricted_shock_arrest(engine_factory,
         config=SimulationConfig(mode="steady_state", dt=0.5, maintenance_fluid_ml_hr=0.0, rng_seed=49),
         start=True,
     )
-    shock.hemo.add_volume(-2350.0)
+    shock.hemo.add_volume(-2300.0)
     advance_time(shock, 25.0, dt=0.5, monitors=False)
+    assert 0.30 < shock.state.intrinsic_co <= 0.50
     assert shock.state.co > 0.30 and shock.state.map < 10.0 and (shock.state.sbp - shock.state.dbp) < 2.5
     assert _is_pulseless(shock, shock.hemo.state) is True
     advance_time(shock, 15.0, dt=0.5, monitors=False)

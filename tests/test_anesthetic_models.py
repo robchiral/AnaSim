@@ -820,7 +820,8 @@ def test_etomidate_bis_curve_bolus_nadirs_and_loc_ordering(engine_factory, advan
     assert b25.compute_bis(b25._effective_hypnotic_ce(0.0, 0.0, 1.5, 0.0)) > 27.0
 
     # Sub-hypnotic 0.15 mg/kg in a 40yo stays above surgical BIS without LOC/BIS inversion,
-    # while 0.2-0.4 mg/kg reach LOC before BIS 60 with flat nadirs matching Lallemand 2003.
+    # while 0.2-0.4 mg/kg reach LOC before BIS 60 with graded nadirs (30-58, avoiding early
+    # burst suppression as in Lallemand 2003).
     sub = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True, age=40, weight=70)
     sub.give_drug_bolus("etomidate", 0.15 * 70.0)
     sub_min = sub.state.bis
@@ -1071,8 +1072,8 @@ def test_bis_multi_drug_monotonicity_round_trip_and_non_finite_safety():
 @pytest.mark.clinical
 @pytest.mark.invariant
 def test_lidocaine_cv_attenuation_saturates_at_ceiling():
-    """Qi 2013 (37 RCTs, N=1429), Kindler 1996, Wilson 1991: IV lidocaine provides modest,
-    saturable (~25% ceiling) cardiovascular attenuation without collapsing intubation surges."""
+    """IV lidocaine provides modest, saturable cardiovascular attenuation (Qi 2013, 37 RCTs,
+    N=1429; Kindler 1996; Wilson 1991); AnaSim caps attenuation near 25% so intubation surges do not collapse."""
     crm = ClinicalResponseModel(45.0)
     p0, h0 = crm.cardiovascular_response_fractions(3.0, 0.0, ce_lidocaine=0.0, intensity=1.64)
     p2, h2 = crm.cardiovascular_response_fractions(3.0, 0.0, ce_lidocaine=2.0, intensity=1.64)

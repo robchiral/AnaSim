@@ -88,8 +88,8 @@ def initialize_engine_state(engine: SimulationEngine) -> None:
     else:
         _initialize_awake(engine)
     engine.coagulation.set_baseline_volumes(
-        engine.hemo.fluids.plasma_l * 1000.0,
-        engine.hemo.blood_volume,
+        engine.hemo.coag_plasma_volume_ml,
+        engine.hemo.coag_blood_volume_ml,
     )
     if engine.patient.gestational_age_weeks > 16.0:
         # Abbassi-Ghanavati 2009: fibrinogen rises smoothly from non-pregnant (~3.2 g/L)

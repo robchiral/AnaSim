@@ -121,6 +121,7 @@ class SjoenArm:
     propofol_target: float = 6.0  # Induction plasma targets, mcg/mL and ng/mL
     remifentanil_target: float = 4.0
     propofol_mg_kg: float = 1.8  # Reported total by 450 s
+    remifentanil_post_loc_target: float | None = None  # Optional post-LOC stepdown (ng/mL, unscaled)
 
 
 # Sjøen 2024 Tables 1-2: remifentanil doses giving peak effect-site concentrations of 2, 4, and 8 ng/mL.
@@ -131,13 +132,14 @@ SJOEN_ARMS = (
 )
 
 # Sjøen 2023 Tables 1-2: shared 5 mcg/mL propofol and 8 ng/mL remifentanil targets with 10 or 20 mg/mL propofol gave
-# 1.4 or 2.7 mg/kg. The reported remifentanil totals (1.9-2.0 mcg/kg, peak
-# effect-site concentration near 5 ng/mL) are 69% of Minto delivery to the
-# stated 8 ng/mL target, so delivery is scaled to them.
+# 1.4 or 2.7 mg/kg. replay_sjoen uses the inferred unscaled 1->8->5 ng/mL remifentanil stepdown at LOC
+# (matching both sedation and total Table 1 doses); remifentanil_factor=0.69 is used by
+# sjoen_delivery() for the --sjoen-2023-schedule scaled sensitivity option in literature_runner.py.
 SJOEN_2023_ARMS = (
-    SjoenArm(0.69, 35, 74, 166, -31.0, -24.0, propofol_target=5.0, remifentanil_target=8.0, propofol_mg_kg=1.41),
+    SjoenArm(0.69, 35, 74, 166, -31.0, -24.0, propofol_target=5.0, remifentanil_target=8.0, propofol_mg_kg=1.41,
+             remifentanil_post_loc_target=5.0),
     SjoenArm(0.69, 36, 69, 166, -36.0, -20.0, propofol_factor=2.0, propofol_target=5.0, remifentanil_target=8.0,
-             propofol_mg_kg=2.74),
+             propofol_mg_kg=2.74, remifentanil_post_loc_target=5.0),
 )
 
 
@@ -206,6 +208,30 @@ def sjoen_delivery(arm: SjoenArm, switch_s: float, dt: float) -> np.ndarray:
     return np.array(rates)
 
 
+def _sjoen_stepdown_delivery(arm: SjoenArm, switch_s: float, dt: float) -> np.ndarray:
+    """Marsh/Minto plasma TCI with unscaled remifentanil post-LOC stepdown (e.g., Sjøen 2023 1->8->5)."""
+    assert arm.remifentanil_post_loc_target is not None
+    lbm = 1.07 * arm.weight - 148.0 * (arm.weight / arm.height) ** 2
+    v1 = 5.1 - 0.0201 * (arm.age - 40) + 0.072 * (lbm - 55)
+    v2 = 9.82 - 0.0811 * (arm.age - 40) + 0.108 * (lbm - 55)
+    cl1 = 2.6 - 0.0162 * (arm.age - 40) + 0.0191 * (lbm - 55)
+    cl2 = 2.05 - 0.0301 * (arm.age - 40)
+    cl3 = 0.076 - 0.00113 * (arm.age - 40)
+    propofol = PlasmaTCI(0.228 * arm.weight, 0.119, 0.112, 0.0419, 0.055, 0.0033, 1200 / 3600 * 10.0, dt)
+    remifentanil = PlasmaTCI(v1, cl1 / v1, cl2 / v1, cl3 / v1, cl2 / v2, cl3 / 5.42, 1200 / 3600 * 50.0, dt)
+    rates = []
+    for index in range(round(450.0 / dt)):
+        time = index * dt
+        prop_target = 1.0 if time < 150.0 else (arm.propofol_target if time < 150.0 + switch_s else 2.0)
+        remi_target = (
+            1.0
+            if time < 150.0
+            else (arm.remifentanil_target if time < 150.0 + switch_s else arm.remifentanil_post_loc_target)
+        )
+        rates.append((arm.propofol_factor * propofol.step(prop_target), remifentanil.step(remi_target)))
+    return np.array(rates)
+
+
 def _step_physiology(engine: SimulationEngine, dt: float) -> None:
     """Advance engine physiology by dt without 100 Hz monitor waveform rendering."""
     runtime_core.step_simulation(engine, dt, update_monitors=False)
@@ -216,18 +242,20 @@ def replay_sjoen(arm: SjoenArm, dt: float = 0.5) -> dict[str, float]:
     """Relative changes from the 55-5 s pre-bolus mean to the 0-300 s minimum (10-s means).
 
     The time of loss of verbal contact is unreported; the propofol target falls
-    when the total reaches the reported dose by 450 s. Spontaneous breathing
-    gives way to ventilation 60 s after the bolus. Lithotomy positioning and
-    the laryngeal mask are not replayed.
+    (and remifentanil steps down when remifentanil_post_loc_target is set)
+    when the propofol total reaches the reported dose by 450 s. Spontaneous
+    breathing gives way to ventilation 60 s after the bolus. Lithotomy
+    positioning and the laryngeal mask are not replayed.
     """
+    delivery_fn = _sjoen_stepdown_delivery if arm.remifentanil_post_loc_target is not None else sjoen_delivery
     low, high = 5, 299
     while low < high:
         mid = (low + high) // 2
-        if sjoen_delivery(arm, mid, dt)[:, 0].sum() * dt / arm.weight >= arm.propofol_mg_kg:
+        if delivery_fn(arm, mid, dt)[:, 0].sum() * dt / arm.weight >= arm.propofol_mg_kg:
             high = mid
         else:
             low = mid + 1
-    rates = sjoen_delivery(arm, float(low), dt)
+    rates = delivery_fn(arm, float(low), dt)
     if rates[:, 0].sum() * dt / arm.weight < arm.propofol_mg_kg:
         raise RuntimeError(f"Sjøen delivery did not reach target propofol dose {arm.propofol_mg_kg} mg/kg")
     engine = SimulationEngine(Patient(age=arm.age, weight=arm.weight, height=arm.height, sex="female",
@@ -253,8 +281,13 @@ def replay_sjoen(arm: SjoenArm, dt: float = 0.5) -> dict[str, float]:
     smooth = np.array([trace[max(0, i - window + 1):i + 1].mean(axis=0) for i in range(len(trace))])
     time = (np.arange(len(trace)) + 1) * dt
     baseline = smooth[(time >= 95.0) & (time <= 145.0)].mean(axis=0)
-    change = 100.0 * (smooth[(time > 150.0) & (time <= 450.0)].min(axis=0) / baseline - 1.0)
+    ind = smooth[(time > 150.0) & (time <= 450.0)]
+    rel = 100.0 * (ind / baseline - 1.0)
+    change = rel.min(axis=0)
+    sap_nadir_idx = int(np.argmin(rel[:, 0]))
     return dict(sap=change[0], hr=change[1], co=change[2], svr=change[3],
+                svr_at_sap_nadir=float(rel[sap_nadir_idx, 3]),
+                svr_max=float(rel[:, 3].max()),
                 propofol_mg_kg=float(rates[:, 0].sum() * dt / arm.weight),
                 remifentanil_mcg_kg=float(rates[:, 1].sum() * dt / arm.weight))
 

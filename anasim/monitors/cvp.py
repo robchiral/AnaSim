@@ -99,7 +99,7 @@ def cvp_pressure(
     Without organized atrial activity the a wave disappears and the x descent
     shrinks, as in atrial fibrillation or hyperkalemic atrial standstill.
     Cardiac tamponade accentuates the systolic x descent and blunts the
-    diastolic y descent (Shabetai 1970).
+    diastolic y descent (absent y descent in classic tamponade, Shabetai 2004).
     """
     global _LAST_RR_PREV, _LAST_RR_CURR, _LAST_A_WEIGHT, _LAST_X_SCALE, _LAST_Y_SCALE
     global _LAST_X_PEAK, _LAST_X_AMP, _LAST_V_PEAK, _LAST_Y_PEAK, _LAST_Y_AMP, _LAST_Y_MAX, _LAST_MEAN_OFFSET

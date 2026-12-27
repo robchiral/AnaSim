@@ -139,9 +139,10 @@ def test_schmidt_2013_vv_ecmo_determinants(engine_factory, advance_time):
     """Schmidt 2013: Qb and FiO2_ecmo govern PaO2/SaO2; sweep governs PaCO2."""
     base = _ards_engine(engine_factory)
     advance_time(base, 200.0, dt=1.0, monitors=False)
+    pre_paco2 = base.state.pa_co2
     assert base.state.sao2 < 88.0
     assert base.state.pao2 < 58.0
-    assert base.state.pa_co2 > 48.0
+    assert pre_paco2 > 45.0
 
     # Full VV ECMO rescues oxygenation and ventilation.
     base.start_vv_ecmo(blood_flow_l_min=4.5, sweep_gas_l_min=5.0, sweep_fio2=1.0, cannulation="fem_jug")
@@ -150,6 +151,7 @@ def test_schmidt_2013_vv_ecmo_determinants(engine_factory, advance_time):
     assert s_high.sao2 > 93.0
     assert s_high.pao2 > 68.0
     assert 30.0 <= s_high.pa_co2 <= 45.0
+    assert s_high.pa_co2 < pre_paco2 - 5.0
     assert s_high.ecmo_o2_transfer > 100.0
     assert s_high.ecmo_co2_removal > 120.0
 
@@ -2563,8 +2565,8 @@ def test_cpb_unmixed_prime_and_low_flow_mixing_continuity(engine_factory, advanc
 
 @pytest.mark.invariant
 def test_dhca_cardioplegia_deferral_and_pending_reperfusion(engine_factory, advance_time):
-    """DHCA cardioplegia defers crystalloid with K+/Mg/lidocaine until flow returns, and pending
-    reperfusion survives zero-flow washout."""
+    """DHCA cardioplegia defers crystalloid K+/hemodilution changes during zero-flow arrest,
+    clears pending K+ on circuit discard, and preserves pending reperfusion across zero-flow steps."""
     cpb_base = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=1.0, maintenance_fluid_ml_hr=0.0, rng_seed=53),
         start=True,

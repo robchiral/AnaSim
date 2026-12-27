@@ -1,10 +1,11 @@
 """Acute and subacute cardiac tamponade (pericardial compression physiology).
 
-Models the nonlinear J-shaped pericardial pressure-volume curve (Holt 1960;
-Freeman and LeWinter 1984; Freeman and Little 1986; Shabetai 2004), asymmetric
-pleural-to-pericardial pressure transmission (canine 0.37 negative vs 1.0 positive;
-Möller 1979), three-phase diastolic pressure equalization (Reddy 1990;
-Boltwood 1987; Fowler 1988), alpha-adrenergic SVR compensation (Cogswell 1986),
+Models the nonlinear J-shaped pericardial pressure-volume curve (canine data in
+Holt 1960, Freeman and LeWinter 1984, and Freeman and Little 1986; human review
+in Shabetai 2004), asymmetric pleural-to-pericardial pressure transmission
+(baboon 0.37 negative vs 1.08 positive, modeled as 1.0; Möller 1979), three-phase
+diastolic pressure equalization (Reddy 1990; Boltwood 1987; canine Fowler 1988),
+alpha-adrenergic SVR compensation (canine Cogswell 1986),
 spontaneous pulsus paradoxus vs positive-pressure reversal (Curtiss 1988;
 Massumi 1973; Faehnrich 2003), bedside echocardiographic staging (Armstrong 1982b;
 Gillam 1983; Appleton 1988; Himelman 1988), and pericardiocentesis / surgical
@@ -98,7 +99,7 @@ class CardiacTamponadeModel:
         return min(38.0, 0.60 * math.expm1(arg))
 
     def _transmit_pleural(self, pit_mmhg: float, p_tperi: float) -> float:
-        """Asymmetric pleural-to-pericardial transmission (canine 0.37 neg / 1.00 pos; Möller 1979)."""
+        """Asymmetric pleural-to-pericardial transmission (baboon 0.37 neg / 1.08 pos, modeled as 1.00; Möller 1979)."""
         if p_tperi <= 1e-6:
             return 0.0
         d_pit = pit_mmhg - self._pit_0
@@ -123,7 +124,7 @@ class CardiacTamponadeModel:
         if p_peri <= 4.0:
             return 1.0
         # Progressive diastolic compliance restriction calibrated with venous-return loss
-        # to Fowler 1988 combined tamponade (CO -39% at 10, -55% at 15, -67% at 20 mmHg).
+        # to canine Fowler 1988 combined tamponade (CO -39% at 10, -55% at 15, -67% at 20 mmHg).
         excess = clamp01((p_peri - 4.0) / 18.0)
         return clamp(1.0 - 0.68 * (excess ** 1.05), 0.22, 1.0)
 
@@ -341,7 +342,8 @@ class CardiacTamponadeModel:
         # Pulsus paradoxus requires biventricular equilibration and is blunted when baseline
         # LVEDP greatly exceeds P_peri (e.g. severe HFrEF; Reddy 1978).
         equil_gate = clamp01((p_peri - max(6.0, self._baseline_lap_mmhg - 5.0)) / 6.0)
-        # Curtiss 1988 curvilinear fit: dSBP ~ 0.38*(%dCO) - 0.0012*(%dCO)^2 + 8 mmHg.
+        # Adapted from Curtiss 1988 Fig. 3 (0.38*(%dCO) - 0.0012*(%dCO)^2 + 8 mmHg on
+        # post-drainage % CO increase), calibrated here with a +6.0 mmHg intercept on % CO loss.
         co_pct = 100.0 * self._last_co_loss_frac
         severity_ppx = max(
             0.38 * co_pct - 0.0012 * co_pct * co_pct + 6.0,
@@ -399,8 +401,8 @@ class CardiacTamponadeModel:
         self._ppv_active = bool(ppv_active)
         self._spont_effort_active = bool(spont_effort_active)
 
-        # Cardiac volume coupling inside the stiff pericardial sac (Holt 1960; Hoit 1990;
-        # Sagristà-Sauleda 2008; Millard 1983; Koller 1983 hypercarbia).
+        # Cardiac volume coupling inside the stiff pericardial sac (canine Holt 1960,
+        # Hoit 1990, Millard 1983, and Koller 1983 hypercarbia; human Sagristà-Sauleda 2008).
         mcfp_r = clamp_finite(mcfp_ratio, 0.3, 2.5, 1.0)
         ino_s = clamp_finite(inotropic_support, 0.5, 2.0, 1.0)
         co2_v = clamp_finite(paco2_mmhg, 15.0, 120.0, 40.0)

@@ -712,7 +712,7 @@ def test_induction_ventilation_profile_and_two_stage_replay():
     assert p_late["vent_peep"][210] == pytest.approx(p_none["vent_peep"][210])
     assert p_late["vent_peep"][240] == pytest.approx(0.0)
 
-    # Two-stage bag-mask -> ETT replay stays normocapnic and tracks recorded PEEP.
+    # Two-stage bag-mask -> ETT replay delivers inspired sevoflurane before ETT and tracks recorded PEEP.
     case = dict(
         age="55", weight="70", height="170", sex="M",
         anestart="0", aneend="3600", intraop_crystalloid="0", intraop_colloid="0",

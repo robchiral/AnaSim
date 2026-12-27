@@ -1,4 +1,4 @@
-"""Esmolol, labetalol, glycopyrrolate, atropine, ephedrine, milrinone, neostigmine, nitroglycerin, and nicardipine through the engine and circulation; docstrings cite each bound."""
+"""Esmolol, labetalol, glycopyrrolate, atropine, ephedrine, milrinone, neostigmine, nitroglycerin, nicardipine, adenosine (coronary flow), and clevidipine through the engine and circulation; docstrings cite each bound."""
 
 import copy
 
@@ -913,14 +913,14 @@ def test_nicardipine_terminal_pk_and_coronary_vasodilator_cfr_ceiling(engine_fac
 def test_clevidipine_arterial_selectivity_rapid_washout_hypothermia_hpv_and_guardrails(
     engine_factory, advance_time,
 ):
-    """Bailey 2002 / Kieler-Jensen 2000 / Ericsson 1999a, 1999b, 2000 / Vuylsteke 2000:
-    clevidipine produces dose-dependent arterial SVR/MAP fall with preserved CVP/ICP and PVR
-    reduction, ultrashort esterase washout (CSHT <2.5 min), hypothermia-slowed clearance (~1.8x
-    at 30 C), renal/hepatic independence, HPV attenuation, and CCB safety advisories in LAST/MH."""
+    """Bailey 2002 / Kieler-Jensen 2000 / Ericsson 1999a, 1999b, 2000:
+    clevidipine lowers arterial SVR and MAP while preserving CVP, ICP, and SV, shows ultrashort
+    esterase washout (CSHT <2.5 min), hypothermia-slowed clearance (~1.8x at 30 C),
+    renal/hepatic independence, HPV attenuation, and CCB safety advisories in LAST/MH."""
     from anasim.core.clinical_actions import check_drug_administration
     from anasim.patient.pk_models import ClevidipinePK
 
-    # 1. Kieler-Jensen 2000 arterial selectivity, PVR lowering, and neutral CVP/ICP.
+    # 1. Kieler-Jensen 2000 arterial selectivity (lower SVR/MAP) with preserved SV, CVP, and ICP.
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
     advance_time(eng, 60.0, dt=1.0, monitors=False)
     map0, svr0, cvp0, icp0, sv0 = (

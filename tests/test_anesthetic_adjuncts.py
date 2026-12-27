@@ -1,4 +1,4 @@
-"""Fentanyl, midazolam, etomidate, ketamine, and lidocaine through the engine; docstrings cite each bound."""
+"""Fentanyl, midazolam, etomidate, ketamine, lidocaine, magnesium sulfate, and remimazolam through the engine; docstrings cite each bound."""
 
 import copy
 from typing import Any
@@ -1078,11 +1078,11 @@ def test_pregnancy_lowers_propofol_bis_and_loc_requirement(engine_factory, advan
 def test_remimazolam_induction_hemodynamics_bis_thermoregulation_and_hepatic_pk(
     engine_factory, advance_time,
 ):
-    """Eleveld 2025 / Doi 2020 / Chae 2022 / Itaya 2026 / Lee 2022b / Stöhr 2021 / Nørholt 2026:
+    """Eleveld 2025 / Doi 2020 / Chae 2022 / Itaya 2026 / Lee 2022b / Stöhr 2021:
     12 mg/kg/hr induction reaches LOC near 1 min; normocapnic solo maintenance shows mild MAP
     drop with cardiac vagal HR rise and preserved CO; BIS and vasoconstriction threshold stay
     higher than propofol TIVA; hepatic dysfunction slows clearance while renal dysfunction does
-    not; ECMO sequestration modestly lowers exposure; MH is non-triggered."""
+    not; MH is non-triggered."""
     from anasim.patient.pk_models import RemimazolamPK
 
     # 1. Solo 12 -> 1 mg/kg/hr normocapnic paralyzed induction & maintenance (Itaya 2026; Doi 2020).

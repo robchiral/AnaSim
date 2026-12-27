@@ -866,7 +866,7 @@ def test_cardiac_arrest_pre_shock_epinephrine_does_not_earn_persistent_vf_credit
 
 
 def test_failed_laryngoscopy_independent_accepts_sugammadex_wakeup(advance_time):
-    """Apfelbaum 2022 (ASA difficult airway guideline): independent pathway reverses block cleanly at 4 mg/kg sugammadex without safety flags and accepts 16 mg/kg reversal plus wake-up as a valid resolution."""
+    """Independent failed-laryngoscopy pathway follows the wake-up option in Apfelbaum 2022 (ASA difficult airway guideline): reverses block at 4 mg/kg sugammadex without safety flags and accepts 16 mg/kg reversal plus wake-up as a valid resolution."""
     base = WebSession({"scenario_id": "failed_laryngoscopy", "practice_mode": "independent"})
     assert base.case_run is not None
     base.engine.config.dt = 1.0

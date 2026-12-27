@@ -2430,7 +2430,7 @@ def test_upgraded_early_expiring_spont_breath_retains_mandatory_support_accounti
 
 @pytest.mark.invariant
 def test_zero_flow_subatmospheric_vc_hold_terminates_and_cpr_pause_clears_pmax_latch():
-    """Zero-flow VC/MANUAL hold at p2 < 0 terminates without looping, and CPR pause clears b.limited below pmax."""
+    """Zero-flow VCV hold at p2 < 0 terminates without looping, and pressure-limited CPR pauses recover full Vt once compressions stop."""
     lung = RespiratoryMechanics(compliance=0.05, resistance=8.0)
     lung.p2 = -5.0
     vent = AnesthesiaVentilator()

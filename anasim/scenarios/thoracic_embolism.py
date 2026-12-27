@@ -1,4 +1,4 @@
-"""Tension pneumothorax, venous air embolism (VAE), and massive PE scenarios."""
+"""Tension pneumothorax, venous air embolism (VAE), massive PE, one-lung ventilation hypoxemia, and cardiac tamponade scenarios."""
 
 import math
 

@@ -243,8 +243,8 @@ def test_biphasic_energy_and_bmi_cardioversion_efficacy():
 
 
 def test_reversible_causes_antiarrhythmics_and_vt_shock_efficacy():
-    """Hypothermia and hyperkalemia suppress VF defibrillation, antiarrhythmics facilitate
-    conversion without certainty, and unsynchronized VT shock efficacy ignores perfusion status."""
+    """Hypothermia and hyperkalemia suppress VF defibrillation, antiarrhythmics raise
+    conversion probability without guaranteeing success, and unsynchronized VT shock efficacy ignores perfusion status."""
     assert _shock_rate(RhythmType.VFIB, 200.0, synced=False, temp_c=27.0, terminated=True) < 0.20
     assert _shock_rate(RhythmType.VFIB, 200.0, synced=False, hyperkalemia_block=0.85, terminated=True) < 0.25
 

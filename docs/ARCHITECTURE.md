@@ -34,22 +34,21 @@ configuration, units, and scripted runs.
 Each call to `SimulationEngine.step()` runs these stages in order:
 
 1. Synchronize extracorporeal drainage limits, CPB reservoir volume, and
-   pending prime mixing. Then update shivering, neuraxial block and infusions,
-   magnesium infusion, thermal depth, metabolic rate, and stimulation tolerance.
+   pending prime mixing. Update shivering, regional and electrolyte infusions,
+   thermal depth, and stimulation tolerance.
 2. Advance stimulation, hemorrhage, fluid infusions, anaphylaxis, and sepsis.
 3. Update pharmacokinetic (PK) covariates for blood volume, cardiac output,
    renal perfusion, core temperature, and drug interactions, then step
    target-controlled infusion (TCI) controllers.
 4. Update airway complications, the vaporizer, and the breathing circuit.
 5. Advance lipid emulsion, inhaled and intravenous PK, neuromuscular block,
-   anticoagulation, and circuit drug sequestration. Then step active
-   drug-toxicity, hypermetabolic, thoracic, one-lung, embolic, and laparoscopic
-   crises and apply their metabolic, mechanical, and shunt effects.
+   anticoagulation, and circuit drug sequestration. Step active crisis models
+   and apply their metabolic, mechanical, and shunt effects.
 6. Advance respiratory mechanics, lung and oxygenator gas exchange, metabolic
-   models, cardioplegia, post-bypass vasoplegia, and cardiac tamponade. Apply
-   temporary pacing, advance coupled hemodynamics, coronary perfusion, and
-   fluid balance, refresh pacing and cardiac rhythm, and update regional
-   arterial ECMO/CPB gas mixing.
+   models, and extracorporeal myocardial/vascular states. Apply temporary
+   pacing, step cardiac tamponade and coupled hemodynamics (with coronary
+   perfusion) and fluid balance, update regional arterial ECMO/CPB gas mixing,
+   and refresh pacing and cardiac rhythm.
 7. Update core temperature, refresh post-temperature respiratory gases and
    coagulation state, copy physiology outputs into `SimulationState`, and
    update cerebral oxygenation and function.

@@ -70,7 +70,11 @@ def _patient_bv_ratio(engine: SimulationEngine) -> float:
     bv0 = max(1.0, float(hemo.blood_volume_0))
     state_bv = float(engine.state.blood_volume)
     hemo_bv = float(hemo.blood_volume)
-    bv = float(hemo.patient_blood_volume) if abs(state_bv - hemo_bv) <= 1e-3 else state_bv
+    bv = (
+        max(0.0, float(hemo.patient_blood_volume) - float(hemo._vasodil_active_refill_ml))
+        if abs(state_bv - hemo_bv) <= 1e-3
+        else state_bv
+    )
     return bv / bv0
 
 

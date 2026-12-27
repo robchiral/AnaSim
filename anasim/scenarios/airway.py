@@ -1,4 +1,4 @@
-"""Difficult laryngoscopy (ASA 2022 US OR pathway) and esophageal intubation scenarios."""
+"""Difficult laryngoscopy (ASA 2022 US OR pathway), esophageal intubation, and right mainstem ETT migration scenarios."""
 
 import math
 

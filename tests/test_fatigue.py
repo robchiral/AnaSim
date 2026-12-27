@@ -379,7 +379,7 @@ def test_hypoxic_fatigue_does_not_recover_above_hypoxic_sustainable_load():
 
 @pytest.mark.invariant
 def test_respiratory_fatigue_snaps_to_exact_zero_after_rest():
-    """RespiratoryFatigue load decays to exact 0.0 during prolonged rest/paralysis."""
+    """RespiratoryFatigue load and fast/slow fatigue states decay to exact 0.0 during prolonged rest/paralysis."""
     fat = RespiratoryFatigue(70.0)
     for _ in range(300):
         fat.step(1.0, 20.0, load_scale=1.0)

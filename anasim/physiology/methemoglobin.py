@@ -349,7 +349,7 @@ class MethemoglobinModel:
             if self._rebound_load < 1e-4:
                 self._rebound_load = 0.0
 
-        # Paradoxical oxidation when cumulative methylene blue exceeds 7 mg/kg (Guay 2009).
+        # Calibrated paradoxical oxidation above the 7 mg/kg clinical ceiling (ceiling in Guay 2009).
         mb_ce = saturate_nonneg(float(methylene_blue_ce), 1e6)
         excess_mb_mg_kg = max(0.0, self.cumulative_mb_mg_kg - MAX_METHYLENE_BLUE_MG_KG)
         if excess_mb_mg_kg > 0.0 and mb_ce > 0.2:

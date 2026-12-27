@@ -121,7 +121,7 @@ def _balance_pow2(arr: np.ndarray, max_sweeps: int = 8) -> tuple[np.ndarray, lis
 
 
 def expm(a: np.ndarray) -> np.ndarray:
-    """Compute the matrix exponential of a real square 2D array via scaling and squaring Pade [13/13]."""
+    """Compute the matrix exponential of a real square 2D array via scaling-and-squaring Pade approximation (degrees 3, 5, 7, 9, and 13; Higham 2005)."""
     arr = np.asarray(a, dtype=float)
     if arr.ndim != 2 or arr.shape[0] != arr.shape[1]:
         raise ValueError(f"expm requires a square 2D array, got shape {arr.shape}")

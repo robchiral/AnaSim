@@ -1138,7 +1138,7 @@ class SimulationEngine(DrugControllerMixin):
             monitor_core.refresh_instant_alarms(self)
 
     def _combined_chest_wall_elastance_add(self, *, peep: float | None = None) -> float:
-        """Combined additive chest-wall elastance (cmH2O/L at 60 kg PBW) from pneumoperitoneum and Trendelenburg."""
+        """Combined additive chest-wall elastance (cmH2O/L at 60 kg PBW) from pneumoperitoneum and positioning (Trendelenburg, prone)."""
         peep_val = self.resp_mech.peep if peep is None else peep
         pneumo = self.pneumoperitoneum.chest_wall_elastance_add_for_peep(peep_val)
         trend = self.hemo.trend_elastance_add_for_peep(
@@ -4018,8 +4018,8 @@ class SimulationEngine(DrugControllerMixin):
             baseline_hct=self.hemo.baseline_hct,
             circulation=circ,
             ionized_calcium_mmol_l=coag_ica,
-            plasma_volume_ml=self.hemo.fluids.active_plasma_l * 1000.0,
-            blood_volume_ml=self.hemo.active_blood_volume_ml,
+            plasma_volume_ml=self.hemo.coag_plasma_volume_ml,
+            blood_volume_ml=self.hemo.coag_blood_volume_ml,
             cpb_active=self.extracorporeal.is_cpb,
             cpb_flow_fraction=(
                 clamp01(self.extracorporeal.state.blood_flow_l_min / 0.5)

@@ -87,8 +87,9 @@ def test_pulse_pressure_rises_with_age_after_45():
 @pytest.mark.clinical
 def test_obesity_and_chronic_hypertension_arterial_compliance(engine_factory):
     """Compliance scales sub-proportionally with BSA above BMI 25 (Zebekakis 2005) so obese SV widens PP,
-    and chronic hypertension above MAP 100 adds structural stiffening that persists when acute MAP falls
-    (Reference Values for Arterial Stiffness' Collaboration 2010)."""
+    chronic hypertension above MAP 100 adds structural stiffening that persists when acute MAP falls
+    (Reference Values for Arterial Stiffness' Collaboration 2010), and female arterial stiffening
+    steepens after age 40."""
     eng_lean = engine_factory(
         config=SimulationConfig(mode="awake", rng_seed=1), start=True,
         age=45, weight=72.25, height=170, sex="male", baseline_map=90.0,

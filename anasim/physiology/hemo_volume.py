@@ -134,10 +134,12 @@ def add_volume(
             model._hyperosmolar_load += delta_load * circ
             model._pending_hyperosmolar_load += delta_load * (1.0 - circ)
 
-        # Only net volume expansion above baseline blood volume drives transient
+        # Only net volume expansion above baseline blood volume (plus unstressed
+        # vasodilatory refill occupying expanded venous capacitance) drives transient
         # hypervolemic tde_sv; deficit replacement already restores preload via
         # Guyton venous return without double-counting stroke volume.
-        excess_ml = max(0.0, model.blood_volume - max(bv_before, model.blood_volume_0))
+        vasodil_unstressed = model._vasodil_unstressed_ml
+        excess_ml = max(0.0, model.blood_volume - max(bv_before, model.blood_volume_0 + vasodil_unstressed))
         if excess_ml > 0.0 and not suppress_tde and model.patient.heart_failure != "hfref":
             reserve = 0.35 if model.patient.heart_failure == "hfpef" else 1.0
             model.tde_sv += excess_ml * gain * reserve
@@ -170,6 +172,7 @@ def step_intravascular_volume(
     furosemide_er_mcg_min: float = 0.0,
     furo_venous_eff: float = 0.0,
     toxic_lung_water_ml_min: float = 0.0,
+    cv_symp_depth: float = 0.0,
 ) -> None:
     """Advance crystalloid kinetics, urine, capillary leak, refill, and lung water."""
     cfg = model.config
@@ -214,7 +217,11 @@ def step_intravascular_volume(
     if cfg.vol_clearance is not None:
         urine_ml_min = max(0.0, float(cfg.vol_clearance))
     else:
-        vol_excess_r = max(0.0, (model.blood_volume - circ_ext_vol - model.blood_volume_0) / max(1.0, model.blood_volume_0))
+        vol_excess_r = max(
+            0.0,
+            (model.blood_volume - circ_ext_vol - (model.blood_volume_0 + model._vasodil_unstressed_ml))
+            / max(1.0, model.blood_volume_0),
+        )
         hypervol_diuresis = 1.0 + 1.8 * clamp01((vol_excess_r - 0.12) / 0.25)
         urine_ml_min = cfg.uop_ml_kg_hr * model.fluids.lean_mass_kg / 60.0 * hypervol_diuresis
     osmotic_ml_min = (
@@ -252,7 +259,8 @@ def step_intravascular_volume(
         vol_def = model._volume_deficit_fraction
         vol_ex = max(
             0.0,
-            (blood_volume - circ_ext_vol - model.blood_volume_0) / max(1.0, model.blood_volume_0),
+            (blood_volume - circ_ext_vol - (model.blood_volume_0 + model._vasodil_unstressed_ml))
+            / max(1.0, model.blood_volume_0),
         )
         initial_isf_l = max(1.0, model.fluids.initial_ecf_l - model.fluids.initial_plasma_l)
         ecf_def = max(
@@ -333,13 +341,14 @@ def step_intravascular_volume(
                 model._anaphylaxis_leak_ml += actual_leak * (anaph_leak_ml / leak_ml)
             model.fluids.shift_water(-actual_leak, protein_fraction=1.0)
             active_plasma = max(1e-6, blood_volume - rbc_ml)
-            model.crystalloid.central_ml *= max(0.0, 1.0 - actual_leak / active_plasma)
+            plasma_keep = max(0.0, 1.0 - actual_leak / active_plasma)
+            model.crystalloid.central_ml *= plasma_keep
             blood_volume -= actual_leak
             model.total_third_space_ml += actual_leak
             model._protein_third_space_ml += actual_leak
             model.capillary_protein_leak_ml += actual_leak
     if model.total_third_space_ml > 0 and cfg.third_space_refill_tau_hr > 0 and circulation > 0.0:
-        intravascular_excess = (blood_volume - circ_ext_vol) - model.blood_volume_0
+        intravascular_excess = (blood_volume - circ_ext_vol) - (model.blood_volume_0 + model._vasodil_unstressed_ml)
         shortfall = cfg.interstitial_refill_fraction * (
             intravascular_excess + model.total_third_space_ml
         ) - intravascular_excess
@@ -358,7 +367,7 @@ def step_intravascular_volume(
             model.total_third_space_ml -= refill_ml
             blood_volume += refill_ml
 
-    vol_deficit_ml = model.blood_volume_0 - (blood_volume - circ_ext_vol)
+    vol_deficit_ml = (model.blood_volume_0 + model._vasodil_unstressed_ml) - (blood_volume - circ_ext_vol)
     inflam_leak_keep = clamp01(1.0 - max(sepsis_sev, anaph_sev) / 0.15)
     furo_veno = clamp01(furo_venous_eff) if math.isfinite(furo_venous_eff) else 0.0
     delivered_loop_ml_min = (loop_out_ml / dt_min) if (loop_out_ml > 0.0 and dt_min > 0.0) else 0.0
@@ -408,7 +417,10 @@ def step_intravascular_volume(
                 )
                 pv_def_frac = max(
                     0.0,
-                    (model.fluids.initial_plasma_l - model.fluids.active_plasma_l)
+                    (
+                        model.fluids.initial_plasma_l
+                        - (model.fluids.active_plasma_l - model._vasodil_unstressed_ml / 1000.0)
+                    )
                     / max(1e-6, model.fluids.initial_plasma_l),
                 )
                 d_pc = -(10.0 * pv_def_frac + 1.5 * furo_veno)
@@ -437,7 +449,9 @@ def step_intravascular_volume(
             d_pi_edema = 4.5 * (1.0 - math.exp(-max(0.0, isf_frac) / 0.12))
             rap_excess = max(0.0, model._last_rap_tm - cfg.rap_baseline)
             lap_excess_tm = max(0.0, model._effective_lap_tm() - model._lung_water_threshold)
-            bv_ex_frac = (blood_volume - circ_ext_vol - model.blood_volume_0) / max(1.0, model.blood_volume_0)
+            bv_ex_frac = (
+                blood_volume - circ_ext_vol - (model.blood_volume_0 + model._vasodil_unstressed_ml)
+            ) / max(1.0, model.blood_volume_0)
             d_pc_edema = (
                 1.0 * rap_excess
                 + 0.35 * lap_excess_tm
@@ -495,6 +509,91 @@ def step_intravascular_volume(
                         model.total_third_space_ml - from_tracked * (1.0 - cryst_share),
                     )
 
+    # Reversible GA-gated vasodilatory transcapillary plasma refill: when general
+    # anesthesia lowers arterial pressure below awake baseline, falling capillary
+    # hydrostatic pressure recruits protein-free interstitial water reversibly into
+    # the expanded venous capacitance bed. Preserves strict mass-tag accounting:
+    # `_vasodil_refill_ml` is held invariant during bleed/capillary-leak so venous
+    # capacitance expansion does not shrink into phantom stressed preload during
+    # matched hemorrhage/transfusion, is only decremented by actual `water_out`
+    # under GA (or decayed smoothly toward `excess_above_bv0` during emergence),
+    # is frozen during inflammatory leak, open CPB drainage, and CPR, and caps
+    # outward water export to intravascular excess above BV0 so pressor rescue or
+    # emergence during hemorrhage never dumps plasma out of a hypovolemic patient.
+    ga_gate_now = clamp01(cv_symp_depth / 0.25)
+    model._vasodil_ga_gate = ga_gate_now
+    inflam_active = anaph_sev > 0.0 or sepsis_sev > 0.0
+    if (
+        cfg.vol_clearance is None
+        and cfg.vasodil_refill_pv_per_mmhg > 0.0
+        and circulation > 0.0
+        and sub_dt > 0.0
+        and not inflam_active
+        and not model._cpb_open_drainage
+        and not model._compressions
+        and (cv_symp_depth > 0.0 or model._vasodil_refill_ml > 0.0)
+    ):
+        hypovol_keep = clamp01(1.0 - max(0.0, vol_deficit_ml) / 350.0)
+        venous_keep = clamp01(1.0 - max(0.0, model._last_rap - (cfg.rap_baseline + 5.0)) / 5.0)
+        oncotic_keep = clamp01((plasma_alb_g_l - 18.0) / 8.0)
+        map_drop = max(0.0, model.patient.baseline_map - map_prev)
+        pv0_ml = model.fluids.initial_plasma_l * 1000.0
+        refill_frac = max(
+            0.0,
+            min(
+                cfg.vasodil_refill_max_pv_fraction,
+                cfg.vasodil_refill_pv_per_mmhg * map_drop,
+            ),
+        )
+        pressure_target_ml = (
+            ga_gate_now * pv0_ml * refill_frac * venous_keep * oncotic_keep
+        )
+        inward_target_ml = pressure_target_ml * hypovol_keep
+        interstitial_avail_ml = max(0.0, (model.fluids.interstitial_l - 6.0) * 1000.0)
+        if inward_target_ml > model._vasodil_refill_ml:
+            alpha_in = -math.expm1(
+                -sub_dt * circulation / max(1.0, cfg.vasodil_refill_tau_in_s)
+            )
+            delta_in = min(
+                (inward_target_ml - model._vasodil_refill_ml) * alpha_in,
+                interstitial_avail_ml,
+            )
+            if delta_in > 0.0:
+                model._vasodil_refill_ml += delta_in
+                blood_volume += delta_in
+                model.fluids.shift_water(delta_in, protein_fraction=0.0)
+                plasma_alb_g_l = (
+                    model.fluids.plasma_albumin_g_l if model.fluids.active_plasma_l > 0.0 else 42.0
+                )
+        elif pressure_target_ml < model._vasodil_refill_ml:
+            alpha_out = -math.expm1(
+                -sub_dt * circulation / max(1.0, cfg.vasodil_refill_tau_out_s)
+            )
+            raw_out = min(
+                model._vasodil_refill_ml,
+                (model._vasodil_refill_ml - pressure_target_ml) * alpha_out,
+            )
+            excess_above_bv0 = max(0.0, (blood_volume - circ_ext_vol) - model.blood_volume_0)
+            water_out = min(
+                raw_out,
+                excess_above_bv0,
+                max(0.0, blood_volume - minimum_blood_volume),
+            )
+            if water_out > 0.0:
+                model._vasodil_refill_ml = max(0.0, model._vasodil_refill_ml - water_out)
+                blood_volume -= water_out
+                model.fluids.shift_water(-water_out, protein_fraction=0.0)
+                plasma_alb_g_l = (
+                    model.fluids.plasma_albumin_g_l if model.fluids.active_plasma_l > 0.0 else 42.0
+                )
+            # During emergence (ga_gate < 1), any remaining refill tag above actual
+            # intravascular excess reflects volume already consumed by urine/fluid loss
+            # rather than excess vasodilatory plasma; decay the tag smoothly toward
+            # excess_above_bv0 without exporting water below BV0 (zero under GA where ga_gate == 1).
+            if ga_gate_now < 1.0 and model._vasodil_refill_ml > excess_above_bv0:
+                tag_decay = (model._vasodil_refill_ml - excess_above_bv0) * alpha_out * (1.0 - ga_gate_now)
+                model._vasodil_refill_ml = max(excess_above_bv0, model._vasodil_refill_ml - tag_decay)
+
     # Lung water filters from blood above the Starling/oncotic LAP threshold and
     # returns over hours; hypoalbuminemia (<34 g/L) lowers colloid osmotic pressure
     # and inflammatory states (sepsis/anaphylaxis) increase alveolar-capillary permeability.
@@ -526,7 +625,7 @@ def step_intravascular_volume(
     if (delivered_loop_ml_min > 0.0 or furo_veno > 0.0) and model.lung_water_ml > 0.0:
         # Furosemide lowers hydrostatic LAP below the Starling threshold and concentrates
         # plasma oncotic pressure, accelerating EVLW clearance even when diuresis is
-        # blunted in CKD (Biddle and Yu 1979; Schuster 1984; Wickerts 1991).
+        # blunted in CKD (Biddle and Yu 1979; Schuster 1984; canine edema in Wickerts 1991).
         lap_unload_drive = clamp01((eff_threshold - eff_lap) / 10.0)
         diuresis_drive = clamp01(max(delivered_loop_ml_min / 6.0, 0.45 * furo_veno))
         oncotic_boost = 1.0 + 0.45 * clamp01((plasma_alb_g_l - 40.0) / 8.0)

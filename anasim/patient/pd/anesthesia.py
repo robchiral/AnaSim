@@ -58,9 +58,8 @@ MIDAZOLAM_BIS_PLATEAU = 48.0
 
 # Remimazolam BIS follows Eleveld 2025 Table 1 (Ce50 = 0.982 * exp(-0.0164*(age-35))
 # mcg/mL, >2x steeper age slope than MOAA/S) with a benzodiazepine EEG plateau above
-# burst suppression (Shirozu 2022; Choi 2023; Chen 2026: BIS ~55-61 at 0.2-0.6 mg/kg;
-# Doi 2020: BIS 53-56 post-intubation) and modest opioid EEG deepening (Vellinga 2025:
-# remifentanil C50 = 7.96 ng/mL).
+# burst suppression (Shirozu 2022; Doi 2020: BIS 53-56 post-intubation) and modest
+# opioid EEG deepening (Vellinga 2025: remifentanil C50 = 7.96 ng/mL).
 REMIMAZOLAM_BIS_C50_REF = 0.982  # mcg/mL at age 35 (Eleveld 2025)
 REMIMAZOLAM_BIS_AGE_SLOPE = -0.0164  # yr^-1 (Eleveld 2025)
 REMIMAZOLAM_BIS_GAMMA = 1.65
@@ -90,8 +89,9 @@ FENTANYL_REMI_POTENCY = 1.37 / 1.67
 # Continuous cardiovascular stimulus attenuation (separate from movement/EEG).
 # Three orthogonal pathways preserve Kazama 1997's finding that propofol alone
 # does not blunt stimulus-evoked BP/HR surges while unifying mu-opioids via
-# FENTANYL_REMI_POTENCY (Lang 1996; McEwan 1993) and excluding etomidate and
-# midazolam (Samuelson 1981; Stockham 1988; No 2015; Jiang 2023; Hao 2025).
+# FENTANYL_REMI_POTENCY (Lang 1996; McEwan 1993), excluding etomidate and
+# midazolam (Samuelson 1981; Stockham 1988; No 2015; Jiang 2023; Hao 2025)
+# and extending that exclusion to remimazolam (Takaki 2024).
 #
 # 1. Mu-opioid pathway with saturable propofol and alpha-2 potentiation, calibrated across
 #    lone/etomidate intubation (Jiang 2023; Hao 2025), clinical propofol-opioid
@@ -204,11 +204,10 @@ MIDAZOLAM_PROPOFOL_SYNERGY = 1.364
 MIDAZOLAM_PROPOFOL_BIS_SYNERGY = 0.25
 
 # Remimazolam (mcg/mL) acts at the same GABA-A benzodiazepine site with strong
-# propofol/sevoflurane/opioid hypnosis synergy (Lyu 2023; Zhou 2024; Huang 2024;
-# Vellinga 2025; Zhou 2021) but poor solo noxious/upper-airway reflex suppression
-# without opioids or neuromuscular block (Vellinga 2025; Arime 2023; Nishimoto 2024;
-# Cho 2024) and mild solo respiratory depression with strong opioid apnea synergy
-# (Schüttler 2020; Doi 2020).
+# propofol/sevoflurane/opioid hypnosis synergy (Zhou 2024; Vellinga 2025) but
+# poor solo noxious/upper-airway reflex suppression without opioids or
+# neuromuscular block (Vellinga 2025) and mild solo respiratory depression with
+# strong opioid apnea synergy (Schüttler 2020; Doi 2020).
 REMIMAZOLAM_MAX_PROPOFOL_EQUIVALENT = 2.0 * PROPOFOL_LOSS_OF_RESPONSE
 REMIMAZOLAM_NOXIOUS_MAX_PROPOFOL_EQUIVALENT = 0.80 * PROPOFOL_LOSS_OF_RESPONSE
 REMIMAZOLAM_AIRWAY_MAX_PROPOFOL_EQUIVALENT = 0.55 * PROPOFOL_LOSS_OF_RESPONSE
@@ -323,8 +322,8 @@ def hypnotic_equivalent(
     etomidate and benzodiazepines use their separate respiratory conversions. With
     `noxious`, benzodiazepines cap direct immobility below 1 MAC while retaining
     saturable volatile/propofol synergy (Inagaki 1993; Hendrickx 2008; Vellinga 2025).
-    With `airway_reflex`, etomidate and remimazolam also cap at low upper-airway
-    ceilings reflecting preserved laryngeal reflexes (Erhan 2003; Uzun 2007; Arime 2023).
+    With `airway_reflex`, etomidate (Erhan 2003; Uzun 2007) and remimazolam also
+    cap at low upper-airway ceilings reflecting preserved laryngeal reflexes.
     """
     age_f = (
         clamp_finite(float(age_factor), 1e-3, 100.0, 1.0)
@@ -449,8 +448,8 @@ def opioid_rate_fraction(
     """Fraction of baseline RR (Olofsen 2026 Eq. 8, supplement Table 3).
 
     C25 reduces rate by 25%; the two drugs' potency units are assumed to add,
-    and ``c50_factor`` scales C25 under concomitant propofol, midazolam, or
-    sevoflurane (Olofsen 2010; Dahan 2001 alfentanil-sevoflurane extended).
+    and ``c50_factor`` scales C25 under concomitant IV hypnotics or sevoflurane
+    (Olofsen 2010 propofol-remifentanil; Dahan 2001 alfentanil-sevoflurane extended).
     """
     morph_v = _nonneg_drug_value(morphine)
     hydro_v = _nonneg_drug_value(hydromorphone)
@@ -472,7 +471,7 @@ PROPOFOL_BIS_C50_REF_40 = 3.079446890954557 * math.exp(-0.00634837 * 5.0)
 
 class BISModel:
     """Eleveld 2018 BIS with calibrated sevoflurane, etomidate, midazolam,
-    dexmedetomidine, ketamine, high-dose opioid, and hypothermia curves.
+    remimazolam, dexmedetomidine, ketamine, high-dose opioid, and hypothermia curves.
 
     Propofol uses Eleveld's age-dependent delay; non-propofol and arousal inputs
     use an age-independent monitor lag capped at 18 s (Pilge 2006), and

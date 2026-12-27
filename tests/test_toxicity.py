@@ -1203,8 +1203,7 @@ def test_knudsen_1997_and_zausig_2009_bupivacaine_vs_ropivacaine_last_and_lipid(
     from anasim.patient.patient import Patient
     from anasim.patient.pk_models import BupivacainePK, RopivacainePK
 
-    # Knudsen 1997: 10 mg/min IV infusion in healthy volunteers; bupivacaine produces earlier
-    # CNS and cardiac conduction toxicity than ropivacaine at equal infusion rate.
+    # 1. Knudsen 1997 (10 mg/min IV in healthy volunteers): bupivacaine vs ropivacaine onset.
     p = Patient(age=30.0, weight=75.0, height=178.0, sex="male")
     b_pk, r_pk = BupivacainePK(p), RopivacainePK(p)
     b_tox, r_tox = LocalAnestheticToxicity(75.0), LocalAnestheticToxicity(75.0)
@@ -1231,9 +1230,7 @@ def test_knudsen_1997_and_zausig_2009_bupivacaine_vs_ropivacaine_last_and_lipid(
     assert b_cns_t < r_cns_t
     assert b_tox.conduction_block > r_tox.conduction_block + 0.20
 
-    # Zausig 2009 (isolated rat hearts): lipid emulsion improves bupivacaine conduction recovery
-    # more strongly than ropivacaine (in human volunteers, Dureau 2016 showed lower Cmax and
-    # larger V_IL with lipid without changing tolerated CNS dose).
+    # 2. Zausig 2009 (isolated rat hearts): lipid conduction recovery for bupivacaine vs ropivacaine.
     def _lipid_gain(drug: str, dose_mg: float) -> float:
         eng_ctrl = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True)
         eng_ctrl.set_airway_mode("ETT")

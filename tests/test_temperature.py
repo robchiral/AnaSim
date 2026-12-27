@@ -127,9 +127,10 @@ def test_zero_flow_arrest_accelerates_passive_core_cooling(engine_factory, advan
 @pytest.mark.invariant
 def test_thermal_etomidate_age_invariance(engine_factory):
     """Etomidate thermal redistribution equivalent does not double-scale with BIS age_factor,
-    while steady-state TIVA normalizes propofol thermal depth across age and pregnancy,
-    preserves the downward elderly vasoconstriction shift (Ozaki 1997), and keeps age-40
-    conductance ratio sex-invariant (Kurz 1995a; Ozaki 1997)."""
+    steady-state TIVA normalizes propofol thermal depth across age while preserving the
+    downward elderly vasoconstriction shift (Ozaki 1997), balanced anesthesia matches TIVA
+    metabolic suppression (Jakobsson 2019), and age-40 conductance ratio is sex-invariant
+    (Kurz 1995a; Ozaki 1997)."""
     young = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), age=25)
     elderly = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), age=80)
     young.state.etomidate_ce = elderly.state.etomidate_ce = 0.4

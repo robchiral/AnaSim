@@ -355,6 +355,8 @@ class HemodynamicModel:
         self._pacing_sv_unified = False
         self._last_eff_tpr = self.base_tpr
         self.total_osmotic_plasma_shift_ml = 0.0
+        self._vasodil_refill_ml = 0.0
+        self._vasodil_ga_gate = 0.0
         self.hb_mass = self.baseline_hb * (self.blood_volume / 100.0)  # g
         self.red_cell_volume_ml = self.baseline_hct * self.blood_volume
         self.hb_conc = self.baseline_hb
@@ -571,8 +573,8 @@ class HemodynamicModel:
         eff_pvr_for_flow = max(1.0, base_pvr_factor * (1.0 + (vaso_pvr_ratio - 1.0) * rv_ph_vuln))
         # Chronic PH has baseline compensated RV hypertrophy (ph_base_pvr_factor 6.0x)
         # while incremental PVR rises above baseline, high thoracic neuraxial block (T1-T4;
-        # Missant 2011), sevoflurane >1 MAC (Kerbaul 2006), or RV ischemia (MAP - mPAP < 20)
-        # precipitate steep RV-PA uncoupling (Tello 2019; Pilkington 2015).
+        # porcine Missant 2011), sevoflurane >1 MAC (porcine Kerbaul 2006), or RV ischemia
+        # (MAP - mPAP < 30 mmHg) precipitate steep RV-PA uncoupling (Tello 2019; Pilkington 2015).
         ph_rel_pvr = (
             eff_pvr_for_flow / self._ph_base_pvr_factor
             if self._pulmonary_hypertension
@@ -619,9 +621,9 @@ class HemodynamicModel:
             eff_pvr_exp = self.config.pvr_flow_exponent * (1.45 if ph_rel_pvr > 1.0 else 0.55) * (1.0 - 0.28 * rv_ino_drive)
             pvr_trans = ph_rel_pvr ** (-eff_pvr_exp) if ph_rel_pvr > 0.1 else 1.0
             pvr_trans = clamp(pvr_trans, 0.25, 1.25)
-            # High thoracic neuraxial block (T1-T4) abolishes RV homeometric reserve (Missant 2011);
-            # sevoflurane >1 MAC modestly depresses RV contractility (Kerbaul 2006); RV coronary
-            # ischemia (MAP - mPAP < 20 mmHg) drives downward RV failure spiral (Pilkington 2015).
+            # High thoracic neuraxial block (T1-T4) abolishes RV homeometric reserve (porcine Missant 2011);
+            # sevoflurane >1 MAC modestly depresses RV contractility (porcine Kerbaul 2006); RV coronary
+            # ischemia (MAP - mPAP < 30 mmHg) drives downward RV failure spiral (Pilkington 2015).
             ph_nx_keep = 1.0 - 0.34 * self._neuraxial_cardioaccel_block
             ph_sevo_keep = 1.0 - 0.14 * clamp01((self.ce_sevo - 0.5) / 1.0)
             ph_isch_keep = 1.0 - 0.58 * self._rv_ischemia
@@ -1217,9 +1219,42 @@ class HemodynamicModel:
             MAX_HEMATOCRIT,
         )
 
+    @property
+    def _vasodil_active_refill_ml(self) -> float:
+        """GA-gated active vasodilatory plasma refill water (mL), independent of stressed/unstressed partition."""
+        if self._vasodil_refill_ml <= 0.0 or self._vasodil_ga_gate <= 0.0:
+            return 0.0
+        return self._vasodil_ga_gate * self._vasodil_refill_ml
+
+    @property
+    def _vasodil_unstressed_ml(self) -> float:
+        """Unstressed venous capacitance occupied by reversible vasodilatory plasma refill (mL)."""
+        return (1.0 - clamp01(self.config.vasodil_refill_stressed_fraction)) * self._vasodil_active_refill_ml
+
+    @property
+    def coag_plasma_volume_ml(self) -> float:
+        """Active plasma volume excluding reversible GA vasodilatory refill (mL)."""
+        return max(500.0, self.fluids.active_plasma_l * 1000.0 - self._vasodil_active_refill_ml)
+
+    @property
+    def coag_blood_volume_ml(self) -> float:
+        """Active blood volume excluding reversible GA vasodilatory refill (mL)."""
+        return max(1000.0, self.active_blood_volume_ml - self._vasodil_active_refill_ml)
+
+    @property
+    def effective_protein_albumin_g_l(self) -> float:
+        """Arterial plasma albumin adjusted to exclude reversible GA vasodilatory water dilution (g/L)."""
+        pv_l = max(1e-3, self.fluids.active_plasma_l)
+        vr_l = min(pv_l - 1e-3, self._vasodil_active_refill_ml / 1000.0)
+        return clamp(
+            self.fluids.arterial_plasma_albumin_g_l * (pv_l / max(1e-3, pv_l - vr_l)),
+            10.5,
+            63.0,
+        )
+
     def _endogenous_venous_recruitment(self) -> float:
         """Reflex splanchnic venoconstriction (mL) mobilized by a blood-volume deficit."""
-        deficit = max(0.0, self.blood_volume_0 - self.patient_blood_volume)
+        deficit = max(0.0, (self.blood_volume_0 + self._vasodil_unstressed_ml) - self.patient_blood_volume)
         if deficit <= 0.0:
             return 0.0
         cfg = self.config
@@ -1252,7 +1287,7 @@ class HemodynamicModel:
         shiver_recruit = 0.05 * bv0 * self._shiver_level * self._reflex_alpha_tone
         net_endog = max(0.0, recruited + shiver_recruit - pooling)
         endog_exhaustion = clamp01((net_endog / bv0 - 0.045) / 0.105)
-        bv_margin = clamp01((self.patient_blood_volume - min_unstressed) / (0.15 * bv0))
+        bv_margin = clamp01(((self.patient_blood_volume - self._vasodil_unstressed_ml) - min_unstressed) / (0.15 * bv0))
         return (1.0 - endog_exhaustion) * bv_margin
 
     def _calc_stressed_volume_impl(self, sepsis_sev: float | None = None, *, signed: bool = False) -> float:
@@ -1269,9 +1304,14 @@ class HemodynamicModel:
         recruited = self._endogenous_venous_recruitment()
         shiver_recruit = 0.05 * bv0 * self._shiver_level * self._reflex_alpha_tone
         min_unstressed = cfg.min_unstressed_volume_fraction * bv0
-        base_unstressed = max(min_unstressed, self.unstressed_volume + non_symp_pooling - recruited - shiver_recruit)
+        vasodil_unstressed = self._vasodil_unstressed_ml
+        base_unstressed = max(
+            min_unstressed,
+            self.unstressed_volume + vasodil_unstressed + non_symp_pooling - recruited - shiver_recruit,
+        )
         effective_unstressed = max(
-            min_unstressed, self.unstressed_volume + non_symp_pooling + nx_pool_ml - recruited - shiver_recruit,
+            min_unstressed,
+            self.unstressed_volume + vasodil_unstressed + non_symp_pooling + nx_pool_ml - recruited - shiver_recruit,
         )
         nx_effective_ml = max(0.0, effective_unstressed - base_unstressed)
         patient_bv = self.patient_blood_volume
@@ -1494,7 +1534,10 @@ class HemodynamicModel:
         preserves or raises k10 via pressure diuresis (ovine data in Vane 2004; human data in Li 2012).
         """
         renal_co_factor = clamp01(co_l_min / max(0.2, 0.70 * self.base_co_l_min)) ** 0.7
-        non_cryst_bv = max(0.0, self._circulating_blood_volume - self.crystalloid.central_ml)
+        non_cryst_bv = max(
+            0.0,
+            self._circulating_blood_volume - self._vasodil_unstressed_ml - self.crystalloid.central_ml,
+        )
         non_cryst_deficit = max(
             0.0, (self.blood_volume_0 - non_cryst_bv) / max(1.0, self.blood_volume_0)
         )
@@ -1551,7 +1594,8 @@ class HemodynamicModel:
         """Fractional blood-volume deficit below resting baseline (0 when normo/hypervolemic)."""
         if self.blood_volume_0 <= 0.0:
             return 0.0
-        return max(0.0, (self.blood_volume_0 - self._circulating_blood_volume) / self.blood_volume_0)
+        eff_circ = self._circulating_blood_volume - self._vasodil_unstressed_ml
+        return max(0.0, (self.blood_volume_0 - eff_circ) / self.blood_volume_0)
 
     def apply_osmotic_plasma_shift(self, delta_ml: float) -> None:
         """Apply the intravascular plasma share of transcellular osmotic free-water movement."""
@@ -1854,7 +1898,8 @@ class HemodynamicModel:
     def _effective_hct_viscosity_tpr(self, current_hct: float, temp_c: float, *, hct_drop: float | None = None) -> float:
         """Combined viscosity and acute normovolemic anemia vasodilatory TPR multiplier (Ickx 2000)."""
         if hct_drop is None:
-            normo_gate = clamp01((self.patient_blood_volume / max(1.0, self.blood_volume_0) - 0.80) / 0.15)
+            eff_pbv = self.patient_blood_volume - self._vasodil_unstressed_ml
+            normo_gate = clamp01((eff_pbv / max(1.0, self.blood_volume_0) - 0.80) / 0.15)
             hct_drop = clamp01((self._hct_ref - current_hct) / 0.12) * normo_gate * self._hf_anemia_reserve
         return self._compute_blood_viscosity_tpr(current_hct, temp_c) * (1.0 - 0.22 * hct_drop)
 
@@ -2208,7 +2253,7 @@ class HemodynamicModel:
         p_peri_tamp = self._tamponade_p_peri
         if p_peri_tamp > 0.0:
             # Sympathetic venoconstriction raises MCFP partially behind rising intrapericardial
-            # pressure (slope < 1 ensures strictly falling net venous return; Cogswell 1986).
+            # pressure (slope < 1 ensures strictly falling net venous return; canine Cogswell 1986).
             tamp_mcfp_add = (
                 16.0
                 * math.tanh(0.68 * max(0.0, p_peri_tamp - cfg.rap_baseline) / 16.0)
@@ -2438,16 +2483,16 @@ class HemodynamicModel:
     ) -> float:
         """Retained share of awake hypercapnic sympathetic drive (Cullen and Eger 1974 Table 3; Ebert and Muzi 1994)."""
         cfg = self.config
-        prop_dep = (
+        prop_dep = clamp01(
             cfg.co2_prop_max_depression * hill_function(ce_prop_auton, cfg.prop_symp_c50, cfg.prop_symp_gamma)
             if ce_prop_auton > 0.0
             else 0.0
         )
-        sevo_dep = cfg.co2_sevo_depression * clamp01(ce_sevo)
-        opioid_dep = cfg.co2_opioid_depression * clamp01(ce_opioid_cv / cfg.opioid_reflex_ce)
-        etom_dep = cfg.co2_etom_depression * clamp01(etom_occ)
-        midaz_dep = cfg.midazolam_baro_tachy_depth * clamp01(midaz_symp)
-        dex_dep = 0.50 * clamp01(dex_symp) if dex_symp > 0.0 else 0.0
+        sevo_dep = clamp01(cfg.co2_sevo_depression * clamp01(ce_sevo))
+        opioid_dep = clamp01(cfg.co2_opioid_depression * clamp01(ce_opioid_cv / cfg.opioid_reflex_ce))
+        etom_dep = clamp01(cfg.co2_etom_depression * clamp01(etom_occ))
+        midaz_dep = clamp01(cfg.midazolam_baro_tachy_depth * clamp01(midaz_symp))
+        dex_dep = clamp01(0.50 * clamp01(dex_symp)) if dex_symp > 0.0 else 0.0
         drug_keep = (
             (1.0 - sevo_dep)
             * (1.0 - prop_dep)
@@ -2457,13 +2502,13 @@ class HemodynamicModel:
             * (1.0 - dex_dep)
         )
         non_drug_dep = max(hypo_tachy_depth, clamp01(cns_depression))
-        floor_keep = 1.0 - cfg.chemo_co2_anesthetic_depression
-        return max(floor_keep, drug_keep * (1.0 - cfg.chemo_co2_anesthetic_depression * non_drug_dep))
+        floor_keep = clamp01(1.0 - cfg.chemo_co2_anesthetic_depression)
+        return max(floor_keep, drug_keep * clamp01(1.0 - cfg.chemo_co2_anesthetic_depression * non_drug_dep))
 
     def _hr_feedback(self, map_feedback: float, tachycardia_depth: float) -> float:
         # Anesthesia removes the tachycardic side of the slow MAP feedback;
         # pressure-induced slowing remains (Takahashi 2002a's late epinephrine fall).
-        return map_feedback - max(0.0, map_feedback - 1.0) * (
+        return map_feedback - max(0.0, map_feedback - 1.0) * clamp01(
             self.config.hr_feedback_anesthetic_depression * tachycardia_depth
         )
 
@@ -2479,8 +2524,14 @@ class HemodynamicModel:
         eff_etom_tpr: float = 0.0,
         eff_etom_sv: float = 0.0,
         brainstem_viability: float = 1.0,
+        cardiac_symp_keep: float | None = None,
     ) -> None:
         """Apply combined anesthetic effects on TPR, SV, and HR (Su 2023)."""
+        symp_keep = (
+            (1.0 - 0.85 * self._neuraxial_cardioaccel_block) * (1.0 - 0.70 * self._beta_occupancy)
+            if cardiac_symp_keep is None
+            else cardiac_symp_keep
+        )
         self._drug_tpr, self._drug_sv, self._drug_hr = _drug_compute_anesthetic_factors(
             self.config,
             ce_prop,
@@ -2496,6 +2547,8 @@ class HemodynamicModel:
             eff_etom_sv=eff_etom_sv,
             brainstem_viability=brainstem_viability,
             age_vagal_tone=self._age_vagal_opioid,
+            ce_prop_auton=self._ce_prop_auton * self._prop_cv_potency,
+            cardiac_symp_keep=symp_keep,
         )
 
     @staticmethod
@@ -3706,12 +3759,12 @@ class HemodynamicModel:
              on_substep: Callable[[float, HemoState, float], None] | None = None) -> HemoState:
         """Advance the model by dt seconds and return the updated HemoState.
 
-        Drug inputs follow their PK model units (mcg/mL for propofol, etomidate,
-        ketamine, esmolol, amiodarone, furosemide, and adenosine; ng/mL for opioids,
-        midazolam, dexmedetomidine, catecholamines, phenylephrine, milrinone,
-        nitroglycerin, nicardipine, labetalol, anticholinergics, neostigmine,
-        ephedrine, and albuterol; mcg/min for furosemide_er_mcg_min; mU/L for
-        vasopressin; MAC for sevoflurane and N2O), pressures are in mmHg except
+        Drug inputs follow their PK model units (mcg/mL for propofol, remimazolam,
+        etomidate, ketamine, esmolol, amiodarone, furosemide, and adenosine; ng/mL
+        for opioids, midazolam, dexmedetomidine, catecholamines, phenylephrine,
+        milrinone, nitroglycerin, nicardipine, clevidipine, labetalol,
+        anticholinergics, neostigmine, ephedrine, and albuterol; mcg/min for
+        furosemide_er_mcg_min; mU/L for vasopressin; MAC for sevoflurane and N2O), pressures are in mmHg except
         peep_cmH2O (cmH2O), temp_c/myocardial_temp_c are in °C, and dist_* are
         stimulation deltas (bpm, mL, Wood units). Optional site fallbacks default
         ce_ketamine_hr to ce_ketamine, remifentanil_cp to cp_remi,
@@ -4576,7 +4629,7 @@ class HemodynamicModel:
                 + 0.70 * remim_symp
                 + (0.55 * dex_symp if dex_symp > 0.0 else 0.0)
             )
-            resting_tone = 1.0 - cfg.sympathetic_anesthetic_depression * cv_symp_depth
+            resting_tone = clamp01(1.0 - cfg.sympathetic_anesthetic_depression * cv_symp_depth)
             map_prev = self._prev_map
             cpb_drain_frac_now = (
                 clamp01(self._ecmo_venous_drain_l_min / 0.50) if self._cpb_open_drainage else 0.0
@@ -4611,6 +4664,7 @@ class HemodynamicModel:
                 furosemide_er_mcg_min=furosemide_er_mcg_min,
                 furo_venous_eff=furo_venous_eff,
                 toxic_lung_water_ml_min=toxic_lung_water_ml_min,
+                cv_symp_depth=cv_symp_depth,
             )
 
             vol_deficit = self._volume_deficit_fraction
@@ -4640,6 +4694,7 @@ class HemodynamicModel:
                     eff_etom_sv = -cfg.etomidate_high_dose_sv * etom_hi_sv
             if (
                 ce_prop <= 0.0
+                and self._ce_prop_auton <= 0.0
                 and self.ce_opioid_cv <= 0.0
                 and self.ce_sevo <= 0.0
                 and self._ce_opioid_vagal <= 0.0
@@ -4653,6 +4708,7 @@ class HemodynamicModel:
                     adjunct_midaz=max(midaz_cv_occ, remim_cv_occ), adjunct_etom=etom_cv_occ,
                     eff_etom_tpr=eff_etom_tpr, eff_etom_sv=eff_etom_sv,
                     brainstem_viability=viability,
+                    cardiac_symp_keep=(1.0 - 0.85 * self._neuraxial_cardioaccel_block) * (1.0 - 0.70 * beta_occ),
                 )
             if midaz_cv_occ > 0.0:
                 midaz_vasc = cfg.midazolam_vascular_scale * midaz_cv_occ
@@ -4896,7 +4952,8 @@ class HemodynamicModel:
             self._last_central_hct = hct_central
             self._last_central_hb_conc = hb_central
             current_hct = self._arterial_hct
-            normo_gate = clamp01((self.patient_blood_volume / max(1.0, self.blood_volume_0) - 0.80) / 0.15)
+            eff_pbv = self.patient_blood_volume - self._vasodil_unstressed_ml
+            normo_gate = clamp01((eff_pbv / max(1.0, self.blood_volume_0) - 0.80) / 0.15)
             hct_drop = clamp01((self._hct_ref - current_hct) / 0.12) * normo_gate * self._hf_anemia_reserve
             hb_drop = clamp01((self._hb_ref - self._arterial_hb_conc) / 4.0) * normo_gate * self._hf_anemia_reserve
             # Acute normovolemic anemia lowers SVR via reduced viscosity and hypoxic
@@ -5026,7 +5083,7 @@ class HemodynamicModel:
             )
             vasc_reflex_intact = alpha_response * distributive_intact * (1.0 - self._neuraxial_symp_vasc_block)
             sensed_error = map_prev - self._stim_map - self._baro_setpoint
-            reflex_intact = 1.0 - cfg.baro_anesthetic_depression * reflex_depth
+            reflex_intact = clamp01(1.0 - cfg.baro_anesthetic_depression * reflex_depth)
             baro_vasc = 0.0
             rhythm = self._rhythm_type
             dex_baro_boost = 1.0 + cfg.dex_baro_brady_boost * dex_symp if dex_symp > 0.0 else 1.0
@@ -5076,7 +5133,7 @@ class HemodynamicModel:
                 )
                 acei_baro_keep = 1.0 - 0.35 * self._last_acei_anest_gate if self._chronic_acei_arb else 1.0
                 baro_gain = cfg.baro_gain_tachy * max(sympathetic_hr_response, vagal_withdrawal) * acei_baro_keep
-                baro_gain *= 1.0 - cfg.baro_tachy_anesthetic_depression * shock_tachy_depth
+                baro_gain *= clamp01(1.0 - cfg.baro_tachy_anesthetic_depression * shock_tachy_depth)
             # Pure alpha-1 arterial stiffening (phenylephrine) widens systolic stretch at
             # the carotid sinus during awake and neuraxial hypotension before MAP exceeds
             # the pre-block setpoint (Dyer 2009; Stewart 2010; Ngan Kee 2004).
@@ -5462,7 +5519,7 @@ class HemodynamicModel:
                 + max(0.0, epi_svr_factor - 1.0) * catechol_gain * 0.16
             )
             self._alpha_pvr_factor = 1.0 + min(0.80 if self._pulmonary_hypertension else 0.45, alpha_pvr_excess)
-            # Track estimated mPAP and RV coronary perfusion (MAP - mPAP >= 20 mmHg target;
+            # Track estimated mPAP and RV coronary perfusion (ischemia onset below MAP - mPAP 30 mmHg;
             # Pilkington 2015; Arrigo 2024; McGlothlin 2022) in chronic pulmonary hypertension.
             mpap_now = max(
                 self._last_lap_tm,
@@ -5541,7 +5598,7 @@ class HemodynamicModel:
             ortho_svr_add = self._position_svr_add(alpha_occ=alpha_occ, viability=viability)
             if self._tamponade_symp_tone > 0.0:
                 # Compensatory alpha-adrenergic SVR surge and tachycardia in cardiac tamponade
-                # (Cogswell 1986; Fowler 1988); blunted by sympatholytic induction or vasodilators,
+                # (canine Cogswell 1986; Fowler 1988); blunted by sympatholytic induction or vasodilators,
                 # preserved by ketamine, and washing out slowly after drainage (rebound HTN).
                 tamp_anest_keep = 1.0 - 0.75 * clamp01(
                     max(anesthetic_depth, 0.70 * midaz_symp, 0.65 * remim_symp)
@@ -5708,7 +5765,7 @@ class HemodynamicModel:
             # Terminal anoxia, receptor blockade, severe acidemia, and distributive
             # vasoplegia blunt compensatory vasoconstriction and slow inotropic rebound.
             anoxic_intact = (1.0 - self.myocardial_hypoxia) * (1.0 - self.coronary.energy_failure)
-            dex_fb_keep = 1.0 - cfg.dex_symp_feedback_suppression * dex_symp if dex_symp > 0.0 else 1.0
+            dex_fb_keep = clamp01(1.0 - cfg.dex_symp_feedback_suppression * dex_symp) if dex_symp > 0.0 else 1.0
             symp_vasc_gate = anoxic_intact * self.acidosis_factor * vasc_reflex_intact * dex_fb_keep
             rmap_fb_eff = 1.0 + (rmap_fb - 1.0) * viability
             tpr_fb = 1.0 + (rmap_fb_eff - 1.0) * symp_vasc_gate if rmap_fb_eff > 1.0 else rmap_fb_eff
@@ -5937,6 +5994,113 @@ class HemodynamicModel:
         total_opioid_cv = cp_remi_pos + ce_slow_pos
         shiver = clamp_finite(float(shivering), 0.0, 1.0, 0.0)
         self._shiver_level = shiver
+        min_bv_init = max(
+            BLOOD_VOLUME_MIN + max(0.0, self.extracorporeal_volume_ml),
+            max(0.0, self.red_cell_volume_ml) / MAX_HEMATOCRIT,
+        )
+        if self._vasodil_refill_ml > 0.0:
+            max_removable = min(
+                max(0.0, self._circulating_blood_volume - self.blood_volume_0),
+                max(0.0, self.blood_volume - min_bv_init),
+            )
+            max_plasma_rem = max(0.0, (self.fluids.active_plasma_l - 1e-3) * 1000.0)
+            applied_rem = min(self._vasodil_refill_ml, max_removable, max_plasma_rem)
+            self._vasodil_refill_ml = max(0.0, self._vasodil_refill_ml - applied_rem)
+            if applied_rem > 0.0:
+                self.blood_volume -= applied_rem
+                self.fluids.shift_water(-applied_rem, protein_fraction=0.0)
+                self._update_hb_conc()
+        ce_prop_init = cp_prop_pos * self._prop_cv_potency
+        prop_ven_init = clamp01(cp_prop_pos / max(1e-6, self.config.propofol_sympathetic_cp))
+        cv_symp_init = clamp01(mac_sevo_pos + max(ce_prop_init / 4.0, prop_ven_init))
+        ga_gate_init = clamp01(cv_symp_init / 0.25)
+        if ga_gate_init <= 0.0 and self._vasodil_refill_ml > 0.0:
+            # Awake steady state has no GA venous capacitance expansion; clear any residual
+            # refill tag left over from hypovolemia without removing water below BV0.
+            self._vasodil_refill_ml = 0.0
+        self._vasodil_ga_gate = ga_gate_init
+        state = self._solve_steady_state(
+            cp_prop_pos, cp_remi_pos, cn, mac_sevo_pos, remifentanil_cp,
+            ce_slow_pos=ce_slow_pos, total_opioid_cv=total_opioid_cv,
+            pit_init=pit_init, peep_init=peep_init, shiver=shiver,
+            paco2=paco2, pao2=pao2, ph=ph, temp_c=temp_c,
+            vasoconstriction_threshold_c=vasoconstriction_threshold_c,
+        )
+        if (
+            self.config.vol_clearance is None
+            and self.config.vasodil_refill_pv_per_mmhg > 0.0
+            and not self._cpb_open_drainage
+            and self.sepsis_severity <= 0.0
+            and self.anaphylaxis_severity <= 0.0
+        ):
+            if ga_gate_init > 0.0:
+                pv0_ml = self.fluids.initial_plasma_l * 1000.0
+                for _ in range(5):
+                    vol_def_ml = max(0.0, (self.blood_volume_0 + self._vasodil_unstressed_ml) - self._circulating_blood_volume)
+                    hypovol_keep = clamp01(1.0 - vol_def_ml / 350.0)
+                    venous_keep = clamp01(1.0 - max(0.0, self._last_rap - (self.config.rap_baseline + 5.0)) / 5.0)
+                    alb_now = self.fluids.plasma_albumin_g_l if self.fluids.active_plasma_l > 0.0 else 42.0
+                    oncotic_keep = clamp01((alb_now - 18.0) / 8.0)
+                    map_drop = max(0.0, self.patient.baseline_map - state.perfusion_map)
+                    refill_frac = max(
+                        0.0,
+                        min(
+                            self.config.vasodil_refill_max_pv_fraction,
+                            self.config.vasodil_refill_pv_per_mmhg * map_drop,
+                        ),
+                    )
+                    target_ml = ga_gate_init * pv0_ml * refill_frac * hypovol_keep * venous_keep * oncotic_keep
+                    delta_ml = target_ml - self._vasodil_refill_ml
+                    if delta_ml > 0.0:
+                        interstitial_avail_ml = max(0.0, (self.fluids.interstitial_l - 6.0) * 1000.0)
+                        delta_ml = min(delta_ml, interstitial_avail_ml)
+                    elif delta_ml < 0.0:
+                        max_rem = min(
+                            self._vasodil_refill_ml,
+                            max(0.0, self._circulating_blood_volume - self.blood_volume_0),
+                            max(0.0, self.blood_volume - min_bv_init),
+                            max(0.0, (self.fluids.active_plasma_l - 1e-3) * 1000.0),
+                        )
+                        delta_ml = -min(-delta_ml, max_rem)
+                    if abs(delta_ml) < 0.1:
+                        break
+                    self._vasodil_refill_ml = max(0.0, self._vasodil_refill_ml + delta_ml)
+                    self.blood_volume += delta_ml
+                    self.fluids.shift_water(delta_ml, protein_fraction=0.0)
+                    self._update_hb_conc()
+                    state = self._solve_steady_state(
+                        cp_prop_pos, cp_remi_pos, cn, mac_sevo_pos, remifentanil_cp,
+                        ce_slow_pos=ce_slow_pos, total_opioid_cv=total_opioid_cv,
+                        pit_init=pit_init, peep_init=peep_init, shiver=shiver,
+                        paco2=paco2, pao2=pao2, ph=ph, temp_c=temp_c,
+                        vasoconstriction_threshold_c=vasoconstriction_threshold_c,
+                    )
+        self.renal_perfusion = self._compute_renal_perfusion(
+            state.perfusion_map, state.co, clamp01(self._sepsis_severity),
+        )
+        self._baro_setpoint = state.map
+        return state
+
+    def _solve_steady_state(
+        self,
+        cp_prop_pos: float,
+        cp_remi_pos: float,
+        cn: float,
+        mac_sevo_pos: float,
+        remifentanil_cp: float | None,
+        *,
+        ce_slow_pos: float,
+        total_opioid_cv: float,
+        pit_init: float,
+        peep_init: float | None,
+        shiver: float,
+        paco2: float | None,
+        pao2: float,
+        ph: float | None,
+        temp_c: float | None,
+        vasoconstriction_threshold_c: float | None,
+    ) -> HemoState:
+        """Solve one fixed-point hemodynamic steady state for the current blood volume."""
         self._reset_transient_effects()
         init_blockade = self._default_blockade
         self._beta_occupancy = init_blockade.beta_occ
@@ -6301,7 +6465,7 @@ class HemodynamicModel:
         self.delta_tpr_vasopressors = self.base_tpr * (init_svr_factor - 1.0)
 
         self.invalidate_state_cache()
-        state = self.step(
+        return self.step(
             0.0, cp_prop_pos, cp_remi_pos, cn, pit_init, paco2_init, pao2_init, 0, 0, 0,
             mac_sevo=mac_sevo_pos, remifentanil_cp=remi_vagal_raw,
             ce_slow_opioid=ce_slow_pos,
@@ -6309,8 +6473,3 @@ class HemodynamicModel:
             shivering=shiver,
             vasoconstriction_threshold_c=vasoconstriction_threshold_c,
         )
-        self.renal_perfusion = self._compute_renal_perfusion(
-            state.perfusion_map, state.co, clamp01(self._sepsis_severity),
-        )
-        self._baro_setpoint = state.map
-        return state

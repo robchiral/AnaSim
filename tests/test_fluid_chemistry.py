@@ -12,7 +12,7 @@ from anasim.core.state import SimulationConfig
 from anasim.patient.patient import Patient
 from anasim.physiology.fluid_balance import FluidBalance
 from anasim.physiology.fluids import CrystalloidKinetics
-from anasim.physiology.hemodynamics import HemodynamicModel
+from anasim.physiology.hemodynamics import HemodynamicConfig, HemodynamicModel
 from anasim.physiology.lactate import LactateModel
 from anasim.physiology.plasma_buffers import PlasmaBuffers, buffer_coefficients
 from anasim.physiology.respiration import RespiratoryModel
@@ -2045,3 +2045,184 @@ def test_furosemide_nondiuretic_ckd_hfref_hemodilutes_and_clears_evlw(engine_fac
     advance_time(hf_ckd, 14400.0, dt=10.0, monitors=False)
     dpv_c = (hf_ckd.hemo.fluids.active_plasma_l * 1000.0 - pv_c0) / pv_c0
     assert 0.02 < dpv_c < 0.10 and hf_ckd.hemo.lung_water_ml < 280.0
+
+
+@pytest.mark.clinical
+def test_vasodilatory_plasma_refill_dilutes_hb_and_albumin_under_ga_only():
+    """GA-induced hypotension recruits protein-free interstitial water into plasma,
+    diluting Hb and albumin; supporting MAP with norepinephrine attenuates refill
+    (Damén 2016; Damén 2021; Hahn 1992)."""
+    pat = Patient(age=68.0, sex="male", weight=78.0, height=176.0, baseline_map=95.0, baseline_hr=68.0, baseline_hb=14.0)
+    ctrl = HemodynamicModel(pat)
+    ne = HemodynamicModel(pat)
+    ctrl.initialize_steady_state(0.0, 0.0, 0.0)
+    ne.initialize_steady_state(0.0, 0.0, 0.0)
+    pv0 = ctrl.fluids.active_plasma_l
+    hb0 = ctrl.hb_conc
+    alb0 = ctrl.fluids.plasma_albumin_g_l
+    for _ in range(180):  # 30 min GA without fluids
+        ctrl.step(10.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0)
+        ne.step(10.0, 3.5, 2.0, 2.2, -1.4, 40.0, 150.0)
+    dpv_ctrl = (ctrl.fluids.active_plasma_l - pv0) / pv0
+    dpv_ne = (ne.fluids.active_plasma_l - pv0) / pv0
+    dhb_ctrl = ctrl.hb_conc - hb0
+    dalb_ctrl = ctrl.fluids.plasma_albumin_g_l - alb0
+    assert 0.05 < dpv_ctrl < 0.13
+    assert -1.1 < dhb_ctrl < -0.45
+    assert dalb_ctrl < -2.0  # Protein-free transcapillary refill lowers plasma albumin
+    assert dpv_ne < 0.55 * dpv_ctrl
+
+
+@pytest.mark.invariant
+def test_vasodilatory_plasma_refill_inactive_during_awake_neuraxial_hypotension():
+    """GA-gated vasodilatory plasma refill stays zero during awake neuraxial hypotension
+    (Hahn 1992 Group 1; Reid 2003)."""
+    pat = Patient(age=45.0, sex="male", weight=75.0, height=175.0, baseline_map=90.0, baseline_hr=70.0)
+    hemo = HemodynamicModel(pat)
+    hemo.initialize_steady_state(0.0, 0.0, 0.0)
+    for _ in range(180):
+        hemo.step(
+            10.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0,
+            neuraxial_svr_factor=0.72,
+            neuraxial_venous_pool_frac=0.06,
+            neuraxial_symp_vasc_block=0.80,
+        )
+    assert hemo.state.map < pat.baseline_map - 10.0
+    assert hemo._vasodil_refill_ml == 0.0
+
+
+@pytest.mark.invariant
+def test_vasodilatory_plasma_refill_reverses_on_emergence():
+    """Vasodilatory plasma refill returns toward baseline after discontinuing general anesthesia."""
+    pat = Patient(age=45.0, sex="male", weight=75.0, height=175.0, baseline_map=90.0, baseline_hr=70.0)
+    hemo = HemodynamicModel(pat)
+    hemo.initialize_steady_state(0.0, 0.0, 0.0)
+    for _ in range(360):  # 60 min at propofol 4 ug/mL
+        hemo.step(10.0, 4.0, 0.0, 0.0, -2.0, 40.0, 150.0)
+    peak_refill = hemo._vasodil_refill_ml
+    assert peak_refill > 120.0
+    for _ in range(360):  # 60 min awake emergence
+        hemo.step(10.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
+    assert hemo._vasodil_refill_ml < 0.10 * peak_refill
+
+
+@pytest.mark.invariant
+def test_vasodilatory_plasma_refill_steady_state_idempotent_and_continuous():
+    """Repeated initialize_steady_state calls are idempotent and continuous into step(1.0)."""
+    pat = Patient(age=55.0, sex="male", weight=75.0, height=175.0, baseline_map=92.0, baseline_hr=70.0)
+    hemo = HemodynamicModel(pat)
+    st1 = hemo.initialize_steady_state(3.5, 2.0, 0.0, pit=-1.4)
+    refill1 = hemo._vasodil_refill_ml
+    bv1 = hemo.blood_volume
+    st2 = hemo.initialize_steady_state(3.5, 2.0, 0.0, pit=-1.4)
+    assert refill1 > 100.0
+    assert hemo._vasodil_refill_ml == pytest.approx(refill1, abs=1e-6)
+    assert hemo.blood_volume == pytest.approx(bv1, abs=1e-6)
+    assert st2.map == pytest.approx(st1.map, abs=1e-6)
+    assert st2.co == pytest.approx(st1.co, abs=1e-6)
+    st_next = hemo.step(1.0, 3.5, 2.0, 0.0, -1.4, 40.0, 95.0)
+    assert st_next.co == pytest.approx(st2.co, abs=0.005)
+    assert st_next.map == pytest.approx(st2.map, abs=0.05)
+
+
+@pytest.mark.invariant
+def test_vasodilatory_refill_hemorrhage_handoff_tamponade_and_conservation():
+    """Hemorrhage under GA hands off to Starling refill without sign inversion or hypovolemic
+    plasma dumping on pressor rescue/emergence, open CPB drainage freezes refill, repeated
+    hemorrhage/transfusion cycles do not pump ISF into BV, high-RAP tamponade blocks refill,
+    and plasma/RBC volume accounting and initialize_steady_state stay consistent."""
+    pat = Patient(age=45.0, sex="male", weight=75.0, height=175.0, baseline_map=92.0, baseline_hr=70.0)
+    m_on = HemodynamicModel(pat)
+    m_off = HemodynamicModel(pat, replace(HemodynamicConfig(), vasodil_refill_pv_per_mmhg=0.0))
+    m_on.initialize_steady_state(3.5, 2.0, 0.0, pit=-1.4)
+    m_off.initialize_steady_state(3.5, 2.0, 0.0, pit=-1.4)
+    vr0 = m_on._vasodil_refill_ml
+    assert vr0 > 150.0
+    m_on.add_volume(-1000.0)
+    m_off.add_volume(-1000.0)
+    assert m_on._vasodil_refill_ml == pytest.approx(vr0, abs=1e-6)
+    for _ in range(90):  # 15 min unreplaced hemorrhage under GA
+        st_on = m_on.step(10.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0)
+        st_off = m_off.step(10.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0)
+    # Hypovolemia freezes inward recruitment while preserving exact 1:1 preload deficit.
+    assert m_on._vasodil_refill_ml == pytest.approx(vr0, abs=1.0)
+    assert st_on.map >= st_off.map - 0.5
+    # Norepinephrine rescue during hypovolemia must not dump plasma back into ISF.
+    bv_before_ne = m_on.blood_volume
+    for _ in range(60):
+        m_on.step(10.0, 3.5, 2.0, 4.0, -1.4, 40.0, 150.0)
+    assert m_on.blood_volume >= bv_before_ne - 15.0
+    # Resuscitate and emerge (70 min allows ce_prop_cv washout + tau_out reversal);
+    # verify BV matches FluidBalance mass accounting.
+    m_on.add_volume(1000.0, hematocrit=0.38, label="blood")
+    for _ in range(420):
+        m_on.step(10.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
+    assert m_on._vasodil_refill_ml < 15.0
+    fb_bv = (m_on.fluids.plasma_l + m_on.fluids.red_cells_l) * 1000.0
+    assert m_on.blood_volume == pytest.approx(fb_bv, abs=1e-3)
+
+    # Open CPB drainage freezes refill tag (no second recruitment on weaning or emergence hypertension).
+    m_cpb = HemodynamicModel(pat)
+    m_cpb.initialize_steady_state(3.5, 2.0, 0.0, pit=-1.4)
+    vr_pre_cpb = m_cpb._vasodil_refill_ml
+    for _ in range(360):
+        m_cpb.step(10.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0, cpb_open_drainage=True)
+    assert m_cpb._vasodil_refill_ml == pytest.approx(vr_pre_cpb, abs=1e-6)
+    for _ in range(180):
+        m_cpb.step(10.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0, cpb_open_drainage=False)
+    assert m_cpb._vasodil_refill_ml <= vr_pre_cpb + 15.0
+    for _ in range(420):
+        st_em = m_cpb.step(10.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
+    assert abs(st_em.map - pat.baseline_map) < 4.0
+    assert m_cpb.blood_volume <= m_cpb.blood_volume_0 + 25.0
+
+    # Repeated hemorrhage/transfusion cycles under GA must not pump ISF infinitely into BV.
+    m_cyc = HemodynamicModel(pat)
+    m_cyc.initialize_steady_state(3.5, 2.0, 0.0, pit=-1.4)
+    bv_cyc0 = m_cyc.blood_volume
+    for _ in range(3):
+        m_cyc.add_volume(-600.0)
+        for _ in range(180):
+            m_cyc.step(10.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0)
+        m_cyc.add_volume(600.0, hematocrit=0.40, label="blood")
+        for _ in range(180):
+            m_cyc.step(10.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0)
+    assert m_cyc.blood_volume <= bv_cyc0 + 30.0
+
+    # High-RAP obstructive shock (tamponade) blocks inward vasodilatory refill.
+    m_tamp = HemodynamicModel(pat)
+    m_tamp.initialize_steady_state(0.0, 0.0, 0.0)
+    for _ in range(180):
+        m_tamp.step(10.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0, tamponade_p_peri_mmhg=16.0)
+    assert m_tamp._last_rap > 12.0
+    assert m_tamp._vasodil_refill_ml < 1.0
+
+    # Floor-clamped initialize_steady_state keeps HemodynamicModel and FluidBalance synced.
+    m_low = HemodynamicModel(pat)
+    m_low.initialize_steady_state(3.5, 2.0, 0.0)
+    m_low.add_volume(-(m_low.blood_volume - 600.0))
+    m_low.initialize_steady_state(0.0, 0.0, 0.0)
+    assert m_low.blood_volume == pytest.approx((m_low.fluids.plasma_l + m_low.fluids.red_cells_l) * 1000.0, abs=1e-3)
+    assert m_low.red_cell_volume_ml / m_low.blood_volume <= 0.70 + 1e-6
+
+    # Changing stressed-volume partition changes venous preload without altering coag volume exclusion.
+    m_s0 = HemodynamicModel(pat, replace(HemodynamicConfig(), vasodil_refill_stressed_fraction=0.0))
+    m_s30 = HemodynamicModel(pat, replace(HemodynamicConfig(), vasodil_refill_stressed_fraction=0.30))
+    m_s0.initialize_steady_state(3.5, 2.0, 0.0, pit=-1.4)
+    m_s30.initialize_steady_state(3.5, 2.0, 0.0, pit=-1.4)
+    assert m_s30._vasodil_unstressed_ml < m_s0._vasodil_unstressed_ml
+    assert m_s30.coag_blood_volume_ml == pytest.approx(m_s0.coag_blood_volume_ml, abs=2.0)
+    assert m_s30.coag_plasma_volume_ml == pytest.approx(m_s0.coag_plasma_volume_ml, abs=2.0)
+
+    # Low-dose initialize_steady_state is idempotent and GA -> awake clears refill tag even when hypovolemic.
+    m_id = HemodynamicModel(pat)
+    m_id.initialize_steady_state(0.5, 0.0, 0.0, pit=-1.4)
+    vr_first = m_id._vasodil_refill_ml
+    m_id.initialize_steady_state(0.5, 0.0, 0.0, pit=-1.4)
+    assert m_id._vasodil_refill_ml == pytest.approx(vr_first, abs=1e-6)
+    m_aw = HemodynamicModel(pat)
+    m_aw.initialize_steady_state(3.5, 2.0, 0.0, pit=-1.4)
+    m_aw.add_volume(-1500.0)
+    m_aw.initialize_steady_state(0.0, 0.0, 0.0, pit=4.0)
+    assert m_aw._vasodil_refill_ml == 0.0
+    assert m_aw._vasodil_ga_gate == 0.0

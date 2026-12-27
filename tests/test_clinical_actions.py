@@ -671,7 +671,8 @@ def test_last_contraindicated_drug_warnings_and_weight_based_epi_limit(engine_fa
 
 def test_cumulative_max_dose_ceilings_block(engine_factory, advance_time):
     """Cumulative ceilings block further methylene blue (>7 mg/kg), dantrolene (>10 mg/kg),
-    tranexamic acid (>50 mg/kg, max 4 g), and 20% lipid emulsion (>12 mL/kg)."""
+    tranexamic acid (>50 mg/kg, max 4 g), and 20% lipid emulsion (>12 mL/kg), and every
+    bolus-capable drug enforces its central-compartment drug_model_ceiling."""
     eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True)
     w = eng.patient.weight
 
@@ -966,8 +967,9 @@ def test_continuous_txa_and_lipid_infusions_autostop_at_cumulative_ceilings(engi
 
 
 def test_furosemide_and_adenosine_advisories_and_central_model_ceiling(engine_factory):
-    """Furosemide and adenosine emit their non-blocking clinical advisories, and adenosine's
-    model ceiling accounts for central, peripheral, and mixed-route cumulative bolus loads."""
+    """Furosemide, adenosine, and nicardipine (ccb_in_mh) emit their non-blocking clinical
+    advisories, and adenosine's model ceiling accounts for central, peripheral, and
+    mixed-route cumulative bolus loads."""
     # Furosemide advisories: hypokalemia, hypovolemia/hypotension, and ototoxicity bolus threshold.
     furo = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=91), start=True)
     assert check_drug_administration(furo, "furosemide", amount=40.0) is None

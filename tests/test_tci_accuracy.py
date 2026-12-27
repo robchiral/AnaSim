@@ -167,7 +167,7 @@ class TestEngineTCI:
     """Pump-limited TCI inside the engine."""
 
     def test_non_tci_drugs_reject_engine_tci(self, engine_factory):
-        """Vasoactives and rocuronium reject engine-level TCI while clinical TCI drugs remain enabled."""
+        """Vasoactives and rocuronium reject engine-level TCI."""
         engine = engine_factory(config=SimulationConfig(mode="awake", tci_enabled=True), start=True)
         for key in ("nore", "vaso", "phenyl", "epi", "dobu", "milri", "roc"):
             with pytest.raises(ValueError, match="target-controlled infusion"):

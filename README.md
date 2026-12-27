@@ -35,7 +35,7 @@ In Windows Command Prompt, use `python` in place of `python3` and activate with
   configurable body size, renal and hepatic impairment, coronary disease, heart
   failure, severe aortic stenosis, chronic pulmonary hypertension, chronic
   ACEi/ARB or beta-blocker therapy, COPD, obesity, type 2 diabetes, pregnancy,
-  surgical positioning (supine, left lateral, Trendelenburg, reverse
+  surgical positioning (supine, left and right lateral, Trendelenburg, reverse
   Trendelenburg, prone, and sitting), and optional individual variation in drug
   kinetics and response.
 - **Pharmacology and delivery:** Intravenous hypnotics, opioids, neuromuscular
@@ -45,9 +45,9 @@ In Windows Command Prompt, use `python` in place of `python3` and activate with
   manual infusions, or plasma and effect-site TCI.
 - **Anesthesia machine, airway, and ventilation:** Medical-gas pipelines with
   backup E-cylinders, fresh gas flow, vaporizer, APL valve, facemask, SGA, ETT,
-  difficult-airway escalation, emergency front-of-neck access, and eight
-  ventilator modes (`VCV`, `PCV`, `PCV-VG`, `SIMV-VC`, `SIMV-PC`, `SIMV-VG`,
-  `PSV`, and `CPAP`).
+  one-lung ventilation, difficult-airway escalation, emergency front-of-neck
+  access, and eight ventilator modes (`VCV`, `PCV`, `PCV-VG`, `SIMV-VC`,
+  `SIMV-PC`, `SIMV-VG`, `PSV`, and `CPAP`).
 - **Monitoring and diagnostics:** Real-time ECG (leads II and V5), pulse
   oximetry with pulse rate, invasive and noninvasive blood pressure, central
   venous pressure, capnography, ventilation waveforms and loops, gas
@@ -61,7 +61,7 @@ In Windows Command Prompt, use `python` in place of `python3` and activate with
   compressions, defibrillation and cardioversion, temporary pacing, crisis
   antidotes (dantrolene, lipid emulsion, methylene blue), and thermal
   management.
-- **Events and cases (21 scenarios):** Routine TIVA and balanced induction and
+- **Events and cases (24 scenarios):** Routine TIVA and balanced induction and
   emergence alongside airway, thoracic, circulatory, metabolic, and
   extracorporeal crises (such as difficult airway, hemorrhage, anaphylaxis,
   malignant hyperthermia, cardiac arrest, and CPB weaning), each in guided or

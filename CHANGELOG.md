@@ -2,19 +2,17 @@
 
 ## Unreleased
 
-- Added endobronchial intubation, one-lung ventilation, right-lateral
-  positioning, and two thoracic airway cases.
+- Added endobronchial intubation, one-lung ventilation, and two thoracic airway
+  cases.
 - Added cardiac tamponade physiology, pulsus paradoxus, pericardial drainage,
   and a tamponade case.
-- Added intravenous remimazolam with plasma and effect-site TCI and intravenous
-  clevidipine.
-- Added reverse Trendelenburg, prone, and sitting positioning with arterial
-  transducer-height zeroing.
+- Added Trendelenburg, reverse Trendelenburg, prone, sitting, and right-lateral
+  positioning with arterial transducer-height zeroing.
+- Added intravenous remimazolam with plasma and effect-site TCI.
+- Added intravenous nitroglycerin, nicardipine, and clevidipine vasodilators.
+- Added intravenous furosemide and adenosine.
 - Added severe aortic stenosis, chronic pulmonary hypertension, and chronic
   ACEi/ARB and beta-blocker patient conditions.
-- Added intravenous nitroglycerin, nicardipine, furosemide, and adenosine.
-- Added Trendelenburg positioning with hemodynamic, respiratory, and
-  intracranial effects.
 - Added a 12-hour simulation runtime limit across the engine, CLI, and browser
   app.
 - Added dexmedetomidine with plasma and effect-site TCI.
@@ -33,6 +31,8 @@
   airway-tool responsiveness checks.
 - Added tracheal extubation surges and emergence tube bucking, and recalibrated
   airway and surgical stimulation responses.
+- Added vasodilatory transcapillary plasma refill and recalibrated anesthetic
+  hemodynamic responses.
 - Updated the patient monitor with customizable priority-coded alarms, apnea
   detection, lead V5, and optional CVP.
 - Updated the browser workspace to a single-screen layout with live line
@@ -44,8 +44,8 @@
 - Recalibrated basal metabolic scaling, anesthetic thermoregulation, and
   forced-air warming.
 - Recalibrated intraoperative glucose kinetics across anesthesia and pregnancy.
-- Recalibrated vasopressor, beta-blocker, atropine, anaphylaxis, and
-  fluid-distribution responses.
+- Recalibrated vasopressor, beta-blocker, and atropine cardiovascular responses.
+- Recalibrated anaphylaxis and perioperative fluid-distribution kinetics.
 - Improved airway resistance, lung mechanics, and capnogram waveforms across
   ARDS, obesity, and laparoscopy.
 - Improved pulmonary oxygenation, dead-space ventilation, and EtCO₂ gradients.
@@ -55,11 +55,9 @@
   cardioplegia, and thermal alarms.
 - Improved neuromuscular block recovery, magnesium potentiation, and opioid
   reversal.
-- Improved pregnancy anesthetic physiology, renal potassium handling, and
-  methylene-blue oximetry.
-- Removed variable red-cell storage age, cannula sizing, and non-clinical TCI
-  targets.
-- Removed duplicate lab setup fields and browser CPR quality controls.
+- Improved pregnancy anesthetic physiology and renal potassium handling.
+- Improved methylene-blue optical pulse-oximetry interference.
+- Removed non-clinical setup, TCI, and browser CPR quality options.
 - Sped up simulation stepping, TCI control, monitor rendering, and Pyodide
   browser startup.
 - Fixed mass-conservation and step-size bugs across fluids, drugs, and

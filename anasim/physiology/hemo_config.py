@@ -88,11 +88,11 @@ class HemodynamicConfig:
     ec50_prop_tpr: float = 3.21
     emax_prop_tpr: float = -0.50
     gamma_prop: float = 1.83
-    ec50_prop_sv: float = 0.56
+    ec50_prop_sv: float = 0.739
     emax_prop_sv_typ: float = -0.15
     # Kazama 1999 found similar propofol SBP sensitivity from 20 to 69 years
     # after equilibration; Su's 0.033 overstates the older SV effect.
-    age_emax_sv: float = 0.015
+    age_emax_sv: float = 0.0102
     ec50_remi_tpr: float = 4.59
     # Garraza-Obaldia 2024 and Sjøen 2024 found modest direct opioid vasodilation
     # without paradoxical SVR elevation when combined with propofol.
@@ -110,14 +110,20 @@ class HemodynamicConfig:
     # Opioids equilibrate at remifentanil's rate and level off above the saturation
     # concentration, since Sjøen 2024 and Billard 1994 found equal falls at
     # 2-8 ng/mL remifentanil and 2-4 mcg/kg fentanyl.
-    prop_cv_half_time_by_age: tuple[tuple[float, float], ...] = ((30.0, 11.0), (50.0, 10.5), (65.0, 10.5), (77.5, 19.8))
+    prop_cv_half_time_by_age: tuple[tuple[float, float], ...] = ((30.0, 11.59), (50.0, 11.06), (65.0, 11.06), (77.5, 20.86))
     prop_cv_potency_by_age: tuple[tuple[float, float], ...] = ((65.0, 1.0), (77.5, 1.44))
     prop_autonomic_half_time: float = 2.8
     prop_tachy_c50: float = 1.55  # mcg/mL cardiac baroreflex (Sato 2005: ~25% at 1.3, 65-73% at 5.0; Ebert and Muzi 1994: 42% at ~2.6, 63% at ~4.4)
     prop_tachy_gamma: float = 2.15
     prop_symp_c50: float = 0.55  # mcg/mL sympathetic MSNA / CO2 chemoreflex (Ebert 2005: -65% at ~1, -92% at ~2)
     prop_symp_gamma: float = 2.0
-    opioid_cv_half_time: float = 2.0
+    # Direct propofol cardiac sympatholysis on sinus rate (analogous to sevo_emax_hr;
+    # driven by fast autonomic Ce, Ebert 2005; Win 2005; Sato 2005), jointly calibrated
+    # against the 10-study unpremedicated opioid-free propofol HR panel and VitalDB TIVA.
+    prop_symp_hr_emax: float = -0.0627
+    prop_symp_hr_c50: float = 1.2
+    prop_symp_hr_gamma: float = 1.8
+    opioid_cv_half_time: float = 2.74
     # Antimuscarinic-reversible central vagal/sympatholytic bradycardia: stronger
     # for remifentanil than equianalgesic fentanyl (Komatsu 2007; Vettorello 2008;
     # Billard 1994; Kazama 1997; Stanley and Webster 1978; Poterman 2017; Sjøen 2024).
@@ -135,9 +141,9 @@ class HemodynamicConfig:
     # sympatholysis ceiling (int_tpr = 0.54) preserves post-ROSC vasomotor tone while
     # keeping induction SVR monotonically flat-to-lower across remifentanil doses.
     int_tpr: float = 0.54
-    int_hr: float = -0.088
+    int_hr: float = -0.0239
     ec50_int_hr: float = 2.0
-    int_sv: float = -0.062
+    int_sv: float = -0.121
     # Su 2023 uses its direct SV EC50 (0.44 mcg/mL) for the interaction; a higher
     # EC50 makes the stroke-volume interaction grow with propofol dose, as the
     # higher-dose trials fall further.
@@ -177,15 +183,15 @@ class HemodynamicConfig:
     # vasodilation and better SV/CO preservation than propofol, mild direct HR
     # slowing, and sub-additive central sympatholysis overlap during
     # propofol-to-sevoflurane induction handoff.
-    ke0_sevo: float = 0.061
-    sevo_emax_tpr: float = -0.56
+    ke0_sevo: float = 0.065
+    sevo_emax_tpr: float = -0.552
     sevo_ec50_tpr: float = 0.95
     sevo_gamma_tpr: float = 2.10
     sevo_emax_sv: float = -0.45
     sevo_ec50_sv: float = 0.62
     sevo_emax_hr: float = -0.115
     sevo_ec50_hr: float = 0.5
-    prop_sevo_overlap_p: float = 1.65
+    prop_sevo_overlap_p: float = 2.14
     sevo_opioid_tpr_overlap: float = 0.35
 
     # Blood volume, preload, and fluid balance.
@@ -212,7 +218,7 @@ class HemodynamicConfig:
     # output and filling pressure (mean systemic filling pressure -32%, Zucker
     # 2022; Sjøen 2024; delayed cardiac output decline in Fairfield 1991). It follows
     # plasma depth with this half-time (min); epinephrine's alpha tone reverses it.
-    propofol_sympathetic_pooling: float = 0.3
+    propofol_sympathetic_pooling: float = 0.329
     propofol_sympathetic_half_time: float = 5.0
     propofol_sympathetic_cp: float = 3.0  # Plasma mcg/mL for full depth
     # Sub-additive L_p overlap when neuraxial sympathetic block and propofol/adjunct
@@ -314,6 +320,19 @@ class HemodynamicConfig:
     # Interstitial fluid returns only while blood volume is below its 30% share.
     third_space_refill_tau_hr: float = 6.0
     interstitial_refill_fraction: float = 0.30
+    # Anesthesia-induced vasodilatory transcapillary plasma refill (no-fluid GA in
+    # Damén 2016, 2021; fluid-loaded GA/epidural in Ewaldsson and Hahn 2005, Hahn 1992,
+    # and Kaneko 2020; review in Dull and Hahn 2021).
+    # GA-induced sympatholysis lowers capillary hydrostatic pressure, recruiting
+    # protein-free interstitial water reversibly in proportion to MAP below baseline;
+    # recruited fluid occupies the expanded unstressed venous capacitance bed
+    # (stressed_fraction = 0.0) so it does not oppose anesthetic venodilation
+    # (de Wit 2016) or elevate LAP/EVLW during crystalloid loading (Ewaldsson and Hahn 2005).
+    vasodil_refill_pv_per_mmhg: float = 0.0036
+    vasodil_refill_max_pv_fraction: float = 0.15
+    vasodil_refill_tau_in_s: float = 420.0
+    vasodil_refill_tau_out_s: float = 720.0
+    vasodil_refill_stressed_fraction: float = 0.0
 
     # LAP (mmHg) = A (exp(k x preload) - 1): 9 at baseline filling, 20 at double.
     lap_scale: float = 40.9
@@ -544,12 +563,11 @@ class HemodynamicConfig:
     nicardipine_hpv_max_inhib: float = 0.55
 
     # Clevidipine (ng/mL arterial): ultra-short-acting pure arterial dihydropyridine
-    # vasodilator with zero venodilation and zero direct negative inotropy or SA/AV
-    # block at clinical concentrations (Kieler-Jensen 2000; Bailey 2002; Schwieler 1999;
-    # Powroznyk 2003; Segawa 1999; Nordlander 2004; Peacock 2014 PRONTO), strong direct
-    # HPV inhibition (Kieler-Jensen 2000 shunt 10.6 -> 19.8%; Bopp 2019 ~64%; Chrétien 2023),
-    # coronary vasodilation without steal (Kieler-Jensen 2000 +38% CSF), and neutral ICP/CBFV
-    # (Lemkuil 2016; Vadasz 2023).
+    # vasodilator with zero venodilation and negligible clinical negative inotropy or
+    # SA/AV block (Kieler-Jensen 2000; Bailey 2002; Powroznyk 2003), strong direct
+    # HPV inhibition (Kieler-Jensen 2000 shunt 10.6 -> 19.8%), coronary vasodilation
+    # without steal (Kieler-Jensen 2000 +38% CSF), and neutral adult CBFV/CO2
+    # reactivity (Lemkuil 2016, modeled as ICP-neutral).
     clevidipine_c50: float = 24.0
     clevidipine_gamma: float = 1.15
     clevidipine_emax_svr: float = -0.48

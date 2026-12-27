@@ -112,7 +112,8 @@ def test_neuro_exam_tracks_depth_paralysis_metabolic_and_hypothermia_states(engi
 
 def test_chest_exam_detects_airway_pleural_rigidity_and_cpb_findings(engine_factory, advance_time):
     """Chest exam detects esophageal placement, tension PTX and tracheal-deviation threshold,
-    airflow-gated wheeze/stridor, laryngospasm PPV, opioid rigidity, edema/ARDS, eFONA, and CPB flow."""
+    airflow-gated wheeze/stridor, laryngospasm PPV, right mainstem intubation, intentional OLV,
+    cardiac tamponade, opioid rigidity, edema/ARDS, eFONA, and CPB flow."""
     steady_base = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
     eng = copy.deepcopy(steady_base)
 
@@ -177,7 +178,6 @@ def test_chest_exam_detects_airway_pleural_rigidity_and_cpb_findings(engine_fact
     assert "high resistance" in ppv_complete and "retraction" not in ppv_complete
     eng.state.laryngospasm = 0.0
 
-    # Pulmonary edema crackles and ARDS scenario crackles.
     eng.set_airway_mode("ETT")
     # Right mainstem intubation reports absent left breath sounds with normal percussion/midline trachea,
     # and lung US shows absent left sliding with lung pulse (no pneumothorax); intentional OLV reports unilateral sounds.
@@ -219,6 +219,7 @@ def test_chest_exam_detects_airway_pleural_rigidity_and_cpb_findings(engine_fact
     advance_time(tamp_ppv, 10.0, dt=0.5, monitors=False)
     assert "unreliable under ppv" in tamp_ppv.perform_exam("cardiac").summary.lower()
 
+    # Pulmonary edema crackles and ARDS scenario crackles.
     eng.state.lung_water = 9.0
     assert "crackles" in eng.perform_exam("chest").summary.lower()
     eng.state.lung_water = 0.0
@@ -374,7 +375,8 @@ def test_circulation_exam_reflects_perfusion_rhythms_temperature_and_support(eng
 
 def test_cardiac_exam_reflects_arrest_echo_rhythms_and_support(engine_factory, advance_time):
     """Cardiac exam reports arrest, arrhythmias and paced AFib, hypovolemia vs ischemia,
-    VAE Doppler, PE TEE/TTE, VV-ECMO hypovolemia, and multi-etiology arrest on CPB/VA-ECMO."""
+    VAE Doppler, PE TEE/TTE, VV-ECMO hypovolemia, multi-etiology arrest on CPB/VA-ECMO,
+    and severe aortic stenosis / pulmonary hypertension murmurs and P2 accentuation."""
     steady_base = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
 
     # Arrest echo.

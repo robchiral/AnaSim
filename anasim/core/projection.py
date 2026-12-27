@@ -593,7 +593,7 @@ def _combine_coma_tolerance(engine: SimulationEngine, drug_tolerance: float) -> 
 
 
 def noxious_hypnotic_ce(engine: SimulationEngine) -> float:
-    """Noxious-endpoint propofol-equivalent Ce including volatile-midazolam synergy (Inagaki 1993 halothane extended to sevoflurane) and MB potentiation."""
+    """Noxious-endpoint propofol-equivalent Ce including volatile-benzodiazepine synergy (Inagaki 1993 midazolam-halothane extended to sevoflurane and remimazolam) and MB potentiation."""
     state = engine.state
     mb_prop_scale = (
         methylene_blue_propofol_ec50_scale(state.methylene_blue_ce)
@@ -647,10 +647,10 @@ def stimulus_tolerance(
 
 
 def airway_reflex_hypnotic_ce(engine: SimulationEngine) -> float:
-    """Upper-airway/laryngeal reflex propofol-equivalent Ce (excludes propofol-like etomidate reflex suppression).
+    """Upper-airway/laryngeal reflex propofol-equivalent Ce (caps etomidate and remimazolam reflex suppression).
 
-    Etomidate lacks propofol's pharyngeal and laryngeal reflex suppression
-    (Erhan 2003; Uzun 2007), while preserving direct test overrides of
+    Etomidate (Erhan 2003; Uzun 2007) and remimazolam lack propofol's pharyngeal
+    and laryngeal reflex suppression, while preserving direct test overrides of
     state.hypnotic_response_ce.
     """
     state = engine.state
@@ -689,7 +689,8 @@ def airway_reflex_tolerance(
     """Probability of suppressed upper-airway/glottic reflexes during instrumentation.
 
     Excludes ketamine (which preserves pharyngeal/laryngeal reflexes) and caps
-    etomidate's airway-reflex suppression well below propofol (Erhan 2003; Uzun 2007).
+    etomidate (Erhan 2003; Uzun 2007) and remimazolam airway-reflex suppression
+    well below propofol.
     """
     state = engine.state
     drug_tol = engine.response.tolerance(
@@ -709,7 +710,7 @@ def extubation_tolerance(engine: SimulationEngine) -> float:
 
     Uses the shallower of the fast clinical-response site and the steady BIS
     site (unscaled by BIS age/ceiling) with upper-airway reflex potency so
-    neither an early propofol bolus spike nor solo etomidate/ketamine masks
+    neither an early propofol bolus spike nor solo etomidate, remimazolam, or ketamine masks
     reactive Stage II airway reflexes.
     """
     state = engine.state
@@ -1243,10 +1244,11 @@ def cardiovascular_hypnotic_ce(engine: SimulationEngine) -> float:
 def cardiovascular_propofol_ce(engine: SimulationEngine) -> float:
     """Propofol Ce (mcg/mL) at the steady BIS site for cardiovascular stimulus attenuation.
 
-    Excludes etomidate, midazolam, and remimazolam, which neither blunt sympathetic pressor
-    responses alone nor potentiate opioid or volatile MAC-BAR suppression (Samuelson 1981;
-    Stockham 1988; No 2015; Jiang 2023; Hao 2025). Preserves direct test overrides of
-    state.hypnotic_ce.
+    Excludes etomidate and midazolam, which neither blunt sympathetic pressor
+    responses alone nor potentiate opioid or volatile MAC-BAR suppression
+    (Samuelson 1981; Stockham 1988; No 2015; Jiang 2023; Hao 2025), and extends
+    that exclusion to remimazolam (intubation responses under remimazolam: Takaki 2024).
+    Preserves direct test overrides of state.hypnotic_ce.
     """
     prop_ce = engine._pk_propofol.state.ce
     eto_ce = engine._pk_etomidate.state.ce
@@ -1262,7 +1264,7 @@ def stimulus_response_fractions(engine: SimulationEngine, intensity: float) -> t
     """Pressure, HR, and cortical BIS-arousal stimulus fractions after drugs.
 
     The fractions are calibrated at steady propofol and sevoflurane exposures, so
-    propofol enters at its BIS effect site (excluding etomidate and midazolam) and
+    propofol enters at its BIS effect site (excluding etomidate, midazolam, and remimazolam) and
     sevoflurane enters at its slower cardiovascular effect site (``hemo.ce_sevo``).
     Early after induction, the faster clinical-response propofol site and
     alveolar/VRG sevoflurane rise well ahead of cardiovascular equilibration and

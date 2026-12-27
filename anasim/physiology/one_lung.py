@@ -4,10 +4,10 @@ Models ETT tip-to-carina geometry, laparoscopic/Trendelenburg migration
 (Lobato 1998; Kim 2007b; Chang 2010), Murphy-eye partial-to-complete mainstem
 exclusion (Ezri 2006; Sitzwohl 2010), double-lumen tube Rohrer resistance
 (Spaeth 2016), biphasic hypoxic pulmonary vasoconstriction coupled to volatile
-and vasodilator inhibition (Marshall and Marshall 1983; Talbot 2005; Lumb and
-Slinger 2015; Schorer 2023), dependent PEEP flow diversion (Domino and Pinsky 1990;
-Michelet 2005), and non-dependent CPAP apneic oxygenation (Alfery 1981;
-Hogue 1994; Kim 2012b).
+and vasodilator inhibition (isolated rat lung PsO2 in Marshall and Marshall 1983;
+Talbot 2005; Lumb and Slinger 2015; Schorer 2023), dependent PEEP flow diversion
+(canine Domino and Pinsky 1990; Michelet 2005), and non-dependent CPAP apneic
+oxygenation (canine Alfery 1981; Hogue 1994; Kim 2012b).
 """
 
 from __future__ import annotations
@@ -658,8 +658,8 @@ class OneLungModel:
             dep_close = 1.0 * iso
         self.dependent_closing_pressure_add = dep_close
 
-        # Couple volatile MAC directly to OLV HPV (Benumof 1987; Lumb and Slinger 2015;
-        # Cho 2017; Schorer 2023) without double-counting hemo.py's sevo_hpv_inhib term.
+        # Couple volatile MAC directly to OLV HPV (Lumb and Slinger 2015; desflurane Cho 2017;
+        # Schorer 2023) without double-counting hemodynamics.py's sevo_hpv_inhib term.
         mac_s = clamp_finite(mac_sevo, 0.0, 6.0, 0.0)
         base_keep = clamp_finite(hpv_keep_factor, 0.25, 1.0, 1.0)
         hemo_sevo_keep = max(0.40, 1.0 - (0.60 * hill_function(mac_s, 1.80, 3.0) if mac_s > 0.0 else 0.0))
@@ -684,7 +684,7 @@ class OneLungModel:
         # Dependent PEEP U-curve: low PEEP raises extra-alveolar PVR and dependent shunt via
         # lateral mediastinal compression (Spadaro 2018; Fujiwara 2001); excessive total PEEP
         # compresses dependent capillaries and diverts flow back to the collapsed lung
-        # (Domino and Pinsky 1990; Slinger 2001; Michelet 2005).
+        # (canine Domino and Pinsky 1990; Slinger 2001; Michelet 2005).
         total_peep = max(0.0, clamp_finite(peep_cmh2o, 0.0, 40.0, 0.0)) + max(
             0.0, clamp_finite(auto_peep_cmh2o, 0.0, 30.0, 0.0),
         )
@@ -702,8 +702,8 @@ class OneLungModel:
         self.nonvent_perfusion_fraction = q_nv
         self.pvr_factor = clamp(1.0 / max(0.35, g_tot), 1.0, 1.85)
 
-        # Combine residual trapped-O2 reservoir (Ko 2009; Pfitzner 2001) smoothly with
-        # active O2 CPAP apneic oxygenation (Alfery 1981) so cpap 0 -> 0+ and O2 loss stay continuous.
+        # Combine residual trapped-O2 reservoir (Ko 2009; ovine Pfitzner 2001) smoothly with
+        # active O2 CPAP apneic oxygenation (canine Alfery 1981) so cpap 0 -> 0+ and O2 loss stay continuous.
         reservoir_eff = clamp01((side.pao2_mmhg - 55.0) / 160.0) * clamp01(side.gas_fraction / 0.45) * ptx_keep
         if cpap_eff > 0.0:
             cpap_p_eff = 1.0 - math.exp(-cpap_eff / 3.5)
@@ -892,13 +892,13 @@ class OneLungModel:
                 open_c = open0 + (open_target - open0) * (-math.expm1(-sub_dt / open_tau))
                 gas_target = max(open_c, 0.25)
                 gas_c = gas0 + (gas_target - gas0) * (-math.expm1(-sub_dt / 30.0))
-                # Static CPAP oxygenates patent alveoli without clearing deep HPV completely (Alfery 1981).
+                # Static CPAP oxygenates patent alveoli without clearing deep HPV completely (canine Alfery 1981).
                 p_o2_target = pvo2 + 28.0 * open_c * clamp01(self.nondep_cpap_fio2)
                 pao2_c = pao20 + (p_o2_target - pao20) * (-math.expm1(-sub_dt / 45.0))
 
             gas_p, open_p, pao2_p = gas0, open0, pao20
             if cpap_gate < 1.0:
-                # Passive recoil (open-chest OLV) + gas-solubility absorption (Ko 2009; Pfitzner 2001),
+                # Passive recoil (open-chest OLV) + gas-solubility absorption (Ko 2009; ovine Pfitzner 2001),
                 # blended smoothly from two-lung ventilation over iso in [0, 0.5] so partial
                 # mainstem entry has no step cliff while occluded lungs (>= 0.5) desaturate fully.
                 iso_eff = _smoothstep01(iso / 0.50)
@@ -928,7 +928,7 @@ class OneLungModel:
             side.open_fraction = open_p + cpap_gate * (open_c - open_p)
             side.pao2_mmhg = pao2_p + cpap_gate * (pao2_c - pao2_p)
 
-            # Geometric HPV stimulus PsO2 = PAO2^0.62 * PvO2^0.38 (Marshall and Marshall 1983; Lumb and Slinger 2015).
+            # Geometric HPV stimulus PsO2 = PAO2^0.62 * PvO2^0.38 (isolated rat lung in Marshall and Marshall 1983; Lumb and Slinger 2015).
             if hpv_circ > 0.0:
                 hpv_dt = sub_dt * hpv_circ
                 p_so2 = (max(10.0, side.pao2_mmhg) ** 0.62) * (max(10.0, pvo2) ** 0.38)

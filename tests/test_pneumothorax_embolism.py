@@ -19,16 +19,19 @@ def test_tension_pneumothorax_ppv_pea_pcv_collapse_and_decompression(engine_fact
     ppv = copy.deepcopy(base)
     ppv.set_fgf(0.8, 1.2, 0.0)
     advance_time(ppv, 30.0, dt=0.5, monitors=False)
-    ppeak0, pplat0, map0, pao2_0 = ppv.state.paw_peak, ppv.state.paw_plat, ppv.state.map, ppv.state.pao2
+    ctrl = copy.deepcopy(ppv)
+    ppeak0, pplat0, pao2_0 = ppv.state.paw_peak, ppv.state.paw_plat, ppv.state.pao2
     ppv.start_pneumothorax(severity=1.25, initial_volume_l=0.60)
 
-    # Early phase (~45 s): both Ppeak and Pplat climb together (narrow resistive gap) with shunt hypoxemia.
+    # Early phase (~45 s): both Ppeak and Pplat climb together (narrow resistive gap) with
+    # shunt hypoxemia and obstructive hypotension relative to a matched no-pneumothorax control.
     advance_time(ppv, 45.0, dt=0.5, monitors=False)
+    advance_time(ctrl, 45.0, dt=0.5, monitors=False)
     assert ppv.state.paw_peak > ppeak0 + 6.0
     assert ppv.state.paw_plat > pplat0 + 6.0
     assert (ppv.state.paw_peak - ppv.state.paw_plat) < 8.0
     assert ppv.state.pao2 < pao2_0 - 30.0
-    assert ppv.state.map < map0 - 15.0
+    assert ppv.state.map < ctrl.state.map - 10.0
 
     # Sustained PPV progression drives obstructive PEA cardiac arrest (Nelson 2013).
     advance_time(ppv, 140.0, dt=0.5, monitors=False)
@@ -567,13 +570,13 @@ def test_demyttenaere_2007_pneumoperitoneum_reversible_oliguria_and_vagal_bradyc
     atr_insuff_dip = atr_insuff.state.hr - atr_sham.state.hr
     assert atr_insuff_dip > raw_insuff_dip + 1.5
 
-    # Sustained 15 mmHg IAP under propofol TIVA stays in Zone III (Odeberg 1994: MAP rises,
-    # modest CO drop) while reducing urine output (Demyttenaere 2007).
+    # Sustained 12 mmHg IAP (Odeberg 1994: 11-13 mmHg) under propofol TIVA stays in Zone III
+    # (MAP rises, modest CO drop) while reducing urine output (Demyttenaere 2007).
     tiva_base = copy.deepcopy(base_raw)
     tiva_insuff = copy.deepcopy(base_raw)
     u_sham0 = tiva_base.state.urine_out_ml
     u_insuff0 = tiva_insuff.state.urine_out_ml
-    tiva_insuff.start_pneumoperitoneum(15.0)
+    tiva_insuff.start_pneumoperitoneum(12.0)
     advance_time(tiva_base, 900.0, dt=2.0, monitors=False)
     advance_time(tiva_insuff, 900.0, dt=2.0, monitors=False)
     assert tiva_insuff.state.map > tiva_base.state.map + 7.0
@@ -796,9 +799,10 @@ def test_pe_immediate_thrombolysis_crossing_dt_invariance_bleed_tail_and_huge_dt
 
 @pytest.mark.clinical
 def test_cardiac_tamponade_pv_equalization_pulsus_and_cvp_waveform(engine_factory, advance_time):
-    """Acute cardiac tamponade exhibits a J-shaped P-V curve, Phase III CVP=LAP=IPP equalization
-    without false pulmonary edema (Reddy 1990), spontaneous arterial pulsus paradoxus abolished
-    under PPV (Curtiss 1988; Massumi 1973), and blunted CVP y descent (Shabetai 1970)."""
+    """Acute cardiac tamponade exhibits a J-shaped P-V curve (canine Freeman and Little 1986;
+    human Shabetai 2004), Phase III CVP=LAP=IPP equalization without false pulmonary edema
+    (Reddy 1990), spontaneous arterial pulsus paradoxus (Curtiss 1988), and blunted CVP y descent
+    (Shabetai 2004)."""
     from anasim.monitors.cvp import cvp_pressure
     from anasim.physiology.tamponade import CardiacTamponadeModel
 
@@ -837,7 +841,7 @@ def test_cardiac_tamponade_pv_equalization_pulsus_and_cvp_waveform(engine_factor
     peaks = [max(trace[i:i + 55]) for i in range(0, len(trace) - 55, 55)]
     assert (max(peaks) - min(peaks)) >= 12.0
 
-    # Blunted CVP y descent with prominent x descent preserves cycle mean (Shabetai 1970).
+    # Blunted CVP y descent with prominent x descent preserves cycle mean (absent y descent in Shabetai 2004).
     rr = 0.60
     normal_wave = [cvp_pressure(16.0, True, t, rr, rr, atrial=True) for t in [i * 0.005 for i in range(120)]]
     tamp_wave = [
@@ -856,9 +860,10 @@ def test_cardiac_tamponade_pv_equalization_pulsus_and_cvp_waveform(engine_factor
 def test_cardiac_tamponade_ppv_vasodilator_collapse_ketamine_volume_and_drainage(
     engine_factory, advance_time,
 ):
-    """Tamponade collapses under propofol+PPV+PEEP (Möller 1979) or vasodilators (Cogswell 1986),
-    stays stable under spontaneous-breathing ketamine, responds to cautious volume in hypovolemic
-    low-pressure tamponade (Sagristà-Sauleda 2008), and decompresses with transient rebound HTN."""
+    """Tamponade collapses under propofol+PPV+PEEP (baboon Möller 1979) with abolished arterial
+    pulsus paradoxus (Massumi 1973) or vasodilators (canine Cogswell 1986), stays stable under
+    spontaneous-breathing ketamine, responds to cautious volume in hypovolemic low-pressure
+    tamponade (Sagristà-Sauleda 2008), and decompresses with transient rebound HTN."""
     from anasim.core.clinical_actions import check_drug_administration
 
     base = engine_factory(
@@ -899,7 +904,7 @@ def test_cardiac_tamponade_ppv_vasodilator_collapse_ketamine_volume_and_drainage
     advance_time(ntg, 90.0, dt=0.5, monitors=False)
     assert ntg.state.map < base.state.map - 20.0
 
-    # Low-pressure hypovolemic tamponade responds clearly to a 500 mL crystalloid bolus.
+    # Low-pressure hypovolemic tamponade improves after a 500 mL crystalloid bolus.
     hypo = engine_factory(
         age=55, weight=72.0, height=172.0, sex="male",
         config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True,

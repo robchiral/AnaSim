@@ -217,7 +217,8 @@ def test_pea_raises_extreme_pressure_alarm_without_naming_arrest(engine_factory)
 
 
 def test_extreme_low_alarms_follow_adjusted_limits_and_skip_failed_cuff_cycles(engine_factory):
-    """Extreme HR and MAP alarms follow the low limit, no lower than 40, and need a reading."""
+    """Extreme HR and MAP limits sit below the low limit (floored at 40 unless the low limit is
+    lower), require a valid reading, and CPB bypass_alarm_mode silences Asystole but not MAPExtreme."""
     assert [extreme_low_limit("HR", limit) for limit in (90.0, 45.0, 30.0)] == [70.0, 40.0, 30.0]
     assert [extreme_low_limit("MAP", limit) for limit in (75.0, 60.0, 45.0, 30.0)] == [65.0, 50.0, 40.0, 30.0]
 

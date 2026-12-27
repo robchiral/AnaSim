@@ -4345,7 +4345,7 @@ class RespiratoryModel:
                 -math.expm1(-decline_dt / self.HYPOXIC_DECLINE_TAU_S)
             )
         else:
-            # Easton 1988: hyperoxia accelerates HVD recovery (~4x faster on 100% O2 vs room air);
+            # Easton 1988: hyperoxia accelerates HVD recovery (~4x faster on FiO2 0.30 vs room air);
             # smooth exposure-timer decay prevents brief PaO2 >= 60 mmHg blips from erasing HVD
             # while still clearing between 5-min normoxic intervals in pulsed hypoxia (Nieuwenhuijs 2000).
             recovery_tau = self.HYPOXIC_RECOVERY_TAU_S / (1.0 + 3.0 * clamp01((pressure - 120.0) / 180.0))

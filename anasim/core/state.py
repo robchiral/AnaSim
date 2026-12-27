@@ -165,7 +165,7 @@ class SimulationState:
     amiodarone_ce: float = 0.0
     dantrolene_ce: float = 0.0
     # Combined drug effects: remifentanil-equivalent opioid (ng/mL) and
-    # propofol-equivalent hypnotic with etomidate and midazolam (mcg/mL).
+    # propofol-equivalent hypnotic with etomidate, midazolam, and remimazolam (mcg/mL).
     opioid_ce: float = 0.0
     opioid_cp: float = 0.0
     hypnotic_ce: float = 0.0  # BIS effect site

@@ -654,7 +654,7 @@ def test_stage2_airway_removal_triggers_extubation_stimulus(engine_factory, adva
 
 @pytest.mark.clinical
 def test_sga_and_opa_pressor_attenuation_and_light_plane_laryngospasm(engine_factory, advance_time):
-    """Under unopioided propofol (Hickey 1990; Wilson 1992), SGA and OPA elicit smaller, shorter
+    """Under opioid-free propofol (Hickey 1990; Wilson 1992), SGA and OPA elicit smaller, shorter
     pressor/HR surges than ETT; deep opioid-propofol TIVA blunts both (Kazama 1998a); light Stage II
     placement provokes laryngospasm (stronger for SGA than OPA; Tanaka 1999, Casati 1999), while
     aborted awake attempts elicit a brief pressor bump without glottic spasm."""

@@ -624,11 +624,12 @@ class FluidBalance:
 
     @property
     def _central_ca_vol_l(self) -> float:
+        # Rapid central calcium mixing volume (Ansari 2025 V1 fraction of ECF):
+        # contracts with plasma during hemorrhage while capped at the V1 fraction
+        # of active ECF so internal ISF->plasma water shifts do not expand V1.
         ecf = self.active_ecf_l
-        v_ca = self.active_plasma_l * self._ca_central_ratio
-        if v_ca < 1e-3:
-            v_ca = 1e-3
-        return ecf if ecf < v_ca else v_ca
+        v_ca = min(_CALCIUM_CENTRAL_FRACTION * ecf, self.active_plasma_l * self._ca_central_ratio)
+        return v_ca if v_ca > 1e-3 else 1e-3
 
     def _has_strong_ion_unmixed(self) -> bool:
         u_map = self._strong_ion_unmixed
@@ -939,7 +940,7 @@ class FluidBalance:
         )
         shed_mixed_ca = min(self.amounts["calcium"], water * mixed_plasma_ca)
         v_ca0 = self._central_ca_vol_l
-        v_ca1 = min(ecf_after, max(1e-3, active_plasma_after * self._ca_central_ratio))
+        v_ca1 = max(1e-3, min(_CALCIUM_CENTRAL_FRACTION * ecf_after, active_plasma_after * self._ca_central_ratio))
         extra_unmixed_ca = 0.0
         u_ca_after = self.calcium_unmixed_mmol
         if self.calcium_unmixed_mmol > 0.0 and v_ca0 > 0.0:

@@ -410,10 +410,14 @@ def compute_anesthetic_factors(
     eff_etom_sv: float = 0.0,
     brainstem_viability: float = 1.0,
     age_vagal_tone: float = 1.0,
+    ce_prop_auton: float | None = None,
+    cardiac_symp_keep: float = 1.0,
 ) -> tuple[float, float, float]:
     """Compute combined anesthetic multipliers on TPR, SV, and HR (Su 2023)."""
+    prop_auton = ce_prop if ce_prop_auton is None else ce_prop_auton
     if (
         ce_prop <= 0.0
+        and prop_auton <= 0.0
         and ce_opioid <= 0.0
         and ce_sevo <= 0.0
         and ce_remi_vagal <= 0.0
@@ -422,17 +426,19 @@ def compute_anesthetic_factors(
     ):
         return 1.0, 1.0, 1.0
     if math.isfinite(
-        ce_prop + ce_opioid + ce_sevo + ce_remi_vagal + sympathetic_gain
+        ce_prop + prop_auton + ce_opioid + ce_sevo + ce_remi_vagal + sympathetic_gain
         + emax_prop_sv_age + vagal + adjunct_midaz + adjunct_etom
-        + eff_etom_tpr + eff_etom_sv + brainstem_viability + age_vagal_tone
+        + eff_etom_tpr + eff_etom_sv + brainstem_viability + age_vagal_tone + cardiac_symp_keep
     ):
         viability = 0.0 if brainstem_viability <= 0.0 else (1.0 if brainstem_viability >= 1.0 else float(brainstem_viability))
+        c_symp_keep = 0.0 if cardiac_symp_keep <= 0.0 else (1.0 if cardiac_symp_keep >= 1.0 else float(cardiac_symp_keep))
         vagal_safe = 0.0 if vagal <= 0.0 else (1.0 if vagal >= 1.0 else float(vagal))
         vagal_age = 0.25 if age_vagal_tone < 0.25 else (1.50 if age_vagal_tone > 1.50 else float(age_vagal_tone))
         vagal_eff_scale = (1.0 - vagal_safe) * vagal_age
         symp_gain = 0.0 if sympathetic_gain < 0.0 else (4.0 if sympathetic_gain > 4.0 else float(sympathetic_gain))
         emax_sv = -0.95 if emax_prop_sv_age < -0.95 else (0.0 if emax_prop_sv_age > 0.0 else float(emax_prop_sv_age))
         cp = ce_prop if ce_prop > 0.0 else 0.0
+        cp_auton = prop_auton if prop_auton > 0.0 else 0.0
         cr = ce_opioid if ce_opioid > 0.0 else 0.0
         cs = ce_sevo if ce_sevo > 0.0 else 0.0
         cr_vagal = ce_remi_vagal if ce_remi_vagal > 0.0 else 0.0
@@ -440,12 +446,14 @@ def compute_anesthetic_factors(
         etom_adj = adjunct_etom if adjunct_etom > 0.0 else 0.0
     else:
         viability = clamp01(brainstem_viability)
+        c_symp_keep = clamp01(cardiac_symp_keep)
         vagal_safe = clamp01(vagal)
         vagal_age = clamp(age_vagal_tone, 0.25, 1.50) if math.isfinite(age_vagal_tone) else 1.0
         vagal_eff_scale = (1.0 - vagal_safe) * vagal_age
         symp_gain = clamp(sympathetic_gain, 0.0, 4.0) if math.isfinite(sympathetic_gain) else 1.0
         emax_sv = clamp(emax_prop_sv_age, -0.95, 0.0) if math.isfinite(emax_prop_sv_age) else cfg.emax_prop_sv_typ
         cp = 0.0 if ce_prop == 0.0 else _finite_nonneg(ce_prop)
+        cp_auton = 0.0 if prop_auton == 0.0 else _finite_nonneg(prop_auton)
         cr = 0.0 if ce_opioid == 0.0 else _finite_nonneg(ce_opioid)
         cs = 0.0 if ce_sevo == 0.0 else _finite_nonneg(ce_sevo)
         cr_vagal = 0.0 if ce_remi_vagal == 0.0 else _finite_nonneg(ce_remi_vagal)
@@ -467,6 +475,16 @@ def compute_anesthetic_factors(
     else:
         eff_prop_tpr = eff_prop_sv = 0.0
 
+    if cp_auton > 0.0 and cfg.prop_symp_hr_emax < 0.0 and c_symp_keep > 0.0:
+        eff_prop_hr = (
+            max(-0.5, cfg.prop_symp_hr_emax)
+            * hill_function(cp_auton, cfg.prop_symp_hr_c50, cfg.prop_symp_hr_gamma)
+            * viability
+            * c_symp_keep
+        )
+    else:
+        eff_prop_hr = 0.0
+
     if cs > 0.0:
         # Sevoflurane combines direct vascular smooth-muscle dilation with central
         # sympatholysis, giving milder baseline-MAP dependence than propofol (Rooke 1996)
@@ -477,12 +495,13 @@ def compute_anesthetic_factors(
             * hill_function(cs, cfg.sevo_ec50_tpr, cfg.sevo_gamma_tpr)
         )
         eff_sevo_sv = cfg.sevo_emax_sv * (cs / (cfg.sevo_ec50_sv + cs))
-        total_eff_hr = cfg.sevo_emax_hr * (cs / (cfg.sevo_ec50_hr + cs))
+        eff_sevo_hr = cfg.sevo_emax_hr * (cs / (cfg.sevo_ec50_hr + cs))
     else:
-        eff_sevo_tpr = eff_sevo_sv = total_eff_hr = 0.0
+        eff_sevo_tpr = eff_sevo_sv = eff_sevo_hr = 0.0
 
     total_eff_tpr = _combine_negative_effects(eff_prop_tpr, eff_sevo_tpr, cfg.prop_sevo_overlap_p)
     total_eff_sv = _combine_negative_effects(eff_prop_sv, eff_sevo_sv, cfg.prop_sevo_overlap_p)
+    total_eff_hr = _combine_negative_effects(eff_prop_hr, eff_sevo_hr, cfg.prop_sevo_overlap_p)
     if eff_etom_tpr < 0.0 and math.isfinite(eff_etom_tpr):
         total_eff_tpr = _combine_negative_effects(
             total_eff_tpr, max(-0.95, eff_etom_tpr), cfg.etomidate_anesthetic_overlap_p
@@ -631,7 +650,7 @@ def compute_receptor_blockade(
     # Chronic perioperative beta-blocker (beta1-selective metoprolol/atenolol profile):
     # competitive beta1 DR ~3.2 (~69% occupancy) and modest beta2 DR ~1.35 (Metra 2002;
     # Lowes 2001; Pontén 1983; Stone 1988). Chronic unheld ACEi/ARB right-shifts alpha1
-    # pressor potency ~2.4x (Licker 1996; Ackland 2024) while sparing vasopressin V1.
+    # pressor potency ~2.4x (Licker 1996) while sparing vasopressin V1.
     chronic_b1_add = 2.2 if chronic_beta_blocker else 0.0
     chronic_b2_add = 0.35 if chronic_beta_blocker else 0.0
     if ce_esmolol > 0.0 or ce_labetalol > 0.0 or chronic_beta_blocker:

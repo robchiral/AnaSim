@@ -25,6 +25,7 @@ Python test suite and the Pyodide suite used by the hosted browser app.
 ruff check .
 mypy
 python -m pytest -q -n auto
+node --test tests/test_*.mjs
 npm install --no-save "pyodide@$(python scripts/build_web.py --pyodide-version)"
 node scripts/pyodide_tests.mjs -q
 ```
@@ -73,7 +74,7 @@ starting a new session.
 Regenerate the README demo after interface changes that affect it.
 
 ```bash
-python -m pip install playwright pillow
+python -m pip install --group demo
 playwright install chromium
 python scripts/capture_demo.py
 ```

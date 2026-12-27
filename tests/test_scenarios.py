@@ -168,7 +168,7 @@ SCENARIO_WALKTHROUGHS: dict[str, dict[str, list[tuple[str, dict[str, Any]]]]] = 
         ],
         "STABILIZE_VV_ECMO": [
             ("vent", {"rr": 10, "tv": 280, "peep": 10}),
-            ("extracorporeal_settings", {"blood_flow": 4.5, "sweep_gas": 5.0}),
+            ("extracorporeal_settings", {"blood_flow": 4.5, "sweep_gas": 5.5}),
             ("drug_rate", {"key": "nore", "rate": 6}),
         ],
         "CONFIRM_VV_ABG": [
@@ -1914,8 +1914,9 @@ def test_va_ecmo_restart_preserves_harlequin_regional_blood_gases():
 
 
 def test_last_contraindicated_drugs_avoided_rules(engine_factory, advance_time):
-    """LAST contraindicated-drug scoring flags vasopressin, neuraxial local anesthetics,
-    epinephrine > 1 mcg/kg, and propofol once cardiovascular compromise develops (Neal 2018 Table 5)."""
+    """LAST contraindicated-drug scoring flags vasopressin, calcium channel blockers (nicardipine),
+    neuraxial local anesthetics, epinephrine > 1 mcg/kg, and propofol once cardiovascular
+    compromise develops (Neal 2018 Table 5)."""
     avoided_outcome = next(o for o in create_last_crisis().outcomes if o.id == "avoided_contraindicated")
 
     base = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=7), start=True)
@@ -2445,8 +2446,9 @@ def test_emergence_spontaneous_stability_briefings_and_extracorporeal_arterial_l
 @pytest.mark.invariant
 def test_tamponade_olv_mainstem_last_and_vae_scenario_integrity(engine_factory, advance_time, advance_case):
     """Tamponade starts perfusing with RA/RV collapse across sizes and separates bridge/echo from
-    drainage; OLV requires sustained right isolation and delivered CPAP; mainstem orders exam/withdrawal
-    after onset (or genuine prevention); LAST requires delivered remimazolam TCI; VAE starts seated."""
+    drainage; OLV rejects bilateral shortcuts, CPAP > 8, and canceled propofol TIVA; mainstem
+    rejects t=0 exams and unchanged-depth resubmissions; LAST requires delivered remimazolam TCI;
+    VAE starts seated and lowers on action; PE/OLV positions and pending-repeat-lab credits hold."""
     # 1. Tamponade body-size parity, gated cue, and separated echo/bridge milestones.
     for size_kwargs in (
         {"sex": "female", "height": 155, "weight": 50},
@@ -2486,7 +2488,7 @@ def test_tamponade_olv_mainstem_last_and_vae_scenario_integrity(engine_factory, 
     tamp_bridge.apply_command("fluid", {"kind": "crystalloid", "volume_ml": 500})
     assert bridge_outcome.check(tamp_bridge.engine) is True
 
-    # 2. OLV rejects bilateral shortcut, CPAP > 8, and paused-and-canceled propofol TIVA; cue uses live SpO2.
+    # 2. OLV rejects bilateral shortcut, CPAP > 8, and paused-and-canceled propofol TIVA.
     olv = WebSession({"scenario_id": "olv_hypoxemia"})
     assert olv.scenario is not None and olv.case_run is not None
     olv.apply_command("fgf", {"o2": 6, "air": 0, "n2o": 0})

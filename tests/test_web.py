@@ -1126,7 +1126,7 @@ def test_glucose_insulin_dextrose_and_poc_meter_round_trip(advance_time):
     assert rate_res.get("feedback") is None
     assert "4 U/hr" in rate_res["medication"]["text"]
 
-    # D50W and D10W route through Medications (returning both fluid and medication receipts with gram doses),
+    # D50W and D10W route through the Drugs tab (returning both fluid and medication receipts with gram doses),
     # while D5W is a Circulation fluid.
     for kind, vol, label, grams in (("d50w", 50, "D50W", "25 g"), ("d10w", 100, "D10W", "10 g"), ("d5w", 250, "D5W", None)):
         res = cmd(session, "fluid", kind=kind, volume_ml=vol)
@@ -2086,7 +2086,8 @@ def test_web_blocked_feedback_prevents_mutation_and_allows_rate_reduction(advanc
 @pytest.mark.invariant
 def test_web_preblock_validation_and_subepsilon_rate_stop(advance_time):
     """Invalid args raise ValueError before safety blocks, blocked TCI/CPB switches do not mutate,
-    and sub-epsilon rates (<1e-9) normalize to stop without triggering start-only blocks."""
+    sub-epsilon rates (<1e-9) normalize to stop without triggering start-only blocks, and ongoing
+    manual/TCI infusions enforce max_c1 during arrest and allow restart after ROSC."""
     tci_sess = WebSession({**PATIENT, "mode": "awake", "tci_enabled": True})
     tci_sess.engine.pk["propofol"].state.c1 = 260.0
     tci_block = cmd(tci_sess, "drug_target", key="propofol", target=8.0)
@@ -2210,7 +2211,7 @@ def test_web_stale_feedback_clearing_mg_reduce_same_mode_cpb_and_ropivacaine_075
     assert res_fl["feedback"] is None
     assert s.snapshot()["controls"]["clinical_feedback"] is None
 
-    # 3. Stale _clinical_feedback is cleared by extracorporeal_settings (cross-clamp release) and cardioplegia_dose;
+    # 2. Stale _clinical_feedback is cleared by extracorporeal_settings (cross-clamp release) and cardioplegia_dose;
     # same-mode CPB start skips check_extracorporeal_stop even while cross-clamped.
     cpb = WebSession({**PATIENT, "mode": "steady_state", "arterial_line_enabled": True})
     cmd(cpb, "drug_bolus", key="heparin", amount=25000)
@@ -2233,7 +2234,7 @@ def test_web_stale_feedback_clearing_mg_reduce_same_mode_cpb_and_ropivacaine_075
     assert rel_res == {"feedback": None}
     assert cpb.snapshot()["controls"]["clinical_feedback"] is None
 
-    # 4. _cmd_magnesium_rate does not re-fire renal warning when reducing an active rate.
+    # 3. _cmd_magnesium_rate does not re-fire renal warning when reducing an active rate.
     ren = WebSession({**PATIENT, "mode": "awake", "renal_function": 0.25})
     mg_up = cmd(ren, "magnesium_rate", g_hr=2.0)
     assert mg_up["feedback"]["code"] == "magnesium_in_renal_impairment"
@@ -2283,7 +2284,7 @@ def test_web_vasodilators_furosemide_adenosine_and_trendelenburg_round_trip(adva
 
 
 def test_web_remimazolam_clevidipine_positions_zeroing_and_phenotypes(advance_web_session):
-    """WebSession exposes remimazolam (manual + TCI + Ringer's advisory), clevidipine, all 6
+    """WebSession exposes remimazolam (manual + TCI + Ringer's advisory), clevidipine, all 7
     positions, arterial transducer zeroing, and all 4 cardiovascular phenotype booleans."""
     s = WebSession({
         **PATIENT,

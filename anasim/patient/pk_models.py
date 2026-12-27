@@ -1719,7 +1719,7 @@ class RemimazolamPK(MammillaryPK):
     ESRD per Stöhr 2021; remifentanil inhibition C50 = 8.0 ng/mL per Vellinga 2025)
     driving competitive acute tolerance (Ca50_BIS = 8.41, Ca50_MOAAS = 11.9 mcg/mL).
     Low cardiac output (CI < 2.4 L/min/m^2) modestly lowers hepatic CES1 clearance
-    (Inoue 2026; Ohno 2026).
+    (Inoue 2026).
     """
 
     CNS7054_CA50_BIS = 8.41  # mcg/mL (Eleveld 2025 Table 1)
@@ -1846,7 +1846,7 @@ class RemimazolamPK(MammillaryPK):
                 self._cns7054_c1 *= self._m_v1 / new_m_v1
             self._m_v1 = new_m_v1
         # Eleveld 2025 clearances apply at normal/anesthetized output; low CI (<2.4 L/min/m^2,
-        # co_ratio < 0.80) slows hepatic CES1 clearance (Inoue 2026; Ohno 2026).
+        # co_ratio < 0.80) slows hepatic CES1 clearance (Inoue 2026).
         low_co_ratio = min(1.0, clamp_finite(co_ratio, 0.0, 10.0, 1.0) / 0.80)
         super()._apply_hemodynamics(
             v_ratio, low_co_ratio, renal_perfusion,

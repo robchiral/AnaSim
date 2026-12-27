@@ -415,8 +415,7 @@ def test_adenosine_av_pause_route_potency_arrhythmia_selectivity_and_bronchospas
     faster, stronger central-line block (McIntosh-Yellin 1993), dose-dependent SVT conversion
     sparing VT and leaving AFib unconverted with visible f-waves (DiMarco 1990; Rankin 1989),
     VVI pacing bypass, albuterol-reversible bronchospasm in COPD (extended from inhaled
-    adenosine in asthma in Cushley 1983), awake ventilatory stimulation (Burki 2005), and no
-    delivery during VF."""
+    adenosine in asthma in Cushley 1983), and awake ventilatory stimulation (Burki 2005)."""
     import copy
 
     from anasim.core.action_log import ACTION_CIRCULATION_RESTORED
@@ -586,7 +585,7 @@ def test_adenosine_av_pause_route_potency_arrhythmia_selectivity_and_bronchospas
     assert min_vt_hr >= vt_hr0 - 2.0
 
     # 3. Ventricular pacing bypasses adenosine AV block (including paused SVT), AAI fails during
-    #    AV block, pre-existing VF arrest blocks arrival, and PK decays cleanly to zero with mass conservation.
+    #    AV block, and PK decays cleanly to zero with mass conservation.
     paced = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.25, rng_seed=1), start=True)
     paced.set_pacing(mode="VVI", route="transcutaneous", rate_bpm=70.0, output_ma=100.0)
     advance_time(paced, 10.0, dt=0.25, monitors=False)

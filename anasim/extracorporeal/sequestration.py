@@ -40,7 +40,7 @@ class SequestrationSpec:
 
 
 # Model mass units (c1 * V1):
-# - mcg/mL * L = mg (propofol, amiodarone, ketamine, etomidate, lidocaine, bupivacaine, ropivacaine)
+# - mcg/mL * L = mg (propofol, remimazolam, amiodarone, ketamine, etomidate, lidocaine, bupivacaine, ropivacaine)
 # - ng/mL * L = mcg (fentanyl, midazolam, dexmedetomidine)
 SEQUESTRATION_SPECS: dict[str, SequestrationSpec] = {
     # Khurana 2023: rapid ex-vivo propofol adsorption;

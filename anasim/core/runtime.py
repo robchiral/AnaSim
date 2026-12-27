@@ -463,8 +463,8 @@ def sync_all_circulation(
         circ,
         heparin_pk=engine._pk_heparin,
         protamine_pk=engine._pk_protamine,
-        plasma_volume_ml=fluids.active_plasma_l * 1000.0,
-        blood_volume_ml=hemo.active_blood_volume_ml,
+        plasma_volume_ml=hemo.coag_plasma_volume_ml,
+        blood_volume_ml=hemo.coag_blood_volume_ml,
         capillary_leak_ml=hemo.capillary_protein_leak_ml,
         commit_volumes=not defer_coag_volumes,
         txa_plasma_mg_l=engine._pk_txa.state.c1,
@@ -798,9 +798,9 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
             flumazenil_ce=state.flumazenil_ce,
             circulation=circ,
             brainstem_viability=engine.cerebral.brainstem_viability,
-            albumin_g_l=engine.hemo.fluids.arterial_plasma_albumin_g_l,
+            albumin_g_l=engine.hemo.effective_protein_albumin_g_l,
             aag_scale=clamp(
-                min(1.0, engine.hemo.fluids.arterial_plasma_albumin_g_l / 42.0)
+                min(1.0, engine.hemo.effective_protein_albumin_g_l / 42.0)
                 * (0.55 + 0.45 * clamp01(engine.patient.hepatic_function)),
                 0.25,
                 1.5,
@@ -1193,8 +1193,8 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
         hematocrit=engine.hemo.arterial_hematocrit,
         baseline_hct=engine.hemo.baseline_hct,
         ionized_calcium_mmol_l=coag_ica_post,
-        plasma_volume_ml=engine.hemo.fluids.active_plasma_l * 1000.0,
-        blood_volume_ml=engine.hemo.active_blood_volume_ml,
+        plasma_volume_ml=engine.hemo.coag_plasma_volume_ml,
+        blood_volume_ml=engine.hemo.coag_blood_volume_ml,
         capillary_leak_ml=engine.hemo.capillary_protein_leak_ml,
         circulation=post_circ,
     )
@@ -1963,8 +1963,8 @@ def step_disturbances(
                 if amount_this_step > 0:
                     if infusion.label == "lipid":
                         engine.toxicity.add_lipid(amount_this_step)
-                    pv_pre = hemo.fluids.active_plasma_l * 1000.0
-                    bv_pre = hemo.active_blood_volume_ml
+                    pv_pre = hemo.coag_plasma_volume_ml
+                    bv_pre = hemo.coag_blood_volume_ml
                     rbc_pre = hemo.active_red_cell_volume_ml
                     hemo.add_volume(
                         amount_this_step,
@@ -1979,7 +1979,7 @@ def step_disturbances(
                                 rbc_pre, added_rbc, circulation=hemo.circulation_fraction(),
                             )
                     if is_plasma_product:
-                        pv_post = hemo.fluids.active_plasma_l * 1000.0
+                        pv_post = hemo.coag_plasma_volume_ml
                         engine.coagulation.record_transfusion(
                             infusion.label,
                             amount_this_step,
@@ -2978,8 +2978,8 @@ def step_pk(
         baseline_hct=engine.hemo.baseline_hct,
         circulation=engine.hemo.circulation_fraction(co_curr),
         ionized_calcium_mmol_l=coag_ica,
-        plasma_volume_ml=engine.hemo.fluids.active_plasma_l * 1000.0,
-        blood_volume_ml=engine.hemo.active_blood_volume_ml,
+        plasma_volume_ml=engine.hemo.coag_plasma_volume_ml,
+        blood_volume_ml=engine.hemo.coag_blood_volume_ml,
         cpb_active=is_cpb,
         cpb_flow_fraction=clamp01(cpb_flow_for_coag / 0.5) if is_cpb else 0.0,
         capillary_leak_ml=engine.hemo.capillary_protein_leak_ml,
@@ -3191,7 +3191,8 @@ def update_pk_covariates(engine: SimulationEngine, co_curr: float, *, dt: float 
     """Update drug-interaction, plasma-binding, hemodynamic, and thermal PK covariates.
 
     Propofol slows norepinephrine and midazolam disposition; midazolam slows
-    propofol clearance; neostigmine slows succinylcholine hydrolysis and washout.
+    propofol clearance; remifentanil slows remimazolam CNS7054 clearance;
+    neostigmine slows succinylcholine hydrolysis and washout.
     Hemodynamic and physiological covariates are blood volume, cardiac output,
     renal perfusion, arterial plasma albumin, and core temperature.
     """
@@ -3306,17 +3307,24 @@ def update_pk_covariates(engine: SimulationEngine, co_curr: float, *, dt: float 
     if base_bv <= 0.0 or base_co <= 0.0:
         return
     _sync_pk_circulation(engine, circulation)
-    v_ratio = clamp(engine.hemo.blood_volume / base_bv, 0.1, 2.5)
+    # Exclude total GA vasodilatory plasma refill from PK V1 scaling and
+    # albumin-dilution unbound fraction (decoupled from hemodynamic stressed/unstressed
+    # venous partition): population PK models (Eleveld, Kleijn) already absorb routine
+    # GA refill, while CPB prime, crystalloid loading, hemorrhage, and baseline
+    # hypoalbuminemia still scale normally.
+    vr_refill_ml = max(0.0, engine.hemo._vasodil_active_refill_ml)
+    eff_bv = max(1.0, engine.hemo.blood_volume - vr_refill_ml)
+    v_ratio = clamp(eff_bv / base_bv, 0.1, 2.5)
     co_ratio = clamp(co_curr / base_co, 0.1, 2.0)
     renal_perf = engine.hemo.renal_perfusion
     temp_c = engine.state.temp_c
 
-    # Unbound propofol and remimazolam (~92% HSA-bound; Inoue 2026, Ohno 2026)
+    # Unbound propofol and remimazolam (~92% HSA-bound; Inoue 2026)
     # fractions rise inversely with plasma albumin dilution (CPB PK in Hiraoka 2004,
     # extended via circulation-lagged arterial albumin).
-    alb_g_l = max(12.0, engine.hemo.fluids.arterial_plasma_albumin_g_l)
-    propofol.effect_input_fraction = clamp(40.0 / alb_g_l, 1.0, 2.0)
-    remimazolam.effect_input_fraction = clamp(40.0 / alb_g_l, 1.0, 2.8)
+    alb_eff = max(12.0, engine.hemo.effective_protein_albumin_g_l)
+    propofol.effect_input_fraction = clamp(40.0 / alb_eff, 1.0, 2.0)
+    remimazolam.effect_input_fraction = clamp(40.0 / alb_eff, 1.0, 2.8)
 
     last_scale = engine._pk_hemo_scale_cache
     # Changes below 0.1% leave concentrations unchanged at display precision.
