@@ -514,6 +514,19 @@ def ensure_cache(
     cohort_path = cache_dir / "cohort.parquet"
     meds_path = cache_dir / "meds.parquet"
     meta_path = cache_dir / "cache_meta.json"
+    # When raw EMR CSVs are absent, reuse an existing pre-built Parquet cache alongside
+    # prepared flowsheet subsets without requiring the multi-gigabyte raw EMR tree.
+    if (
+        not rebuild
+        and mover_dir.exists()
+        and cohort_path.exists()
+        and meds_path.exists()
+        and not (mover_dir / "EMR").exists()
+        and not (mover_dir / "patient_information.csv").exists()
+        and _flowsheet_subset_source(mover_dir, "BP", "intraop") is not None
+    ):
+        return cohort_path, meds_path
+
     manifest, emr_files, bp_resolved, raw_parts = _cache_manifest(mover_dir)
     if not rebuild and cohort_path.exists() and meds_path.exists() and meta_path.exists():
         try:

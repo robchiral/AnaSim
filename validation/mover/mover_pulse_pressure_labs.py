@@ -48,6 +48,34 @@ from validation.mover.mover_data import (
 from validation.vitaldb.vitaldb_replay import step_headless
 
 
+def _summarize_pre_abg_fluid_rate(
+    vol_entries: list[tuple[Any, Any, Any]],
+    t_abg: Any,
+    elapsed_s: float,
+    default_rate_ml_hr: float = 400.0,
+) -> tuple[float, bool]:
+    """Compute pre-ABG crystalloid rate (mL/h) without look-ahead to post-ABG records.
+
+    Distinguishes missing pre-ABG fluid documentation (returns default_rate_ml_hr, False)
+    from explicitly recorded zero or positive volume at or before t_abg (returns rate, True).
+    """
+    vol_before = 0.0
+    has_vol_before = False
+    for ts, _name, val in vol_entries:
+        if ts > t_abg:
+            continue
+        try:
+            v = float(val)
+        except (TypeError, ValueError):
+            continue
+        if 0.0 <= v <= 2000.0:
+            has_vol_before = True
+            vol_before += v
+    if has_vol_before:
+        return float(np.clip(vol_before / max(1.0 / 60.0, elapsed_s / 3600.0), 0.0, 2000.0)), True
+    return float(default_rate_ml_hr), False
+
+
 def _eval_abg_case(payload: dict[str, Any]) -> dict[str, Any] | None:
     row = payload["row"]
     obs = payload["obs"]
@@ -55,6 +83,7 @@ def _eval_abg_case(payload: dict[str, Any]) -> dict[str, Any] | None:
     elapsed_s = float(payload["elapsed_s"])
     cryst_rate = float(payload["cryst_rate"])
     qbl_ml = float(payload["qbl_ml"])
+    qbl_recorded = bool(payload.get("qbl_recorded", qbl_ml > 0.0))
 
     patient = patient_from_mover(row, baseline_map=90.0, baseline_hr=70.0, use_preop_labs=True)
     eng = SimulationEngine(
@@ -80,23 +109,30 @@ def _eval_abg_case(payload: dict[str, Any]) -> dict[str, Any] | None:
     fgf_o2 = f_o2
     air_l = 12.0 * max(0.0, (1.0 - fgf_o2) / 0.79)
     eng.set_fgf(max(0.2, 12.0 - air_l), air_l, 0.0)
-    if qbl_ml > 0.0:
-        eng.start_hemorrhage(qbl_ml / max(10.0, elapsed_s / 60.0))
 
-    sim_s = min(7200.0, max(600.0, elapsed_s))
+    sim_s = min(21600.0, max(600.0, elapsed_s))
     t_ready = row.get("t_ready")
     t_ind = row.get("t_induction")
     raw_surg_s = _sec_from(t_ready, t_ind) if (t_ready is not None and t_ind is not None) else 900.0
-    surg_start_s = float(np.clip(raw_surg_s, 0.0, max(0.0, sim_s - 300.0)))
+    surg_start_s = float(np.clip(raw_surg_s, 0.0, sim_s))
+    steps = max(1, round(sim_s / 2.0))
+    bleed_start_s = min(surg_start_s, max(0.0, steps * 2.0 - 60.0)) if qbl_ml > 0.0 else surg_start_s
+    bleed_step = min(steps - 1, max(0, int(bleed_start_s // 2.0)))
+    bleed_dur_s = max(2.0, (steps - bleed_step) * 2.0)
+    bleed_rate = qbl_ml / (bleed_dur_s / 60.0) if qbl_ml > 0.0 else 0.0
     is_lap = row.get("approach") == "Laparoscopic or robotic"
     surg_started = False
-    steps = max(1, round(sim_s / 2.0))
+    bleed_started = False
     for step_idx in range(steps):
-        if not surg_started and step_idx * 2.0 >= surg_start_s:
+        t_cur = step_idx * 2.0
+        if not surg_started and t_cur >= surg_start_s:
             eng.start_disturbance("stim_sustained_surgery")
             if is_lap:
                 eng.start_pneumoperitoneum(DEFAULT_IAP_MMHG)
             surg_started = True
+        if bleed_rate > 0.0 and not bleed_started and step_idx >= bleed_step:
+            eng.start_hemorrhage(bleed_rate)
+            bleed_started = True
         step_headless(eng, 2.0)
         fgf_o2 = float(np.clip(fgf_o2 + 0.10 * (f_o2 - eng.state.fio2), 0.21, 1.0))
         air_l = 12.0 * max(0.0, (1.0 - fgf_o2) / 0.79)
@@ -115,6 +151,12 @@ def _eval_abg_case(payload: dict[str, Any]) -> dict[str, Any] | None:
         "bmi": float(row["bmi"]),
         "approach": str(row["approach"]),
         "fio2": fio2,
+        "elapsed_min": round(elapsed_s / 60.0, 1),
+        "sim_min": round(sim_s / 60.0, 1),
+        "time_clipped": bool(elapsed_s > 21600.0),
+        "qbl_ml": round(qbl_ml, 1),
+        "qbl_recorded": qbl_recorded,
+        "sim_blood_out_ml": round(float(eng.hemo.total_blood_out_ml), 1),
         "has_rec_vent": bool(payload.get("has_rec_vent", False)),
         "vt_l": vt,
         "rr": rr,
@@ -381,10 +423,11 @@ def run(
         FROM read_csv('{labs_sql}', header=true, all_varchar=true, ignore_errors=true, strict_mode=false) l
         JOIN ids i USING (LOG_ID)
         WHERE l."Lab Code" IN ('11556-8', '2703-7', '11557-6', '2019-8', '11558-4', '2744-1',
-                               '1959-6', '1960-4', '2520-5', '14045-9', '718-7', '30350-3', '2339-0', '2345-7')
+                               '1959-6', '1960-4', '2518-9', '2524-7', '32693-4',
+                               '718-7', '30350-3', '2339-0', '2345-7')
           AND TRY_CAST(l."Collection Datetime" AS TIMESTAMP) BETWEEN i.t_ind + INTERVAL 20 MINUTE AND i.t_stop
           AND TRY_CAST(l."Observation Value" AS DOUBLE) IS NOT NULL
-        ORDER BY l.LOG_ID, ts
+        ORDER BY l.LOG_ID, ts, l."Lab Code", val
         """
     ).fetchall()
 
@@ -397,18 +440,32 @@ def run(
         "2744-1": "ph",
         "1959-6": "hco3",
         "1960-4": "hco3",
-        "2520-5": "lac",
-        "14045-9": "lac",
+        "2518-9": "lac",
+        "2524-7": "lac",
+        "32693-4": "lac",
         "718-7": "hb",
         "30350-3": "hb",
         "2339-0": "glu",
         "2345-7": "glu",
     }
+    # Prefer arterial-specific LOINCs over unspecified-specimen blood gas codes and CBC Hb over ABG Hb.
+    code_priority = {
+        "2703-7": 2, "11556-8": 1,
+        "2019-8": 2, "11557-6": 1,
+        "2744-1": 2, "11558-4": 1,
+        "1960-4": 2, "1959-6": 1,
+        "2518-9": 3, "32693-4": 2, "2524-7": 1,
+        "718-7": 2, "30350-3": 1,
+        "2345-7": 2, "2339-0": 1,
+    }
     panels_by_log: dict[str, dict[datetime, dict[str, float]]] = defaultdict(lambda: defaultdict(dict))
+    panel_prio: dict[str, dict[datetime, dict[str, int]]] = defaultdict(lambda: defaultdict(dict))
     for lid, ts, code, val in lab_rows:
         if ts is None or not np.isfinite(val):
             continue
-        key = code_map[code]
+        key = code_map.get(code)
+        if key is None:
+            continue
         if key == "po2" and not (60.0 <= val <= 650.0):
             continue
         if key == "pco2" and not (20.0 <= val <= 75.0):
@@ -423,7 +480,10 @@ def run(
             continue
         if key == "glu" and not (45.0 <= val <= 450.0):
             continue
-        panels_by_log[lid][ts][key] = float(val)
+        prio = code_priority.get(code, 0)
+        if prio >= panel_prio[lid][ts].get(key, -1):
+            panels_by_log[lid][ts][key] = float(val)
+            panel_prio[lid][ts][key] = prio
 
     # Pick first complete arterial panel per unique patient in deterministic log order.
     first_panels: list[tuple[str, datetime, dict[str, float]]] = []
@@ -453,6 +513,7 @@ def run(
         row = abg_by_id[lid]
         # Exclude RBC-transfused or large-hemorrhage cases (EBL > 500 mL) for clean hemodilution/ABG check.
         qbl = 0.0
+        qbl_recorded = False
         prbc = 0.0
         for ts, name, val in blood_rows.get(lid, []):
             if ts > t_abg:
@@ -463,7 +524,8 @@ def run(
                 continue
             if name == "PRBC" and v > 0:
                 prbc += v
-            elif name == "QBL" and 0 < v <= 10000.0:
+            elif name == "QBL" and 0.0 <= v <= 10000.0:
+                qbl_recorded = True
                 qbl += v
         if prbc > 0 or qbl > 500.0:
             exclusions["transfusion or QBL over 500 mL before ABG"] += 1
@@ -484,17 +546,10 @@ def run(
             continue
         fio2 = float(np.median(fio2_vals))
 
-        vol_before = 0.0
-        for ts, _name, val in vol_rows.get(lid, []):
-            if ts <= t_abg:
-                try:
-                    v = float(val)
-                    if 0.0 < v <= 2000.0:
-                        vol_before += v
-                except ValueError:
-                    pass
         elapsed_s = _sec_from(t_abg, row["t_induction"])
-        cryst_rate = float(np.clip(vol_before / max(0.5, elapsed_s / 3600.0), 0.0, 2000.0)) if vol_before > 0 else 400.0
+        cryst_rate, has_vol_before = _summarize_pre_abg_fluid_rate(
+            vol_rows.get(lid, []), t_abg, elapsed_s, default_rate_ml_hr=400.0
+        )
         default_vt = min(0.60, 0.008 * patient_from_mover(row, use_preop_labs=False).predicted_body_weight())
         vt_l, rr, peep, obs_etco2, has_rec_vent = summarize_steady_vent(
             extra_rows.get(lid, []),
@@ -511,7 +566,9 @@ def run(
                 "fio2": fio2,
                 "elapsed_s": elapsed_s,
                 "cryst_rate": cryst_rate,
+                "has_vol_before": has_vol_before,
                 "qbl_ml": qbl,
+                "qbl_recorded": qbl_recorded,
                 "vt_l": vt_l,
                 "rr": rr,
                 "peep": peep,
@@ -650,12 +707,56 @@ def run(
                 continue
             r_med = float(np.median([r[obs_k] for r in sub]))
             m_med = float(np.median([r[mod_k] for r in sub]))
+            r_mean_ci = mean_ci([r[obs_k] for r in sub], seed=seed)
+            m_mean_ci = mean_ci([r[mod_k] for r in sub], seed=seed)
             e_ci = mean_ci([r[mod_k] - r[obs_k] for r in sub], seed=seed)
             lines.append(
                 f"- **{label}** (n={len(sub)}): measured {r_med:.{digits}f}{unit} vs predicted "
                 f"{m_med:.{digits}f}{unit} (err {fmt_mean_ci(e_ci, digits=digits)})"
             )
-            chem_summary[key] = {"n": len(sub), "rec_med": r_med, "mod_med": m_med, "err_ci": e_ci}
+            chem_summary[key] = {
+                "n": len(sub),
+                "rec_med": r_med,
+                "mod_med": m_med,
+                "rec_mean_ci": r_mean_ci,
+                "mod_mean_ci": m_mean_ci,
+                "err_ci": e_ci,
+            }
+            if key == "dhb":
+                lines.append(
+                    f"  - Means: measured {fmt_mean_ci(r_mean_ci, digits=2)}{unit} vs "
+                    f"predicted {fmt_mean_ci(m_mean_ci, digits=2)}{unit}."
+                )
+                dhb_strata: dict[str, Any] = {}
+                for s_label, s_rows in (
+                    ("QBL > 0 mL", [r for r in sub if r["qbl_ml"] > 0.0]),
+                    ("QBL recorded 0 mL", [r for r in sub if r["qbl_recorded"] and r["qbl_ml"] == 0.0]),
+                    ("QBL unrecorded", [r for r in sub if not r["qbl_recorded"]]),
+                ):
+                    if len(s_rows) < 5:
+                        continue
+                    so = mean_ci([r["obs_dhb"] for r in s_rows], seed=seed)
+                    sm = mean_ci([r["mod_dhb"] for r in s_rows], seed=seed)
+                    se = mean_ci([r["mod_dhb"] - r["obs_dhb"] for r in s_rows], seed=seed)
+                    lines.append(
+                        f"  - {s_label} (n={len(s_rows)}): measured {fmt_mean_ci(so, digits=2)}, "
+                        f"predicted {fmt_mean_ci(sm, digits=2)}, paired err {fmt_mean_ci(se, digits=2)}{unit}."
+                    )
+                    dhb_strata[s_label] = {"n": len(s_rows), "obs_ci": so, "mod_ci": sm, "err_ci": se}
+                bleed_sub = [r for r in sub if r["qbl_ml"] > 0.0]
+                if bleed_sub:
+                    ratios = [r["sim_blood_out_ml"] / r["qbl_ml"] for r in bleed_sub]
+                    lines.append(
+                        f"  - Simulated hemorrhage fidelity (n={len(bleed_sub)}): "
+                        f"median actual/prescribed QBL = {float(np.median(ratios)):.3f} "
+                        f"(mean {float(np.mean(ratios)):.3f})."
+                    )
+                    dhb_strata["bleed_fidelity"] = {
+                        "n": len(bleed_sub),
+                        "median_ratio": float(np.median(ratios)),
+                        "mean_ratio": float(np.mean(ratios)),
+                    }
+                chem_summary["dhb_strata"] = dhb_strata
 
     exc_text = "; ".join(f"{reason}: {cnt}" for reason, cnt in sorted(exclusions.items()))
     lines.extend(["", f"ABG exclusions: {exc_text}.", "", SOURCE])

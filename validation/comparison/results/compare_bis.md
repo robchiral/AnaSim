@@ -1,6 +1,6 @@
 # Head-to-head BIS comparison: AnaSim vs PAS 2.0 vs AReS (VitalDB TIVA)
 
-Generated 2026-12-19. Uncalibrated BIS PK/PD comparison across eligible VitalDB TIVA cases with SQI >= 90 and pump rate within 5% or 0.5 mL of unwrapped volume; screened 1969, retained **n=218**. Errors are predicted minus measured BIS, and Varvel `PE = 100 * (measured - predicted) / predicted` uses 1,000-resample patient bootstrap 95% CIs. AReS is shown as released at `t_s = 5 s` and in exact 1-s diagnostic mode with Minto remifentanil PK; see README.
+Generated 2026-12-27. Uncalibrated BIS PK/PD comparison across eligible VitalDB TIVA cases with SQI >= 90 and pump rate within 5% or 0.5 mL of unwrapped volume; screened 1969, retained **n=218**. Errors are predicted minus measured BIS, and Varvel `PE = 100 * (measured - predicted) / predicted` uses 1,000-resample patient bootstrap 95% CIs. AReS is shown as released at `t_s = 5 s` and in exact 1-s diagnostic mode with Minto remifentanil PK; see README.
 
 ## All-phase performance (n=218)
 

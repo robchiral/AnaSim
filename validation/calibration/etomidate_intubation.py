@@ -32,7 +32,7 @@ from validation.calibration.vitaldb_intubation_fit import build_pulse  # noqa: E
 from validation.comparison.adapters import PatientSpec  # noqa: E402
 from validation.vitaldb.vitaldb_replay import (  # noqa: E402
     INTUBATION_PROFILE,
-    apply_hemo_override,
+    hemo_override_context,
     step_headless,
 )
 
@@ -432,21 +432,19 @@ def evaluate_etomidate_intubation(
     hemo_overrides: dict[str, Any] | None = None,
     pulse_override: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    if hemo_overrides is not None:
-        apply_hemo_override(hemo_overrides)
-    try:
-        return {
-            "ebert_1992": _run_ebert_1992(pulse_override),
-            "stockham_1988": _run_stockham_1988(pulse_override),
-            "ko_2013": _run_ko_2013(pulse_override),
-            "moller_petrun_2013": _run_moller_petrun_2013(pulse_override),
-            "jiang_2023": _run_jiang_2023(pulse_override),
-            "hao_2025": _run_hao_2025(pulse_override),
-            "admissibility": _run_admissibility_check(pulse_override),
-        }
-    finally:
-        if hemo_overrides is not None:
-            apply_hemo_override(None)
+    with hemo_override_context(hemo_overrides):
+        try:
+            return {
+                "ebert_1992": _run_ebert_1992(pulse_override),
+                "stockham_1988": _run_stockham_1988(pulse_override),
+                "ko_2013": _run_ko_2013(pulse_override),
+                "moller_petrun_2013": _run_moller_petrun_2013(pulse_override),
+                "jiang_2023": _run_jiang_2023(pulse_override),
+                "hao_2025": _run_hao_2025(pulse_override),
+                "admissibility": _run_admissibility_check(pulse_override),
+            }
+        finally:
+            disturbances.PROFILE_SPECS.pop("stim_intubation_mod", None)
 
 
 def main() -> None:

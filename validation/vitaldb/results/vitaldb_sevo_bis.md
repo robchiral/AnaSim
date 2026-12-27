@@ -1,6 +1,6 @@
 # VitalDB sevoflurane to BIS evaluation
 
-Generated 2026-12-21.
+Generated 2026-12-27.
 
 Unfitted replay of recorded `EXP_SEVO` and optional remifentanil infusions into `BISModel` during surgical maintenance from 15 min after incision with SQI >= 90 and EtSevo >= 0.4 vol%, plus emergence washout against a constant BIS=40 comparator. Errors are predicted minus measured with 500-resample patient bootstrap 95% CIs.
 

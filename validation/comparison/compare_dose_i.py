@@ -52,8 +52,8 @@ from validation.dose_i.dose_i_sedation import (  # noqa: E402
 )
 from validation.vitaldb.vitaldb_replay import (  # noqa: E402
     STOP,
-    apply_hemo_override,
     cuff_model,
+    hemo_override_context,
     step_headless,
 )
 
@@ -92,9 +92,7 @@ def _replay_dose_i_anasim(
         baseline_rr=b_rr,
         position=str(payload.get("position", "supine")),
     )
-    if hemo_overrides:
-        apply_hemo_override(hemo_overrides)
-    try:
+    with hemo_override_context(hemo_overrides):
         eng = SimulationEngine(
             pat,
             SimulationConfig(
@@ -106,34 +104,30 @@ def _replay_dose_i_anasim(
                 maintenance_fluid_ml_hr=DEFAULT_MAINTENANCE_FLUID_ML_HR,
             ),
         )
-    finally:
-        if hemo_overrides:
-            apply_hemo_override(None)
+        eng.start()
+        if fio2 <= 0.215:
+            eng.set_airway_mode("None")
+        else:
+            eng.set_airway_mode("Mask")
+            eng.set_bag_mask_ventilation(False, p_max=0.0)
+            o2_flow = float(np.clip(6.0 * (fio2 - 0.21) / 0.79, 0.2, 6.0))
+            air_flow = max(0.0, 6.0 - o2_flow)
+            eng.set_fgf(o2_flow, air_flow)
 
-    eng.start()
-    if fio2 <= 0.215:
-        eng.set_airway_mode("None")
-    else:
-        eng.set_airway_mode("Mask")
-        eng.set_bag_mask_ventilation(False, p_max=0.0)
-        o2_flow = float(np.clip(6.0 * (fio2 - 0.21) / 0.79, 0.2, 6.0))
-        air_flow = max(0.0, 6.0 - o2_flow)
-        eng.set_fgf(o2_flow, air_flow)
+        n = len(grid)
+        out_map = np.empty(n, dtype=float)
+        out_sbp = np.empty(n, dtype=float)
+        out_hr = np.empty(n, dtype=float)
+        out_map[0] = eng.state.map
+        out_sbp[0] = eng.state.sbp
+        out_hr[0] = eng.state.hr
 
-    n = len(grid)
-    out_map = np.empty(n, dtype=float)
-    out_sbp = np.empty(n, dtype=float)
-    out_hr = np.empty(n, dtype=float)
-    out_map[0] = eng.state.map
-    out_sbp[0] = eng.state.sbp
-    out_hr[0] = eng.state.hr
-
-    for i in range(1, n):
-        eng.infusion_rates["propofol"] = float(u_prop[i - 1])
-        step_headless(eng, 1.0)
-        out_map[i] = eng.state.map
-        out_sbp[i] = eng.state.sbp
-        out_hr[i] = eng.state.hr
+        for i in range(1, n):
+            eng.infusion_rates["propofol"] = float(u_prop[i - 1])
+            step_headless(eng, 1.0)
+            out_map[i] = eng.state.map
+            out_sbp[i] = eng.state.sbp
+            out_hr[i] = eng.state.hr
 
     return {"map": out_map, "sbp": out_sbp, "hr": out_hr}
 

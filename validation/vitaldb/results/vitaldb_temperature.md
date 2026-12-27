@@ -1,6 +1,6 @@
 # VitalDB intraoperative core temperature
 
-Generated 2026-12-18.
+Generated 2026-12-27.
 
 Measured `Solar8000/BT` cohort mean changes 30 and 60 min after equilibration, starting 5 min after the first reading >= 35.5 °C, against `ThermalModel` unwarmed and forced-air warmed bounds. Warming status is unlogged in VitalDB.
 
@@ -8,17 +8,17 @@ Eligible retained cases with BT track: 637. Retained with 60-min curve: 360.
 
 | Subgroup | n | Measured mean d60, °C (95% CI) | Unwarmed predicted mean d60 (°C) | Forced-air predicted mean d60 (°C) | Measured mean d30 (°C) |
 |---|---:|---|---|---|---|
-| All cases | 360 | -0.24 (-0.27 to -0.21) | -1.25 | -0.32 | -0.17 |
-| BMI under 22 | 104 | -0.27 (-0.34 to -0.22) | -1.41 | -0.41 | -0.19 |
-| BMI 22-26.9 | 215 | -0.24 (-0.28 to -0.20) | -1.22 | -0.31 | -0.17 |
-| BMI 27 and over | 41 | -0.19 (-0.27 to -0.11) | -1.00 | -0.14 | -0.12 |
-| Age under 50 | 87 | -0.22 (-0.29 to -0.16) | -1.28 | -0.34 | -0.17 |
-| Age 50-69 | 212 | -0.22 (-0.27 to -0.18) | -1.25 | -0.32 | -0.15 |
-| Age 70 and over | 61 | -0.33 (-0.39 to -0.27) | -1.22 | -0.28 | -0.24 |
-| Open | 249 | -0.24 (-0.28 to -0.21) | -1.26 | -0.33 | -0.18 |
-| Videoscopic or robotic | 111 | -0.24 (-0.30 to -0.18) | -1.23 | -0.29 | -0.14 |
+| All cases | 360 | -0.24 (-0.27 to -0.21) | -1.24 | -0.35 | -0.17 |
+| BMI under 22 | 104 | -0.27 (-0.34 to -0.22) | -1.35 | -0.41 | -0.19 |
+| BMI 22-26.9 | 215 | -0.24 (-0.28 to -0.20) | -1.22 | -0.35 | -0.17 |
+| BMI 27 and over | 41 | -0.19 (-0.27 to -0.11) | -1.04 | -0.22 | -0.12 |
+| Age under 50 | 87 | -0.22 (-0.29 to -0.16) | -1.23 | -0.36 | -0.17 |
+| Age 50-69 | 212 | -0.22 (-0.27 to -0.18) | -1.23 | -0.34 | -0.15 |
+| Age 70 and over | 61 | -0.33 (-0.39 to -0.27) | -1.27 | -0.37 | -0.24 |
+| Open | 249 | -0.24 (-0.28 to -0.21) | -1.25 | -0.36 | -0.18 |
+| Videoscopic or robotic | 111 | -0.24 (-0.30 to -0.18) | -1.21 | -0.32 | -0.14 |
 
-Median equilibrated starting core temperature: 36.30 °C. Share of patients within [unwarmed, forced-air warmed] ± 0.1 °C at 60 min: 182/360 (51%).
+Median equilibrated starting core temperature: 36.30 °C. Share of patients within [unwarmed, forced-air warmed] ± 0.1 °C at 60 min: 162/360 (45%).
 
 Exclusions: initial core temperature outside 35.5-38.0 C: 9; less than 60 min post-equilibration temperature data: 251; probe never reached 35.5 C: 17.
 

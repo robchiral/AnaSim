@@ -32,15 +32,15 @@ validation/comparison/.venv/bin/python -m validation.comparison.compare_dose_i
 validation/comparison/.venv/bin/python -m validation.comparison.compare_vitaldb_tiva
 validation/comparison/.venv/bin/python -m validation.comparison.compare_trials_and_perf --repeats 3
 validation/comparison/.venv/bin/python -m validation.comparison.iiv_vpc \
-  --cohort both --vitaldb-reps 100 --mover-reps 200 --residual-sd 12.33
+  --cohort both --vitaldb-reps 100 --mover-reps 200 --residual-sd 12.19
 ```
 
 ## Calibration provenance and reports
 
 Both `AnaSim (calibrated)` and `PAS 2.0 (VitalDB)` calibrated surgical
 hemodynamics on [VitalDB](https://doi.org/10.1038/s41597-022-01411-5), and
-`AnaSim (calibrated)` used the 25 published clinical studies (20 TIVA studies
-with 30 arms and 5 N₂O-free sevoflurane studies with 8 endpoints) as
+`AnaSim (calibrated)` used the 34 published clinical studies (25 TIVA studies
+with 36 arms and 9 N₂O-free sevoflurane studies with 14 endpoints) as
 calibration constraints. VitalDB TIVA hemodynamics are therefore grouped into
 VitalDB-calibrated and volunteer-parameter tiers, while VitalDB BIS, MOVER, and
 DOSE-I are external or uncalibrated evaluations for all simulators.
@@ -51,7 +51,7 @@ DOSE-I are external or uncalibrated evaluations for all simulators.
 | `compare_mover.py` | [results/compare_mover.md](results/compare_mover.md) | External | MOVER TIVA induction, no-midazolam subgroup, and isolated norepinephrine infusion starts |
 | `compare_dose_i.py` | [results/compare_dose_i.md](results/compare_dose_i.md) | External | DOSE-I opioid-free propofol MAP across strict and cuff baselines, age strata, and ECG HR |
 | `compare_vitaldb_tiva.py` | [results/compare_vitaldb_tiva.md](results/compare_vitaldb_tiva.md) | Two-tier | VitalDB TIVA induction and open supine surgery without vasoactive drugs across six configurations |
-| `compare_trials_and_perf.py` | [results/compare_trials_and_perf.md](results/compare_trials_and_perf.md) | Calibration studies | 20 TIVA studies (30 arms), 5 N₂O-free sevoflurane studies (8 endpoints), and 60-minute TIVA runtime |
+| `compare_trials_and_perf.py` | [results/compare_trials_and_perf.md](results/compare_trials_and_perf.md) | Calibration studies | 25 TIVA studies (36 arms), 9 N₂O-free sevoflurane studies (14 endpoints), and 60-minute TIVA runtime |
 | `iiv_vpc.py` | [results/iiv_vpc.json](results/iiv_vpc.json) | VitalDB and MOVER | Monte Carlo IIV visual predictive checks on VitalDB and MOVER TIVA |
 
 ## Adapter notes

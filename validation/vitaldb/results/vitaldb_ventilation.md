@@ -1,6 +1,6 @@
 # VitalDB ventilation comparisons
 
-Generated 2026-12-22. 60 steady intraoperative Dräger Primus VCV windows from 1637 eligible supine open-surgery cases, with 53 in the legacy-core subset and 12 skipped for non-VCV shape or implausible mechanics. Parameters are fitted on all 60 windows and scored out-of-fold via fivefold patient-grouped CV; values are median (IQR).
+Generated 2026-12-27. 60 steady intraoperative Dräger Primus VCV windows from 1637 eligible supine open-surgery cases, with 53 in the legacy-core subset and 12 skipped for non-VCV shape or implausible mechanics. Parameters are fitted on all 60 windows and scored out-of-fold via fivefold patient-grouped CV; values are median (IQR).
 
 ## Settings
 
@@ -77,7 +77,7 @@ Each supine case is settled for 5 min at its recorded pre-incision PEEP and tida
 
 | Subgroup | n | Measured C (mL/cmH₂O) | Predicted C (mL/cmH₂O) | C MAE | C bias | Measured ΔP (cmH₂O) | Predicted ΔP (cmH₂O) | ΔP bias |
 |---|---:|---|---|---:|---:|---|---|---:|
-| PEEP 0-2 cmH₂O (all) | 1533 | 32.8 (28–37.8) | 32.8 (29.5–35.7) | 4.04 | -0.19 | 11.2 (10.2–13.3) | 11.5 (10.6–12.5) | +0.12 |
+| PEEP 0-2 cmH₂O (all) | 1533 | 32.8 (28–37.8) | 32.8 (29.5–35.7) | 4.04 | -0.21 | 11.2 (10.2–13.3) | 11.5 (10.6–12.5) | +0.12 |
 | PEEP 4-6 cmH₂O (all) | 1013 | 47.7 (40.6–55.3) | 45.8 (41.3–49.7) | 7.50 | -1.90 | 10.2 (8.16–11.2) | 10.2 (9.3–11.3) | +0.49 |
 | PEEP 0-2, BMI >= 30 | 66 | 25.2 (22–29.1) | 25.8 (23.6–28.4) | 3.12 | +1.23 | 15.3 (13.3–16.3) | 14.3 (12.9–15.9) | -0.67 |
 | PEEP 4-6, BMI >= 30 | 57 | 36.2 (32.1–42.6) | 35.2 (33.4–38.6) | 4.77 | -1.27 | 13.3 (11.2–15.3) | 13.8 (12.2–15.1) | +0.52 |
@@ -100,9 +100,9 @@ Measured inspiratory resistance from the waveform end-of-flow drop versus `Patie
 
 | | Measured | Predicted |
 |---|---|---|
-| FiO₂ (%) | 35 (34–36) | 36.1 (34.7–36.8) |
-| FiO₂ - EtO₂ (%) | 6 (5–6) | 5.76 (5.33–6.84) |
+| FiO₂ (%) | 35 (34–36) | 36.1 (34.8–36.7) |
+| FiO₂ - EtO₂ (%) | 6 (5–6) | 5.59 (5.11–6.4) |
 
-Paired difference, predicted minus measured: 0.319 (-0.399–1.21); mean absolute 0.90 percentage points (the Primus reports whole percent).
+Paired difference, predicted minus measured: 0.115 (-0.477–1); mean absolute 0.80 percentage points (the Primus reports whole percent).
 
 Source: [VitalDB](https://doi.org/10.1038/s41597-022-01411-5), Lee et al., *Scientific Data* 2022, CC BY 4.0.

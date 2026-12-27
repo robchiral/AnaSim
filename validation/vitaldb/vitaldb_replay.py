@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import itertools
 import json
 import math
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -1062,18 +1063,52 @@ def _restore_module_overrides() -> None:
         setattr(anesthesia_pd, attr, orig)
 
 
+_SPECIAL_OVERRIDE_KEYS: frozenset[str] = frozenset({
+    "_clinical_stretch",
+    "_clinical_plateau",
+    "_clinical_intensity",
+    "_tonic_svr_fraction",
+    "_cv_opioid_pressure_c50",
+    "_cv_opioid_pressure_gamma",
+    "_cv_opioid_pressure_prop_alpha",
+    "_cv_opioid_pressure_prop_c50",
+    "_cv_opioid_hr_c50",
+    "_cv_opioid_hr_gamma",
+    "_cv_opioid_hr_prop_alpha",
+    "_cv_opioid_hr_prop_c50",
+    "_cv_opioid_hr_prop_gamma",
+})
+_HEMO_CONFIG_KEYS: frozenset[str] = frozenset(hemodynamics.HemodynamicConfig.__dataclass_fields__)
+
+
 def apply_hemo_override(override: dict[str, Any] | None) -> None:
     """Configure process-local HemodynamicConfig and stimulus/anesthesia constant overrides."""
-    _restore_module_overrides()
+    global _ACTIVE_HEMO_OVERRIDE
     if not override:
+        _restore_module_overrides()
         hemodynamics.HemodynamicModel.__init__ = _ORIG_HEMO_INIT  # type: ignore[method-assign]
+        _ACTIVE_HEMO_OVERRIDE = None
         return
 
+    # Parse and validate every key/value before mutating any module globals so an
+    # invalid override can never leave partial process-wide state behind.
     hemo_fields: dict[str, Any] = {}
+    anest_pd_fields: dict[str, float] = {}
     stretch = None
     plateau = None
     intensity = None
     tonic_svr = None
+    _anest_pd_attr = {
+        "_cv_opioid_pressure_c50": "CV_OPIOID_PRESSURE_C50",
+        "_cv_opioid_pressure_gamma": "CV_OPIOID_PRESSURE_GAMMA",
+        "_cv_opioid_pressure_prop_alpha": "CV_OPIOID_PRESSURE_PROP_ALPHA",
+        "_cv_opioid_pressure_prop_c50": "CV_OPIOID_PRESSURE_PROP_C50",
+        "_cv_opioid_hr_c50": "CV_OPIOID_HR_C50",
+        "_cv_opioid_hr_gamma": "CV_OPIOID_HR_GAMMA",
+        "_cv_opioid_hr_prop_alpha": "CV_OPIOID_HR_PROP_ALPHA",
+        "_cv_opioid_hr_prop_c50": "CV_OPIOID_HR_PROP_C50",
+        "_cv_opioid_hr_prop_gamma": "CV_OPIOID_HR_PROP_GAMMA",
+    }
     for k, v in override.items():
         if k == "_clinical_stretch":
             stretch = float(v)
@@ -1083,26 +1118,17 @@ def apply_hemo_override(override: dict[str, Any] | None) -> None:
             intensity = float(v)
         elif k == "_tonic_svr_fraction":
             tonic_svr = float(v)
-        elif k == "_cv_opioid_pressure_c50":
-            anesthesia_pd.CV_OPIOID_PRESSURE_C50 = float(v)
-        elif k == "_cv_opioid_pressure_gamma":
-            anesthesia_pd.CV_OPIOID_PRESSURE_GAMMA = float(v)
-        elif k == "_cv_opioid_pressure_prop_alpha":
-            anesthesia_pd.CV_OPIOID_PRESSURE_PROP_ALPHA = float(v)
-        elif k == "_cv_opioid_pressure_prop_c50":
-            anesthesia_pd.CV_OPIOID_PRESSURE_PROP_C50 = float(v)
-        elif k == "_cv_opioid_hr_c50":
-            anesthesia_pd.CV_OPIOID_HR_C50 = float(v)
-        elif k == "_cv_opioid_hr_gamma":
-            anesthesia_pd.CV_OPIOID_HR_GAMMA = float(v)
-        elif k == "_cv_opioid_hr_prop_alpha":
-            anesthesia_pd.CV_OPIOID_HR_PROP_ALPHA = float(v)
-        elif k == "_cv_opioid_hr_prop_c50":
-            anesthesia_pd.CV_OPIOID_HR_PROP_C50 = float(v)
-        elif k == "_cv_opioid_hr_prop_gamma":
-            anesthesia_pd.CV_OPIOID_HR_PROP_GAMMA = float(v)
-        else:
+        elif k in _anest_pd_attr:
+            anest_pd_fields[_anest_pd_attr[k]] = float(v)
+        elif k in _HEMO_CONFIG_KEYS:
             hemo_fields[k] = _to_tuples(v)
+        else:
+            raise ValueError(f"Unknown hemodynamic override key: {k!r}")
+
+    _restore_module_overrides()
+    hemodynamics.HemodynamicModel.__init__ = _ORIG_HEMO_INIT  # type: ignore[method-assign]
+    for attr_name, fval in anest_pd_fields.items():
+        setattr(anesthesia_pd, attr_name, fval)
 
     if stretch is not None or plateau is not None or intensity is not None:
         base_pts = disturbances.PROFILE_SPECS["stim_intubation_pulse"].points.copy()
@@ -1123,14 +1149,29 @@ def apply_hemo_override(override: dict[str, Any] | None) -> None:
             _ORIG_SURGERY_SPEC, tonic_svr_fraction=tonic_svr,
         )
 
+    _ACTIVE_HEMO_OVERRIDE = dict(override) if override else None
+
     if not hemo_fields:
-        hemodynamics.HemodynamicModel.__init__ = _ORIG_HEMO_INIT  # type: ignore[method-assign]
         return
 
     def init(self, patient, config=None):
         _ORIG_HEMO_INIT(self, patient, replace(config or hemodynamics.HemodynamicConfig(), **hemo_fields))
 
     hemodynamics.HemodynamicModel.__init__ = init  # type: ignore[method-assign]
+
+
+_ACTIVE_HEMO_OVERRIDE: dict[str, Any] | None = None
+
+
+@contextlib.contextmanager
+def hemo_override_context(override: dict[str, Any] | None) -> Iterator[None]:
+    """Nestable context manager that applies a process-local override (or defaults) and restores prior state on exit."""
+    prev_override = dict(_ACTIVE_HEMO_OVERRIDE) if _ACTIVE_HEMO_OVERRIDE is not None else None
+    try:
+        apply_hemo_override(override or None)
+        yield
+    finally:
+        apply_hemo_override(prev_override)
 
 
 def expand_override_grid(spec: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1585,8 +1626,18 @@ def run_hemo_pool(
     maint_open_supine: bool = False,
 ) -> list[dict[str, Any]]:
     if workers <= 1:
-        hemo_worker_init(override, cache, induction_only, maint_open_supine)
-        return [evaluate_fn(item, dt) for item in pool]
+        global _INDUCTION_ONLY, _MAINT_OPEN_SUPINE_ONLY
+        prev_cache = vitaldb_data.CACHE
+        prev_ind = _INDUCTION_ONLY
+        prev_maint = _MAINT_OPEN_SUPINE_ONLY
+        try:
+            hemo_worker_init(override, cache, induction_only, maint_open_supine)
+            return [evaluate_fn(item, dt) for item in pool]
+        finally:
+            vitaldb_data.CACHE = prev_cache
+            _INDUCTION_ONLY = prev_ind
+            _MAINT_OPEN_SUPINE_ONLY = prev_maint
+            apply_hemo_override(None)
     # Schedule longest cases first with chunksize=1 to avoid straggler workers.
     order = sorted(range(len(pool)), key=lambda idx: _case_duration_key(pool[idx]), reverse=True)
     ordered_pool = [pool[idx] for idx in order]

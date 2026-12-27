@@ -45,7 +45,7 @@ from anasim.patient.pk_models import PropofolPKEleveld
 from validation.stats import mean_ci as _stats_mean_ci
 from validation.vitaldb.vitaldb_replay import (
     INTUBATION_PROFILE,
-    apply_hemo_override,
+    hemo_override_context,
     step_headless,
 )
 
@@ -86,6 +86,8 @@ SU_2023_HEMO_OVERRIDES: dict[str, Any] = {
     "propofol_sympathetic_pooling": 0.0,
     "propofol_baseline_sensitivity": 0.0,
     "hr_feedback_anesthetic_depression": 0.0,
+    "vasodil_refill_pv_per_mmhg": 0.0,
+    "prop_symp_hr_emax": 0.0,
 }
 
 
@@ -511,9 +513,7 @@ def replay_hemo_anasim(
     """Run headless AnaSim TIVA hemodynamic replay on a uniform ``dt`` grid."""
     n = len(u_prop_mg_s)
     pat = spec.to_anasim_patient()
-    if hemo_overrides:
-        apply_hemo_override(hemo_overrides)
-    try:
+    with hemo_override_context(hemo_overrides):
         eng = SimulationEngine(
             pat,
             SimulationConfig(
@@ -524,86 +524,83 @@ def replay_hemo_anasim(
                 maintenance_fluid_ml_hr=maintenance_fluid_ml_hr,
             ),
         )
-    finally:
-        if hemo_overrides:
-            apply_hemo_override(None)
-    eng.start()
-    eng.set_airway_mode("Mask")
-    eng.set_fgf(initial_fgf_o2, initial_fgf_air)
+        eng.start()
+        eng.set_airway_mode("Mask")
+        eng.set_fgf(initial_fgf_o2, initial_fgf_air)
 
-    # Administer pre-induction IV preload before t=0 so baseline reflects the preloaded state
-    # while carrying the intravascular volume reserve into induction.
-    if preload_crystalloid_ml > 0.0 or preload_colloid_ml > 0.0:
-        if preload_crystalloid_ml > 0.0:
-            eng.give_fluid(preload_crystalloid_ml)
-        if preload_colloid_ml > 0.0:
-            eng.give_albumin(preload_colloid_ml)
-        settle_steps = max(1, round(preload_settle_s / dt))
-        for _ in range(settle_steps):
-            step_headless(eng, dt)
+        # Administer pre-induction IV preload before t=0 so baseline reflects the preloaded state
+        # while carrying the intravascular volume reserve into induction.
+        if preload_crystalloid_ml > 0.0 or preload_colloid_ml > 0.0:
+            if preload_crystalloid_ml > 0.0:
+                eng.give_fluid(preload_crystalloid_ml)
+            if preload_colloid_ml > 0.0:
+                eng.give_albumin(preload_colloid_ml)
+            settle_steps = max(1, round(preload_settle_s / dt))
+            for _ in range(settle_steps):
+                step_headless(eng, dt)
 
-    vt = vent_vt_l if vent_vt_l is not None else min(0.6, 0.008 * pat.predicted_body_weight())
-    pending = sorted(extra_boluses or [], key=lambda x: x[0])
-    vent_on = False
-    intub_done = False
-    surg_started = False
-    surg_stopped = False
+        vt = vent_vt_l if vent_vt_l is not None else min(0.6, 0.008 * pat.predicted_body_weight())
+        pending = sorted(extra_boluses or [], key=lambda x: x[0])
+        vent_on = False
+        intub_done = False
+        surg_started = False
+        surg_stopped = False
 
-    out_map = np.empty(n, dtype=float)
-    out_sbp = np.empty(n, dtype=float)
-    out_hr = np.empty(n, dtype=float)
-    out_co = np.empty(n, dtype=float)
-    out_sv = np.empty(n, dtype=float)
-    out_bis = np.empty(n, dtype=float)
-    out_map[0] = eng.state.map
-    out_sbp[0] = eng.state.sbp
-    out_hr[0] = eng.state.hr
-    out_co[0] = eng.state.co
-    out_sv[0] = eng.state.sv
-    out_bis[0] = eng.state.bis
+        out_map = np.empty(n, dtype=float)
+        out_sbp = np.empty(n, dtype=float)
+        out_hr = np.empty(n, dtype=float)
+        out_co = np.empty(n, dtype=float)
+        out_sv = np.empty(n, dtype=float)
+        out_bis = np.empty(n, dtype=float)
+        out_map[0] = eng.state.map
+        out_sbp[0] = eng.state.sbp
+        out_hr[0] = eng.state.hr
+        out_co[0] = eng.state.co
+        out_sv[0] = eng.state.sv
+        out_bis[0] = eng.state.bis
 
-    for i in range(1, n):
-        now = (i - 1) * dt
-        while pending and pending[0][0] <= now:
-            _, name, dose = pending.pop(0)
-            eng.give_drug_bolus(name, dose)
-        if not vent_on and vent_start_s is not None and now >= vent_start_s:
-            eng.set_airway_mode(airway_mode)
-            eng.set_vent_settings(rr=vent_rr, vt=vt, peep=peep, ie=vent_ie, mode="VCV")
-            eng.set_vent_power(True)
-            eng.set_fgf(fgf_o2, fgf_air)
-            vent_on = True
-        if not intub_done and intub_s is not None and now >= intub_s:
-            if not vent_on or eng.state.airway_mode.value != "ETT":
-                eng.set_airway_mode("ETT")
+        for i in range(1, n):
+            now = (i - 1) * dt
+            while pending and pending[0][0] <= now:
+                _, name, dose = pending.pop(0)
+                eng.give_drug_bolus(name, dose)
+            if not vent_on and vent_start_s is not None and now >= vent_start_s:
+                eng.set_airway_mode(airway_mode)
                 eng.set_vent_settings(rr=vent_rr, vt=vt, peep=peep, ie=vent_ie, mode="VCV")
                 eng.set_vent_power(True)
                 eng.set_fgf(fgf_o2, fgf_air)
                 vent_on = True
-            eng.start_disturbance(INTUBATION_PROFILE)
-            intub_done = True
-        if not surg_started and surgery_start_s is not None and now >= surgery_start_s:
-            eng.start_disturbance("stim_sustained_surgery")
-            if bleed_rate_ml_min > 0.0:
-                eng.start_hemorrhage(bleed_rate_ml_min)
-            surg_started = True
-        if not surg_stopped and surgery_end_s is not None and now >= surgery_end_s:
-            eng.stop_disturbance()
-            if bleed_rate_ml_min > 0.0:
-                eng.stop_hemorrhage()
-            surg_stopped = True
+            if not intub_done and intub_s is not None and now >= intub_s:
+                if not vent_on or eng.state.airway_mode.value != "ETT":
+                    eng.set_airway_mode("ETT")
+                    eng.set_vent_settings(rr=vent_rr, vt=vt, peep=peep, ie=vent_ie, mode="VCV")
+                    eng.set_vent_power(True)
+                    eng.set_fgf(fgf_o2, fgf_air)
+                    vent_on = True
+                eng.start_disturbance(INTUBATION_PROFILE)
+                intub_done = True
+            if not surg_started and surgery_start_s is not None and now >= surgery_start_s:
+                eng.start_disturbance("stim_sustained_surgery")
+                if bleed_rate_ml_min > 0.0:
+                    eng.start_hemorrhage(bleed_rate_ml_min)
+                surg_started = True
+            if not surg_stopped and surgery_end_s is not None and now >= surgery_end_s:
+                eng.stop_disturbance()
+                if bleed_rate_ml_min > 0.0:
+                    eng.stop_hemorrhage()
+                surg_stopped = True
 
-        eng.infusion_rates["propofol"] = float(u_prop_mg_s[i - 1])
-        eng.infusion_rates["remi"] = float(u_remi_ug_s[i - 1])
-        if u_nore_ug_s is not None:
-            eng.infusion_rates["nore"] = float(u_nore_ug_s[i - 1])
-        step_headless(eng, dt)
-        out_map[i] = eng.state.map
-        out_sbp[i] = eng.state.sbp
-        out_hr[i] = eng.state.hr
-        out_co[i] = eng.state.co
-        out_sv[i] = eng.state.sv
-        out_bis[i] = eng.state.bis
+            eng.infusion_rates["propofol"] = float(u_prop_mg_s[i - 1])
+            eng.infusion_rates["remi"] = float(u_remi_ug_s[i - 1])
+            if u_nore_ug_s is not None:
+                eng.infusion_rates["nore"] = float(u_nore_ug_s[i - 1])
+            step_headless(eng, dt)
+            out_map[i] = eng.state.map
+            out_sbp[i] = eng.state.sbp
+            out_hr[i] = eng.state.hr
+            out_co[i] = eng.state.co
+            out_sv[i] = eng.state.sv
+            out_bis[i] = eng.state.bis
 
     return {"map": out_map, "sbp": out_sbp, "hr": out_hr, "co": out_co, "sv": out_sv, "bis": out_bis}
 

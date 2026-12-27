@@ -22,7 +22,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from validation.calibration.literature_runner import evaluate_anasim_literature  # noqa: E402
+from validation.calibration.literature_runner import (  # noqa: E402
+    PROP_ONLY_HR_BENCHMARKS,
+    evaluate_anasim_literature,
+)
 from validation.stats import sanitize_json, utc_date  # noqa: E402
 from validation.vitaldb.vitaldb_replay import estimate  # noqa: E402
 from validation.vitaldb.vitaldb_replay import fit as fit_mixed  # noqa: E402
@@ -36,6 +39,12 @@ INTUB_CV_JSON = RESULTS_DIR / "vitaldb_intubation_cv.json"
 BASELINE_JSON = RESULTS_DIR / "target_suite_baseline.json"
 
 TAU_V = 2.0  # Discrepancy term for VitalDB targets (mmHg or bpm)
+# Pre-recalibration frozen VitalDB TIVA 3-10 min peak-30s HR bias (bpm) and
+# 795-case VitalDB post-intubation objective. Preserved as immutable historical
+# non-regression references so re-freezing baselines cannot relax or circularize them.
+HISTORICAL_FROZEN_TIVA_PEAK30S_HR_BIAS = -7.72
+HISTORICAL_FROZEN_INTUBATION_OBJECTIVE = 6.393
+HEMO_CONFIG_PATH = REPO_ROOT / "anasim" / "physiology" / "hemo_config.py"
 
 
 def _mean_se(values: list[float]) -> tuple[float, float]:
@@ -144,7 +153,8 @@ def extract_vitaldb_tiva_metrics(
         r["maintenance"]["map"]["predicted"] - r["before_incision"]["map"]["predicted"] for r in paired_lap
     ])) if paired_lap else math.nan
 
-    # J_TIVA VitalDB component (7 MAP and HR targets)
+    # J_TIVA VitalDB component (7 MAP and HR targets; fail closed to +inf if any required term is non-finite)
+    required_ind_keys = ("period_1_2m", "period_2_5m", "period_5_10m", "period_from_10m", "hr_3_10m_untreated")
     j_targets = {
         "period_1_2m": period_errs["1-2 min"],
         "period_2_5m": period_errs["2-5 min"],
@@ -154,7 +164,17 @@ def extract_vitaldb_tiva_metrics(
         "open_supine_surg_rise": (open_rise_err_m, open_rise_err_se),
         "hr_3_10m_untreated": (hr_med_m, hr_med_se),
     }
-    j_vdb = float(sum((m**2) / (se**2 + TAU_V**2) for m, se in j_targets.values() if math.isfinite(m)))
+    j_vdb = 0.0
+    j_terms: dict[str, float] = {}
+    for k, (m, se) in j_targets.items():
+        req = k in required_ind_keys or (len(paired_open) > 0)
+        if math.isfinite(m) and math.isfinite(se):
+            term = (m**2) / (se**2 + TAU_V**2)
+            j_vdb += term
+            j_terms[k] = round(term, 4)
+        elif req:
+            j_vdb = float("inf")
+    j_vdb = float(j_vdb)
 
     return {
         "n_retained": len(rows),
@@ -171,9 +191,7 @@ def extract_vitaldb_tiva_metrics(
         "open_supine_rise_mod_rec": [open_mod_rise, open_rec_rise],
         "lap_rise_mod_rec": [lap_mod_rise, lap_rec_rise],
         "J_TIVA_vitaldb": j_vdb,
-        "J_TIVA_vitaldb_terms": {
-            k: round((m**2) / (se**2 + TAU_V**2), 4) for k, (m, se) in j_targets.items() if math.isfinite(m)
-        },
+        "J_TIVA_vitaldb_terms": j_terms,
     }
 
 
@@ -212,9 +230,16 @@ def extract_vitaldb_sevo_metrics(
     sevo_hr_0_5_m, sevo_hr_0_5_se = _mean_se([r["hr_errors"][0] for r in untreated if r.get("hr_errors") and r["hr_errors"][0] is not None])
     sevo_hr_5_10_m, sevo_hr_5_10_se = _mean_se([r["hr_errors"][1] for r in untreated if r.get("hr_errors") and len(r["hr_errors"]) > 1 and r["hr_errors"][1] is not None])
 
-    j_vdb = float(
-        (ind_m**2) / (ind_se**2 + TAU_V**2) + (ext_all_m**2) / (ext_all_se**2 + TAU_V**2)
-    )
+    if math.isfinite(ind_m) and math.isfinite(ind_se):
+        j_vdb = (ind_m**2) / (ind_se**2 + TAU_V**2)
+    else:
+        j_vdb = float("inf")
+    if len(ext_rows) > 0:
+        if math.isfinite(ext_all_m) and math.isfinite(ext_all_se):
+            j_vdb += (ext_all_m**2) / (ext_all_se**2 + TAU_V**2)
+        else:
+            j_vdb = float("inf")
+    j_vdb = float(j_vdb)
     return {
         "n_retained": len(rows),
         "induction_map": [ind_m, ind_se],
@@ -261,6 +286,141 @@ def extract_intubation_metrics(intub_path: Path) -> dict[str, Any] | None:
     return None
 
 
+def _as_float(val: Any) -> float:
+    if val is None:
+        return float("nan")
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return float("nan")
+
+
+def _finite_abs_le(val: float, tol: float) -> bool:
+    return math.isfinite(val) and abs(val) <= tol
+
+
+def _max_abs_finite(vals: list[float]) -> float:
+    if not vals or any(not math.isfinite(v) for v in vals):
+        return float("nan")
+    return float(max(abs(v) for v in vals))
+
+
+def evaluate_tiva_guardrails(
+    tiva_m: dict[str, Any],
+    *,
+    lit_max_abs_z: float,
+    prop_only_hr_summary: dict[str, Any] | None,
+    sevo_ind_m: dict[str, Any] | None = None,
+    baseline_peak_30s_hr: float | None = None,
+    require_maint: bool = True,
+    require_pre_intub_hr: bool = True,
+) -> tuple[bool, list[dict[str, Any]]]:
+    """Single shared fail-closed TIVA guardrail evaluator used by target_suite, sensitivity, and calibration."""
+    checks: list[dict[str, Any]] = []
+
+    def _add(name: str, val: float, ok: bool, tol: str) -> None:
+        v = round(val, 3) if math.isfinite(val) else float("nan")
+        checks.append({"target": name, "value": v, "pass": bool(ok and math.isfinite(val)), "tolerance": tol})
+
+    overall = _as_float(tiva_m["overall_map"][0])
+    _add("VitalDB TIVA overall MAP", overall, _finite_abs_le(overall, 2.0), "±2 mmHg")
+    max_sub = _max_abs_finite([_as_float(v[0]) for v in tiva_m["subgroups"].values()])
+    _add("VitalDB TIVA max |subgroup MAP|", max_sub, _finite_abs_le(max_sub, 2.0), "±2 mmHg")
+    untreated = _as_float(tiva_m["untreated_map"][0])
+    _add("VitalDB TIVA untreated MAP", untreated, _finite_abs_le(untreated, 2.0), "±2 mmHg")
+    max_per = _max_abs_finite([_as_float(v[0]) for v in tiva_m["period_map"].values()])
+    _add("VitalDB TIVA max |period MAP|", max_per, _finite_abs_le(max_per, 3.0), "±3 mmHg")
+    if require_maint:
+        maint_m = _as_float(tiva_m["open_supine_maint_map"][0])
+        rise_m = _as_float(tiva_m["open_supine_surg_rise_err"][0])
+        _add("VitalDB TIVA open-supine maint MAP", maint_m, _finite_abs_le(maint_m, 3.0), "±3 mmHg")
+        _add("VitalDB TIVA open-supine rise err", rise_m, _finite_abs_le(rise_m, 3.0), "±3 mmHg")
+    hr_med = _as_float(tiva_m["hr_3_10m_median"][0])
+    _add("VitalDB TIVA HR 3-10m untreated", hr_med, _finite_abs_le(hr_med, 2.0), "±2 bpm")
+    if baseline_peak_30s_hr is not None:
+        hr_pk = _as_float(tiva_m["hr_3_10m_peak30s"][0])
+        base_pk = _as_float(baseline_peak_30s_hr)
+        ok_pk = math.isfinite(hr_pk) and math.isfinite(base_pk) and hr_pk >= base_pk - 0.5
+        _add(
+            "VitalDB TIVA induction peak-30s HR",
+            hr_pk,
+            ok_pk,
+            f">= {base_pk - 0.5:+.2f} bpm (vs {base_pk:+.2f})" if math.isfinite(base_pk) else "non-finite baseline",
+        )
+    if require_pre_intub_hr:
+        pre_hr = _as_float(tiva_m["hr_pre_intub"][0])
+        _add("VitalDB TIVA pre-intub HR (60s-int)", pre_hr, _finite_abs_le(pre_hr, 2.5), "±2.5 bpm")
+    if sevo_ind_m is not None:
+        s_ind = _as_float(sevo_ind_m["induction_map"][0])
+        s_unt = _as_float(sevo_ind_m["untreated_induction_map"][0])
+        _add("VitalDB Sevo induction MAP", s_ind, _finite_abs_le(s_ind, 2.5), "±2.5 mmHg")
+        _add("VitalDB Sevo untreated induction MAP", s_unt, _finite_abs_le(s_unt, 2.5), "±2.5 mmHg")
+        if require_pre_intub_hr:
+            s_pre_hr = _as_float(sevo_ind_m["hr_pre_intub"][0])
+            _add("VitalDB Sevo pre-intub HR (60s-int)", s_pre_hr, _finite_abs_le(s_pre_hr, 3.0), "±3.0 bpm")
+    z_val = _as_float(lit_max_abs_z)
+    _add("Literature TIVA max |z| (tau=3)", z_val, math.isfinite(z_val) and z_val <= 3.0, "<= 3.0 (aim <=2)")
+    expected_hr_arms = set(PROP_ONLY_HR_BENCHMARKS)
+    expected_hr_weight = float(sum(w for _, w in PROP_ONLY_HR_BENCHMARKS.values()))
+    ph_complete = False
+    ph_bias = float("nan")
+    ph_mae = float("nan")
+    if isinstance(prop_only_hr_summary, dict):
+        ph_bias = _as_float(prop_only_hr_summary.get("weighted_mean_hr_err_bpm"))
+        ph_mae = _as_float(prop_only_hr_summary.get("weighted_hr_mae_bpm"))
+        ph_weight = _as_float(prop_only_hr_summary.get("total_weight"))
+        raw_arms = prop_only_hr_summary.get("arms")
+        arm_list = [a for a in raw_arms if isinstance(a, dict)] if isinstance(raw_arms, list) else []
+        seen_arms = {str(a.get("arm_id")) for a in arm_list}
+        weights_match = (
+            isinstance(raw_arms, list)
+            and len(raw_arms) == len(arm_list) == len(expected_hr_arms)
+            and seen_arms == expected_hr_arms
+            and math.isfinite(ph_weight)
+            and abs(ph_weight - expected_hr_weight) <= 1e-3
+            and all(
+                abs(_as_float(a.get("weight")) - PROP_ONLY_HR_BENCHMARKS[str(a["arm_id"])][1]) <= 1e-3
+                and math.isfinite(_as_float(a.get("err_bpm")))
+                for a in arm_list
+            )
+        )
+        ph_complete = (prop_only_hr_summary.get("complete") is True) and weights_match
+    hr_ok = ph_complete and _finite_abs_le(ph_bias, 2.0) and math.isfinite(ph_mae) and ph_mae >= 0.0
+    mae_txt = f" (MAE {ph_mae:.2f})" if math.isfinite(ph_mae) else " (MAE n/a)"
+    status_note = "" if ph_complete else " [incomplete HR panel]"
+    _add("Lit opioid-free propofol HR bias", ph_bias, hr_ok, f"±2.0 bpm{mae_txt}{status_note}")
+    return all(c["pass"] for c in checks), checks
+
+
+def evaluate_sevo_guardrails(
+    sevo_m: dict[str, Any],
+    *,
+    lit_max_abs_z: float,
+    require_ext_maint: bool = True,
+    require_pre_intub_hr: bool = True,
+) -> tuple[bool, list[dict[str, Any]]]:
+    """Single shared fail-closed Sevo guardrail evaluator used by target_suite, sensitivity, and calibration."""
+    checks: list[dict[str, Any]] = []
+
+    def _add(name: str, val: float, ok: bool, tol: str) -> None:
+        v = round(val, 3) if math.isfinite(val) else float("nan")
+        checks.append({"target": name, "value": v, "pass": bool(ok and math.isfinite(val)), "tolerance": tol})
+
+    s_ind = _as_float(sevo_m["induction_map"][0])
+    s_unt = _as_float(sevo_m["untreated_induction_map"][0])
+    _add("VitalDB Sevo induction MAP", s_ind, _finite_abs_le(s_ind, 2.5), "±2.5 mmHg")
+    _add("VitalDB Sevo untreated induction MAP", s_unt, _finite_abs_le(s_unt, 2.5), "±2.5 mmHg")
+    if require_ext_maint:
+        ext_m = _as_float(sevo_m["ext_maint_all_map"][0])
+        _add("VitalDB Sevo ext-maint MAP", ext_m, _finite_abs_le(ext_m, 3.0), "±3.0 mmHg")
+    if require_pre_intub_hr:
+        s_pre_hr = _as_float(sevo_m["hr_pre_intub"][0])
+        _add("VitalDB Sevo pre-intub HR (60s-int)", s_pre_hr, _finite_abs_le(s_pre_hr, 3.0), "±3.0 bpm")
+    z_val = _as_float(lit_max_abs_z)
+    _add("Literature Sevo max |z| (tau=3)", z_val, math.isfinite(z_val) and z_val <= 3.0, "<= 3.0 (aim <=2)")
+    return all(c["pass"] for c in checks), checks
+
+
 def evaluate_suite(
     *,
     tiva_json: Path = TIVA_JSON,
@@ -283,63 +443,67 @@ def evaluate_suite(
     j_tiva = float(lit["tiva_summary"]["J_lit"] + tiva_m["J_TIVA_vitaldb"])
     j_sevo = float(lit["sevo_summary"]["J_lit"] + sevo_m["J_sevo_vitaldb"])
 
-    # Evaluate target-suite guardrails
-    checks: list[dict[str, Any]] = []
+    # Evaluate target-suite guardrails using the single shared fail-closed evaluators.
+    # Preserve the historical pre-recalibration peak-30s HR reference so re-freezing cannot relax it.
+    prop_hr = lit.get("prop_only_hr_summary")
+    base_peak = HISTORICAL_FROZEN_TIVA_PEAK30S_HR_BIAS
+    if baseline and "vitaldb_tiva" in baseline and "hr_3_10m_peak30s" in baseline["vitaldb_tiva"]:
+        cand_pk = _as_float(baseline["vitaldb_tiva"]["hr_3_10m_peak30s"][0])
+        if math.isfinite(cand_pk):
+            base_peak = max(base_peak, cand_pk)
+    _, tiva_checks = evaluate_tiva_guardrails(
+        tiva_m,
+        lit_max_abs_z=float(lit["tiva_summary"]["max_abs_z"]),
+        prop_only_hr_summary=prop_hr,
+        sevo_ind_m=None,
+        baseline_peak_30s_hr=base_peak,
+        require_maint=True,
+        require_pre_intub_hr=True,
+    )
+    _, sevo_checks = evaluate_sevo_guardrails(
+        sevo_m,
+        lit_max_abs_z=float(lit["sevo_summary"]["max_abs_z"]),
+        require_ext_maint=True,
+        require_pre_intub_hr=True,
+    )
+    checks: list[dict[str, Any]] = list(tiva_checks) + list(sevo_checks)
+
     def _add(name: str, val: float, ok: bool, tol: str) -> None:
-        checks.append({"target": name, "value": round(val, 3), "pass": bool(ok), "tolerance": tol})
+        v = round(val, 3) if math.isfinite(val) else float("nan")
+        checks.append({"target": name, "value": v, "pass": bool(ok and math.isfinite(val)), "tolerance": tol})
 
-    _add("VitalDB TIVA overall MAP", tiva_m["overall_map"][0], abs(tiva_m["overall_map"][0]) <= 2.0, "±2 mmHg")
-    max_sub = max(abs(v[0]) for v in tiva_m["subgroups"].values())
-    _add("VitalDB TIVA max |subgroup MAP|", max_sub, max_sub <= 2.0, "±2 mmHg")
-
-    base_untreated_tiva = baseline["vitaldb_tiva"]["untreated_map"][0] if baseline else tiva_m["untreated_map"][0]
-    _add(
-        "VitalDB TIVA untreated MAP",
-        tiva_m["untreated_map"][0],
-        abs(tiva_m["untreated_map"][0]) <= abs(base_untreated_tiva) + 0.15,
-        f"no regression vs {base_untreated_tiva:+.2f}",
-    )
-    max_per = max(abs(v[0]) for v in tiva_m["period_map"].values())
-    _add("VitalDB TIVA max |period MAP|", max_per, max_per <= 3.0, "±3 mmHg")
-    _add("VitalDB TIVA open-supine maint MAP", tiva_m["open_supine_maint_map"][0], abs(tiva_m["open_supine_maint_map"][0]) <= 3.0, "±3 mmHg")
-    _add("VitalDB TIVA open-supine rise err", tiva_m["open_supine_surg_rise_err"][0], abs(tiva_m["open_supine_surg_rise_err"][0]) <= 3.0, "±3 mmHg")
-    _add("VitalDB TIVA HR 3-10m untreated", tiva_m["hr_3_10m_median"][0], abs(tiva_m["hr_3_10m_median"][0]) <= 2.0, "±2 bpm")
-    if math.isfinite(tiva_m["hr_pre_intub"][0]):
-        _add("VitalDB TIVA pre-intub HR (60s-int)", tiva_m["hr_pre_intub"][0], abs(tiva_m["hr_pre_intub"][0]) <= 2.5, "±2.5 bpm")
-    _add("VitalDB Sevo induction MAP", sevo_m["induction_map"][0], abs(sevo_m["induction_map"][0]) <= 2.5, "±2.5 mmHg")
-    _add("VitalDB Sevo ext-maint MAP", sevo_m["ext_maint_all_map"][0], abs(sevo_m["ext_maint_all_map"][0]) <= 3.0, "±3 mmHg")
-    if math.isfinite(sevo_m["hr_pre_intub"][0]):
-        _add("VitalDB Sevo pre-intub HR (60s-int)", sevo_m["hr_pre_intub"][0], abs(sevo_m["hr_pre_intub"][0]) <= 3.0, "±3.0 bpm")
-
-    base_untreated_sevo = baseline["vitaldb_sevo"]["untreated_induction_map"][0] if baseline else sevo_m["untreated_induction_map"][0]
-    _add(
-        "VitalDB Sevo untreated induction MAP",
-        sevo_m["untreated_induction_map"][0],
-        abs(sevo_m["untreated_induction_map"][0]) <= abs(base_untreated_sevo) + 0.15,
-        f"no regression vs {base_untreated_sevo:+.2f}",
-    )
-    _add("compare_vitaldb_tiva AnaSim bias", cmp_bias, abs(cmp_bias) <= 3.0, "±3 mmHg")
+    _add("compare_vitaldb_tiva AnaSim bias", cmp_bias, _finite_abs_le(cmp_bias, 3.0), "±3 mmHg")
+    intub_stale = False
     if intub_m is not None:
-        base_iobj = baseline["intubation"]["objective"] if (baseline and baseline.get("intubation")) else intub_m["objective"]
-        _add("Post-intubation objective", intub_m["objective"], intub_m["objective"] <= base_iobj * 1.10, f"<= {base_iobj * 1.10:.2f}")
-    base_tiva_z = (
-        float(baseline["literature_tiva_summary"]["max_abs_z"])
-        if baseline and "literature_tiva_summary" in baseline
-        else None
-    )
-    tiva_z_lim = max(3.0, base_tiva_z) + 0.05 if (base_tiva_z is not None and base_tiva_z > 3.0) else 3.0
-    tiva_z_tol = (
-        f"<= {tiva_z_lim:.2f} (no reg vs {base_tiva_z:.2f}; aim <=2)"
-        if tiva_z_lim > 3.0
-        else "<= 3.0 (aim <=2)"
-    )
-    _add("Literature TIVA max |z| (tau=3)", lit["tiva_summary"]["max_abs_z"], lit["tiva_summary"]["max_abs_z"] <= tiva_z_lim, tiva_z_tol)
-    _add("Literature Sevo max |z| (tau=3)", lit["sevo_summary"]["max_abs_z"], lit["sevo_summary"]["max_abs_z"] <= 3.0, "<= 3.0 (aim <=2)")
+        iobj = float(intub_m["objective"])
+        prior_iobj = (
+            _as_float(baseline["intubation"]["objective"])
+            if (baseline and baseline.get("intubation"))
+            else math.nan
+        )
+        base_iobj = (
+            min(HISTORICAL_FROZEN_INTUBATION_OBJECTIVE, prior_iobj)
+            if math.isfinite(prior_iobj)
+            else HISTORICAL_FROZEN_INTUBATION_OBJECTIVE
+        )
+        if intub_json is not None and intub_json.exists() and HEMO_CONFIG_PATH.exists():
+            intub_stale = intub_json.stat().st_mtime + 1.0 < HEMO_CONFIG_PATH.stat().st_mtime
+        ok_intub = (
+            math.isfinite(iobj)
+            and math.isfinite(base_iobj)
+            and iobj <= base_iobj * 1.10
+            and not intub_stale
+        )
+        tol_str = f"<= {base_iobj * 1.10:.2f}" + (" (STALE intub JSON)" if intub_stale else "")
+        _add("Post-intubation objective", iobj, ok_intub, tol_str)
 
     return sanitize_json({
         "generated": utc_date(),
         "J_TIVA": round(j_tiva, 3),
         "J_sevo": round(j_sevo, 3),
+        "historical_tiva_peak_30s_hr_bias": HISTORICAL_FROZEN_TIVA_PEAK30S_HR_BIAS,
+        "historical_intubation_objective": HISTORICAL_FROZEN_INTUBATION_OBJECTIVE,
+        "intubation_stale": intub_stale,
         "vitaldb_tiva": tiva_m,
         "vitaldb_sevo": sevo_m,
         "compare_vitaldb_tiva_bias": round(cmp_bias, 3),
@@ -348,6 +512,7 @@ def evaluate_suite(
         "literature_tiva_summary": lit["tiva_summary"],
         "literature_sevo_summary": lit["sevo_summary"],
         "co_sv_hr_summary": lit.get("co_sv_hr_summary"),
+        "prop_only_hr_summary": prop_hr,
         "checks": checks,
         "known_misses": {
             "tiva_peak_30s_hr_err_bpm": round(tiva_m["hr_3_10m_peak30s"][0], 2),
@@ -358,26 +523,32 @@ def evaluate_suite(
 
 
 def format_suite(res: dict[str, Any]) -> str:
+    def _fmt(val: Any, spec: str, width: int = 0) -> str:
+        fv = _as_float(val)
+        if not math.isfinite(fv):
+            return f"{'n/a':>{width}s}" if width else "n/a"
+        return format(fv, spec)
+
     lines = [
         f"=== AnaSim Internal Target Suite ({res['generated']}) ===",
-        f"J_TIVA = {res['J_TIVA']:.2f}  (lit {res['literature_tiva_summary']['J_lit']:.2f} + VitalDB {res['vitaldb_tiva']['J_TIVA_vitaldb']:.2f})",
-        f"J_sevo = {res['J_sevo']:.2f}  (lit {res['literature_sevo_summary']['J_lit']:.2f} + VitalDB {res['vitaldb_sevo']['J_sevo_vitaldb']:.2f})",
+        f"J_TIVA = {_fmt(res['J_TIVA'], '.2f')}  (lit {_fmt(res['literature_tiva_summary']['J_lit'], '.2f')} + VitalDB {_fmt(res['vitaldb_tiva']['J_TIVA_vitaldb'], '.2f')})",
+        f"J_sevo = {_fmt(res['J_sevo'], '.2f')}  (lit {_fmt(res['literature_sevo_summary']['J_lit'], '.2f')} + VitalDB {_fmt(res['vitaldb_sevo']['J_sevo_vitaldb'], '.2f')})",
         "",
         f"{'Target':<38s} {'Value':>9s} {'Status':>7s}  Tolerance",
     ]
     for c in res["checks"]:
         st = "PASS" if c["pass"] else "FAIL"
-        lines.append(f"{c['target']:<38s} {c['value']:+9.2f} {st:>7s}  {c['tolerance']}")
+        lines.append(f"{c['target']:<38s} {_fmt(c['value'], '+9.2f', 9)} {st:>7s}  {c['tolerance']}")
     km = res["known_misses"]
-    read_sd = res.get("compare_vitaldb_tiva_read_sd")
-    if read_sd is not None and math.isfinite(read_sd):
+    read_sd = _as_float(res.get("compare_vitaldb_tiva_read_sd"))
+    if math.isfinite(read_sd):
         lines.append(f"\nVPC residual SD check (compare_vitaldb_tiva read_sd): {read_sd:.2f} mmHg")
     lines += [
         "",
         "Known misses (tracked, not gated):",
-        f"  TIVA highest 30-s HR err (3-10 min): {km['tiva_peak_30s_hr_err_bpm']:+.2f} bpm",
-        f"  Laparoscopic surgical rise (mod vs rec): {km['lap_surg_rise_mod_vs_rec_mmhg'][0]:.1f} vs {km['lap_surg_rise_mod_vs_rec_mmhg'][1]:.1f} mmHg",
-        f"  Sevo extended surgery other positions: {km['sevo_ext_maint_other_pos_mmhg']:+.2f} mmHg",
+        f"  TIVA highest 30-s HR err (3-10 min): {_fmt(km['tiva_peak_30s_hr_err_bpm'], '+.2f')} bpm",
+        f"  Laparoscopic surgical rise (mod vs rec): {_fmt(km['lap_surg_rise_mod_vs_rec_mmhg'][0], '.1f')} vs {_fmt(km['lap_surg_rise_mod_vs_rec_mmhg'][1], '.1f')} mmHg",
+        f"  Sevo extended surgery other positions: {_fmt(km['sevo_ext_maint_other_pos_mmhg'], '+.2f')} mmHg",
     ]
     return "\n".join(lines)
 
@@ -387,10 +558,17 @@ def main() -> None:
     ap.add_argument("--run", action="store_true", help="Re-run VitalDB TIVA, Sevo, compare_vitaldb_tiva, and intubation fit first.")
     ap.add_argument("--intub-name", default="current", help="Run name under validation/calibration/results/vitaldb_fit/ (falls back to vitaldb_intubation_cv.json).")
     ap.add_argument("--intub-json", type=Path, default=None, help="Explicit intubation fit or CV JSON path.")
+    ap.add_argument("--override", type=str, default=None, help="JSON dict of HemodynamicConfig overrides for literature replay.")
     ap.add_argument("--workers", type=int, default=min(16, os.cpu_count() or 8))
     ap.add_argument("--save-baseline", action="store_true", help="Write frozen baseline JSON.")
     ap.add_argument("--out", type=Path, default=None)
     args = ap.parse_args()
+
+    hemo_overrides = json.loads(args.override) if args.override else None
+    if args.run and hemo_overrides:
+        raise SystemExit("--override cannot be combined with --run (VitalDB CLIs use frozen defaults)")
+    if args.save_baseline and hemo_overrides:
+        raise SystemExit("--save-baseline cannot be combined with --override (would mix overridden literature with cached VitalDB)")
 
     if args.run:
         py = sys.executable
@@ -408,13 +586,15 @@ def main() -> None:
             check=True,
         )
 
-    baseline = json.loads(BASELINE_JSON.read_text(encoding="utf-8")) if (BASELINE_JSON.exists() and not args.save_baseline) else None
+    # Always load existing baseline (if present) so historical non-regression references
+    # (peak-30s HR and post-intubation objective) are never circularized under --save-baseline.
+    baseline = json.loads(BASELINE_JSON.read_text(encoding="utf-8")) if BASELINE_JSON.exists() else None
     if args.intub_json is not None:
         intub_path = args.intub_json
     else:
         cand_path = INTUB_FIT_DIR / f"{args.intub_name}.json"
         intub_path = cand_path if cand_path.exists() else INTUB_CV_JSON
-    res = evaluate_suite(intub_json=intub_path, workers=args.workers, baseline=baseline)
+    res = evaluate_suite(intub_json=intub_path, hemo_overrides=hemo_overrides, workers=args.workers, baseline=baseline)
     print(format_suite(res))
 
     if args.save_baseline:

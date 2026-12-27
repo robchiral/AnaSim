@@ -261,8 +261,24 @@ def _pool(cohorts: tuple[str, ...] = ("tiva", "sevo")) -> list[tuple[str, tuple[
     return tiva + sevo
 
 
-def run(name: str, mech: dict[str, Any], workers: int, anchor_interval: float, cohorts: tuple[str, ...] = ("tiva", "sevo")) -> list[dict[str, Any]]:
+def _load_retained_pairs(retained_path: Path) -> set[tuple[str, int]]:
+    raw = json.loads(retained_path.read_text(encoding="utf-8"))
+    rows = raw["rows"] if isinstance(raw, dict) and "rows" in raw else raw
+    return {(str(r["cohort"]), int(r["caseid"])) for r in rows}
+
+
+def run(
+    name: str,
+    mech: dict[str, Any],
+    workers: int,
+    anchor_interval: float,
+    cohorts: tuple[str, ...] = ("tiva", "sevo"),
+    retained_ids: Path | None = None,
+) -> list[dict[str, Any]]:
     pool = _pool(cohorts)
+    if retained_ids is not None:
+        keep = _load_retained_pairs(retained_ids)
+        pool = [item for item in pool if (item[0], int(item[1][0]["caseid"])) in keep]
     order = sorted(range(len(pool)), key=lambda i: vr._case_duration_key(pool[i][1]), reverse=True)
     with ProcessPoolExecutor(workers, initializer=worker_init, initargs=(mech, vitaldb_data.CACHE, anchor_interval)) as ex:
         out = list(ex.map(evaluate, [pool[i] for i in order], [1.0] * len(order), chunksize=1))
@@ -383,6 +399,7 @@ def main() -> None:
     r.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
     r.add_argument("--anchor-interval", type=float, default=ANCHOR_INTERVAL_S)
     r.add_argument("--cohorts", nargs="+", choices=("tiva", "sevo"), default=["tiva", "sevo"])
+    r.add_argument("--retained-ids", type=Path, default=None, help="Optional existing fit JSON to replay only its retained (cohort, caseid) pairs.")
     c = sub.add_parser("cv")
     c.add_argument("--names", nargs="+", required=True)
     s = sub.add_parser("summary")
@@ -395,7 +412,7 @@ def main() -> None:
             print(n, json.dumps(et_summary(json.loads((OUT_DIR / f"{n}.json").read_text())["rows"])))
         return
     if args.cmd == "run":
-        rows = run(args.name, json.loads(args.mech), args.workers, args.anchor_interval, tuple(args.cohorts))
+        rows = run(args.name, json.loads(args.mech), args.workers, args.anchor_interval, tuple(args.cohorts), args.retained_ids)
         if len(args.cohorts) < 2:
             print(json.dumps({"n": len(rows)}))
             return

@@ -1,6 +1,6 @@
 # VitalDB anesthetic comparisons
 
-Generated 2026-12-18. Unfitted isolated replays at 1-s steps sampled every 5 s, requiring at least 10 usable minutes per case with seed 20261013. Errors are predicted minus measured with 2,000-resample patient bootstrap 95% CIs.
+Generated 2026-12-27. Unfitted isolated replays at 1-s steps sampled every 5 s, requiring at least 10 usable minutes per case with seed 20261013. Errors are predicted minus measured with 2,000-resample patient bootstrap 95% CIs.
 
 ## Propofol and BIS
 
@@ -42,9 +42,9 @@ Screened: 2290. Retained: 305 (all eligible).
 | Phase | Patients | Usable minutes | Bias (vol%, 95% CI) | MAE (vol%, 95% CI) | RMSE (vol%, 95% CI) | Comparator MAE (vol%, 95% CI) |
 |---|---:|---:|---|---|---|---|
 | all | 305 | 46436.0 | 0.01 (0.01 to 0.02) | 0.09 (0.08 to 0.09) | 0.15 (0.14 to 0.16) | 0.36 (0.35 to 0.37) |
-| washin | 305 | 2776.4 | -0.05 (-0.07 to -0.04) | 0.23 (0.22 to 0.25) | 0.42 (0.39 to 0.44) | 0.66 (0.63 to 0.68) |
+| washin | 305 | 2776.4 | -0.05 (-0.06 to -0.03) | 0.23 (0.22 to 0.24) | 0.41 (0.38 to 0.44) | 0.66 (0.63 to 0.68) |
 | maintenance | 305 | 41617.8 | 0.02 (0.02 to 0.03) | 0.07 (0.07 to 0.07) | 0.09 (0.08 to 0.09) | 0.33 (0.32 to 0.34) |
-| washout | 291 | 2036.6 | -0.02 (-0.03 to -0.01) | 0.11 (0.10 to 0.12) | 0.13 (0.12 to 0.14) | 0.39 (0.38 to 0.41) |
+| washout | 291 | 2036.6 | -0.03 (-0.04 to -0.01) | 0.11 (0.10 to 0.12) | 0.13 (0.12 to 0.14) | 0.39 (0.38 to 0.41) |
 
 Paired all-phase MAE difference, AnaSim minus comparator: -0.27 (-0.28 to -0.26).
 AnaSim has lower MAE in 304 of 305 patients.
@@ -52,13 +52,13 @@ Usable endpoint coverage: median 97.8% (IQR 96.2% to 98.7%) of the replay sampli
 
 | Subgroup (all phases) | Patients | Bias (vol%, 95% CI) | MAE (vol%, 95% CI) | RMSE (vol%, 95% CI) |
 |---|---:|---|---|---|
-| Legacy core (open supine, age ≤ 70, weight ≤ 100 kg, BMI ≤ 32) | 95 | 0.01 (0.00 to 0.02) | 0.09 (0.08 to 0.09) | 0.15 (0.14 to 0.16) |
-| Age under 45 | 64 | -0.00 (-0.02 to 0.01) | 0.09 (0.08 to 0.10) | 0.17 (0.15 to 0.19) |
-| Age 45-59 | 122 | 0.01 (0.00 to 0.02) | 0.09 (0.08 to 0.09) | 0.14 (0.13 to 0.16) |
-| Age 60-69 | 72 | 0.02 (0.01 to 0.03) | 0.08 (0.07 to 0.09) | 0.15 (0.13 to 0.16) |
+| Legacy core (open supine, age ≤ 70, weight ≤ 100 kg, BMI ≤ 32) | 95 | 0.01 (0.00 to 0.02) | 0.08 (0.08 to 0.09) | 0.15 (0.14 to 0.16) |
+| Age under 45 | 64 | -0.00 (-0.02 to 0.01) | 0.09 (0.08 to 0.10) | 0.16 (0.15 to 0.18) |
+| Age 45-59 | 122 | 0.01 (0.00 to 0.02) | 0.08 (0.08 to 0.09) | 0.14 (0.13 to 0.15) |
+| Age 60-69 | 72 | 0.02 (0.01 to 0.03) | 0.08 (0.07 to 0.09) | 0.14 (0.13 to 0.16) |
 | Age 70 and over | 47 | 0.03 (0.01 to 0.04) | 0.09 (0.08 to 0.09) | 0.15 (0.13 to 0.16) |
-| BMI under 30 | 293 | 0.01 (0.01 to 0.02) | 0.09 (0.08 to 0.09) | 0.15 (0.14 to 0.16) |
-| BMI 30 and over | 12 | 0.05 (0.02 to 0.07) | 0.10 (0.08 to 0.11) | 0.17 (0.14 to 0.19) |
+| BMI under 30 | 293 | 0.01 (0.01 to 0.02) | 0.08 (0.08 to 0.09) | 0.15 (0.14 to 0.15) |
+| BMI 30 and over | 12 | 0.05 (0.02 to 0.07) | 0.10 (0.08 to 0.11) | 0.16 (0.14 to 0.18) |
 
 Cardiac output sensitivity (all-phase and maintenance mean error in vol%, 95% CI):
 
@@ -67,7 +67,7 @@ Cardiac output sensitivity (all-phase and maintenance mean error in vol%, 95% CI
 | 3.0 | 0.08 (0.08 to 0.09) | 0.12 (0.12 to 0.13) | 0.10 (0.09 to 0.10) | 0.11 (0.10 to 0.11) |
 | max(2.5, 2.6 x BSA) | 0.03 (0.02 to 0.04) | 0.09 (0.09 to 0.09) | 0.04 (0.03 to 0.05) | 0.07 (0.07 to 0.08) |
 | 5.0 | 0.01 (0.01 to 0.02) | 0.09 (0.08 to 0.09) | 0.02 (0.02 to 0.03) | 0.07 (0.07 to 0.07) |
-| 7.0 | -0.03 (-0.04 to -0.02) | 0.09 (0.09 to 0.09) | -0.03 (-0.03 to -0.02) | 0.08 (0.07 to 0.08) |
+| 7.0 | -0.03 (-0.04 to -0.03) | 0.09 (0.09 to 0.09) | -0.03 (-0.03 to -0.02) | 0.08 (0.07 to 0.08) |
 
 Exclusions: expired sevoflurane already present at recording start: 22; incomplete input history: 316; insufficient sevoflurane exposure in common interval: 2; recorded nitrous oxide exposure: 3; sevoflurane exposure already present or insufficient exposure: 1311; short zero-agent baseline or exposure interval: 262; ventilation inputs outside comparison range: 58; ventilation recording began after sevoflurane exposure: 11.
 

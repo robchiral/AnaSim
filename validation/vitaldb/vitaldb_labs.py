@@ -73,7 +73,98 @@ def load_labs(cache_dir: Path, keep_caseids: set[int]) -> dict[int, list[tuple[f
             continue
         if np.isfinite(dt) and np.isfinite(val):
             out[cid].append((dt, row["name"], val))
+    for entries in out.values():
+        entries.sort(key=lambda item: item[0])
     return out
+
+
+def compute_intraop_abg_cbc_bias(cache_dir: Path) -> dict[str, Any]:
+    """Compute strict 1-to-1 intraoperative ABG (Hct/3) minus CBC (Hb) pairs within 10 min across VitalDB."""
+    def _read_csv_text(filename: str) -> str:
+        raw = (cache_dir / filename).read_bytes()
+        return (
+            gzip.decompress(raw).decode("utf-8-sig", errors="ignore")
+            if raw[:2] == b"\x1f\x8b"
+            else raw.decode("utf-8-sig", errors="ignore")
+        )
+
+    case_windows: dict[int, tuple[float, float, int]] = {}
+    for row in csv.DictReader(_read_csv_text("cases.csv").splitlines()):
+        try:
+            cid = int(row["caseid"])
+            sid = int(row["subjectid"])
+            anestart = float(row["anestart"])
+            aneend = float(row["aneend"])
+        except (ValueError, TypeError):
+            continue
+        if np.isfinite(anestart) and np.isfinite(aneend) and aneend > anestart:
+            case_windows[cid] = (anestart, aneend, sid)
+
+    by_case: dict[int, list[tuple[float, str, float]]] = defaultdict(list)
+    for row in csv.DictReader(_read_csv_text("labs.csv").splitlines()):
+        name = row.get("name", "")
+        if name not in ("po2", "pco2", "ph", "hct", "hb"):
+            continue
+        try:
+            cid = int(row["caseid"])
+            dt = float(row["dt"])
+            val = float(row["result"])
+        except (ValueError, TypeError):
+            continue
+        if np.isfinite(dt) and np.isfinite(val) and cid in case_windows:
+            anestart, aneend, _ = case_windows[cid]
+            if anestart <= dt <= aneend:
+                by_case[cid].append((dt, name, val))
+
+    pair_diffs: list[float] = []
+    case_means: list[float] = []
+    diffs_by_subject: dict[int, list[float]] = defaultdict(list)
+    for cid, ents in by_case.items():
+        by_dt: dict[float, dict[str, float]] = defaultdict(dict)
+        for dt, name, val in ents:
+            by_dt[dt][name] = val
+        abgs = [
+            (dt, p["hct"] / 3.0)
+            for dt, p in sorted(by_dt.items())
+            if "po2" in p and "pco2" in p and "ph" in p and "hct" in p and 15.0 <= p["hct"] <= 60.0
+        ]
+        cbcs = [
+            (dt, p["hb"])
+            for dt, p in sorted(by_dt.items())
+            if "hb" in p and "po2" not in p and 5.0 <= p["hb"] <= 20.0
+        ]
+        if not abgs or not cbcs:
+            continue
+        candidates = [
+            (abs(ta - tc), i, j, ha - hc)
+            for i, (ta, ha) in enumerate(abgs)
+            for j, (tc, hc) in enumerate(cbcs)
+            if abs(ta - tc) <= 600.0
+        ]
+        candidates.sort()
+        used_a: set[int] = set()
+        used_c: set[int] = set()
+        case_diffs: list[float] = []
+        for _, i, j, diff in candidates:
+            if i not in used_a and j not in used_c:
+                used_a.add(i)
+                used_c.add(j)
+                case_diffs.append(float(diff))
+        if case_diffs:
+            pair_diffs.extend(case_diffs)
+            case_means.append(float(np.mean(case_diffs)))
+            sid = case_windows[cid][2]
+            diffs_by_subject[sid].extend(case_diffs)
+
+    subject_means = [float(np.mean(v)) for v in diffs_by_subject.values()]
+    return {
+        "n_pairs": len(pair_diffs),
+        "n_cases": len(case_means),
+        "n_subjects": len(subject_means),
+        "pair_mean_g_dl": float(np.mean(pair_diffs)) if pair_diffs else None,
+        "case_means_g_dl": case_means,
+        "subject_means_g_dl": subject_means,
+    }
 
 
 def _group_abg_panels(
@@ -150,7 +241,9 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str], list[tuple[float, 
         duration_h = max(0.5, (aneend - anestart) / 3600.0)
         cryst_rate = amount(case, "intraop_crystalloid") / duration_h
         colloid_rate_min = amount(case, "intraop_colloid") / duration_h / 60.0
-        ebl = amount(case, "intraop_ebl")
+        raw_ebl = optional_float(case, "intraop_ebl")
+        ebl_recorded = raw_ebl is not None
+        ebl = raw_ebl if raw_ebl is not None else 0.0
         bleed_rate = ebl / max(1.0, (opend - opstart) / 60.0) if ebl > 0 else 0.0
 
         maint_type = "tiva" if "Orchestra/PPF20_RATE" in tracks else "balanced"
@@ -172,11 +265,10 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str], list[tuple[float, 
         fgf_o2 = f_o2
         air_l = 12.0 * max(0.0, (1.0 - fgf_o2) / 0.79)
         eng.set_fgf(12.0 - air_l, air_l, 0.0)
-        if bleed_rate > 0.0:
-            eng.start_hemorrhage(bleed_rate)
 
-        elapsed_s = float(np.clip(t_abg - anestart, 600.0, 7200.0))
-        incision_s = float(np.clip(opstart - anestart, 0.0, max(0.0, elapsed_s - 300.0)))
+        raw_elapsed_s = float(t_abg - anestart)
+        elapsed_s = float(np.clip(raw_elapsed_s, 600.0, 21600.0))
+        incision_s = float(max(0.0, opstart - anestart))
         is_lap = case.get("approach") in ("Videoscopic", "Robotic")
         surg_started = False
         steps = max(1, round(elapsed_s / 2.0))
@@ -185,6 +277,8 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str], list[tuple[float, 
                 eng.start_disturbance("stim_sustained_surgery")
                 if is_lap:
                     eng.start_pneumoperitoneum(DEFAULT_IAP_MMHG)
+                if bleed_rate > 0.0:
+                    eng.start_hemorrhage(bleed_rate)
                 surg_started = True
             if colloid_rate_min > 0.0:
                 eng.hemo.add_volume(colloid_rate_min * (2.0 / 60.0), label="colloid")
@@ -201,6 +295,40 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str], list[tuple[float, 
         mod_hb = float(eng.state.hb_g_dl)
         mod_glu = float(eng.state.glucose)
         mod_lac = float(eng.state.lactate)
+        sim_blood_out_ml = float(eng.hemo.total_blood_out_ml)
+        expected_ebl_to_abg_ml = float(bleed_rate * max(0.0, (elapsed_s - incision_s) / 60.0))
+
+        # Serial intraoperative ABG2 - ABG1 hemodilution check (free of posture/analyzer shift).
+        obs_hb_est = (obs_hct / 3.0) if (obs_hct is not None and 15.0 <= obs_hct <= 60.0) else None
+        obs_serial_dhb: float | None = None
+        mod_serial_dhb: float | None = None
+        serial_dt_min: float | None = None
+        if obs_hb_est is not None and raw_elapsed_s <= 21600.0:
+            next_abg = next(
+                (
+                    (t2, p2["hct"] / 3.0)
+                    for t2, p2 in abgs[1:]
+                    if "hct" in p2
+                    and 15.0 <= p2["hct"] <= 60.0
+                    and 40.0 <= p2["po2"] <= 650.0
+                    and 20.0 <= p2["pco2"] <= 75.0
+                    and 7.10 <= p2["ph"] <= 7.60
+                    and (t2 - t_abg) >= 900.0
+                    and (t2 - anestart) <= 21600.0
+                ),
+                None,
+            )
+            if next_abg is not None:
+                t_abg2, obs_hb2_est = next_abg
+                extra_s = max(0.0, float((t_abg2 - anestart) - elapsed_s))
+                extra_steps = round(extra_s / 2.0)
+                for _ in range(extra_steps):
+                    if colloid_rate_min > 0.0:
+                        eng.hemo.add_volume(colloid_rate_min * (2.0 / 60.0), label="colloid")
+                    step_headless(eng, 2.0)
+                obs_serial_dhb = float(obs_hb2_est - obs_hb_est)
+                mod_serial_dhb = float(eng.state.hb_g_dl - mod_hb)
+                serial_dt_min = round(float(t_abg2 - t_abg) / 60.0, 1)
     except Excluded as error:
         return {**row, "exclusion": str(error)}
 
@@ -211,6 +339,12 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str], list[tuple[float, 
         "fio2": round(fio2, 1),
         "peep": round(peep, 1),
         "elapsed_min": round(elapsed_s / 60.0, 1),
+        "raw_elapsed_min": round(raw_elapsed_s / 60.0, 1),
+        "time_clipped": bool(raw_elapsed_s > 21600.0),
+        "ebl_ml": raw_ebl,
+        "ebl_recorded": ebl_recorded,
+        "expected_ebl_to_abg_ml": round(expected_ebl_to_abg_ml, 1),
+        "sim_blood_out_ml": round(sim_blood_out_ml, 1),
         "obs_po2": obs_po2,
         "mod_po2": mod_po2,
         "obs_grad_co2": obs_pco2 - etco2,
@@ -220,8 +354,11 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str], list[tuple[float, 
         "obs_hco3": obs_hco3,
         "mod_hco3": mod_hco3,
         "preop_hb": preop_hb,
-        "obs_hb_est": (obs_hct / 3.0) if (obs_hct is not None and 15.0 <= obs_hct <= 60.0) else None,
+        "obs_hb_est": obs_hb_est,
         "mod_hb": mod_hb,
+        "obs_serial_dhb": obs_serial_dhb,
+        "mod_serial_dhb": mod_serial_dhb,
+        "serial_dt_min": serial_dt_min,
         "preop_glu": preop_glu,
         "obs_glu": obs_glu if (obs_glu is not None and 40.0 <= obs_glu <= 400.0) else None,
         "mod_glu": mod_glu,
@@ -299,10 +436,57 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
     if hb_r:
         obs_dhb = [r["obs_hb_est"] - r["preop_hb"] for r in hb_r]
         mod_dhb = [r["mod_hb"] - r["preop_hb"] for r in hb_r]
+        err_dhb = [m - o for m, o in zip(mod_dhb, obs_dhb, strict=True)]
         lines.append(
             f"- **Hemodilution dHb** (Hct/3 minus preop Hb, n={len(hb_r)}): "
-            f"mean measured {mean_ci(obs_dhb, rng, include_n=False)} vs "
-            f"predicted {mean_ci(mod_dhb, rng, include_n=False)} g/dL."
+            f"mean measured {mean_ci(obs_dhb, rng, digits=2, include_n=False)} vs "
+            f"predicted {mean_ci(mod_dhb, rng, digits=2, include_n=False)} g/dL, "
+            f"paired error {mean_ci(err_dhb, rng, digits=2, include_n=False)} g/dL."
+        )
+        for sub_label, sub_rows in (
+            ("EBL recorded (> 0 mL)", [r for r in hb_r if r.get("ebl_recorded") and (r.get("ebl_ml") or 0.0) > 0.0]),
+            ("EBL recorded (explicit 0 mL)", [r for r in hb_r if r.get("ebl_recorded") and r.get("ebl_ml") == 0.0]),
+            ("EBL missing (unrecorded in VitalDB)", [r for r in hb_r if not r.get("ebl_recorded")]),
+        ):
+            if not sub_rows:
+                continue
+            s_obs = [r["obs_hb_est"] - r["preop_hb"] for r in sub_rows]
+            s_mod = [r["mod_hb"] - r["preop_hb"] for r in sub_rows]
+            s_err = [m - o for m, o in zip(s_mod, s_obs, strict=True)]
+            lines.append(
+                f"  - {sub_label} (n={len(sub_rows)}): measured {mean_ci(s_obs, rng, digits=2, include_n=False)}, "
+                f"predicted {mean_ci(s_mod, rng, digits=2, include_n=False)}, "
+                f"paired error {mean_ci(s_err, rng, digits=2, include_n=False)} g/dL."
+            )
+        bleed_rows = [r for r in hb_r if r.get("expected_ebl_to_abg_ml", 0.0) > 0.0]
+        if bleed_rows:
+            ratios = [r["sim_blood_out_ml"] / r["expected_ebl_to_abg_ml"] for r in bleed_rows]
+            lines.append(
+                f"  - Simulated hemorrhage fidelity (n={len(bleed_rows)} bleeding cases): "
+                f"median actual/prescribed blood loss to ABG = {float(np.median(ratios)):.3f} "
+                f"(mean {float(np.mean(ratios)):.3f}, min {float(np.min(ratios)):.3f})."
+            )
+    ser_r = [r for r in rows if r.get("obs_serial_dhb") is not None and r.get("mod_serial_dhb") is not None]
+    if ser_r:
+        ser_obs = [r["obs_serial_dhb"] for r in ser_r]
+        ser_mod = [r["mod_serial_dhb"] for r in ser_r]
+        ser_err = [m - o for m, o in zip(ser_mod, ser_obs, strict=True)]
+        med_dt = float(np.median([r["serial_dt_min"] for r in ser_r]))
+        lines.append(
+            f"- **Serial intraoperative dHb (ABG2 - ABG1, >=15 min apart)** (n={len(ser_r)}, median dt {med_dt:.0f} min): "
+            f"measured {mean_ci(ser_obs, rng, digits=2, include_n=False)} vs "
+            f"predicted {mean_ci(ser_mod, rng, digits=2, include_n=False)} g/dL, "
+            f"paired error {mean_ci(ser_err, rng, digits=2, include_n=False)} g/dL."
+        )
+    abg_cbc = data.get("abg_cbc_bias")
+    if abg_cbc and abg_cbc.get("n_pairs", 0) > 0:
+        subj_means = abg_cbc.get("subject_means_g_dl") or abg_cbc["case_means_g_dl"]
+        n_subj = abg_cbc.get("n_subjects", abg_cbc["n_cases"])
+        lines.append(
+            f"- **Separate VitalDB analyzer offset check (strict 1-to-1 intraop ABG Hct/3 minus CBC Hb within 10 min; non-overlapping cohort)**: "
+            f"{abg_cbc['n_pairs']} pairs across {abg_cbc['n_cases']} cases ({n_subj} unique subjects), "
+            f"pair mean {abg_cbc['pair_mean_g_dl']:+.2f} g/dL, "
+            f"subject mean {mean_ci(subj_means, rng, digits=2, include_n=False)} g/dL."
         )
     glu_r = [r for r in rows if r.get("preop_glu") is not None and r.get("obs_glu") is not None]
     if glu_r:
@@ -344,7 +528,8 @@ def main() -> None:
     results = run_hemo_pool(evaluate, candidates, 1.0, args.workers, {}, args.cache)
     rows = [r for r in results if "exclusion" not in r]
     exclusions = [r for r in results if "exclusion" in r]
-    data = dict(eligible=len(candidates), rows=rows, exclusions=exclusions)
+    abg_cbc_bias = compute_intraop_abg_cbc_bias(args.cache)
+    data = dict(eligible=len(candidates), rows=rows, exclusions=exclusions, abg_cbc_bias=abg_cbc_bias)
     settings = dict(generated=datetime.now(UTC).date().isoformat(), seed=args.seed)
     args.output.mkdir(parents=True, exist_ok=True)
     md_path = args.output / "vitaldb_labs.md"

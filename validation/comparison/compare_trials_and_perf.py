@@ -2,11 +2,10 @@
 
 Compares AnaSim (calibrated default & uncalibrated Su 2023 reference), PAS 2.0 (Su & VitalDB),
 and AReS (as shipped & baseline/dt-corrected) on:
-1. All 20 eligible primary-literature TIVA studies (2 remifentanil-only [3 arms],
-   11 propofol-only [15 arms], 7 propofol + remifentanil [12 arms]; 30 arms total) using protocol-matched replays, frozen VitalDB measurement-noise
+1. All 25 eligible primary-literature TIVA studies (36 arms total) using protocol-matched replays, frozen VitalDB measurement-noise
    operators, trial-level weighting (w_i = 1 / k), continuous discrepancy-aware z statistics
    (tau = 3 primary; tau = 0 and 5 sensitivity), and weighted method-of-moments residual tau_hat.
-2. All 5 eligible N2O-free sevoflurane volunteer studies (8 non-redundant steady-state endpoints)
+2. All 9 eligible N2O-free sevoflurane studies (14 non-redundant steady-state endpoints)
    for AnaSim (calibrated default vs Su 2023 reference).
 3. Standardized 60-minute TIVA wall-clock execution speed and real-time factor.
 """
@@ -22,8 +21,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
 from typing import Any
-
-os.environ.setdefault("MPLCONFIGDIR", "/tmp/mpl")
 
 import numpy as np
 
@@ -91,18 +88,7 @@ def _run_six_simulators_arm(task: tuple[TivaArmSpec, dict[str, Any]]) -> dict[st
             dist_profile="VitalDB" if (use_dist and arm.intub_s is not None) else None,
             intub_s=arm.intub_s if use_dist else None,
         )
-        res_alt = (
-            replay_hemo_pas(
-                arm.spec,
-                arm.crossover_u_prop_alt,
-                arm.u_remi,
-                hemo_model=hemo_model,
-                opiate=arm.concomitant_opioids,
-            )
-            if arm.crossover_u_prop_alt is not None
-            else None
-        )
-        return res, res_alt
+        return res, None
 
     def _run_ares(mode: str) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray] | None]:
         res = replay_hemo_ares(
@@ -113,19 +99,7 @@ def _run_six_simulators_arm(task: tuple[TivaArmSpec, dict[str, Any]]) -> dict[st
             intub_s=arm.intub_s,
             mode=mode,
         )
-        res_alt = (
-            replay_hemo_ares(
-                arm.spec,
-                arm.crossover_u_prop_alt,
-                arm.u_remi,
-                opiates=arm.concomitant_opioids,
-                intub_s=arm.intub_s,
-                mode=mode,
-            )
-            if arm.crossover_u_prop_alt is not None
-            else None
-        )
-        return res, res_alt
+        return res, None
 
     sim_traces["PAS (Su)"] = _run_pas("Su", use_dist=False)
     sim_traces["PAS (VitalDB)"] = _run_pas("VitalDB", use_dist=True)
@@ -179,8 +153,12 @@ def run_prospective_trials(
     if workers > 1:
         with ProcessPoolExecutor(max_workers=min(workers, len(tasks))) as pool:
             trials = list(pool.map(_run_six_simulators_arm, tasks))
+            sevo_cal = run_sevo_studies_anasim(hemo_overrides=None, workers=workers, executor=pool)
+            sevo_ref = run_sevo_studies_anasim(hemo_overrides=SU_2023_HEMO_OVERRIDES, workers=workers, executor=pool)
     else:
         trials = [_run_six_simulators_arm(t) for t in tasks]
+        sevo_cal = run_sevo_studies_anasim(hemo_overrides=None, workers=1)
+        sevo_ref = run_sevo_studies_anasim(hemo_overrides=SU_2023_HEMO_OVERRIDES, workers=1)
 
     map_trials = [tr for tr in trials if tr["metric_channel"].lower() == "map"]
 
@@ -208,8 +186,6 @@ def run_prospective_trials(
             tiva_summaries[model_name] = tiva_map_summaries[model_name]
 
     # Sevoflurane benchmark (AnaSim calibrated default vs Su 2023 reference)
-    sevo_cal = run_sevo_studies_anasim(hemo_overrides=None)
-    sevo_ref = run_sevo_studies_anasim(hemo_overrides=SU_2023_HEMO_OVERRIDES)
     sevo_trials: list[dict[str, Any]] = []
     for rc, rr in zip(sevo_cal, sevo_ref, strict=True):
         sevo_trials.append({
@@ -319,7 +295,7 @@ def _render_report(
     lines = [
         "# Head-to-head published clinical studies and performance benchmark",
         "",
-        f"Generated {date}. These 20 TIVA studies (30 arms) and 5 N₂O-free sevoflurane studies (8 endpoints) served as calibration constraints for AnaSim (calibrated). All endpoints are expressed as percentage change from baseline with protocol-matched airway, PEEP, fluid preload, TCI models, and empirical VitalDB measurement-noise operators (cuff within-patient SD 6.02 mmHg for Morley 2010; detrended 90-s VitalDB `ART_SBP` residuals for Sjøen 2023, 2024, and 2026 nadirs). Discrepancy-adjusted standardized errors use `z = (predicted - measured) / sqrt(SE^2 + tau^2)` at `tau = 3` percentage points, with equal study weight `w_i = 1 / k` across `k` arms per study. PAS 2.0 and AReS output MAP only and are omitted from SAP-only arms.",
+        f"Generated {date}. These {n_tiva_studies} TIVA studies ({n_tiva_arms} arms) and {n_sevo_studies} N₂O-free sevoflurane studies ({n_sevo_arms} endpoints) served as calibration constraints for AnaSim (calibrated). All endpoints are expressed as percentage change from baseline with protocol-matched airway, PEEP, fluid preload, TCI models, and empirical VitalDB measurement-noise operators (cuff within-patient SD 6.02 mmHg for Morley 2010; detrended 90-s VitalDB `ART_SBP` residuals for Sjøen 2023, 2024, and 2026 nadirs). Discrepancy-adjusted standardized errors use `z = (predicted - measured) / sqrt(SE^2 + tau^2)` at `tau = 3` percentage points, with equal study weight `w_i = 1 / k` across `k` arms per study. PAS 2.0 and AReS output MAP only and are omitted from SAP-only arms.",
         "",
         f"## 1. Published TIVA clinical studies ({n_tiva_studies} studies, {n_tiva_arms} arms)",
         "",

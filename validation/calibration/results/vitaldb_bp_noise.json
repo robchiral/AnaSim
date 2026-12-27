@@ -1,5 +1,5 @@
 {
-  "generated": "2026-12-18",
+  "generated": "2026-12-27",
   "cuff_vs_art_40s": {
     "cohort": "retained VitalDB TIVA + Sevo cases with paired arterial lines",
     "filters": {
@@ -15,62 +15,62 @@
     "combined": {
       "n_patients": 57,
       "n_pairs": 247,
-      "bias_mmhg": -3.7864335862718024,
+      "bias_mmhg": -3.786447031570807,
       "bias_ci95": [
-        -6.327375206478012,
-        -1.2407971299529406
+        -6.327377618350492,
+        -1.2411290122627905
       ],
-      "between_patient_sd_mmhg": 9.277097802525423,
+      "between_patient_sd_mmhg": 9.277106370293323,
       "between_patient_sd_ci95": [
-        6.7807040259998335,
-        11.079358328160843
+        6.780677069998052,
+        11.079357302739714
       ],
-      "within_patient_sd_mmhg": 6.016109406319765,
+      "within_patient_sd_mmhg": 6.016108921929625,
       "within_patient_sd_ci95": [
-        4.908672235243928,
-        7.250860841061126
+        4.9086761608837755,
+        7.250854907330461
       ],
-      "total_sd_mmhg": 11.057039207058605
+      "total_sd_mmhg": 11.05704613204893
     },
     "tiva_only": {
       "n_patients": 39,
       "n_pairs": 154,
-      "bias_mmhg": -4.102836047158545,
+      "bias_mmhg": -4.10270719534416,
       "bias_ci95": [
-        -6.509247678455665,
-        -1.614067019870835
+        -6.509180056417663,
+        -1.6141264339865726
       ],
-      "between_patient_sd_mmhg": 7.234954551960142,
+      "between_patient_sd_mmhg": 7.234911718496516,
       "between_patient_sd_ci95": [
-        5.261572721595452,
-        8.630126250396014
+        5.261562916367346,
+        8.63013247207175
       ],
-      "within_patient_sd_mmhg": 5.298768781325649,
+      "within_patient_sd_mmhg": 5.298775123792811,
       "within_patient_sd_ci95": [
-        4.052865590740728,
-        6.792196830887052
+        4.052865214908909,
+        6.792205294272835
       ],
-      "total_sd_mmhg": 8.967804523230871
+      "total_sd_mmhg": 8.967773714081089
     },
     "sevo_only": {
       "n_patients": 18,
       "n_pairs": 93,
-      "bias_mmhg": -2.9154602125640605,
+      "bias_mmhg": -2.91550477051783,
       "bias_ci95": [
-        -9.346152032475207,
-        1.9036040046084561
+        -9.346208633490397,
+        1.9036654225425533
       ],
-      "between_patient_sd_mmhg": 12.567527304488012,
+      "between_patient_sd_mmhg": 12.567564268791449,
       "between_patient_sd_ci95": [
-        7.743013067257047,
-        15.96743711107374
+        7.743034656488141,
+        15.96743858778323
       ],
-      "within_patient_sd_mmhg": 6.984193485532188,
+      "within_patient_sd_mmhg": 6.984183468897371,
       "within_patient_sd_ci95": [
-        5.0134506570039425,
-        8.93249272415982
+        5.0134526903745265,
+        8.932493064866314
       ],
-      "total_sd_mmhg": 14.377819764915749
+      "total_sd_mmhg": 14.377847209419874
     },
     "level_slope_60_110": {
       "n_pairs": 230,
@@ -189,7 +189,7 @@
     }
   },
   "recommended_fixed_operators": {
-    "morley_cuff_reading_sd_mmhg": 6.016109406319765,
+    "morley_cuff_reading_sd_mmhg": 6.016108921929625,
     "morley_cuff_within_slope_per_mmhg": -0.14090376441950755,
     "sjoen_primary_residual_source": "pre_incision_bw90",
     "sjoen_primary_bandwidth_s": 90,

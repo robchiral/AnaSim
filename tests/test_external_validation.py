@@ -1,9 +1,10 @@
-"""Unit tests for external validation parsers, helpers, and cross-simulator comparison adapters."""
+"""Unit tests for external validation parsers, cross-simulator adapters, VitalDB/MOVER helpers, and calibration sensitivity/GN tooling."""
 
 from __future__ import annotations
 
 import importlib.util
 import math
+from typing import Any
 
 import numpy as np
 import pytest
@@ -719,77 +720,164 @@ def test_iiv_vpc_replicate_sharding_exact_equivalence():
         iiv_vpc._set_residual_sd(prev_sd)
 
 
-def test_sensitivity_shard_slice_and_merge_round_trip():
-    """Sharding and merging calibration sensitivity payloads preserves canonical order and local optimality."""
+def test_override_context_prevents_worker_contamination():
+    """Unconditional override reset prevents stale worker overrides from leaking into default replays."""
+    import numpy as np
+
+    from validation.comparison.adapters import PatientSpec, replay_hemo_anasim
+    from validation.vitaldb.vitaldb_replay import apply_hemo_override
+
+    spec = PatientSpec(age=40.0, height_cm=175.0, weight_kg=75.0, sex="male", baseline_map=90.0, baseline_hr=75.0)
+    u_prop = np.zeros(181, dtype=float)
+    u_prop[:30] = 2.0 * 75.0 / 30.0
+    u_remi = np.zeros(181, dtype=float)
+
+    clean = replay_hemo_anasim(spec, u_prop, u_remi, hemo_overrides=None, concomitant_opioids=False)
+    # Simulate a dirty worker left with a strong override before a default (None) replay.
+    apply_hemo_override({"prop_symp_hr_emax": -0.15})
+    try:
+        overridden = replay_hemo_anasim(spec, u_prop, u_remi, hemo_overrides={"prop_symp_hr_emax": -0.15}, concomitant_opioids=False)
+        assert float(overridden["hr"][-1]) < float(clean["hr"][-1]) - 3.0
+        apply_hemo_override({"prop_symp_hr_emax": -0.15})
+        after_dirty = replay_hemo_anasim(spec, u_prop, u_remi, hemo_overrides=None, concomitant_opioids=False)
+        assert float(after_dirty["hr"][-1]) == pytest.approx(float(clean["hr"][-1]), abs=1e-9)
+        # Invalid override mid-context must not leak partial module globals or stale init hooks.
+        from anasim.patient.pd import anesthesia as anesthesia_pd
+        from validation.vitaldb.vitaldb_replay import hemo_override_context
+        orig_c50 = float(anesthesia_pd.CV_OPIOID_HR_C50)
+        with pytest.raises(ValueError, match="Unknown hemodynamic override key"):
+            with hemo_override_context({"_cv_opioid_hr_c50": 99.0, "nonexistent_override_key": 1.0}):
+                pass
+        assert float(anesthesia_pd.CV_OPIOID_HR_C50) == pytest.approx(orig_c50)
+        # Nested hemo_override_context restores outer override rather than wiping to defaults.
+        with hemo_override_context({"_cv_opioid_hr_c50": 3.5}):
+            with hemo_override_context(None):
+                assert float(anesthesia_pd.CV_OPIOID_HR_C50) == pytest.approx(orig_c50)
+            assert float(anesthesia_pd.CV_OPIOID_HR_C50) == pytest.approx(3.5)
+        assert float(anesthesia_pd.CV_OPIOID_HR_C50) == pytest.approx(orig_c50)
+    finally:
+        apply_hemo_override(None)
+    from validation.vitaldb import vitaldb_replay as vr_mod
+    assert vr_mod._ACTIVE_HEMO_OVERRIDE is None
+    # Entering/exiting a default context after reset must NOT resurrect any prior override.
+    with hemo_override_context(None):
+        pass
+    assert vr_mod._ACTIVE_HEMO_OVERRIDE is None
+    after_reset = replay_hemo_anasim(spec, u_prop, u_remi, hemo_overrides=None, concomitant_opioids=False)
+    assert float(after_reset["hr"][-1]) == pytest.approx(float(clean["hr"][-1]), abs=1e-9)
+
+
+def test_shared_guardrails_fail_closed_and_objective_residuals_match(monkeypatch):
+    """Shared guardrail evaluators reject NaN/incomplete HR panels, fingerprints catch protocol edits, and residuals match J."""
+    from dataclasses import replace as dc_replace
+
+    import numpy as np
+
     from validation.calibration import sensitivity as sens
+    from validation.calibration.literature_runner import (
+        PROP_ONLY_HR_BENCHMARKS,
+        build_tiva_arms,
+        summarize_prop_only_hr,
+    )
+    from validation.calibration.target_suite import (
+        TAU_V,
+        evaluate_sevo_guardrails,
+        evaluate_tiva_guardrails,
+    )
 
-    assert sens.parse_shard_spec("1/2") == (1, 2)
-    assert sens.parse_shard_spec("3/3") == (3, 3)
-    with pytest.raises(ValueError):
-        sens.parse_shard_spec("0/2")
-    with pytest.raises(ValueError):
-        sens.parse_shard_spec("3/2")
-
-    specs = sens.build_param_specs()
-    tiva_specs = [s for s in specs if s.domain == "tiva"]
-    sevo_specs = [s for s in specs if s.domain == "sevo"]
-
-    t1 = sens.slice_specs(tiva_specs, 1, 2)
-    t2 = sens.slice_specs(tiva_specs, 2, 2)
-    assert len(t1) + len(t2) == len(tiva_specs)
-    assert [s.key for s in t1 + t2] == [s.key for s in tiva_specs]
-
-    def _fake_entry(spec, d_j: float, ok: bool) -> dict[str, object]:
-        return {
-            "key": spec.key,
-            "label": spec.label,
-            "base": spec.base_desc,
-            "low": {"delta_J": d_j, "rel_delta_J": d_j / 50.0, "guardrails_ok": ok},
-            "high": None,
-        }
-
-    t1_params = [_fake_entry(s, 1.0, True) for s in t1]
-    t2_params = [
-        _fake_entry(s, -0.5 if i == 0 else 0.2, True)
-        for i, s in enumerate(t2)
+    good_tiva: dict[str, Any] = {
+        "overall_map": [0.5, 0.4],
+        "untreated_map": [-1.2, 0.5],
+        "subgroups": {"age_ge_70": [0.8, 0.6], "hypertensive": [-1.0, 0.6]},
+        "period_map": {"1-2 min": [0.4, 0.5], "2-5 min": [-0.5, 0.5], "5-10 min": [0.6, 0.5], "from 10 min": [-0.3, 0.5]},
+        "open_supine_maint_map": [0.8, 0.7],
+        "open_supine_surg_rise_err": [-0.9, 0.8],
+        "hr_3_10m_median": [-0.5, 0.4],
+        "hr_3_10m_peak30s": [-7.5, 0.7],
+        "hr_pre_intub": [0.9, 0.6],
+    }
+    good_sevo: dict[str, Any] = {
+        "induction_map": [-0.8, 0.6],
+        "untreated_induction_map": [-1.5, 0.7],
+        "ext_maint_all_map": [0.9, 0.8],
+        "hr_pre_intub": [1.2, 0.8],
+    }
+    full_hr_rows = [
+        {"arm_id": aid, "study": aid.split("_")[0], "hr_delta_bpm": obs + 0.4}
+        for aid, (obs, _) in PROP_ONLY_HR_BENCHMARKS.items()
     ]
-    sevo_params = [
-        _fake_entry(s, -0.2 if i == 1 else 0.5, i == 1)
-        for i, s in enumerate(sevo_specs)
-    ]
+    good_hr = summarize_prop_only_hr(full_hr_rows)
+    assert good_hr["complete"] is True
 
-    shard_t1: dict[str, object] = {
-        "mode": "final",
-        "tiva": {"baseline": {"J_TIVA": 50.0}, "parameters": t1_params},
-    }
-    shard_t2: dict[str, object] = {
-        "mode": "final",
-        "tiva": {"baseline": {"J_TIVA": 50.0}, "parameters": t2_params},
-    }
-    shard_sevo: dict[str, object] = {
-        "mode": "final",
-        "sevo": {"baseline": {"J_sevo": 10.0}, "parameters": sevo_params},
-    }
+    ok_t, _ = evaluate_tiva_guardrails(
+        good_tiva, lit_max_abs_z=2.4, prop_only_hr_summary=good_hr, sevo_ind_m=good_sevo, baseline_peak_30s_hr=-7.7,
+    )
+    assert ok_t
+    ok_s, _ = evaluate_sevo_guardrails(good_sevo, lit_max_abs_z=1.9)
+    assert ok_s
 
-    # Merge out of order to ensure canonical ordering and global local_optimality are restored.
-    merged = sens.merge_shard_payloads([shard_sevo, shard_t2, shard_t1])
-    assert merged["mode"] == "final"
-    assert [p["key"] for p in merged["tiva"]["parameters"]] == [s.key for s in tiva_specs]
-    assert [p["key"] for p in merged["sevo"]["parameters"]] == [s.key for s in sevo_specs]
-    assert merged["tiva"]["local_optimality"]["best_move"]["key"] == t2[0].key
-    assert merged["tiva"]["local_optimality"]["max_guardrail_safe_abs_reduction"] == 0.5
-    assert merged["sevo"]["local_optimality"]["best_move"]["key"] == sevo_specs[1].key
-    assert merged["sevo"]["local_optimality"]["max_guardrail_safe_abs_reduction"] == 0.2
+    # NaN in any subgroup, missing/incomplete HR panel, or non-finite HR MAE fails closed.
+    bad_nan = {**good_tiva, "subgroups": {"age_ge_70": [0.8, 0.6], "hypertensive": [float("nan"), 0.6]}}
+    assert not evaluate_tiva_guardrails(bad_nan, lit_max_abs_z=2.4, prop_only_hr_summary=good_hr)[0]
+    assert not evaluate_tiva_guardrails(good_tiva, lit_max_abs_z=2.4, prop_only_hr_summary=None)[0]
+    partial_hr = summarize_prop_only_hr(full_hr_rows[:-1])
+    assert partial_hr["complete"] is False
+    assert not evaluate_tiva_guardrails(good_tiva, lit_max_abs_z=2.4, prop_only_hr_summary=partial_hr)[0]
+    nan_mae_hr = {**good_hr, "weighted_hr_mae_bpm": float("nan")}
+    assert not evaluate_tiva_guardrails(good_tiva, lit_max_abs_z=2.4, prop_only_hr_summary=nan_mae_hr)[0]
 
-    with pytest.raises(ValueError, match="Duplicate parameter"):
-        sens.merge_shard_payloads([shard_t1, shard_t1, shard_t2])
-    with pytest.raises(ValueError, match="Missing tiva parameters"):
-        sens.merge_shard_payloads([shard_t1])
-    with pytest.raises(ValueError, match="baseline mismatch"):
-        sens.merge_shard_payloads([
-            shard_t1,
-            {"mode": "final", "tiva": {"baseline": {"J_TIVA": 51.0}, "parameters": t2_params}},
-        ])
+    # Sensitivity fingerprint detects delivery-trace or eval-window mutations in any TIVA arm.
+    fp_orig = sens.compute_sensitivity_fingerprint(None, [], [])
+    orig_arms = build_tiva_arms()
+    mut_arms = list(orig_arms)
+    idx_sj = next(i for i, a in enumerate(mut_arms) if a.arm_id == "sjoen_2023_high")
+    mut_arms[idx_sj] = dc_replace(mut_arms[idx_sj], u_remi=np.zeros_like(mut_arms[idx_sj].u_remi))
+    monkeypatch.setattr(sens, "build_tiva_arms", lambda *a, **kw: mut_arms)
+    fp_mut = sens.compute_sensitivity_fingerprint(None, [], [])
+    assert fp_mut != fp_orig
+    monkeypatch.undo()
+    # Hard symmetric untreated MAP bounds & peak-30s HR non-regression.
+    assert not evaluate_tiva_guardrails({**good_tiva, "untreated_map": [-2.05, 0.5]}, lit_max_abs_z=2.4, prop_only_hr_summary=good_hr)[0]
+    assert not evaluate_tiva_guardrails({**good_tiva, "hr_3_10m_peak30s": [-8.3, 0.7]}, lit_max_abs_z=2.4, prop_only_hr_summary=good_hr, baseline_peak_30s_hr=-7.7)[0]
+    assert not evaluate_sevo_guardrails({**good_sevo, "untreated_induction_map": [-2.6, 0.7]}, lit_max_abs_z=1.9)[0]
+
+    # Objective residuals reproduce J_TIVA = J_lit + J_vdb exactly.
+    lit_rows = {
+        "a1": {"model_pct": -15.0, "obs_pct": -20.0, "se_pct": 2.0, "weight": 0.5},
+        "a2": {"model_pct": -22.0, "obs_pct": -20.0, "se_pct": 4.0, "weight": 1.0},
+    }
+    res_t = {"lit_rows": lit_rows, "tiva_vdb": good_tiva}
+    r_vec = sens._tiva_objective_residuals(res_t)
+    expected_j_lit = sum(
+        v["weight"] * ((v["model_pct"] - v["obs_pct"]) ** 2) / (v["se_pct"] ** 2 + 3.0**2)
+        for v in lit_rows.values()
+    )
+    expected_j_vdb = sum(
+        (val**2) / (se**2 + TAU_V**2)
+        for val, se in [
+            *good_tiva["period_map"].values(),
+            good_tiva["hr_3_10m_median"],
+            good_tiva["open_supine_maint_map"],
+            good_tiva["open_supine_surg_rise_err"],
+        ]
+    )
+    assert sum(v**2 for v in r_vec.values()) == pytest.approx(expected_j_lit + expected_j_vdb, abs=1e-10)
+
+
+def test_vitaldb_labs_load_labs_sorts_chronologically(tmp_path):
+    """Out-of-order VitalDB labs.csv rows are sorted chronologically per case so latest preop draw wins."""
+    from validation.vitaldb.vitaldb_labs import load_labs
+
+    (tmp_path / "labs.csv").write_text(
+        "caseid,dt,name,result\n"
+        "101,-1000,gluc,95.0\n"
+        "101,-500000,gluc,160.0\n"
+        "101,1800,po2,210.0\n",
+        encoding="utf-8",
+    )
+    loaded = load_labs(tmp_path, {101})
+    preop_glus = [v for t, nm, v in loaded[101] if nm == "gluc" and t < 0.0]
+    assert preop_glus[-1] == pytest.approx(95.0)
 
 
 def test_mover_cache_source_binding_and_raw_split_parity(tmp_path):
@@ -869,6 +957,14 @@ def test_mover_cache_source_binding_and_raw_split_parity(tmp_path):
     assert cohort_v2[0]["has_aline"] == 1
     assert cohort_v2[0]["weight_kg"] > cohort[0]["weight_kg"] + 5.0
 
+    # Subset-only layout (no raw EMR CSVs, pre-built cohort/meds Parquet + BP/intraop.parquet) reuses cache cleanly.
+    mover_subset_only = tmp_path / "mover_subset_only"
+    (mover_subset_only / "Flowsheets" / "Subset" / "BP").mkdir(parents=True, exist_ok=True)
+    import shutil
+    shutil.copy2(mover_raw / "Flowsheets" / "Subset" / "BP" / "intraop.parquet", mover_subset_only / "Flowsheets" / "Subset" / "BP" / "intraop.parquet")
+    cohort_subset = mover_data.load_cohort(mover_subset_only, cache_dir)
+    assert len(cohort_subset) == 1 and cohort_subset[0]["weight_kg"] == pytest.approx(cohort_v2[0]["weight_kg"])
+
 
 def test_mover_vasopressor_bolus_isolation(tmp_path, monkeypatch):
     """MOVER bolus isolation rejects repeat phenylephrine boluses 60 s apart while keeping neo+glyco pairs."""
@@ -925,3 +1021,289 @@ def test_mover_vasopressor_bolus_isolation(tmp_path, monkeypatch):
     ]
     assert _capture_cands(repeat_meds) == []
     assert _capture_cands(pair_meds) == ["L1"]
+
+
+def test_mover_pre_abg_fluid_rate_avoids_post_abg_lookahead():
+    """MOVER pre-ABG fluid reconstruction ignores post-ABG entries and separates missing vs zero."""
+    from datetime import datetime, timedelta
+
+    from validation.mover.mover_pulse_pressure_labs import _summarize_pre_abg_fluid_rate
+
+    t_abg = datetime(2021, 1, 1, 9, 0, 0)
+    # 1. No fluid records anywhere -> fallback 400 mL/h, has_vol_before=False
+    assert _summarize_pre_abg_fluid_rate([], t_abg, 3600.0) == (400.0, False)
+    # 2. Fluid records ONLY after ABG -> must NOT look ahead (still 400 mL/h, False)
+    post_only = [(t_abg + timedelta(minutes=15), "Crystalloid", "500")]
+    assert _summarize_pre_abg_fluid_rate(post_only, t_abg, 3600.0) == (400.0, False)
+    # 3. Explicitly recorded 0 mL before ABG -> 0 mL/h, True
+    zero_before = [(t_abg - timedelta(minutes=10), "Crystalloid", "0")]
+    assert _summarize_pre_abg_fluid_rate(zero_before, t_abg, 3600.0) == (0.0, True)
+    # 4. Pre-ABG 600 mL over 1 h + post-ABG 1000 mL -> 600 mL/h (post-ABG excluded)
+    mixed = [
+        (t_abg - timedelta(minutes=20), "Crystalloid", "600"),
+        (t_abg + timedelta(minutes=20), "Crystalloid", "1000"),
+    ]
+    assert _summarize_pre_abg_fluid_rate(mixed, t_abg, 3600.0) == (600.0, True)
+
+
+def test_calibrate_gn_jacobian_mode_check_and_solver_diag(tmp_path):
+    """calibrate_gn enforces mode/schema checks, relative violation improvement, and resumable checkpoints."""
+    import json
+
+    from validation.calibration import calibrate_gn as cgn
+
+    with pytest.raises(ValueError, match="base_eval mode"):
+        cgn._compute_local_jacobian(
+            ["ec50_prop_sv"],
+            np.array([0.56]),
+            {"mode": "quick"},
+            {},
+            np.array([0.15]),
+            np.array([2.50]),
+            np.array([0.25]),
+            tiva_pool=[],
+            sevo_ind_pool=[],
+            sevo_ext_pool=[],
+            tiva_maint_ids=set(),
+            sevo_maint_ids=set(),
+            workers=1,
+            executor=None,  # type: ignore[arg-type]
+            frozen_peak_hr=-7.72,
+            eval_mode="final",
+        )
+
+    # Verify prior-standardized + objective-scaled solver converges cleanly even with 1000x parameter scale disparity
+    x0 = np.array([1.0, 0.01])
+    sigma_bad = np.array([1.0, 0.001])
+    r0 = np.array([2.0, -3.0])
+    J_r = np.array([[1.0, 1000.0], [0.5, -500.0]])
+    c0 = np.zeros(len(cgn._linear_constraint_names(has_maint=False)))
+    J_c = np.zeros((len(c0), 2))
+    J_c[0] = np.array([1.0, 500.0])
+    x_sol, diag = cgn._solve_gn_subproblem(
+        x0, r0, J_r, c0, J_c, x0, sigma_bad, np.array([0.0, 0.0]), np.array([3.0, 0.05]),
+        reg_lambda=0.5, damping_mu=0.5, frozen_peak_hr=-7.72, margin_scale=1.0,
+    )
+    assert diag["success"] is True
+    assert diag["slack"] <= 1e-4
+    assert diag["max_lin_violation"] <= 1e-4
+    assert np.all(np.isfinite(x_sol))
+
+    # Relative infeasible violation reduction (e.g., 0.000412 -> 0.000025) counts as strict improvement
+    assert cgn._is_step_improvement(False, 0.000412, 75.0, False, 0.000025, 76.0) is True
+    assert cgn._is_step_improvement(False, 0.000412, 75.0, False, 0.000412, 74.0) is False
+    assert cgn._is_step_improvement(False, 0.000412, 75.0, True, 0.0, 78.0) is True
+    assert cgn._is_step_improvement(True, 0.0, 75.0, True, 0.0, 74.90) is True
+    assert cgn._is_step_improvement(True, 0.0, 75.0, True, 0.0, 74.98) is False
+
+    # Checkpoint resume supports current_params and enforces fingerprint + param_keys validation
+    ckpt = tmp_path / "fit.checkpoint.json"
+    cgn._write_json_atomic(
+        ckpt,
+        {
+            "status": "in_progress",
+            "fingerprint": "fp_match",
+            "param_keys": ["ec50_prop_sv", "int_hr"],
+            "current_params": {"ec50_prop_sv": 1.05, "int_hr": -0.02},
+        },
+    )
+    loaded = cgn._load_init_vector(ckpt, ["ec50_prop_sv", "int_hr"], expected_fingerprint="fp_match")
+    assert loaded.tolist() == pytest.approx([1.05, -0.02])
+    with pytest.raises(ValueError, match="fingerprint mismatch"):
+        cgn._load_init_vector(ckpt, ["ec50_prop_sv", "int_hr"], expected_fingerprint="fp_other")
+    with pytest.raises(ValueError, match="missing requested parameters"):
+        cgn._load_init_vector(ckpt, ["ec50_prop_sv", "ke0_sevo"], expected_fingerprint="fp_match")
+    ckpt_no_fp = tmp_path / "fit_no_fp.checkpoint.json"
+    cgn._write_json_atomic(
+        ckpt_no_fp,
+        {"status": "in_progress", "param_keys": ["ec50_prop_sv"], "current_params": {"ec50_prop_sv": 1.0}},
+    )
+    with pytest.raises(ValueError, match="missing required fingerprint"):
+        cgn._load_init_vector(ckpt_no_fp, ["ec50_prop_sv"], expected_fingerprint="fp_match")
+    assert json.loads(ckpt.read_text(encoding="utf-8"))["status"] == "in_progress"
+
+    # CV fit artifact validation rejects infeasible null-Jacobian and fingerprint mismatches cleanly
+    with pytest.raises(ValueError, match="feasible fit winner"):
+        cgn._validate_cv_fit_artifact(
+            {"feasible": False, "winner_params": None, "winner_jacobian": None},
+            expected_fingerprint="fp_a",
+            refresh_at_defaults=False,
+        )
+    with pytest.raises(ValueError, match="fingerprint mismatch"):
+        cgn._validate_cv_fit_artifact(
+            {"feasible": True, "winner_params": {"x": 1.0}, "winner_jacobian": {"mode": "final"}, "fingerprint": "fp_old"},
+            expected_fingerprint="fp_new",
+            refresh_at_defaults=False,
+        )
+    assert cgn._validate_cv_fit_artifact(
+        {"feasible": False, "winner_params": None, "winner_jacobian": None, "eval_mode": "final"},
+        expected_fingerprint="fp_new",
+        refresh_at_defaults=True,
+    ) == "final"
+
+    # Group refit summary excludes non-converged folds from rankings and nulls dispersion when incomplete
+    disp_bad, valid_f, failed_f = cgn._summarize_group_refits(
+        [
+            {"group": "g1", "converged_feasible": True, "l2_sigma_shift_vs_full_refit": 0.1},
+            {"group": "g2", "converged_feasible": False, "l2_sigma_shift_vs_full_refit": 9.9},
+        ],
+        [np.array([0.05]), np.array([5.0])],
+        np.array([1.0]),
+        np.array([1.0]),
+        ["p1"],
+    )
+    assert disp_bad is None and len(valid_f) == 1 and [f["group"] for f in failed_f] == ["g2"]
+    disp_ok, valid_ok, failed_ok = cgn._summarize_group_refits(
+        [
+            {"group": "g1", "converged_feasible": True},
+            {"group": "g2", "converged_feasible": True},
+        ],
+        [np.array([0.1]), np.array([-0.1])],
+        np.array([1.0]),
+        np.array([1.0]),
+        ["p1"],
+    )
+    assert disp_ok is not None and len(valid_ok) == 2 and failed_ok == []
+
+    # Verify explicit winner feasibility separation & constraint_names schema validation
+    x_inf, _, feas_inf = cgn._select_fit_winner(None, (1.2, 80.0, np.array([0.5]), {"all_ok": False}))
+    assert feas_inf is False and x_inf[0] == pytest.approx(0.5)
+    x_ok, _, feas_ok = cgn._select_fit_winner((72.0, np.array([0.8]), {"all_ok": True}), (0.0, 72.0, np.array([0.8]), {"all_ok": True}))
+    assert feas_ok is True and x_ok[0] == pytest.approx(0.8)
+
+    old_schema_jac = {
+        "c_win": [0.0] * 31,
+        "J_c": [[0.0] for _ in range(31)],
+    }
+    with pytest.raises(ValueError, match="constraint_names"):
+        cgn._validate_jacobian_schema(old_schema_jac, has_maint=False)
+    valid_names = cgn._linear_constraint_names(has_maint=True)
+    assert cgn._validate_jacobian_schema(
+        {"constraint_names": valid_names, "c_win": [0.0] * len(valid_names), "J_c": [[0.0] for _ in valid_names]},
+        has_maint=True,
+    ) == valid_names
+
+
+def test_calibrate_gn_lolo_removes_all_omitted_study_constraints():
+    """Omitting a study/lab drops its BP rows, tracked |z| constraints, and opioid-free HR contribution."""
+    from validation.calibration import calibrate_gn as cgn
+
+    row_keys = [
+        "TIVA/lit:ebert_1992",
+        "TIVA/lit:sjoen_2023_high",
+        "TIVA/lit:sjoen_2023_low",
+        "TIVA/lit:fairfield_1991",
+        "SEVO/lit:0.41_mac",
+        "SEVO/lit:0.83_mac",
+        "TIVA/vdb:1-2m",
+    ]
+    row_to_cluster = {
+        "TIVA/lit:ebert_1992": "milwaukee",
+        "SEVO/lit:0.41_mac": "milwaukee",
+        "SEVO/lit:0.83_mac": "milwaukee",
+        "TIVA/lit:sjoen_2023_high": "haugesund",
+        "TIVA/lit:sjoen_2023_low": "haugesund",
+        "TIVA/lit:fairfield_1991": "london",
+    }
+    arm_to_cluster = {
+        "ebert_1992": "milwaukee",
+        "0.41_mac": "milwaukee",
+        "0.83_mac": "milwaukee",
+        "sjoen_2023_high": "haugesund",
+        "sjoen_2023_low": "haugesund",
+        "fairfield_1991": "london",
+    }
+    r_win = np.arange(1.0, len(row_keys) + 1.0)
+    J_r = np.ones((len(row_keys), 2))
+    n_c = cgn._C_BASE_LEN + len(cgn._SUBGROUP_KEYS) + len(cgn._PERIOD_KEYS) + len(cgn._TRACKED_Z_ARMS) + 3
+    c_win = np.zeros(n_c)
+    J_c = np.zeros((n_c, 2))
+    hr_arm_ids = ["ebert_1992", "fairfield_1991"]
+    hr_err_win = np.array([-6.0, 2.0])
+    hr_weights = np.array([1.0, 1.0])
+    J_prop_hr = np.array([[10.0, 20.0], [2.0, 4.0]])
+    c_win[5] = -2.0
+    J_c[5] = np.array([6.0, 12.0])
+
+    # Omitting Milwaukee drops both TIVA Ebert 1992 and Sevo 0.41/0.83 MAC rows AND recomputes c[5]/J_c[5] from Fairfield alone.
+    _, drop_m, r_m, _, c_m, J_c_m, mask_m = cgn._build_group_omission_system(
+        "milwaukee", row_keys, r_win, J_r, c_win, J_c, hr_arm_ids, hr_err_win, hr_weights, J_prop_hr,
+        row_to_cluster, arm_to_cluster, has_maint=True,
+    )
+    assert int(np.sum(drop_m)) == 3
+    assert len(r_m) == len(row_keys) - 3
+    assert c_m[5] == pytest.approx(2.0)
+    assert J_c_m[5].tolist() == pytest.approx([2.0, 4.0])
+    assert bool(mask_m.all()) is True
+
+    # Omitting Haugesund masks out both sjoen_2023_high and sjoen_2023_low tracked |z| constraints (even with has_maint=True).
+    _, drop_h, _, _, _, _, mask_h = cgn._build_group_omission_system(
+        "haugesund", row_keys, r_win, J_r, c_win, J_c, hr_arm_ids, hr_err_win, hr_weights, J_prop_hr,
+        row_to_cluster, arm_to_cluster, has_maint=True,
+    )
+    assert int(np.sum(drop_h)) == 2
+    z_offset = n_c - len(cgn._TRACKED_Z_ARMS) - 3
+    assert bool(mask_h[z_offset + 0]) is False  # sjoen_2023_high
+    assert bool(mask_h[z_offset + 1]) is False  # sjoen_2023_low
+    assert bool(mask_h[z_offset + 4]) is True   # fairfield_1991 retained
+    assert bool(mask_h[-3:].all()) is True      # VitalDB maintenance constraints unaffected
+
+
+def test_calibrate_gn_5fold_stability_excludes_heldout_maintenance_from_train_system():
+    """When has_maint=True, training-fold updates overwrite VitalDB maintenance residuals and constraints."""
+    import math
+
+    from validation.calibration import calibrate_gn as cgn
+    from validation.calibration.target_suite import TAU_V
+
+    row_keys = [
+        "TIVA/vdb:1-2m",
+        "TIVA/vdb:2-5m",
+        "TIVA/vdb:5-10m",
+        "TIVA/vdb:>=10m",
+        "TIVA/vdb:hr_3-10m",
+        "TIVA/vdb:maint_open",
+        "TIVA/vdb:surg_rise",
+        "SEVO/vdb:sevo_ind",
+        "SEVO/vdb:sevo_ext_maint",
+    ]
+    r_win = np.zeros(len(row_keys))
+    n_c = cgn._C_BASE_LEN + len(cgn._SUBGROUP_KEYS) + len(cgn._PERIOD_KEYS) + len(cgn._TRACKED_Z_ARMS) + 3
+    c_win = np.zeros(n_c)
+    tr_tm = {
+        "overall_map": [0.4, 0.5],
+        "untreated_map": [-1.1, 0.6],
+        "hr_3_10m_median": [-0.8, 0.5],
+        "hr_3_10m_peak30s": [-7.4, 0.7],
+        "hr_pre_intub": [0.6, 0.6],
+        "subgroups": {
+            "age_lt_45": [0.2, 0.7],
+            "age_ge_70": [0.9, 0.8],
+            "hypertensive": [-0.7, 0.7],
+            "normotensive": [0.3, 0.6],
+        },
+        "period_map": {
+            "1-2 min": [0.5, 0.4],
+            "2-5 min": [-0.3, 0.4],
+            "5-10 min": [0.7, 0.5],
+            "from 10 min": [-0.2, 0.5],
+        },
+        "open_supine_maint_map": [1.8, 0.9],
+        "open_supine_surg_rise_err": [-1.4, 1.1],
+    }
+    tr_sm = {
+        "induction_map": [-0.6, 0.7],
+        "untreated_induction_map": [-1.7, 0.8],
+        "hr_pre_intub": [1.2, 0.9],
+        "ext_maint_all_map": [2.1, 0.8],
+    }
+
+    r_fold, c_fold = cgn._build_training_fold_system(row_keys, r_win, c_win, tr_tm, tr_sm, has_maint=True)
+    assert r_fold[5] == pytest.approx(1.8 / math.hypot(0.9, TAU_V))
+    assert r_fold[6] == pytest.approx(-1.4 / math.hypot(1.1, TAU_V))
+    assert r_fold[8] == pytest.approx(2.1 / math.hypot(0.8, TAU_V))
+    assert c_fold[-3] == pytest.approx(1.8)
+    assert c_fold[-2] == pytest.approx(-1.4)
+    assert c_fold[-1] == pytest.approx(2.1)
+    assert c_fold[1] == pytest.approx(-1.1)
+    assert c_fold[7] == pytest.approx(-1.7)

@@ -1,35 +1,25 @@
-"""One-at-a-time (±25%) signed sensitivity analysis for AnaSim TIVA and sevoflurane calibration.
+"""Centered (±20%) Jacobian screening and shared residual evaluator for AnaSim calibration.
 
-Evaluates parameter identifiability and local optimality across the TIVA and sevoflurane suites:
-- Perturbs all 26 TIVA and surgical-stimulus parameters (splitting propofol age tables into
-  all-age baseline vs elderly excess above age 65, stepping boundary parameter
-  hr_feedback_anesthetic_depression = 1.0 downward only to 0.75, stepping zero-valued
-  sl_remi_sv by ±0.03, and including CLINICAL_STRETCH, CLINICAL_INTENSITY,
-  CV_OPIOID_HR_C50, and stim_sustained_surgery tonic_svr_fraction) plus all 10 sevoflurane
-  and overlap parameters.
-- Outputs signed standardized shifts (delta / sqrt(SE^2 + tau^2) for literature arms,
-  delta / sqrt(SE^2 + tau_V^2) for VitalDB targets, including Age >= 70 and HTN contrasts),
-  plus J_TIVA and J_sevo local-optimality diagnostics.
-- Supports two passes:
-  - --mode quick: literature arms + VitalDB induction-only (fast, for retuning guidance).
-  - --mode final: literature arms + VitalDB induction + full-surgery maintenance (91 untreated
-    open supine TIVA cases; 171 untreated extended VitalDB sevoflurane maintenance cases).
-    With --merge-quick, reuses exact induction and literature outputs from sensitivity_quick.json
-    and evaluates only the full-surgery maintenance subsets plus _tonic_svr_fraction.
-
-Writes validation/calibration/results/sensitivity_<mode>.json.
+Provides:
+- Shared persistent-worker VitalDB + published-literature evaluation helpers imported by
+  ``validation/calibration/calibrate_gn.py`` (objective residuals, target vectors, cohort/code
+  fingerprinting, and guardrail checks).
+- Centered ±20% perturbation screening across TIVA, surgical-stimulus, and sevoflurane parameters
+  (capturing cross-domain sevoflurane residuals on TIVA perturbations) for SVD identifiability and
+  collinearity screening via ``calibrate_gn.py svd``.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -41,20 +31,30 @@ from anasim.patient.pd import anesthesia as anesthesia_pd  # noqa: E402
 from anasim.physiology import disturbances  # noqa: E402
 from anasim.physiology.hemo_config import HemodynamicConfig  # noqa: E402
 from validation.calibration.literature_runner import (  # noqa: E402
+    _SEVO_CANONICAL_KEYS,
+    ART_NPZ,
+    NOISE_JSON,
+    PROP_ONLY_HR_BENCHMARKS,
     TAU_PRIMARY,
+    build_tiva_arms,
     evaluate_anasim_literature,
 )
 from validation.calibration.target_suite import (  # noqa: E402
+    BASELINE_JSON,
+    HISTORICAL_FROZEN_TIVA_PEAK30S_HR_BIAS,
     TAU_V,
-    _mean_se,
+    _as_float,
+    evaluate_sevo_guardrails,
+    evaluate_tiva_guardrails,
     extract_vitaldb_sevo_metrics,
     extract_vitaldb_tiva_metrics,
 )
 from validation.stats import sanitize_json, utc_date  # noqa: E402
-from validation.vitaldb import vitaldb_data, vitaldb_sevo, vitaldb_tiva  # noqa: E402
+from validation.vitaldb import vitaldb_data, vitaldb_replay, vitaldb_sevo, vitaldb_tiva  # noqa: E402
 from validation.vitaldb.vitaldb_data import CACHE, domain_cases, numeric_track  # noqa: E402
 from validation.vitaldb.vitaldb_replay import (  # noqa: E402
     _case_duration_key,
+    apply_hemo_override,
     hemo_worker_init,
 )
 
@@ -82,16 +82,25 @@ def _eval_persistent_case(
     task: tuple[str, Any, float, dict[str, Any], bool, bool, float | None],
 ) -> tuple[dict[str, Any], float | None]:
     cohort, item, dt, ov, ind_only, maint_open, cached_lat = task
-    hemo_worker_init(ov, CACHE, ind_only, maint_open)
-    if cohort == "tiva":
-        return vitaldb_tiva.evaluate(item, dt, track_loader=_cached_numeric_track), None
-    cid = int(item[0]["caseid"])
-    if cached_lat is not None:
-        _WORKER_BIS_LATENCY[cid] = cached_lat
-    res = vitaldb_sevo.evaluate(
-        item, dt, track_loader=_cached_numeric_track, bis_latency_cache=_WORKER_BIS_LATENCY,
-    )
-    return res, _WORKER_BIS_LATENCY.get(cid)
+    prev_cache = vitaldb_data.CACHE
+    prev_ind = vitaldb_replay._INDUCTION_ONLY
+    prev_maint = vitaldb_replay._MAINT_OPEN_SUPINE_ONLY
+    try:
+        hemo_worker_init(ov, CACHE, ind_only, maint_open)
+        if cohort == "tiva":
+            return vitaldb_tiva.evaluate(item, dt, track_loader=_cached_numeric_track), None
+        cid = int(item[0]["caseid"])
+        if cached_lat is not None:
+            _WORKER_BIS_LATENCY[cid] = cached_lat
+        res = vitaldb_sevo.evaluate(
+            item, dt, track_loader=_cached_numeric_track, bis_latency_cache=_WORKER_BIS_LATENCY,
+        )
+        return res, _WORKER_BIS_LATENCY.get(cid)
+    finally:
+        vitaldb_data.CACHE = prev_cache
+        vitaldb_replay._INDUCTION_ONLY = prev_ind
+        vitaldb_replay._MAINT_OPEN_SUPINE_ONLY = prev_maint
+        apply_hemo_override(None)
 
 
 def _sim_duration_key(item: Any, ind_only: bool) -> float:
@@ -191,115 +200,324 @@ class ParamSpec:
     high_override: dict[str, Any] | None
 
 
-def build_param_specs() -> list[ParamSpec]:
-    """Construct all 26 TIVA + 10 sevoflurane perturbation specifications from current defaults."""
-    cfg = HemodynamicConfig()
+_FINGERPRINT_SOURCE_FILES: tuple[Path, ...] = (
+    REPO_ROOT / "validation" / "calibration" / "sensitivity.py",
+    REPO_ROOT / "validation" / "calibration" / "literature_runner.py",
+    REPO_ROOT / "validation" / "calibration" / "target_suite.py",
+    REPO_ROOT / "validation" / "comparison" / "adapters.py",
+    REPO_ROOT / "validation" / "vitaldb" / "vitaldb_data.py",
+    REPO_ROOT / "validation" / "vitaldb" / "vitaldb_tiva.py",
+    REPO_ROOT / "validation" / "vitaldb" / "vitaldb_sevo.py",
+    REPO_ROOT / "validation" / "vitaldb" / "vitaldb_replay.py",
+    REPO_ROOT / "anasim" / "core" / "engine.py",
+    REPO_ROOT / "anasim" / "core" / "runtime.py",
+    REPO_ROOT / "anasim" / "patient" / "patient.py",
+    REPO_ROOT / "anasim" / "patient" / "pk_models.py",
+    REPO_ROOT / "anasim" / "patient" / "volatile_pk.py",
+    REPO_ROOT / "anasim" / "patient" / "pd" / "anesthesia.py",
+    REPO_ROOT / "anasim" / "physiology" / "disturbances.py",
+    REPO_ROOT / "anasim" / "physiology" / "fluids.py",
+    REPO_ROOT / "anasim" / "physiology" / "fluid_balance.py",
+    REPO_ROOT / "anasim" / "physiology" / "hemo_config.py",
+    REPO_ROOT / "anasim" / "physiology" / "hemo_types.py",
+    REPO_ROOT / "anasim" / "physiology" / "hemo_volume.py",
+    REPO_ROOT / "anasim" / "physiology" / "hemodynamics.py",
+    REPO_ROOT / "anasim" / "physiology" / "hemo_drugs.py",
+    REPO_ROOT / "anasim" / "physiology" / "respiration.py",
+)
 
-    def _pm25(key: str, label: str, domain: str, val: float, field: str | None = None) -> ParamSpec:
+
+def _load_frozen_peak_hr() -> float:
+    """Return canonical non-regression peak-30s HR reference (never looser than historical -7.72 bpm)."""
+    ref = float(HISTORICAL_FROZEN_TIVA_PEAK30S_HR_BIAS)
+    if not BASELINE_JSON.exists():
+        return ref
+    try:
+        data = json.loads(BASELINE_JSON.read_text(encoding="utf-8"))
+        val = _as_float(data["vitaldb_tiva"]["hr_3_10m_peak30s"][0])
+        return max(ref, val) if math.isfinite(val) else ref
+    except (KeyError, TypeError, ValueError, OSError):
+        return ref
+
+
+def _hash_array(arr: Any) -> str:
+    if arr is None:
+        return ""
+    return hashlib.sha256(arr.tobytes()).hexdigest()
+
+
+def _serialize_slice(sl: slice | None) -> tuple[Any, Any, Any] | None:
+    if sl is None:
+        return None
+    return (sl.start, sl.stop, sl.step)
+
+
+def compute_sensitivity_fingerprint(
+    base_override: dict[str, Any] | None,
+    tiva_pool: list[Any],
+    sevo_ext_pool: list[Any],
+    *,
+    sevo_ind_pool: list[Any] | None = None,
+    tiva_maint_pool: list[Any] | None = None,
+    sevo_maint_pool: list[Any] | None = None,
+) -> str:
+    """Hash config, base override, perturbation specs, full TIVA/Sevo replay specs, source code, noise files, and cohorts."""
+    noise_sha = hashlib.sha256(NOISE_JSON.read_bytes()).hexdigest() if NOISE_JSON.exists() else ""
+    art_sha = hashlib.sha256(ART_NPZ.read_bytes()).hexdigest() if ART_NPZ.exists() else ""
+    source_shas = {
+        str(p.relative_to(REPO_ROOT)): (hashlib.sha256(p.read_bytes()).hexdigest() if p.exists() else "")
+        for p in _FINGERPRINT_SOURCE_FILES
+    }
+    param_specs = [
+        (s.key, s.domain, s.low_override, s.high_override)
+        for s in build_param_specs(base_override=base_override)
+    ]
+    tiva_arm_specs = [
+        {
+            "arm_id": a.arm_id,
+            "study": a.study,
+            "group": a.group,
+            "cluster": a.cluster,
+            "n": int(a.n),
+            "weight": round(float(a.weight), 6),
+            "observed_pct": round(float(a.observed_pct), 6),
+            "se_pct": round(float(a.se_pct), 6),
+            "metric_channel": a.metric_channel,
+            "operator": a.operator,
+            "spec": asdict(a.spec),
+            "u_prop_sha256": _hash_array(a.u_prop),
+            "u_remi_sha256": _hash_array(a.u_remi),
+            "concomitant_opioids": bool(a.concomitant_opioids),
+            "vent_start_s": a.vent_start_s,
+            "airway_mode": a.airway_mode,
+            "peep": a.peep,
+            "vent_rr": a.vent_rr,
+            "vent_vt_l": a.vent_vt_l,
+            "vent_ie": a.vent_ie,
+            "fgf_o2": a.fgf_o2,
+            "fgf_air": a.fgf_air,
+            "initial_fgf_o2": a.initial_fgf_o2,
+            "initial_fgf_air": a.initial_fgf_air,
+            "preload_crystalloid_ml": a.preload_crystalloid_ml,
+            "preload_colloid_ml": a.preload_colloid_ml,
+            "preload_settle_s": a.preload_settle_s,
+            "maintenance_fluid_ml_hr": a.maintenance_fluid_ml_hr,
+            "intub_s": a.intub_s,
+            "extra_boluses": a.extra_boluses,
+            "baseline_slice": _serialize_slice(a.baseline_slice),
+            "eval_slice": _serialize_slice(a.eval_slice),
+            "settle_vent_before_t0": bool(a.settle_vent_before_t0),
+        }
+        for a in build_tiva_arms()
+    ]
+    payload = {
+        "hemo_config": asdict(HemodynamicConfig()),
+        "base_override": base_override or {},
+        "param_specs": param_specs,
+        "disturbances": {
+            "clinical_stretch": float(disturbances.CLINICAL_STRETCH),
+            "clinical_intensity": float(disturbances.CLINICAL_INTENSITY),
+            "tonic_svr_fraction": float(disturbances.PROFILE_SPECS["stim_sustained_surgery"].tonic_svr_fraction),
+            "cv_opioid_hr_c50": float(anesthesia_pd.CV_OPIOID_HR_C50),
+        },
+        "source_sha256": source_shas,
+        "noise_sha256": noise_sha,
+        "art_npz_sha256": art_sha,
+        "frozen_peak_hr": _load_frozen_peak_hr(),
+        "tiva_caseids": sorted(int(item[0]["caseid"]) for item in tiva_pool),
+        "tiva_maint_caseids": sorted(int(item[0]["caseid"]) for item in tiva_maint_pool) if tiva_maint_pool is not None else [],
+        "sevo_ind_caseids": sorted(int(item[0]["caseid"]) for item in sevo_ind_pool) if sevo_ind_pool is not None else [],
+        "sevo_caseids": sorted(int(item[0]["caseid"]) for item in sevo_ext_pool),
+        "sevo_maint_caseids": sorted(int(item[0]["caseid"]) for item in sevo_maint_pool) if sevo_maint_pool is not None else [],
+        "tiva_arms": tiva_arm_specs,
+        "prop_only_hr_benchmarks": sorted(PROP_ONLY_HR_BENCHMARKS.items()),
+        "sevo_keys": list(_SEVO_CANONICAL_KEYS),
+    }
+    raw = json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:20]
+
+
+def build_param_specs(
+    base_override: dict[str, Any] | None = None,
+    *,
+    step_rel: float = 0.20,
+) -> list[ParamSpec]:
+    """Construct all TIVA and sevoflurane OAT perturbation specs (±20% default) centered on defaults + base_override."""
+    base_ov = dict(base_override or {})
+    hemo_field_names = set(HemodynamicConfig.__dataclass_fields__)
+    base_hemo_fields = {
+        k: vitaldb_replay._to_tuples(v) for k, v in base_ov.items() if k in hemo_field_names
+    }
+    cfg = replace(HemodynamicConfig(), **base_hemo_fields) if base_hemo_fields else HemodynamicConfig()
+
+    def _merge(patch: dict[str, Any]) -> dict[str, Any]:
+        merged = dict(base_ov)
+        merged.update(patch)
+        return merged
+
+    def _pm(
+        key: str,
+        label: str,
+        domain: str,
+        val: float,
+        field: str | None = None,
+        *,
+        min_val: float | None = None,
+        max_val: float | None = None,
+        step_abs: float | None = None,
+    ) -> ParamSpec:
         f = key if field is None else field
+        if step_abs is not None:
+            lo = val - step_abs
+            hi = val + step_abs
+        elif val < 0.0:
+            lo = val * (1.0 + step_rel)
+            hi = val * (1.0 - step_rel)
+        elif val > 0.0:
+            lo = val * (1.0 - step_rel)
+            hi = val * (1.0 + step_rel)
+        else:
+            raise ValueError(f"Parameter {key!r} has base value 0.0 and requires explicit step_abs")
+        if min_val is not None:
+            lo = max(min_val, lo)
+        if max_val is not None:
+            hi = min(max_val, hi)
+        lo = round(lo, 8)
+        hi = round(hi, 8)
+        low_ov = _merge({f: lo}) if abs(lo - val) > 1e-12 else None
+        high_ov = _merge({f: hi}) if abs(hi - val) > 1e-12 else None
+        if low_ov is not None and high_ov is None:
+            desc = f"{val:g} (downward {lo:g} only)"
+        elif low_ov is None and high_ov is not None:
+            desc = f"{val:g} (upward {hi:g} only)"
+        else:
+            desc = f"{val:g}"
         return ParamSpec(
             key=key,
             label=label,
             domain=domain,
-            base_desc=f"{val:g}",
-            low_override={f: val * 0.75},
-            high_override={f: val * 1.25},
+            base_desc=desc,
+            low_override=low_ov,
+            high_override=high_ov,
         )
 
     ht = list(cfg.prop_cv_half_time_by_age)
-    ht_low = [[a, t * 0.75] for a, t in ht]
-    ht_high = [[a, t * 1.25] for a, t in ht]
+    ht_low = [[a, round(t * (1.0 - step_rel), 6)] for a, t in ht]
+    ht_high = [[a, round(t * (1.0 + step_rel), 6)] for a, t in ht]
     # Elderly excess above young/middle baseline (10.5 min at age 65 -> 19.8 min at 77.5)
     base_ht = ht[-2][1]
     eld_excess = ht[-1][1] - base_ht
-    ht_eld_low = [[a, t] for a, t in ht[:-1]] + [[ht[-1][0], base_ht + 0.75 * eld_excess]]
-    ht_eld_high = [[a, t] for a, t in ht[:-1]] + [[ht[-1][0], base_ht + 1.25 * eld_excess]]
+    ht_eld_low = [[a, t] for a, t in ht[:-1]] + [[ht[-1][0], round(base_ht + (1.0 - step_rel) * eld_excess, 6)]]
+    ht_eld_high = [[a, t] for a, t in ht[:-1]] + [[ht[-1][0], round(base_ht + (1.0 + step_rel) * eld_excess, 6)]]
 
     pot = list(cfg.prop_cv_potency_by_age)
     pot_excess = pot[-1][1] - 1.0
-    pot_low = [[pot[0][0], pot[0][1]], [pot[-1][0], 1.0 + 0.75 * pot_excess]]
-    pot_high = [[pot[0][0], pot[0][1]], [pot[-1][0], 1.0 + 1.25 * pot_excess]]
+    pot_low = [[pot[0][0], pot[0][1]], [pot[-1][0], round(1.0 + (1.0 - step_rel) * pot_excess, 6)]]
+    pot_high = [[pot[0][0], pot[0][1]], [pot[-1][0], round(1.0 + (1.0 + step_rel) * pot_excess, 6)]]
+
+    clin_stretch = float(base_ov.get("_clinical_stretch", disturbances.CLINICAL_STRETCH))
+    clin_intensity = float(base_ov.get("_clinical_intensity", disturbances.CLINICAL_INTENSITY))
+    cv_op_hr_c50 = float(base_ov.get("_cv_opioid_hr_c50", anesthesia_pd.CV_OPIOID_HR_C50))
+    tonic_svr = float(
+        base_ov.get("_tonic_svr_fraction", disturbances.PROFILE_SPECS["stim_sustained_surgery"].tonic_svr_fraction)
+    )
 
     tiva_specs = [
-        _pm25("emax_prop_tpr", "Propofol Emax,TPR", "tiva", cfg.emax_prop_tpr),
-        _pm25("ec50_prop_sv", "Propofol EC50,SV", "tiva", cfg.ec50_prop_sv),
-        _pm25("emax_prop_sv_typ", "Propofol Emax,SV", "tiva", cfg.emax_prop_sv_typ),
-        _pm25("age_emax_sv", "Propofol SV age slope", "tiva", cfg.age_emax_sv),
-        _pm25("emax_remi_tpr", "Remifentanil Emax,TPR", "tiva", cfg.emax_remi_tpr),
-        _pm25("sl_remi_hr", "Remifentanil direct HR slope", "tiva", cfg.sl_remi_hr),
-        ParamSpec(
-            key="sl_remi_sv",
-            label="Remifentanil direct SV slope",
-            domain="tiva",
-            base_desc="0.0 (±0.03)",
-            low_override={"sl_remi_sv": -0.03},
-            high_override={"sl_remi_sv": +0.03},
+        _pm("emax_prop_tpr", "Propofol Emax,TPR", "tiva", cfg.emax_prop_tpr, min_val=-0.95, max_val=0.0),
+        _pm("ec50_prop_sv", "Propofol EC50,SV", "tiva", cfg.ec50_prop_sv, min_val=0.05),
+        _pm("emax_prop_sv_typ", "Propofol Emax,SV", "tiva", cfg.emax_prop_sv_typ, min_val=-0.95, max_val=0.0),
+        _pm("age_emax_sv", "Propofol SV age slope", "tiva", cfg.age_emax_sv, min_val=0.0),
+        _pm("emax_remi_tpr", "Remifentanil Emax,TPR", "tiva", cfg.emax_remi_tpr, min_val=-0.95, max_val=0.0),
+        _pm("sl_remi_hr", "Remifentanil direct HR slope", "tiva", cfg.sl_remi_hr, max_val=0.0, step_abs=0.005 if abs(cfg.sl_remi_hr) < 1e-12 else None),
+        _pm("sl_remi_sv", "Remifentanil direct SV slope", "tiva", cfg.sl_remi_sv, step_abs=0.03),
+        _pm("int_tpr", "Propofol-opioid TPR int.", "tiva", cfg.int_tpr, min_val=0.0, max_val=1.5, step_abs=0.05 if abs(cfg.int_tpr) < 1e-12 else None),
+        _pm("int_hr", "Propofol-opioid HR int. Emax", "tiva", cfg.int_hr, min_val=-0.5, max_val=0.0, step_abs=0.02 if abs(cfg.int_hr) < 1e-12 else None),
+        _pm("ec50_int_hr", "Propofol-opioid HR int. EC50", "tiva", cfg.ec50_int_hr, min_val=0.1),
+        _pm("int_sv", "Propofol-opioid SV int. Emax", "tiva", cfg.int_sv, min_val=-0.5, max_val=0.0, step_abs=0.02 if abs(cfg.int_sv) < 1e-12 else None),
+        _pm("ec50_int_sv", "Propofol-opioid SV int. EC50", "tiva", cfg.ec50_int_sv, min_val=0.1),
+        _pm(
+            "prop_symp_hr_emax",
+            "Propofol direct cardiac symp. Emax",
+            "tiva",
+            cfg.prop_symp_hr_emax,
+            min_val=-0.5,
+            max_val=0.0,
+            step_abs=0.06 if abs(cfg.prop_symp_hr_emax) < 1e-12 else None,
         ),
-        _pm25("int_tpr", "Propofol-opioid TPR int.", "tiva", cfg.int_tpr),
-        _pm25("int_hr", "Propofol-opioid HR int. Emax", "tiva", cfg.int_hr),
-        _pm25("ec50_int_hr", "Propofol-opioid HR int. EC50", "tiva", cfg.ec50_int_hr),
-        _pm25("int_sv", "Propofol-opioid SV int. Emax", "tiva", cfg.int_sv),
-        _pm25("ec50_int_sv", "Propofol-opioid SV int. EC50", "tiva", cfg.ec50_int_sv),
+        _pm("prop_symp_hr_c50", "Propofol direct cardiac symp. C50", "tiva", cfg.prop_symp_hr_c50, min_val=0.3, max_val=4.0),
+        _pm("prop_symp_hr_gamma", "Propofol direct cardiac symp. gamma", "tiva", cfg.prop_symp_hr_gamma, min_val=0.8, max_val=4.0),
         ParamSpec(
             key="prop_cv_half_time_base",
             label="Propofol CV t1/2 (all ages)",
             domain="tiva",
             base_desc=f"{ht[0][1]:g}..{ht[-1][1]:g} min",
-            low_override={"prop_cv_half_time_by_age": ht_low},
-            high_override={"prop_cv_half_time_by_age": ht_high},
+            low_override=_merge({"prop_cv_half_time_by_age": ht_low}),
+            high_override=_merge({"prop_cv_half_time_by_age": ht_high}),
         ),
         ParamSpec(
             key="prop_cv_half_time_elderly",
             label="Propofol CV t1/2 (elderly excess)",
             domain="tiva",
             base_desc=f"+{eld_excess:.1f} min",
-            low_override={"prop_cv_half_time_by_age": ht_eld_low},
-            high_override={"prop_cv_half_time_by_age": ht_eld_high},
+            low_override=_merge({"prop_cv_half_time_by_age": ht_eld_low}),
+            high_override=_merge({"prop_cv_half_time_by_age": ht_eld_high}),
         ),
         ParamSpec(
             key="prop_cv_potency_elderly",
             label="Propofol CV potency (age >=70)",
             domain="tiva",
             base_desc=f"{pot[-1][1]:.2f}x",
-            low_override={"prop_cv_potency_by_age": pot_low},
-            high_override={"prop_cv_potency_by_age": pot_high},
+            low_override=_merge({"prop_cv_potency_by_age": pot_low}),
+            high_override=_merge({"prop_cv_potency_by_age": pot_high}),
         ),
-        _pm25("opioid_cv_half_time", "Opioid CV t1/2", "tiva", cfg.opioid_cv_half_time),
-        _pm25("opioid_cv_saturation", "Opioid CV saturation", "tiva", cfg.opioid_cv_saturation),
-        _pm25("remi_vagal_hr", "Opioid vagal bradycardia", "tiva", cfg.remi_vagal_hr),
-        _pm25("remi_vagal_c50", "Opioid vagal EC50", "tiva", cfg.remi_vagal_c50),
-        ParamSpec(
-            key="hr_feedback_anesthetic_depression",
-            label="Reflex tachycardia suppression",
-            domain="tiva",
-            base_desc="1.0 (downward 0.75 only)",
-            low_override={"hr_feedback_anesthetic_depression": 0.75},
-            high_override=None,
-        ),
-        _pm25("propofol_sympathetic_pooling", "Sympathetic venous pooling", "tiva", cfg.propofol_sympathetic_pooling),
-        _pm25("propofol_baseline_sensitivity", "Baseline MAP sensitivity", "tiva", cfg.propofol_baseline_sensitivity),
-        _pm25("_clinical_stretch", "Intubation decay stretch", "tiva", float(disturbances.CLINICAL_STRETCH)),
-        _pm25("_clinical_intensity", "Intubation stimulus intensity", "tiva", float(disturbances.CLINICAL_INTENSITY)),
-        _pm25("_cv_opioid_hr_c50", "Intubation opioid HR C50", "tiva", float(anesthesia_pd.CV_OPIOID_HR_C50)),
-        _pm25(
-            "_tonic_svr_fraction",
-            "Sustained surgery tonic SVR",
+        _pm("opioid_cv_half_time", "Opioid CV t1/2", "tiva", cfg.opioid_cv_half_time, min_val=0.2),
+        _pm("opioid_cv_saturation", "Opioid CV saturation", "tiva", cfg.opioid_cv_saturation, min_val=0.5),
+        _pm("remi_vagal_hr", "Opioid vagal bradycardia", "tiva", cfg.remi_vagal_hr, min_val=0.0, max_val=0.45, step_abs=0.02 if abs(cfg.remi_vagal_hr) < 1e-12 else None),
+        _pm("remi_vagal_c50", "Opioid vagal EC50", "tiva", cfg.remi_vagal_c50, min_val=0.5),
+        _pm(
+            "hr_feedback_anesthetic_depression",
+            "Reflex tachycardia suppression",
             "tiva",
-            float(disturbances.PROFILE_SPECS["stim_sustained_surgery"].tonic_svr_fraction),
+            cfg.hr_feedback_anesthetic_depression,
+            min_val=0.0,
+            max_val=1.0,
         ),
+        _pm(
+            "baro_tachy_anesthetic_depression",
+            "Fast baroreflex tachy. depression",
+            "tiva",
+            cfg.baro_tachy_anesthetic_depression,
+            min_val=0.0,
+            max_val=1.0,
+        ),
+        _pm("propofol_sympathetic_pooling", "Sympathetic venous pooling", "tiva", cfg.propofol_sympathetic_pooling, min_val=0.0, max_val=0.62),
+        _pm("propofol_baseline_sensitivity", "Baseline MAP sensitivity", "tiva", cfg.propofol_baseline_sensitivity, min_val=0.0),
+        _pm(
+            "vasodil_refill_pv_per_mmhg",
+            "Vasodilatory plasma refill slope",
+            "tiva",
+            cfg.vasodil_refill_pv_per_mmhg,
+            min_val=0.0,
+            max_val=0.01,
+            step_abs=0.001 if abs(cfg.vasodil_refill_pv_per_mmhg) < 1e-12 else None,
+        ),
+        _pm("_clinical_stretch", "Intubation decay stretch", "tiva", clin_stretch, min_val=0.2),
+        _pm("_clinical_intensity", "Intubation stimulus intensity", "tiva", clin_intensity, min_val=0.2),
+        _pm("_cv_opioid_hr_c50", "Intubation opioid HR C50", "tiva", cv_op_hr_c50, min_val=0.5),
+        _pm("_tonic_svr_fraction", "Sustained surgery tonic SVR", "tiva", tonic_svr, min_val=0.0, max_val=1.0, step_abs=0.05 if abs(tonic_svr) < 1e-12 else None),
     ]
 
     sevo_specs = [
-        _pm25("ke0_sevo", "Sevoflurane ke0", "sevo", cfg.ke0_sevo),
-        _pm25("sevo_emax_tpr", "Sevoflurane Emax,TPR", "sevo", cfg.sevo_emax_tpr),
-        _pm25("sevo_ec50_tpr", "Sevoflurane EC50,TPR", "sevo", cfg.sevo_ec50_tpr),
-        _pm25("sevo_gamma_tpr", "Sevoflurane gamma,TPR", "sevo", cfg.sevo_gamma_tpr),
-        _pm25("sevo_emax_sv", "Sevoflurane Emax,SV", "sevo", cfg.sevo_emax_sv),
-        _pm25("sevo_ec50_sv", "Sevoflurane EC50,SV", "sevo", cfg.sevo_ec50_sv),
-        _pm25("sevo_emax_hr", "Sevoflurane Emax,HR", "sevo", cfg.sevo_emax_hr),
-        _pm25("sevo_ec50_hr", "Sevoflurane EC50,HR", "sevo", cfg.sevo_ec50_hr),
-        _pm25("prop_sevo_overlap_p", "Propofol-sevo overlap p", "sevo", cfg.prop_sevo_overlap_p),
-        _pm25("sevo_opioid_tpr_overlap", "Sevo-opioid TPR overlap", "sevo", cfg.sevo_opioid_tpr_overlap),
+        _pm("ke0_sevo", "Sevoflurane ke0", "sevo", cfg.ke0_sevo, min_val=0.05),
+        _pm("sevo_emax_tpr", "Sevoflurane Emax,TPR", "sevo", cfg.sevo_emax_tpr, min_val=-0.95, max_val=0.0),
+        _pm("sevo_ec50_tpr", "Sevoflurane EC50,TPR", "sevo", cfg.sevo_ec50_tpr, min_val=0.1),
+        _pm("sevo_gamma_tpr", "Sevoflurane gamma,TPR", "sevo", cfg.sevo_gamma_tpr, min_val=0.5),
+        _pm("sevo_emax_sv", "Sevoflurane Emax,SV", "sevo", cfg.sevo_emax_sv, min_val=-0.95, max_val=0.0),
+        _pm("sevo_ec50_sv", "Sevoflurane EC50,SV", "sevo", cfg.sevo_ec50_sv, min_val=0.1),
+        _pm("sevo_emax_hr", "Sevoflurane Emax,HR", "sevo", cfg.sevo_emax_hr, min_val=-0.5, max_val=0.0),
+        _pm("sevo_ec50_hr", "Sevoflurane EC50,HR", "sevo", cfg.sevo_ec50_hr, min_val=0.1),
+        _pm("prop_sevo_overlap_p", "Propofol-sevo overlap p", "sevo", cfg.prop_sevo_overlap_p, min_val=1.0),
+        _pm("sevo_opioid_tpr_overlap", "Sevo-opioid TPR overlap", "sevo", cfg.sevo_opioid_tpr_overlap, min_val=0.0, max_val=1.0),
     ]
     return tiva_specs + sevo_specs
 
@@ -338,45 +556,6 @@ def _load_retained_pools() -> tuple[list[Any], list[Any], list[Any], list[Any], 
     return tiva_pool, sevo_ind_pool, sevo_all, tiva_maint_pool, sevo_maint_pool
 
 
-def _eval_tiva_maint_only(
-    override: dict[str, Any] | None,
-    tiva_maint_pool: list[Any],
-    executor: ProcessPoolExecutor,
-) -> tuple[int, float, float, float, float]:
-    res = _run_pool_persistent(
-        executor, "tiva", tiva_maint_pool, 1.0, override or {},
-        induction_only=False, maint_open_supine=True,
-    )
-    paired = [r for r in res if "exclusion" not in r and r.get("maintenance") and r.get("before_incision")]
-    om, ose = _mean_se([r["maintenance"]["map"]["predicted"] - r["maintenance"]["map"]["observed"] for r in paired])
-    rm, rse = _mean_se([
-        (r["maintenance"]["map"]["predicted"] - r["before_incision"]["map"]["predicted"])
-        - (r["maintenance"]["map"]["observed"] - r["before_incision"]["map"]["observed"])
-        for r in paired
-    ])
-    return len(paired), om, ose, rm, rse
-
-
-def _eval_sevo_maint_only(
-    override: dict[str, Any] | None,
-    sevo_maint_pool: list[Any],
-    executor: ProcessPoolExecutor,
-) -> tuple[int, float, float]:
-    res = _run_pool_persistent(
-        executor, "sevo", sevo_maint_pool, 1.0, override or {},
-        induction_only=False,
-    )
-    ext: list[float] = []
-    for r in res:
-        if "exclusion" not in r and not r["treated"] and r.get("maintenance"):
-            m = r["maintenance"]["map"]
-            ext.append(float(m["predicted"] - m["observed"]) if isinstance(m, dict) else float(m))
-        elif r.get("maintenance_no_bis") and r["maintenance_no_bis"].get("maintenance"):
-            ext.append(float(r["maintenance_no_bis"]["maintenance"]["map"]))
-    em, ese = _mean_se(ext)
-    return len(ext), em, ese
-
-
 def _eval_tiva_config(
     override: dict[str, Any] | None,
     tiva_pool: list[Any],
@@ -392,7 +571,10 @@ def _eval_tiva_config(
 ) -> dict[str, Any]:
     ov = override or {}
     lit = evaluate_anasim_literature(
-        hemo_overrides=ov or None, workers=min(12, workers), include_sevo=False, executor=executor,
+        hemo_overrides=ov or None,
+        workers=min(12, workers),
+        include_sevo=bool(run_sevo_ind),
+        executor=executor,
     )
     ind_only = mode == "quick"
     # Dispatch TIVA and Sevo-induction cases in a single longest-first pool pass so short induction
@@ -425,15 +607,43 @@ def _eval_tiva_config(
         sevo_ind_m = extract_vitaldb_sevo_metrics({"rows": sevo_rows, "exclusions": []}, fast_se_from=fast_sevo_se)
 
     j_tiva = float(lit["tiva_summary"]["J_lit"] + tiva_m["J_TIVA_vitaldb"])
-    return {
+    out: dict[str, Any] = {
         "J_TIVA": j_tiva,
         "J_TIVA_lit": float(lit["tiva_summary"]["J_lit"]),
         "J_TIVA_vdb": float(tiva_m["J_TIVA_vitaldb"]),
         "max_abs_z": float(lit["tiva_summary"]["max_abs_z"]),
-        "lit_rows": {r["arm_id"]: {"model_pct": r["model_pct"], "obs_pct": r["observed_pct"], "se_pct": r["se_pct"], "z3": r["z_tau3"]} for r in lit["tiva_rows"]},
+        "lit_rows": {
+            r["arm_id"]: {
+                "model_pct": r["model_pct"],
+                "obs_pct": r["observed_pct"],
+                "se_pct": r["se_pct"],
+                "weight": float(r["weight"]),
+                "z3": r["z_tau3"],
+                "hr_delta_bpm": r.get("hr_delta_bpm"),
+            }
+            for r in lit["tiva_rows"]
+        },
+        "prop_only_hr_summary": lit.get("prop_only_hr_summary"),
         "tiva_vdb": tiva_m,
         "sevo_ind_vdb": sevo_ind_m,
     }
+    if run_sevo_ind and "sevo_rows" in lit:
+        out["J_sevo_lit"] = float(lit["sevo_summary"]["J_lit"])
+        out["sevo_lit_rows"] = {
+            r["arm_id"]: {
+                "model_pct": r["model_pct"],
+                "obs_pct": r["observed_pct"],
+                "se_pct": r["se_pct"],
+                "weight": float(r["weight"]),
+                "z3": r["z_tau3"],
+            }
+            for r in lit["sevo_rows"]
+        }
+    return out
+
+
+def _safe_vdb_term(val: float, se: float) -> float:
+    return float((val**2) / (se**2 + TAU_V**2)) if (math.isfinite(val) and math.isfinite(se)) else float("inf")
 
 
 def _eval_sevo_config(
@@ -459,8 +669,8 @@ def _eval_sevo_config(
     rows = [r for r in sevo_res if "exclusion" not in r]
     excls = [r for r in sevo_res if "exclusion" in r]
     sevo_m = extract_vitaldb_sevo_metrics({"rows": rows, "exclusions": excls}, fast_se_from=fast_sevo_se)
-    j_vdb = sevo_m["J_sevo_vitaldb"] if not ind_only else float(
-        (sevo_m["induction_map"][0] ** 2) / (sevo_m["induction_map"][1] ** 2 + TAU_V**2)
+    j_vdb = sevo_m["J_sevo_vitaldb"] if not ind_only else _safe_vdb_term(
+        float(sevo_m["induction_map"][0]), float(sevo_m["induction_map"][1])
     )
     j_sevo = float(lit["sevo_summary"]["J_lit"] + j_vdb)
     return {
@@ -468,7 +678,16 @@ def _eval_sevo_config(
         "J_sevo_lit": float(lit["sevo_summary"]["J_lit"]),
         "J_sevo_vdb": j_vdb,
         "max_abs_z": float(lit["sevo_summary"]["max_abs_z"]),
-        "lit_rows": {r["arm_id"]: {"model_pct": r["model_pct"], "obs_pct": r["observed_pct"], "se_pct": r["se_pct"], "z3": r["z_tau3"]} for r in lit["sevo_rows"]},
+        "lit_rows": {
+            r["arm_id"]: {
+                "model_pct": r["model_pct"],
+                "obs_pct": r["observed_pct"],
+                "se_pct": r["se_pct"],
+                "weight": float(r["weight"]),
+                "z3": r["z_tau3"],
+            }
+            for r in lit["sevo_rows"]
+        },
         "sevo_vdb": sevo_m,
     }
 
@@ -480,6 +699,10 @@ def _tiva_target_vector(res: dict[str, Any]) -> dict[str, tuple[float, float]]:
     lr = res["lit_rows"]
     for aid, r in lr.items():
         out[f"lit:{aid}"] = (float(r["model_pct"]), math.hypot(float(r["se_pct"]), TAU_PRIMARY))
+    ph = res.get("prop_only_hr_summary")
+    if ph and math.isfinite(_as_float(ph.get("weighted_mean_hr_err_bpm"))):
+        out["lit:prop_only_hr_bias"] = (_as_float(ph["weighted_mean_hr_err_bpm"]), TAU_V)
+        out["lit:prop_only_hr_mae"] = (_as_float(ph["weighted_hr_mae_bpm"]), TAU_V)
     vm = res["tiva_vdb"]
     for pk, label in (
         ("1-2 min", "vdb:1-2m"),
@@ -487,47 +710,137 @@ def _tiva_target_vector(res: dict[str, Any]) -> dict[str, tuple[float, float]]:
         ("5-10 min", "vdb:5-10m"),
         ("from 10 min", "vdb:>=10m"),
     ):
-        val, se = vm["period_map"][pk]
-        out[label] = (float(val), math.hypot(float(se), TAU_V))
-    out["vdb:overall"] = (float(vm["overall_map"][0]), math.hypot(float(vm["overall_map"][1]), TAU_V))
-    out["vdb:untreated"] = (float(vm["untreated_map"][0]), math.hypot(float(vm["untreated_map"][1]), TAU_V))
+        val, se = _as_float(vm["period_map"][pk][0]), _as_float(vm["period_map"][pk][1])
+        out[label] = (val, math.hypot(se, TAU_V))
+    out["vdb:overall"] = (_as_float(vm["overall_map"][0]), math.hypot(_as_float(vm["overall_map"][1]), TAU_V))
+    out["vdb:untreated"] = (_as_float(vm["untreated_map"][0]), math.hypot(_as_float(vm["untreated_map"][1]), TAU_V))
     # Age >= 70 vs <45 and hypertensive vs normotensive contrasts
-    a70, a70_se = vm["subgroups"]["age_ge_70"]
-    a45, a45_se = vm["subgroups"]["age_lt_45"]
-    out["vdb:age>=70"] = (float(a70), math.hypot(float(a70_se), TAU_V))
-    out["vdb:age70-lt45"] = (float(a70 - a45), math.hypot(math.hypot(a70_se, a45_se), TAU_V))
-    htn, htn_se = vm["subgroups"]["hypertensive"]
-    ntn, ntn_se = vm["subgroups"]["normotensive"]
-    out["vdb:htn"] = (float(htn), math.hypot(float(htn_se), TAU_V))
-    out["vdb:htn-ntn"] = (float(htn - ntn), math.hypot(math.hypot(htn_se, ntn_se), TAU_V))
-    hr_m, hr_se = vm["hr_3_10m_median"]
-    out["vdb:hr_3-10m"] = (float(hr_m), math.hypot(float(hr_se), TAU_V))
-    hr_pk, hr_pk_se = vm["hr_3_10m_peak30s"]
-    out["vdb:hr_peak30s"] = (float(hr_pk), math.hypot(float(hr_pk_se), TAU_V))
-    if math.isfinite(vm["open_supine_maint_map"][0]):
-        om, ose = vm["open_supine_maint_map"]
-        out["vdb:maint_open"] = (float(om), math.hypot(float(ose), TAU_V))
-        rm, rse = vm["open_supine_surg_rise_err"]
-        out["vdb:surg_rise"] = (float(rm), math.hypot(float(rse), TAU_V))
+    a70, a70_se = _as_float(vm["subgroups"]["age_ge_70"][0]), _as_float(vm["subgroups"]["age_ge_70"][1])
+    a45, a45_se = _as_float(vm["subgroups"]["age_lt_45"][0]), _as_float(vm["subgroups"]["age_lt_45"][1])
+    out["vdb:age>=70"] = (a70, math.hypot(a70_se, TAU_V))
+    out["vdb:age70-lt45"] = (a70 - a45, math.hypot(math.hypot(a70_se, a45_se), TAU_V))
+    htn, htn_se = _as_float(vm["subgroups"]["hypertensive"][0]), _as_float(vm["subgroups"]["hypertensive"][1])
+    ntn, ntn_se = _as_float(vm["subgroups"]["normotensive"][0]), _as_float(vm["subgroups"]["normotensive"][1])
+    out["vdb:htn"] = (htn, math.hypot(htn_se, TAU_V))
+    out["vdb:htn-ntn"] = (htn - ntn, math.hypot(math.hypot(htn_se, ntn_se), TAU_V))
+    hr_m, hr_se = _as_float(vm["hr_3_10m_median"][0]), _as_float(vm["hr_3_10m_median"][1])
+    out["vdb:hr_3-10m"] = (hr_m, math.hypot(hr_se, TAU_V))
+    hr_pk, hr_pk_se = _as_float(vm["hr_3_10m_peak30s"][0]), _as_float(vm["hr_3_10m_peak30s"][1])
+    out["vdb:hr_peak30s"] = (hr_pk, math.hypot(hr_pk_se, TAU_V))
+    ph_m, ph_se = _as_float(vm["hr_pre_intub"][0]), _as_float(vm["hr_pre_intub"][1])
+    if math.isfinite(ph_m):
+        out["vdb:hr_pre_intub"] = (ph_m, math.hypot(ph_se, TAU_V))
+    om, ose = _as_float(vm["open_supine_maint_map"][0]), _as_float(vm["open_supine_maint_map"][1])
+    rm, rse = _as_float(vm["open_supine_surg_rise_err"][0]), _as_float(vm["open_supine_surg_rise_err"][1])
+    if math.isfinite(om) and math.isfinite(rm):
+        out["vdb:maint_open"] = (om, math.hypot(ose, TAU_V))
+        out["vdb:surg_rise"] = (rm, math.hypot(rse, TAU_V))
     if res.get("sevo_ind_vdb") is not None:
-        sm, sse = res["sevo_ind_vdb"]["induction_map"]
-        out["vdb:sevo_ind"] = (float(sm), math.hypot(float(sse), TAU_V))
+        sm, sse = _as_float(res["sevo_ind_vdb"]["induction_map"][0]), _as_float(res["sevo_ind_vdb"]["induction_map"][1])
+        out["vdb:sevo_ind"] = (sm, math.hypot(sse, TAU_V))
+        su, suse = _as_float(res["sevo_ind_vdb"]["untreated_induction_map"][0]), _as_float(res["sevo_ind_vdb"]["untreated_induction_map"][1])
+        out["vdb:sevo_ind_untreated"] = (su, math.hypot(suse, TAU_V))
+        sh, shse = _as_float(res["sevo_ind_vdb"]["hr_pre_intub"][0]), _as_float(res["sevo_ind_vdb"]["hr_pre_intub"][1])
+        if math.isfinite(sh):
+            out["vdb:sevo_hr_pre_intub"] = (sh, math.hypot(shse, TAU_V))
     return out
 
 
 def _sevo_target_vector(res: dict[str, Any]) -> dict[str, tuple[float, float]]:
     out: dict[str, tuple[float, float]] = {}
     for aid, r in res["lit_rows"].items():
-        out[f"lit:{aid}"] = (float(r["model_pct"]), math.hypot(float(r["se_pct"]), TAU_PRIMARY))
+        out[f"lit:{aid}"] = (_as_float(r["model_pct"]), math.hypot(_as_float(r["se_pct"]), TAU_PRIMARY))
     sm = res["sevo_vdb"]
-    im, ise = sm["induction_map"]
-    out["vdb:sevo_ind"] = (float(im), math.hypot(float(ise), TAU_V))
-    um, use = sm["untreated_induction_map"]
-    out["vdb:sevo_ind_untreated"] = (float(um), math.hypot(float(use), TAU_V))
-    if math.isfinite(sm["ext_maint_all_map"][0]):
-        em, ese = sm["ext_maint_all_map"]
-        out["vdb:sevo_ext_maint"] = (float(em), math.hypot(float(ese), TAU_V))
+    im, ise = _as_float(sm["induction_map"][0]), _as_float(sm["induction_map"][1])
+    out["vdb:sevo_ind"] = (im, math.hypot(ise, TAU_V))
+    um, use = _as_float(sm["untreated_induction_map"][0]), _as_float(sm["untreated_induction_map"][1])
+    out["vdb:sevo_ind_untreated"] = (um, math.hypot(use, TAU_V))
+    sh, shse = _as_float(sm["hr_pre_intub"][0]), _as_float(sm["hr_pre_intub"][1])
+    if math.isfinite(sh):
+        out["vdb:sevo_hr_pre_intub"] = (sh, math.hypot(shse, TAU_V))
+    em, ese = _as_float(sm["ext_maint_all_map"][0]), _as_float(sm["ext_maint_all_map"][1])
+    if math.isfinite(em):
+        out["vdb:sevo_ext_maint"] = (em, math.hypot(ese, TAU_V))
     return out
+
+
+def _tiva_objective_residuals(
+    res: dict[str, Any],
+    *,
+    include_maint: bool | None = None,
+) -> dict[str, float]:
+    """Exact objective-weighted residual vector r such that sum(r**2) == J_TIVA."""
+    out: dict[str, float] = {}
+    for aid, r in res["lit_rows"].items():
+        w = _as_float(r.get("weight", 1.0))
+        denom = math.hypot(_as_float(r["se_pct"]), TAU_PRIMARY)
+        out[f"lit:{aid}"] = math.sqrt(w) * (_as_float(r["model_pct"]) - _as_float(r["obs_pct"])) / denom
+    vm = res["tiva_vdb"]
+    for pk, label in (
+        ("1-2 min", "vdb:1-2m"),
+        ("2-5 min", "vdb:2-5m"),
+        ("5-10 min", "vdb:5-10m"),
+        ("from 10 min", "vdb:>=10m"),
+    ):
+        val, se = _as_float(vm["period_map"][pk][0]), _as_float(vm["period_map"][pk][1])
+        out[label] = val / math.hypot(se, TAU_V)
+    hr_m, hr_se = _as_float(vm["hr_3_10m_median"][0]), _as_float(vm["hr_3_10m_median"][1])
+    out["vdb:hr_3-10m"] = hr_m / math.hypot(hr_se, TAU_V)
+    om = _as_float(vm["open_supine_maint_map"][0])
+    ose = _as_float(vm["open_supine_maint_map"][1])
+    rm = _as_float(vm["open_supine_surg_rise_err"][0])
+    rse = _as_float(vm["open_supine_surg_rise_err"][1])
+    want_maint = (math.isfinite(om) and math.isfinite(rm)) if include_maint is None else bool(include_maint)
+    if want_maint:
+        out["vdb:maint_open"] = om / math.hypot(ose, TAU_V)
+        out["vdb:surg_rise"] = rm / math.hypot(rse, TAU_V)
+    return out
+
+
+def _tiva_cross_sevo_objective_residuals(res: dict[str, Any]) -> dict[str, float]:
+    """Cross-domain sevoflurane objective residuals (sevo lit + sevo induction) evaluated on TIVA runs."""
+    out: dict[str, float] = {}
+    sevo_lit = res.get("sevo_lit_rows")
+    if isinstance(sevo_lit, dict):
+        for aid, r in sevo_lit.items():
+            w = _as_float(r.get("weight", 1.0))
+            denom = math.hypot(_as_float(r["se_pct"]), TAU_PRIMARY)
+            out[f"sevo_lit:{aid}"] = math.sqrt(w) * (_as_float(r["model_pct"]) - _as_float(r["obs_pct"])) / denom
+    sevo_ind = res.get("sevo_ind_vdb")
+    if isinstance(sevo_ind, dict) and "induction_map" in sevo_ind:
+        im, ise = _as_float(sevo_ind["induction_map"][0]), _as_float(sevo_ind["induction_map"][1])
+        out["vdb:sevo_ind"] = im / math.hypot(ise, TAU_V)
+    return out
+
+
+def _sevo_objective_residuals(
+    res: dict[str, Any],
+    *,
+    include_maint: bool | None = None,
+) -> dict[str, float]:
+    """Exact objective-weighted residual vector r such that sum(r**2) == J_sevo."""
+    out: dict[str, float] = {}
+    for aid, r in res["lit_rows"].items():
+        w = _as_float(r.get("weight", 1.0))
+        denom = math.hypot(_as_float(r["se_pct"]), TAU_PRIMARY)
+        out[f"lit:{aid}"] = math.sqrt(w) * (_as_float(r["model_pct"]) - _as_float(r["obs_pct"])) / denom
+    sm = res["sevo_vdb"]
+    im, ise = _as_float(sm["induction_map"][0]), _as_float(sm["induction_map"][1])
+    out["vdb:sevo_ind"] = im / math.hypot(ise, TAU_V)
+    em = _as_float(sm["ext_maint_all_map"][0])
+    ese = _as_float(sm["ext_maint_all_map"][1])
+    want_maint = math.isfinite(em) if include_maint is None else bool(include_maint)
+    if want_maint:
+        out["vdb:sevo_ext_maint"] = em / math.hypot(ese, TAU_V)
+    return out
+
+
+def _objective_shifts(base_r: dict[str, float], pert_r: dict[str, float]) -> dict[str, float]:
+    return {
+        k: round(pert_r[k] - base_r[k], 5)
+        for k in base_r
+        if k in pert_r and math.isfinite(base_r[k]) and math.isfinite(pert_r[k])
+    }
 
 
 def _signed_shifts(base_vec: dict[str, tuple[float, float]], pert_vec: dict[str, tuple[float, float]]) -> dict[str, float]:
@@ -538,170 +851,54 @@ def _signed_shifts(base_vec: dict[str, tuple[float, float]], pert_vec: dict[str,
     return out
 
 
-def _tiva_guardrail_ok(base_res: dict[str, Any], cand_res: dict[str, Any]) -> bool:
-    vm = cand_res["tiva_vdb"]
-    bvm = base_res["tiva_vdb"]
-    if abs(vm["overall_map"][0]) > 2.0:
-        return False
-    if max(abs(v[0]) for v in vm["subgroups"].values()) > 2.0:
-        return False
-    if abs(vm["untreated_map"][0]) > abs(bvm["untreated_map"][0]) + 0.15:
-        return False
-    if max(abs(v[0]) for v in vm["period_map"].values()) > 3.0:
-        return False
-    if abs(vm["hr_3_10m_median"][0]) > 2.0:
-        return False
-    if math.isfinite(vm["hr_pre_intub"][0]) and abs(vm["hr_pre_intub"][0]) > 2.5:
-        return False
-    if math.isfinite(vm["open_supine_maint_map"][0]):
-        if abs(vm["open_supine_maint_map"][0]) > 3.0 or abs(vm["open_supine_surg_rise_err"][0]) > 3.0:
-            return False
-    if cand_res.get("sevo_ind_vdb") is not None and base_res.get("sevo_ind_vdb") is not None:
-        if abs(cand_res["sevo_ind_vdb"]["induction_map"][0]) > 2.5:
-            return False
-        if abs(cand_res["sevo_ind_vdb"]["untreated_induction_map"][0]) > abs(base_res["sevo_ind_vdb"]["untreated_induction_map"][0]) + 0.15:
-            return False
-    if cand_res["max_abs_z"] > max(3.0, base_res["max_abs_z"]) + 0.05:
-        return False
-    return True
+def _tiva_guardrail_ok(
+    base_res: dict[str, Any],
+    cand_res: dict[str, Any],
+    *,
+    frozen_peak_hr: float | None = None,
+    require_maint: bool | None = None,
+) -> bool:
+    cand_base_pk = _as_float(base_res["tiva_vdb"]["hr_3_10m_peak30s"][0])
+    hist_pk = float(HISTORICAL_FROZEN_TIVA_PEAK30S_HR_BIAS)
+    if frozen_peak_hr is not None:
+        base_pk = max(hist_pk, _as_float(frozen_peak_hr))
+    else:
+        base_pk = max(hist_pk, cand_base_pk) if math.isfinite(cand_base_pk) else hist_pk
+    req_maint = (
+        math.isfinite(_as_float(base_res["tiva_vdb"]["open_supine_maint_map"][0]))
+        if require_maint is None
+        else bool(require_maint)
+    )
+    ok, _ = evaluate_tiva_guardrails(
+        cand_res["tiva_vdb"],
+        lit_max_abs_z=_as_float(cand_res["max_abs_z"]),
+        prop_only_hr_summary=cand_res.get("prop_only_hr_summary"),
+        sevo_ind_m=cand_res.get("sevo_ind_vdb"),
+        baseline_peak_30s_hr=base_pk,
+        require_maint=req_maint,
+        require_pre_intub_hr=True,
+    )
+    return ok
 
 
-def _sevo_guardrail_ok(base_res: dict[str, Any], cand_res: dict[str, Any]) -> bool:
-    sm = cand_res["sevo_vdb"]
-    bsm = base_res["sevo_vdb"]
-    if abs(sm["induction_map"][0]) > 2.5:
-        return False
-    if abs(sm["untreated_induction_map"][0]) > abs(bsm["untreated_induction_map"][0]) + 0.15:
-        return False
-    if math.isfinite(sm["ext_maint_all_map"][0]) and abs(sm["ext_maint_all_map"][0]) > 3.0:
-        return False
-    if cand_res["max_abs_z"] > max(3.0, base_res["max_abs_z"]) + 0.05:
-        return False
-    return True
-
-
-def parse_shard_spec(raw: str) -> tuple[int, int]:
-    """Parse a 1-indexed shard spec of the form 'K/N' (e.g., '1/2')."""
-    parts = raw.strip().split("/")
-    if len(parts) != 2:
-        raise ValueError(f"Invalid --shard value {raw!r}; expected K/N (e.g., 1/2)")
-    idx, total = int(parts[0]), int(parts[1])
-    if total < 1 or idx < 1 or idx > total:
-        raise ValueError(f"Invalid --shard value {raw!r}; require 1 <= K <= N")
-    return idx, total
-
-
-def slice_specs(specs: list[ParamSpec], shard_idx: int, shard_total: int) -> list[ParamSpec]:
-    """Partition parameter specs into ``shard_total`` balanced contiguous shards (1-indexed)."""
-    n = len(specs)
-    base, rem = divmod(n, shard_total)
-    start = (shard_idx - 1) * base + min(shard_idx - 1, rem)
-    end = start + base + (1 if shard_idx <= rem else 0)
-    return specs[start:end]
-
-
-def compute_local_optimality(entries: list[dict[str, Any]]) -> dict[str, Any]:
-    """Summarize the largest guardrail-safe reduction in composite J across parameter entries."""
-    best_abs = 0.0
-    best_rel = 0.0
-    best_move: dict[str, Any] | None = None
-    for entry in entries:
-        for side in ("low", "high"):
-            res = entry.get(side)
-            if not res or not res.get("guardrails_ok"):
-                continue
-            d_j = float(res["delta_J"])
-            rel_j = float(res["rel_delta_J"])
-            if (-d_j) > best_abs:
-                best_abs = -d_j
-                best_rel = -rel_j
-                best_move = {
-                    "key": entry["key"],
-                    "side": side,
-                    "delta_J": round(d_j, 3),
-                    "rel_delta_J": round(rel_j, 4),
-                }
-    return {
-        "max_guardrail_safe_abs_reduction": round(best_abs, 3),
-        "max_guardrail_safe_rel_reduction": round(best_rel, 4),
-        "best_move": best_move,
-    }
-
-
-def merge_shard_payloads(shards: list[dict[str, Any]]) -> dict[str, Any]:
-    """Merge sharded sensitivity payloads into one canonical sensitivity JSON payload."""
-    if not shards:
-        raise ValueError("No shard payloads supplied to merge")
-    modes = {s.get("mode") for s in shards}
-    if len(modes) != 1:
-        raise ValueError(f"Cannot merge shards with mixed modes: {sorted(str(m) for m in modes)}")
-    mode = str(next(iter(modes)))
-    all_specs = build_param_specs()
-
-    merged: dict[str, Any] = {"generated": utc_date(), "mode": mode}
-    for domain, j_key in (("tiva", "J_TIVA"), ("sevo", "J_sevo")):
-        dom_shards = [s[domain] for s in shards if domain in s]
-        if not dom_shards:
-            continue
-        baseline = dom_shards[0]["baseline"]
-        base_j = float(baseline[j_key])
-        for ds in dom_shards[1:]:
-            other_j = float(ds["baseline"][j_key])
-            if abs(other_j - base_j) > 1e-4:
-                raise ValueError(
-                    f"Shard baseline mismatch for {domain}: {base_j:.6f} vs {other_j:.6f}"
-                )
-        by_key: dict[str, dict[str, Any]] = {}
-        for ds in dom_shards:
-            for entry in ds["parameters"]:
-                k = str(entry["key"])
-                if k in by_key:
-                    raise ValueError(f"Duplicate parameter {k!r} across {domain} shards")
-                by_key[k] = entry
-        expected_keys = [
-            s.key for s in all_specs
-            if s.domain == domain and (mode != "quick" or s.key != "_tonic_svr_fraction")
-        ]
-        missing = [k for k in expected_keys if k not in by_key]
-        if missing:
-            raise ValueError(f"Missing {domain} parameters when merging shards: {missing}")
-        extra = [k for k in by_key if k not in expected_keys]
-        if extra:
-            raise ValueError(f"Unexpected {domain} parameters when merging shards: {extra}")
-        ordered = [by_key[k] for k in expected_keys]
-        merged[domain] = {
-            "baseline": baseline,
-            "parameters": ordered,
-            "local_optimality": compute_local_optimality(ordered),
-        }
-    return merged
-
-
-def _eval_tiva_maint_patch(
-    base_tiva: dict[str, Any],
-    override: dict[str, Any],
-    tiva_maint_pool: list[Any],
-    executor: ProcessPoolExecutor,
-) -> dict[str, Any]:
-    """Evaluate a maintenance-only TIVA override (e.g. _tonic_svr_fraction) against baseline."""
-    cand = json.loads(json.dumps(base_tiva))
-    bvm = base_tiva["tiva_vdb"]
-    b_om, b_ose = float(bvm["open_supine_maint_map"][0]), float(bvm["open_supine_maint_map"][1])
-    b_rm, b_rse = float(bvm["open_supine_surg_rise_err"][0]), float(bvm["open_supine_surg_rise_err"][1])
-    old_maint_j = (b_om**2) / (b_ose**2 + TAU_V**2) + (b_rm**2) / (b_rse**2 + TAU_V**2)
-
-    n_open, om, ose, rm, rse = _eval_tiva_maint_only(override, tiva_maint_pool, executor)
-    new_maint_j = (om**2) / (ose**2 + TAU_V**2) + (rm**2) / (rse**2 + TAU_V**2)
-    cvm = cand["tiva_vdb"]
-    cvm["open_supine_n"] = n_open
-    cvm["open_supine_maint_map"] = [om, ose]
-    cvm["open_supine_surg_rise_err"] = [rm, rse]
-    cvm["J_TIVA_vitaldb_terms"]["open_supine_maint_map"] = round((om**2) / (ose**2 + TAU_V**2), 4)
-    cvm["J_TIVA_vitaldb_terms"]["open_supine_surg_rise"] = round((rm**2) / (rse**2 + TAU_V**2), 4)
-    cvm["J_TIVA_vitaldb"] = float(bvm["J_TIVA_vitaldb"] - old_maint_j + new_maint_j)
-    cand["J_TIVA_vdb"] = float(cvm["J_TIVA_vitaldb"])
-    cand["J_TIVA"] = float(cand["J_TIVA_lit"] + cand["J_TIVA_vdb"])
-    return cand
+def _sevo_guardrail_ok(
+    base_res: dict[str, Any],
+    cand_res: dict[str, Any],
+    *,
+    require_maint: bool | None = None,
+) -> bool:
+    req_maint = (
+        math.isfinite(_as_float(base_res["sevo_vdb"]["ext_maint_all_map"][0]))
+        if require_maint is None
+        else bool(require_maint)
+    )
+    ok, _ = evaluate_sevo_guardrails(
+        cand_res["sevo_vdb"],
+        lit_max_abs_z=_as_float(cand_res["max_abs_z"]),
+        require_ext_maint=req_maint,
+        require_pre_intub_hr=True,
+    )
+    return ok
 
 
 def main() -> None:
@@ -709,46 +906,42 @@ def main() -> None:
     ap.add_argument("--mode", choices=("quick", "final"), default="quick")
     ap.add_argument("--domain", choices=("both", "tiva", "sevo"), default="both")
     ap.add_argument("--workers", type=int, default=min(16, os.cpu_count() or 8))
-    ap.add_argument("--merge-quick", type=Path, default=None, help="Reuse exact induction & literature results from sensitivity_quick.json in final mode")
-    ap.add_argument("--shard", type=str, default=None, help="Evaluate 1-indexed shard K/N of a single domain (requires --domain tiva or sevo)")
-    ap.add_argument("--merge-shards", type=Path, nargs="+", default=None, help="Merge sharded sensitivity JSON outputs into --out without simulating")
+    ap.add_argument("--base-override", type=str, default=None, help="JSON dict of base overrides to center perturbations around")
     ap.add_argument("--out", type=Path, default=None)
     args = ap.parse_args()
 
-    if args.merge_shards:
-        shards = [json.loads(p.read_text(encoding="utf-8")) for p in args.merge_shards]
-        merged = merge_shard_payloads(shards)
-        out_path = args.out or (RESULTS_DIR / f"sensitivity_{merged['mode']}.json")
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(sanitize_json(merged), indent=2, allow_nan=False) + "\n", encoding="utf-8")
-        print(f"Merged {len(shards)} sensitivity shards -> {out_path}", flush=True)
-        return
-
-    shard_spec: tuple[int, int] | None = None
-    if args.shard is not None:
-        if args.domain == "both":
-            raise SystemExit("--shard requires --domain tiva or --domain sevo")
-        shard_spec = parse_shard_spec(args.shard)
+    base_ov: dict[str, Any] = json.loads(args.base_override) if args.base_override else {}
 
     t_start = time.perf_counter()
     tiva_pool, sevo_ind_pool, sevo_ext_pool, tiva_maint_pool, sevo_maint_pool = _load_retained_pools()
     tiva_maint_ids = {int(item[0]["caseid"]) for item in tiva_maint_pool}
     sevo_maint_ids = {int(item[0]["caseid"]) for item in sevo_maint_pool}
+    fingerprint = compute_sensitivity_fingerprint(
+        base_ov or None,
+        tiva_pool,
+        sevo_ext_pool,
+        sevo_ind_pool=sevo_ind_pool,
+        tiva_maint_pool=tiva_maint_pool,
+        sevo_maint_pool=sevo_maint_pool,
+    )
+    frozen_peak_hr = _load_frozen_peak_hr()
     print(
         f"Loaded retained pools: TIVA={len(tiva_pool)} (maint={len(tiva_maint_pool)}), "
-        f"Sevo_ind={len(sevo_ind_pool)}, Sevo_ext={len(sevo_ext_pool)} (maint={len(sevo_maint_pool)})",
+        f"Sevo_ind={len(sevo_ind_pool)}, Sevo_ext={len(sevo_ext_pool)} (maint={len(sevo_maint_pool)}) "
+        f"[fp={fingerprint}]",
         flush=True,
     )
 
-    quick_data = json.loads(args.merge_quick.read_text(encoding="utf-8")) if args.merge_quick else None
-    if quick_data is not None and args.mode != "final":
-        raise SystemExit("--merge-quick is only valid with --mode final")
-
-    specs = build_param_specs()
+    specs = build_param_specs(base_override=base_ov or None)
+    if (args.domain != "both" or bool(base_ov)) and args.out is None:
+        raise SystemExit(
+            "Partial or --base-override runs require explicit --out "
+            "to avoid overwriting canonical sensitivity_<mode>.json"
+        )
     out_path = args.out or (RESULTS_DIR / f"sensitivity_{args.mode}.json")
-    payload: dict[str, Any] = {"generated": utc_date(), "mode": args.mode}
-    if shard_spec is not None:
-        payload["shard"] = {"domain": args.domain, "index": shard_spec[0], "total": shard_spec[1]}
+    payload: dict[str, Any] = {"generated": utc_date(), "mode": args.mode, "fingerprint": fingerprint}
+    if base_ov:
+        payload["base_override"] = base_ov
 
     with ProcessPoolExecutor(max_workers=args.workers) as executor:
         if args.domain in ("both", "tiva"):
@@ -756,42 +949,26 @@ def main() -> None:
                 s for s in specs
                 if s.domain == "tiva" and (args.mode != "quick" or s.key != "_tonic_svr_fraction")
             ]
-            if shard_spec is not None and args.domain == "tiva":
-                tiva_specs = slice_specs(tiva_specs, shard_spec[0], shard_spec[1])
-                print(
-                    f"TIVA shard {shard_spec[0]}/{shard_spec[1]}: {len(tiva_specs)} parameters "
-                    f"({tiva_specs[0].key} .. {tiva_specs[-1].key})",
-                    flush=True,
-                )
             t0 = time.perf_counter()
-            if quick_data is not None:
-                base_tiva = json.loads(json.dumps(quick_data["tiva"]["baseline"]))
-                n_open, b_om, b_ose, b_rm, b_rse = _eval_tiva_maint_only(None, tiva_maint_pool, executor)
-                b_maint_j = (b_om**2) / (b_ose**2 + TAU_V**2) + (b_rm**2) / (b_rse**2 + TAU_V**2)
-                base_tiva["tiva_vdb"]["open_supine_n"] = n_open
-                base_tiva["tiva_vdb"]["open_supine_maint_map"] = [b_om, b_ose]
-                base_tiva["tiva_vdb"]["open_supine_surg_rise_err"] = [b_rm, b_rse]
-                base_tiva["tiva_vdb"]["J_TIVA_vitaldb_terms"]["open_supine_maint_map"] = round((b_om**2) / (b_ose**2 + TAU_V**2), 4)
-                base_tiva["tiva_vdb"]["J_TIVA_vitaldb_terms"]["open_supine_surg_rise"] = round((b_rm**2) / (b_rse**2 + TAU_V**2), 4)
-                base_tiva["tiva_vdb"]["J_TIVA_vitaldb"] = float(base_tiva["tiva_vdb"]["J_TIVA_vitaldb"] + b_maint_j)
-                base_tiva["J_TIVA_vdb"] = float(base_tiva["tiva_vdb"]["J_TIVA_vitaldb"])
-                base_tiva["J_TIVA"] = float(base_tiva["J_TIVA_lit"] + base_tiva["J_TIVA_vdb"])
-                quick_tiva_map = {p["key"]: p for p in quick_data["tiva"]["parameters"]}
-            else:
-                base_tiva = _eval_tiva_config(
-                    None, tiva_pool, sevo_ind_pool, mode=args.mode, workers=args.workers,
-                    executor=executor, tiva_maint_ids=tiva_maint_ids,
-                )
-                quick_tiva_map = {}
+            base_tiva = _eval_tiva_config(
+                base_ov or None, tiva_pool, sevo_ind_pool, mode=args.mode, workers=args.workers,
+                executor=executor, tiva_maint_ids=tiva_maint_ids,
+            )
             base_vec = _tiva_target_vector(base_tiva)
+            req_maint = args.mode == "final"
+            base_r = _tiva_objective_residuals(base_tiva, include_maint=req_maint)
+            base_cross_r = _tiva_cross_sevo_objective_residuals(base_tiva)
+            base_tiva_ok = _tiva_guardrail_ok(
+                base_tiva, base_tiva, frozen_peak_hr=frozen_peak_hr, require_maint=req_maint
+            )
             print(
                 f"TIVA baseline ({args.mode}): J_TIVA={base_tiva['J_TIVA']:.2f} "
-                f"(lit {base_tiva['J_TIVA_lit']:.2f}, vdb {base_tiva['J_TIVA_vdb']:.2f}) ({time.perf_counter()-t0:.1f}s)",
+                f"(lit {base_tiva['J_TIVA_lit']:.2f}, vdb {base_tiva['J_TIVA_vdb']:.2f}, ok={base_tiva_ok}) "
+                f"({time.perf_counter()-t0:.1f}s)",
                 flush=True,
             )
 
             tiva_entries: list[dict[str, Any]] = []
-
             for idx, spec in enumerate(tiva_specs, start=1):
                 entry: dict[str, Any] = {
                     "key": spec.key, "label": spec.label, "base": spec.base_desc,
@@ -801,49 +978,29 @@ def main() -> None:
                     if ov is None:
                         continue
                     t0 = time.perf_counter()
-                    if quick_data is not None:
-                        _, om, ose, rm, rse = _eval_tiva_maint_only(ov, tiva_maint_pool, executor)
-                        maint_j = (om**2) / (ose**2 + TAU_V**2) + (rm**2) / (rse**2 + TAU_V**2)
-                        if spec.key in quick_tiva_map and quick_tiva_map[spec.key].get(side) is not None:
-                            q_side = quick_tiva_map[spec.key][side]
-                            j_lit = float(q_side["J_TIVA_lit"])
-                            j_vdb = float(q_side["J_TIVA_vdb"]) + maint_j
-                            ok = bool(q_side["guardrails_ok"]) and abs(om) <= 3.0 and abs(rm) <= 3.0
-                            shifts = dict(q_side["shifts"])
-                        else:
-                            # _tonic_svr_fraction affects only surgical maintenance (>15 min post-incision)
-                            j_lit = float(quick_data["tiva"]["baseline"]["J_TIVA_lit"])
-                            j_vdb = float(quick_data["tiva"]["baseline"]["J_TIVA_vdb"]) + maint_j
-                            ok = abs(om) <= 3.0 and abs(rm) <= 3.0
-                            shifts = {k: 0.0 for k in base_vec if k not in ("vdb:maint_open", "vdb:surg_rise")}
-                        shifts["vdb:maint_open"] = round((om - base_vec["vdb:maint_open"][0]) / base_vec["vdb:maint_open"][1], 4)
-                        shifts["vdb:surg_rise"] = round((rm - base_vec["vdb:surg_rise"][0]) / base_vec["vdb:surg_rise"][1], 4)
-                        j_tot = j_lit + j_vdb
-                    elif spec.key == "_tonic_svr_fraction":
-                        # Affects only post-incision surgical maintenance (>15 min after opstart).
-                        cand = _eval_tiva_maint_patch(base_tiva, ov, tiva_maint_pool, executor)
-                        c_vec = _tiva_target_vector(cand)
-                        ok = _tiva_guardrail_ok(base_tiva, cand)
-                        j_tot = float(cand["J_TIVA"])
-                        j_lit = float(cand["J_TIVA_lit"])
-                        j_vdb = float(cand["J_TIVA_vdb"])
-                        shifts = _signed_shifts(base_vec, c_vec)
-                    else:
-                        cand = _eval_tiva_config(
-                            ov, tiva_pool, sevo_ind_pool, mode=args.mode, workers=args.workers,
-                            run_sevo_ind=True, executor=executor,
-                            fast_tiva_se=base_tiva["tiva_vdb"], fast_sevo_se=base_tiva["sevo_ind_vdb"],
-                            tiva_maint_ids=tiva_maint_ids,
-                        )
-                        c_vec = _tiva_target_vector(cand)
-                        ok = _tiva_guardrail_ok(base_tiva, cand)
-                        j_tot = float(cand["J_TIVA"])
-                        j_lit = float(cand["J_TIVA_lit"])
-                        j_vdb = float(cand["J_TIVA_vdb"])
-                        shifts = _signed_shifts(base_vec, c_vec)
+                    cand = _eval_tiva_config(
+                        ov, tiva_pool, sevo_ind_pool, mode=args.mode, workers=args.workers,
+                        run_sevo_ind=True, executor=executor,
+                        fast_tiva_se=base_tiva["tiva_vdb"], fast_sevo_se=base_tiva["sevo_ind_vdb"],
+                        tiva_maint_ids=tiva_maint_ids,
+                    )
+                    c_vec = _tiva_target_vector(cand)
+                    c_r = _tiva_objective_residuals(cand, include_maint=req_maint)
+                    ok = _tiva_guardrail_ok(
+                        base_tiva, cand, frozen_peak_hr=frozen_peak_hr, require_maint=req_maint
+                    )
+                    j_tot = float(cand["J_TIVA"])
+                    j_lit = float(cand["J_TIVA_lit"])
+                    j_vdb = float(cand["J_TIVA_vdb"])
+                    shifts = _signed_shifts(base_vec, c_vec)
+                    obj_shifts = _objective_shifts(base_r, c_r)
+                    cross_obj_shifts: dict[str, float] | None = None
+                    if base_cross_r:
+                        c_cross = _tiva_cross_sevo_objective_residuals(cand)
+                        cross_obj_shifts = _objective_shifts(base_cross_r, c_cross)
                     d_j = j_tot - base_tiva["J_TIVA"]
                     rel_j = d_j / base_tiva["J_TIVA"]
-                    entry[side] = {
+                    side_payload: dict[str, Any] = {
                         "override": ov,
                         "J_TIVA": round(j_tot, 3),
                         "J_TIVA_lit": round(j_lit, 3),
@@ -852,7 +1009,11 @@ def main() -> None:
                         "rel_delta_J": round(rel_j, 4),
                         "guardrails_ok": ok,
                         "shifts": shifts,
+                        "obj_shifts": obj_shifts,
                     }
+                    if cross_obj_shifts is not None:
+                        side_payload["cross_sevo_obj_shifts"] = cross_obj_shifts
+                    entry[side] = side_payload
                     print(
                         f"  [TIVA {idx:2d}/{len(tiva_specs)}] {spec.key:32s} {side:4s}: "
                         f"J={j_tot:6.2f} (dJ={d_j:+6.2f}, lit={j_lit:5.2f}, vdb={j_vdb:5.2f}) "
@@ -861,77 +1022,56 @@ def main() -> None:
                     )
                 tiva_entries.append(entry)
 
-            payload["tiva"] = {
+            tiva_out: dict[str, Any] = {
                 "baseline": base_tiva,
+                "baseline_obj_residuals": {k: round(v, 5) for k, v in base_r.items()},
                 "parameters": tiva_entries,
-                "local_optimality": compute_local_optimality(tiva_entries),
             }
+            if base_cross_r:
+                tiva_out["baseline_cross_sevo_obj_residuals"] = {k: round(v, 5) for k, v in base_cross_r.items()}
+            payload["tiva"] = tiva_out
             out_path.parent.mkdir(parents=True, exist_ok=True)
             out_path.write_text(json.dumps(sanitize_json(payload), indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
         if args.domain in ("both", "sevo"):
             sevo_specs = [s for s in specs if s.domain == "sevo"]
-            if shard_spec is not None and args.domain == "sevo":
-                sevo_specs = slice_specs(sevo_specs, shard_spec[0], shard_spec[1])
-                print(
-                    f"SEVO shard {shard_spec[0]}/{shard_spec[1]}: {len(sevo_specs)} parameters "
-                    f"({sevo_specs[0].key} .. {sevo_specs[-1].key})",
-                    flush=True,
-                )
             sevo_pool = sevo_ext_pool if args.mode == "final" else sevo_ind_pool
             t0 = time.perf_counter()
-            if quick_data is not None:
-                base_sevo = json.loads(json.dumps(quick_data["sevo"]["baseline"]))
-                n_ext, b_em, b_ese = _eval_sevo_maint_only(None, sevo_maint_pool, executor)
-                b_maint_j = (b_em**2) / (b_ese**2 + TAU_V**2)
-                base_sevo["sevo_vdb"]["ext_maint_n"] = n_ext
-                base_sevo["sevo_vdb"]["ext_maint_all_map"] = [b_em, b_ese]
-                base_sevo["sevo_vdb"]["J_sevo_vitaldb"] = float(base_sevo["J_sevo_vdb"] + b_maint_j)
-                base_sevo["J_sevo_vdb"] = float(base_sevo["sevo_vdb"]["J_sevo_vitaldb"])
-                base_sevo["J_sevo"] = float(base_sevo["J_sevo_lit"] + base_sevo["J_sevo_vdb"])
-                quick_sevo_map = {p["key"]: p for p in quick_data["sevo"]["parameters"]}
-            else:
-                base_sevo = _eval_sevo_config(
-                    None, sevo_pool, mode=args.mode, workers=args.workers,
-                    executor=executor, sevo_maint_ids=sevo_maint_ids,
-                )
-                quick_sevo_map = {}
+            base_sevo = _eval_sevo_config(
+                base_ov or None, sevo_pool, mode=args.mode, workers=args.workers,
+                executor=executor, sevo_maint_ids=sevo_maint_ids,
+            )
             base_svec = _sevo_target_vector(base_sevo)
+            req_maint_sevo = args.mode == "final"
+            base_sr = _sevo_objective_residuals(base_sevo, include_maint=req_maint_sevo)
+            base_sevo_ok = _sevo_guardrail_ok(base_sevo, base_sevo, require_maint=req_maint_sevo)
             print(
                 f"SEVO baseline ({args.mode}): J_sevo={base_sevo['J_sevo']:.2f} "
-                f"(lit {base_sevo['J_sevo_lit']:.2f}, vdb {base_sevo['J_sevo_vdb']:.2f}) ({time.perf_counter()-t0:.1f}s)",
+                f"(lit {base_sevo['J_sevo_lit']:.2f}, vdb {base_sevo['J_sevo_vdb']:.2f}, ok={base_sevo_ok}) "
+                f"({time.perf_counter()-t0:.1f}s)",
                 flush=True,
             )
 
             sevo_entries: list[dict[str, Any]] = []
-
             for idx, spec in enumerate(sevo_specs, start=1):
                 entry = {"key": spec.key, "label": spec.label, "base": spec.base_desc, "low": None, "high": None}
                 for side, ov in (("low", spec.low_override), ("high", spec.high_override)):
                     if ov is None:
                         continue
                     t0 = time.perf_counter()
-                    if quick_data is not None:
-                        _, em, ese = _eval_sevo_maint_only(ov, sevo_maint_pool, executor)
-                        q_side = quick_sevo_map[spec.key][side]
-                        j_lit = float(q_side["J_sevo_lit"])
-                        j_vdb = float(q_side["J_sevo_vdb"]) + (em**2) / (ese**2 + TAU_V**2)
-                        ok = bool(q_side["guardrails_ok"]) and abs(em) <= 3.0
-                        shifts = dict(q_side["shifts"])
-                        shifts["vdb:sevo_ext_maint"] = round((em - base_svec["vdb:sevo_ext_maint"][0]) / base_svec["vdb:sevo_ext_maint"][1], 4)
-                        j_tot = j_lit + j_vdb
-                    else:
-                        cand = _eval_sevo_config(
-                            ov, sevo_pool, mode=args.mode, workers=args.workers,
-                            executor=executor, fast_sevo_se=base_sevo["sevo_vdb"],
-                            sevo_maint_ids=sevo_maint_ids,
-                        )
-                        c_vec = _sevo_target_vector(cand)
-                        ok = _sevo_guardrail_ok(base_sevo, cand)
-                        j_tot = float(cand["J_sevo"])
-                        j_lit = float(cand["J_sevo_lit"])
-                        j_vdb = float(cand["J_sevo_vdb"])
-                        shifts = _signed_shifts(base_svec, c_vec)
+                    cand = _eval_sevo_config(
+                        ov, sevo_pool, mode=args.mode, workers=args.workers,
+                        executor=executor, fast_sevo_se=base_sevo["sevo_vdb"],
+                        sevo_maint_ids=sevo_maint_ids,
+                    )
+                    c_vec = _sevo_target_vector(cand)
+                    c_r = _sevo_objective_residuals(cand, include_maint=req_maint_sevo)
+                    ok = _sevo_guardrail_ok(base_sevo, cand, require_maint=req_maint_sevo)
+                    j_tot = float(cand["J_sevo"])
+                    j_lit = float(cand["J_sevo_lit"])
+                    j_vdb = float(cand["J_sevo_vdb"])
+                    shifts = _signed_shifts(base_svec, c_vec)
+                    obj_shifts = _objective_shifts(base_sr, c_r)
                     d_j = j_tot - base_sevo["J_sevo"]
                     rel_j = d_j / base_sevo["J_sevo"]
                     entry[side] = {
@@ -943,6 +1083,7 @@ def main() -> None:
                         "rel_delta_J": round(rel_j, 4),
                         "guardrails_ok": ok,
                         "shifts": shifts,
+                        "obj_shifts": obj_shifts,
                     }
                     print(
                         f"  [SEVO {idx:2d}/{len(sevo_specs)}] {spec.key:32s} {side:4s}: "
@@ -954,8 +1095,8 @@ def main() -> None:
 
             payload["sevo"] = {
                 "baseline": base_sevo,
+                "baseline_obj_residuals": {k: round(v, 5) for k, v in base_sr.items()},
                 "parameters": sevo_entries,
-                "local_optimality": compute_local_optimality(sevo_entries),
             }
 
     out_path.parent.mkdir(parents=True, exist_ok=True)

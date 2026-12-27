@@ -1,6 +1,6 @@
 # VitalDB supine open versus laparoscopic pneumoperitoneum
 
-Generated 2026-12-18.
+Generated 2026-12-27.
 
 Paired pre-incision to mid-surgery changes, comparing the 10 min before incision against 20 to 60 min after incision (ending at least 5 min before surgery end), in Primus compliance, EtCO2, minute ventilation, VCO2 proxy `VA * EtCO2 / 0.863`, and MAP without vasoactive drugs across supine open vs laparoscopic or robotic cases.
 
