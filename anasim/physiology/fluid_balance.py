@@ -1288,7 +1288,10 @@ class FluidBalance:
                 if minutes > 0.0
                 else 0.0
             )
-            max_mg_urine_mmol: float | None = step_urine_l * 100.0
+            # Medullary concentration ceiling (300 mmol/L, matching glycosuria cap) allows
+            # therapeutic 2 g/h MgSO4 steady state at normal perioperative UOP while
+            # renal_urine_gate linearly cuts clearance to zero during oliguria/anuria.
+            max_mg_urine_mmol: float | None = step_urine_l * 300.0
         else:
             renal_urine_gate = 1.0
             max_mg_urine_mmol = None

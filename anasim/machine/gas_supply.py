@@ -504,3 +504,24 @@ class GasSupplySystem:
 
         self.last_drive_gas_l_min = deliv_o2_drive + deliv_air_drive
         return deliv_o2_fgf, deliv_o2_flush, deliv_air_fgf, deliv_n2o_fgf
+
+    def sync_draw_rates(
+        self,
+        *,
+        o2_fgf: float,
+        air_fgf: float,
+        n2o_fgf: float,
+        drive_demand_l_min: float = 0.0,
+        aux_o2_flow_l_min: float = 0.0,
+        o2_flush: float = 0.0,
+    ) -> tuple[float, float, float, float]:
+        """Recompute instantaneous gas draw rates without consuming cylinder volume (dt = 0)."""
+        return self.step(
+            0.0,
+            o2_fgf=o2_fgf,
+            o2_flush=o2_flush,
+            air_fgf=air_fgf,
+            n2o_fgf=n2o_fgf,
+            drive_demand_l_min=drive_demand_l_min,
+            aux_o2_flow_l_min=aux_o2_flow_l_min,
+        )

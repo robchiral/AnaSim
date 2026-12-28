@@ -1182,3 +1182,25 @@ def test_chronic_beta_blocker_resting_hr_intubation_inotropes_and_hemorrhage(
     advance_time(c_an, 180.0, dt=2.0, monitors=False)
     advance_time(b_an, 180.0, dt=2.0, monitors=False)
     assert b_an.state.map < c_an.state.map - 5.0 and b_an.state.hr < c_an.state.hr - 25.0
+
+
+@pytest.mark.clinical
+def test_chronic_bb_steady_state_smooth_ph_copd_max_pvr_and_mpap_floor(engine_factory, advance_time):
+    """Chronic beta-blocker awake startup has no step-1 HR jump, PH+COPD allows hypercapnic/embolic
+    PVR surges above 10x normal, and estimated_mpap_mmhg stays >= LAP even during low pulmonary flow."""
+    bb_aw = engine_factory(
+        config=SimulationConfig(mode="awake", dt=0.5, rng_seed=71), start=True, chronic_beta_blocker=True,
+    )
+    hr0 = bb_aw.state.hr
+    advance_time(bb_aw, 1.0, dt=0.5, monitors=False)
+    assert abs(bb_aw.state.hr - hr0) < 1.5
+
+    ph_copd = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=72),
+        start=True, pulmonary_hypertension=True, copd_severity=0.7,
+    )
+    pvr_base = ph_copd.hemo._last_eff_pvr
+    ph_copd.start_pulmonary_embolism(obstruction=0.55)
+    advance_time(ph_copd, 30.0, dt=1.0, monitors=False)
+    assert ph_copd.hemo._last_eff_pvr > max(10.0, pvr_base * 1.4)
+    assert ph_copd.hemo.estimated_mpap_mmhg >= ph_copd.state.lap - 1e-6

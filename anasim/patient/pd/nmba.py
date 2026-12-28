@@ -220,10 +220,11 @@ class TOFModel:
         self.neostigmine_ce = 0.0
         self.effective_magnesium_mmol_l = 0.8
         self.nicardipine_ce = 0.0
+        self.arterial_ph = 7.4
         self._temp_c = self.patient.baseline_temp
         self.nmj_mac_sevo = 0.0
         self.nmj_mac_n2o = 0.0
-        self._pot_cache_key: tuple[float, float, float, float, float, float] | None = None
+        self._pot_cache_key: tuple[float, float, float, float, float, float, float] | None = None
         self._pot_cache_vals: tuple[float, float] = (1.0, 1.0)
 
     def seed_volatile_equilibration(self, mac_sevo: float = 0.0, mac_n2o: float = 0.0) -> None:
@@ -544,7 +545,8 @@ class TOFModel:
         eff_mg = self.effective_magnesium_mmol_l
         eff_neo = self.neostigmine_ce if neostigmine_ce is None else neostigmine_ce
         nic_ce = self.nicardipine_ce
-        cache_key = (mac_sevo, mac_n2o, t, eff_mg, eff_neo, nic_ce)
+        ph_val = self.arterial_ph
+        cache_key = (mac_sevo, mac_n2o, t, eff_mg, eff_neo, nic_ce, ph_val)
         if cache_key == self._pot_cache_key:
             return self._pot_cache_vals[1] if twitch else self._pot_cache_vals[0]
         # Extrapolated from vecuronium (Caldwell 2000, 34.0-38.0 °C): C50 is unchanged
@@ -579,8 +581,20 @@ class TOFModel:
             if nic_val > 0.0
             else 1.0
         )
+        # Acidemia protonates rocuronium's tertiary amine into a higher-affinity
+        # pseudo-bisquaternary form, shifting EC50 leftward while preserving the
+        # multiplicative neostigmine antagonism ratio (human RCT Taguchi 2016:
+        # DUR1 +29% and DUR2 +27% at pH 7.31 vs 7.44; rat in vitro Aziz 1994:
+        # IC50 -17.8% at pH 7.19 vs 7.39). Neutral for pH >= 7.35.
+        ph_safe = clamp_finite(float(ph_val), 6.5, 7.8, 7.4)
+        acid_drop = max(0.0, 7.35 - ph_safe)
+        ph_pot = (
+            clamp(1.0 - 0.50 * (1.0 - math.exp(-acid_drop / 0.22)), 0.55, 1.0)
+            if acid_drop > 0.0
+            else 1.0
+        )
         n2o_eff = clamp01(mac_n2o) if math.isfinite(mac_n2o) else (1.0 if mac_n2o > 0.0 else 0.0)
-        shared = (1.0 - (1.0 - self.f_n2o) * n2o_eff) * temp_ec50 * mg_pot * nic_pot
+        shared = (1.0 - (1.0 - self.f_n2o) * n2o_eff) * temp_ec50 * mg_pot * nic_pot * ph_pot
         base_tof = clamp(max(0.25, 1.0 - self.sevo_ec50_reduction * sevo_eff) * shared, 0.12, 1.0)
         base_t1 = clamp(max(0.25, 1.0 - self.sevo_t1_ec50_reduction * sevo_eff) * shared, 0.12, 1.0)
         neo_occ = self._neostigmine_occupancy(eff_neo)

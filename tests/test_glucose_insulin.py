@@ -1026,3 +1026,42 @@ def test_unstimulated_ga_glucose_stability_and_volatile_surgical_hyperglycemia(e
         for _ in range(115 * 6):
             _step_glucose_fluids_direct(eng, 10.0, mac_sevo=eng.state.mac_sevo, surg_stim=1.0)
     assert sevo_surg.glucose.state.glucose_mg_dl > tiva_surg.glucose.state.glucose_mg_dl + 2.0
+
+
+@pytest.mark.clinical
+def test_esrd_renal_gluconeogenesis_and_pregnancy_beta_reserve(engine_factory, advance_time):
+    """Meyer 1999 / Woerle 2003: severe renal impairment blunts epinephrine-stimulated and
+    hypoglycemic counter-regulatory EGP (renal gluconeogenesis ~50% of epi-stimulated EGP
+    and ~20% of hypoglycemic basal EGP rebound), while term pregnancy avoids double-counting
+    beta-cell secretory reserve on top of basal insulin scaling."""
+    from anasim.physiology.glucose import GlucoseModel
+
+    g_norm = GlucoseModel(lean_mass_kg=60.0, ecf_l=14.0, renal_function=1.0, baseline_glucose_mg_dl=90.0)
+    g_esrd = GlucoseModel(lean_mass_kg=60.0, ecf_l=14.0, renal_function=0.10, baseline_glucose_mg_dl=90.0)
+    # Resting euglycemic EGP stays within ~1% before counter-regulatory challenge.
+    g_norm.step(60.0)
+    g_esrd.step(60.0)
+    assert g_esrd.state.egp_mg_kg_min == pytest.approx(g_norm.state.egp_mg_kg_min, rel=0.01)
+
+    # Epinephrine challenge raises EGP less in ESRD than in normal renal function.
+    for _ in range(15):
+        g_norm.step(60.0, exo_epinephrine_ng_ml=1.0)
+        g_esrd.step(60.0, exo_epinephrine_ng_ml=1.0)
+    assert g_esrd.state.egp_mg_kg_min < g_norm.state.egp_mg_kg_min - 0.15
+
+    # Hypoglycemic EGP rebound is also attenuated in ESRD.
+    h_norm = GlucoseModel(lean_mass_kg=60.0, ecf_l=14.0, renal_function=1.0, baseline_glucose_mg_dl=90.0)
+    h_esrd = GlucoseModel(lean_mass_kg=60.0, ecf_l=14.0, renal_function=0.10, baseline_glucose_mg_dl=90.0)
+    h_norm._standalone_glucose_mmol = h_esrd._standalone_glucose_mmol = (52.0 / MG_DL_PER_MMOL_L) * 14.0
+    for _ in range(10):
+        h_norm.step(60.0)
+        h_esrd.step(60.0)
+    assert h_esrd.state.egp_mg_kg_min < h_norm.state.egp_mg_kg_min - 0.10
+
+    # Pregnancy _beta_stim_max remains bounded without double-counting basal_insulin_scale.
+    e_np = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=21), sex="female")
+    e_preg = engine_factory(
+        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=21),
+        sex="female", gestational_age_weeks=39.0,
+    )
+    assert 1.15 <= e_preg.glucose._beta_stim_max / e_np.glucose._beta_stim_max <= 1.45

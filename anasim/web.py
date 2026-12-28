@@ -26,14 +26,21 @@ from anasim.core.action_log import (
     ActionRecord,
 )
 from anasim.core.clinical_actions import (
+    COMPATIBILITY_RULES,
     ActionFeedback,
     check_airway_removal,
+    check_compressions,
     check_drug_administration,
     check_ecmo_volatile,
     check_extracorporeal_start,
     check_extracorporeal_stop,
+    check_fgf_n2o,
     check_fluid_administration,
     check_neuraxial_coagulation,
+    check_neuraxial_hemodynamics,
+    check_pacing,
+    check_pe_thrombolysis,
+    check_position_change,
     check_ventilation_withdrawal,
     check_volatile_in_mh,
     combine_feedback,
@@ -1949,8 +1956,12 @@ class WebSession:
         return {"procedure": {"time": self.engine.state.time, "text": text}}
 
     def _cmd_pe_thrombolysis(self):
+        feedback = check_pe_thrombolysis(self.engine)
         self.engine.give_thrombolysis()
-        return {"procedure": {"time": self.engine.state.time, "text": "Systemic thrombolysis started"}}
+        return self._clinical_result(
+            feedback,
+            {"procedure": {"time": self.engine.state.time, "text": "Systemic thrombolysis started"}},
+        )
 
     def _cmd_pericardiocentesis(self, volume_ml: float = 150.0, continuous_drain: bool = True):
         vol = domain.bounded_number("pericardiocentesis volume", volume_ml, 10.0, MAX_PERICARDIAL_VOLUME_ML, unit="mL")
@@ -1997,6 +2008,7 @@ class WebSession:
         feedback = combine_feedback(
             check_drug_administration(self.engine, drug_norm, amount=dose),
             check_neuraxial_coagulation(self.engine, action="placement"),
+            check_neuraxial_hemodynamics(self.engine),
         )
         if feedback is not None and feedback.blocked:
             return self._clinical_result(feedback)
@@ -2036,6 +2048,7 @@ class WebSession:
         feedback = combine_feedback(
             check_drug_administration(self.engine, drug_norm, amount=vol * conc * 10.0),
             check_neuraxial_coagulation(self.engine, action="placement") if not had_catheter else None,
+            check_neuraxial_hemodynamics(self.engine),
         )
         if feedback is not None and feedback.blocked:
             return self._clinical_result(feedback)
@@ -2076,6 +2089,9 @@ class WebSession:
             check_neuraxial_coagulation(self.engine, action="placement")
             if rate > 0.0 and not had_catheter
             else None,
+            check_neuraxial_hemodynamics(self.engine)
+            if rate > 0.0 and escalating
+            else None,
         )
         if feedback is not None and feedback.blocked:
             return self._clinical_result(feedback)
@@ -2107,13 +2123,34 @@ class WebSession:
         return self._clinical_result(None)
 
     def _drain_auto_feedback(self) -> None:
-        """Surface any automatic drug ceiling holds recorded during engine stepping."""
+        """Surface automatic drug ceiling holds and runtime compatibility advisories."""
         holds = self.engine.consume_auto_feedback()
         if not holds:
             return
+        informational_codes = {
+            "intubation_note", "failed_laryngoscopy", "sga_failed", "lipid_on_extracorporeal",
+        }
+        independent = self.case_run is not None and self.case_run.mode == "independent"
+        visible_items: list[ActionFeedback] = []
+        last_visible_time: float | None = None
         for hold_time, feedback in holds:
-            self._clinical_result(feedback, feedback_time=hold_time)
-            self._add_timeline(hold_time, feedback.message)
+            for item in feedback.all_items():
+                informational = item.code in informational_codes
+                if self.case_run is not None and not informational and item.score_safety:
+                    self.case_run.record_safety(item)
+                if independent and not item.blocked:
+                    continue
+                visible_items.append(item)
+                last_visible_time = hold_time
+                self._add_timeline(hold_time, item.message)
+        shown = combine_feedback(*visible_items)
+        if shown is not None:
+            self._clinical_feedback = {
+                "code": shown.code,
+                "level": "blocked" if shown.blocked else "warning",
+                "message": shown.message,
+                "time": self.engine.state.time if last_visible_time is None else last_visible_time,
+            }
         self._controls_dirty = True
 
     def _clinical_result(
@@ -2128,12 +2165,15 @@ class WebSession:
         informational_codes = {
             "intubation_note", "failed_laryngoscopy", "sga_failed", "lipid_on_extracorporeal",
         }
+        overlap_codes = {rule.code for rule in COMPATIBILITY_RULES}
         visible_items: list[ActionFeedback] = []
         if feedback is not None:
             for item in feedback.all_items():
+                if not item.blocked and item.code in overlap_codes:
+                    self.engine._active_overlap_warnings.add(item.code)
                 informational = item.code in informational_codes
                 if self.case_run is not None and not informational:
-                    if record_safety:
+                    if record_safety and item.score_safety:
                         self.case_run.record_safety(item)
                     if self.case_run.mode == "independent" and not item.blocked:
                         continue
@@ -2157,11 +2197,14 @@ class WebSession:
         return {"feedback": None}
 
     def _cmd_fgf(self, o2: float, air: float, n2o: float):
-        self.engine.set_fgf(
-            domain.bounded_number("oxygen flow", o2, 0.0, 15.0, unit="L/min"),
-            domain.bounded_number("air flow", air, 0.0, 15.0, unit="L/min"),
-            domain.bounded_number("nitrous oxide flow", n2o, 0.0, 15.0, unit="L/min"),
-        )
+        o2_v = domain.bounded_number("oxygen flow", o2, 0.0, 15.0, unit="L/min")
+        air_v = domain.bounded_number("air flow", air, 0.0, 15.0, unit="L/min")
+        n2o_v = domain.bounded_number("nitrous oxide flow", n2o, 0.0, 15.0, unit="L/min")
+        prev_n2o = self.engine.circuit.fgf_n2o
+        self.engine.set_fgf(o2_v, air_v, n2o_v)
+        if n2o_v > 1e-6 and (prev_n2o <= 1e-6 or n2o_v > prev_n2o + 1e-9):
+            return self._clinical_result(check_fgf_n2o(self.engine, n2o_v))
+        return self._clinical_result(None)
 
     def _cmd_oxygen_supply(self, connected: bool):
         connected = _require_bool("connected", connected)
@@ -2435,7 +2478,7 @@ class WebSession:
         fluid_feedback = (
             lipid_feedback
             if kind == "lipid"
-            else check_fluid_administration(self.engine, kind)
+            else check_fluid_administration(self.engine, kind, volume_ml=volume)
         )
         method, label = FLUIDS[kind]
         getattr(self.engine, method)(volume)
@@ -2472,7 +2515,12 @@ class WebSession:
         return self._clinical_result(feedback, self._medication_receipt("lipid", text))
 
     def _cmd_compressions(self, active: bool):
-        self.engine.set_chest_compressions(_require_bool("active", active))
+        active_bool = _require_bool("active", active)
+        feedback = check_compressions(self.engine, active_bool)
+        if feedback is not None and feedback.blocked:
+            return self._clinical_result(feedback)
+        self.engine.set_chest_compressions(active_bool)
+        return self._clinical_result(feedback)
 
     def _cmd_pacing(
         self,
@@ -2481,7 +2529,30 @@ class WebSession:
         rate_bpm: float | None = None,
         output_ma: float | None = None,
     ):
+        prev_on = self.engine.pacemaker.is_on and self.engine.pacemaker.output_ma > 0.0
+        prev_mode = self.engine.pacemaker.mode
+        prev_route = self.engine.pacemaker.route
+        prev_output = self.engine.pacemaker.output_ma
         self.engine.set_pacing(mode=mode, route=route, rate_bpm=rate_bpm, output_ma=output_ma)
+        pacer = self.engine.pacemaker
+        now_on = pacer.is_on and pacer.output_ma > 0.0
+        mode_or_route_changed = not prev_on or pacer.mode != prev_mode or pacer.route != prev_route
+        crossed_awake_ma = (
+            prev_on
+            and not mode_or_route_changed
+            and pacer.route == "transcutaneous"
+            and prev_output < 20.0 <= pacer.output_ma
+        )
+        if now_on and mode_or_route_changed:
+            return self._clinical_result(check_pacing(self.engine))
+        if now_on and crossed_awake_ma:
+            fb = check_pacing(self.engine)
+            if fb is not None:
+                awake_items = [
+                    item for item in fb.all_items() if item.code == "awake_transcutaneous_pacing"
+                ]
+                return self._clinical_result(combine_feedback(*awake_items))
+        return self._clinical_result(None)
 
     def _cmd_defib_energy(self, energy_j: float):
         self.engine.set_defibrillator_energy(energy_j)
@@ -2745,6 +2816,11 @@ class WebSession:
                 raise ValueError("Conflicting sweep_fco2 and fco2_percent values")
         if validated.get("cross_clamp") is False and validated.get("cardioplegia") is True:
             raise ValueError("Cannot start cardioplegia arrest while removing aortic cross-clamp")
+        if validated.get("cardioplegia") is True:
+            eff_flow = validated.get("blood_flow", ecmo.state.blood_flow_l_min)
+            eff_clamp = validated.get("venous_clamp", ecmo.state.venous_clamp_open)
+            if eff_flow <= 1e-6 and eff_clamp <= 1e-9:
+                raise ValueError("Cardioplegia cannot be delivered while CPB circuit is isolated")
         if "lv_vent" in fields:
             if not ecmo.is_arterial_support:
                 raise ValueError("LV venting requires VA ECMO or CPB")
@@ -2886,7 +2962,13 @@ class WebSession:
                 f"Cannot change position to {pos!r} from {self.engine.hemo.position!r} "
                 f"during this case; allowed positions: {allowed_text}"
             )
+        feedback = (
+            check_position_change(self.engine, pos)
+            if pos != self.engine.hemo.position
+            else None
+        )
         self.engine.set_position(pos)
+        return self._clinical_result(feedback)
 
     def _cmd_auto_laryngospasm(self, enabled: bool):
         self.engine.set_auto_laryngospasm(_require_bool("enabled", enabled))

@@ -110,7 +110,6 @@ class MethemoglobinModel:
         self._arterial_mb_optical_load = 0.0
         self._pending_mb_optical_load_mg_kg = 0.0
         self.mb_optical_dip = 0.0  # Transient post-IV methylene blue pulse-ox dip (%)
-        self._pending_mb_optical_dip = 0.0
 
     @property
     def active(self) -> bool:
@@ -140,7 +139,6 @@ class MethemoglobinModel:
         self._arterial_mb_optical_load = 0.0
         self._pending_mb_optical_load_mg_kg = 0.0
         self.mb_optical_dip = 0.0
-        self._pending_mb_optical_dip = 0.0
 
     @staticmethod
     def _optical_dip_for_load(load_mg_kg: float) -> float:
@@ -275,7 +273,6 @@ class MethemoglobinModel:
             commit_arterial_step(self._arterial_mb_optical_load, prev_load, self._mb_optical_load_mg_kg, circ),
         )
         self.mb_optical_dip = self._optical_dip_for_load(self._arterial_mb_optical_load)
-        self._pending_mb_optical_dip = self._optical_dip_for_load(self._pending_mb_optical_load_mg_kg)
 
     def sync_circulation(self, circulation: float) -> None:
         if circulation == self._circulation:
@@ -305,7 +302,6 @@ class MethemoglobinModel:
             and self._arterial_mb_optical_load <= 0.0
             and self._pending_mb_optical_load_mg_kg <= 0.0
             and self.mb_optical_dip <= 0.0
-            and self._pending_mb_optical_dip <= 0.0
             and self.cumulative_mb_mg <= self._max_mb_mg
         ):
             self._last_central_methb = 0.0
@@ -342,7 +338,6 @@ class MethemoglobinModel:
         if self._arterial_mb_optical_load < 2e-4 and self._mb_optical_load_mg_kg <= 0.0:
             self._arterial_mb_optical_load = 0.0
         self.mb_optical_dip = self._optical_dip_for_load(self._arterial_mb_optical_load)
-        self._pending_mb_optical_dip = self._optical_dip_for_load(self._pending_mb_optical_load_mg_kg)
 
         # Oxidizer depot absorption/conversion requires systemic perfusion; use step-average
         # depot mass so coarse standalone steps stay dt-invariant.

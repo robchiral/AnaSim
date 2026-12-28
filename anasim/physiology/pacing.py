@@ -269,6 +269,7 @@ class CardiacPacemaker:
         cardioplegia_arrest: bool = False,
         stimulus_tolerance: float = 1.0,
         unpaced_sv_mult: float = 1.0,
+        stiff_lv_atrial_kick: bool = False,
         dt: float | None = None,
     ) -> PacingStatus:
         """Evaluate sensing, capture, AV synchrony SV modifier, and transcutaneous discomfort."""
@@ -468,19 +469,28 @@ class CardiacPacemaker:
             self._competition_threshold = None
 
         # Greenberg 1979: losing atrial kick in VVI/VOO (or AFib) drops SV ~24% at normal
-        # PCWP (<20 mmHg) and ~10% at high PCWP (>=20 mmHg); AAI and DDD/DOO preserve AV synchrony.
+        # PCWP (<20 mmHg) and ~10% at high PCWP (>=20 mmHg) in dilated/compliant hearts;
+        # concentric LVH in severe AS remains strongly atrial-kick dependent (Burup Kristensen 2012;
+        # Tashiro 2014). AAI and DDD/DOO preserve AV synchrony.
         wide_qrs = captured and mode != "aai"
         paced_hr = eff_paced_hr if captured else 0.0
         if captured:
             target_sv_mult = 1.0
             if not av_synchrony:
-                kick_loss = 0.24 - 0.14 * clamp01((lap_safe - 14.0) / 10.0)
+                if stiff_lv_atrial_kick:
+                    kick_loss = 0.28
+                else:
+                    kick_loss = 0.24 - 0.14 * clamp01((lap_safe - 14.0) / 10.0)
                 target_sv_mult *= 1.0 - kick_loss
             # Ross 1965: rapid atrial/dual-chamber pacing flattens CI across 80-120 bpm
             # and reduces CI ~12-15% (SVI -53%) by ~148 bpm.
             if paced_hr > 105.0:
                 excess = (paced_hr - 105.0) / 45.0
                 target_sv_mult /= 1.0 + 0.55 * (excess ** 1.7)
+            if intrinsic_rhythm == RhythmType.AFIB and paced_hr >= eff_intrinsic_hr - 1e-6:
+                cap_hr = max(105.0, eff_intrinsic_hr)
+                rate_cap = cap_hr / paced_hr if paced_hr > cap_hr else 1.0
+                target_sv_mult = min(target_sv_mult, base_sv * rate_cap)
             if not self._sv_transition_active:
                 self._smoothed_sv_mult = (
                     target_sv_mult

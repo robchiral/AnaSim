@@ -1925,4 +1925,13 @@ test("remimazolam, clevidipine, intraoperative position filtering, and arterial 
   assert.deepEqual(sent.at(-1), ["arterial_transducer_level", { level: "brain" }]);
   controls.sync(makeState({ lines: { arterial: true, central: false, arterial_zero: "brain" } }), 3);
   assert.equal(zeroSelect.value, "brain");
+
+  // Controls.destroy() cleans all dynamically inserted observed select options.
+  controls.syncHemorrhageRate(750);
+  controls.syncRhythm("Agonal rhythm");
+  assert.ok($("c-hem-rate").options.some((o) => o.dataset.observed === "true"));
+  assert.ok($("c-rhythm").options.some((o) => o.dataset.observed === "true"));
+  controls.destroy();
+  assert.equal($("c-hem-rate").options.some((o) => o.dataset.observed === "true"), false);
+  assert.equal($("c-rhythm").options.some((o) => o.dataset.observed === "true"), false);
 });

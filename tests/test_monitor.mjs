@@ -1210,3 +1210,18 @@ test("trends draw whole-second NIBP dots and isolated non-null continuous points
   assert.equal(hrDots, 2, "isolated single HR points between gaps render as dots");
   trends.destroy();
 });
+
+test("describeAlarms excludes technical keys and suppressed non-critical child tiles", async () => {
+  const { describeAlarms } = await import("../anasim/web_assets/alarms.js");
+  const res = describeAlarms({
+    Apnea: "high",
+    EtCO2: "low",
+    RR: "low",
+    O2Pipeline: "low",
+    VentDrive: "low",
+  });
+  assert.equal(res.tiles.has("O2Pipeline"), false);
+  assert.equal(res.tiles.has("VentDrive"), false);
+  assert.equal(res.tiles.has("EtCO2"), false);
+  assert.equal(res.tiles.get("RR")?.critical, true);
+});

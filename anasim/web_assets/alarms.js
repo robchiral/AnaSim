@@ -165,11 +165,13 @@ export function describeAlarms(alarms, { controls = null, vitals = null, arteria
 
   const tiles = new Map();
   for (const name of Object.keys(LABELS)) {
+    if (TECHNICAL.has(name)) continue;
     const side = alarmSide(active[name]);
     const critical = (name === "HR" && Boolean(rhythm))
       || Boolean(active[EXTREME_ALARMS[name]?.[0]])
       || (name === "FiO2" && side === "low")
       || (name === "RR" && (apnea || Boolean(active.ApneaBackup)));
+    if (!critical && side && isAlarmSuppressed(name, side, active, ctx)) continue;
     const inop = name === "SpO2" && side === "low" && signalLost && !desat;
     if (side || critical) tiles.set(name, { side: critical ? "high" : side, critical, inop });
   }

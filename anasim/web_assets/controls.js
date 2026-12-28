@@ -509,6 +509,9 @@ export class Controls {
       delete el.dataset.actionBusy;
       if (el.dataset?.caseFrozen !== "true") el.disabled = false;
     }
+    for (const opt of Array.from(document.querySelectorAll?.('option[data-observed="true"]') ?? [])) {
+      opt.remove();
+    }
     this.observedHemorrhageRate?.remove?.();
     this.observedHemorrhageRate = null;
     this.observedRhythm?.remove?.();

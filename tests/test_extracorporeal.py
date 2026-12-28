@@ -3379,3 +3379,22 @@ def test_cardioplegia_hot_shot_no_redose_surge_low_flow_blend_and_high_ph_oxy():
     # 4. Oxygenator with 0% FCO2 never reports negative co2_removal_l_min even at alkaline pH > 10.
     r_alk = ec.oxygenator.solve_pass(4.0, 4.0, 1.0, 10.0, 0.14, 80.0, 13.5, 37.0, chem)
     assert r_alk.co2_removal_l_min >= 0.0
+
+
+@pytest.mark.clinical
+def test_cpb_adenosine_gating_and_va_ecmo_coronary_dpdt_scaling(engine_factory, advance_time):
+    """Total CPB bypasses pulmonary adenosine bronchospasm and cross-clamped coronary AV block,
+    while VA-ECMO arterial support scales native coronary systolic wall-stress demand by native_share."""
+    cpb = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=73),
+        start=True, copd_severity=0.7,
+    )
+    cpb.give_drug_bolus("heparin", 25000.0)
+    advance_time(cpb, 10.0, dt=0.5, monitors=False)
+    cpb.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
+    cpb.set_cpb_cross_clamp(True)
+    advance_time(cpb, 10.0, dt=0.5, monitors=False)
+    cpb.give_drug_bolus("adenosine", 12.0)
+    advance_time(cpb, 20.0, dt=0.5, monitors=False)
+    assert cpb._adenosine_bronch < 0.05
+    assert cpb.hemo.adenosine_av_block < 0.05

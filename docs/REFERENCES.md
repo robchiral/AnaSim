@@ -414,6 +414,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Fuchs-Buder and Tassonyi (1996). *Br J Anaesth*. [Magnesium sulfate enhancement of residual vecuronium neuromuscular block](https://pubmed.ncbi.nlm.nih.gov/8652332/).
 - Kussman et al. (1997). *Br J Anaesth*. [Magnesium sulfate pretreatment and rocuronium onset and duration](https://pubmed.ncbi.nlm.nih.gov/9301400/).
 - Czarnetzki et al. (2010). *Acta Anaesthesiol Scand*. [Rocuronium neuromuscular block after magnesium sulfate pretreatment](https://pubmed.ncbi.nlm.nih.gov/19919585/).
+- Taguchi et al. (2016). *J Anesth*. [Effect of lung-protective ventilation-induced respiratory acidosis on rocuronium neuromuscular blockade duration](https://pubmed.ncbi.nlm.nih.gov/27562409/).
+- Aziz et al. (1994). *Anesth Analg*. [CO₂-induced acid-base changes, muscle relaxant potencies, and neostigmine antagonism in vitro](https://pubmed.ncbi.nlm.nih.gov/8311285/).
 
 ## Hemodynamics
 
@@ -950,6 +952,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Sherwin et al. (1974). *J Clin Invest*. [Three-compartment model of insulin kinetics in humans](https://pubmed.ncbi.nlm.nih.gov/4856884/).
 - Insel et al. (1975). *J Clin Invest*. [Kinetic analysis of insulin control of glucose metabolism](https://pubmed.ncbi.nlm.nih.gov/15959962/).
 - Rizza et al. (1979). *J Clin Invest*. [Glucagon and catecholamines in human glucose counterregulation](https://pubmed.ncbi.nlm.nih.gov/36413/).
+- Meyer et al. (1999). *Diabetes*. [Role of the human kidney in glucose counterregulation](https://pubmed.ncbi.nlm.nih.gov/10331396/).
+- Woerle et al. (2003). *Diabetes*. [Renal compensation for impaired hepatic glucose release during hypoglycemia](https://pubmed.ncbi.nlm.nih.gov/12765948/).
 - Rizza et al. (1981). *Am J Physiol*. [Insulin dose-response curves for glucose production and utilization](https://pubmed.ncbi.nlm.nih.gov/7018254/).
 - Kolterman et al. (1981). *J Clin Invest*. [Hepatic and peripheral insulin resistance in type 2 diabetes](https://pubmed.ncbi.nlm.nih.gov/7287908/).
 - Rabkin et al. (1970). *N Engl J Med*. [Renal uptake and excretion of insulin in renal disease](https://pubmed.ncbi.nlm.nih.gov/5409813/).
@@ -1320,12 +1324,16 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Picetti et al. (2019). *Blood Coagul Fibrinolysis*. [Tranexamic acid concentration needed to inhibit fibrinolysis](https://pubmed.ncbi.nlm.nih.gov/30585835/).
 - Zufferey et al. (2021). *Anesthesiology*. [Model-based meta-analysis of tranexamic acid exposure, blood loss, and seizures in cardiac surgery](https://pubmed.ncbi.nlm.nih.gov/33316069/).
 - Schöchl et al. (2009). *J Trauma*. [Hyperfibrinolysis after major trauma and thrombelastometry lysis patterns](https://pubmed.ncbi.nlm.nih.gov/19590321/).
+- O'Leary et al. (2019). *Gastroenterology*. [AGA clinical practice update on coagulation in cirrhosis](https://pubmed.ncbi.nlm.nih.gov/30986390/).
+- Bedreli et al. (2017). *Liver Int*. [Rotational thromboelastometry detection of coagulopathy and factor XIII deficiency in cirrhosis](https://pubmed.ncbi.nlm.nih.gov/27634287/).
+- Adam et al. (2020). *World J Gastroenterol*. [Assessment of hemostatic profile in mild to advanced liver cirrhosis](https://pubmed.ncbi.nlm.nih.gov/32536777/).
 
 ## Airway, thoracic, and embolic crises
 
 - Apfelbaum et al. (2022). *Anesthesiology*. [ASA practice guidelines for management of the difficult airway](https://pubmed.ncbi.nlm.nih.gov/34762729/).
 - Ahmad et al. (2026). *Br J Anaesth*. [Difficult Airway Society 2025 guidelines for unanticipated difficult tracheal intubation](https://pubmed.ncbi.nlm.nih.gov/41203471/).
 - Mort (2004b). *Anesth Analg*. [Emergency tracheal intubation complications with repeated laryngoscopic attempts](https://pubmed.ncbi.nlm.nih.gov/15271750/).
+- Ma et al. (2025). *Can J Anesth*. [Perioperative anaphylaxis pathophysiology, diagnosis, and management](https://pubmed.ncbi.nlm.nih.gov/40244358/).
 - Chrimes et al. (2022). *Anaesthesia*. [PUMA consensus guideline for preventing unrecognized esophageal intubation](https://pubmed.ncbi.nlm.nih.gov/35977431/).
 - Linko et al. (1983). *Acta Anaesthesiol Scand*. [Capnography for detection of accidental esophageal intubation](https://pubmed.ncbi.nlm.nih.gov/6410667/).
 - Sum-Ping et al. (1989). *Anesth Analg*. [Expired volume, CO₂, and temperature for detecting esophageal intubation](https://pubmed.ncbi.nlm.nih.gov/2508509/).
@@ -1471,6 +1479,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 
 - Veering et al. (1988). *Br J Anaesth*. [Age and spinal spread of hyperbaric bupivacaine](https://pubmed.ncbi.nlm.nih.gov/3345280/).
 - Sinclair et al. (1982). *Br J Anaesth*. [Trendelenburg position effects on hyperbaric bupivacaine spinal anesthesia](https://pubmed.ncbi.nlm.nih.gov/7073918/).
+- Alston (1988). *Br J Anaesth*. [Plain versus hyperbaric spinal bupivacaine administered to seated patients](https://pubmed.ncbi.nlm.nih.gov/3190969/).
+- Hajian et al. (2017). *Anesth Pain Med*. [Sitting duration after hyperbaric bupivacaine spinal anesthesia for cesarean delivery](https://pubmed.ncbi.nlm.nih.gov/28920051/).
 - Loke et al. (2002). *Anaesthesia*. [Head-up tilt effects on hyperbaric bupivacaine subarachnoid spread](https://pubmed.ncbi.nlm.nih.gov/11871954/).
 - Kim et al. (2007a). *Br J Anaesth*. [Early Trendelenburg rescue tilt for hyperbaric bupivacaine spinal spread](https://pubmed.ncbi.nlm.nih.gov/17283005/).
 - Ariyama et al. (2009). *J Clin Anesth*. [Time-dependent gravitational spread and fixation of spinal bupivacaine](https://pubmed.ncbi.nlm.nih.gov/19833273/).
@@ -1483,6 +1493,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Caplan et al. (1988). *Anesthesiology*. [Unexpected cardiac arrest during spinal anesthesia](https://pubmed.ncbi.nlm.nih.gov/3337390/).
 - Pollard (2001). *Anesth Analg*. [Cardiac arrest during spinal anesthesia and Bezold-Jarisch reflex mechanisms](https://pubmed.ncbi.nlm.nih.gov/11133639/).
 - Seow et al. (1982). *Anesthesiology*. [Lidocaine and bupivacaine mixtures for lumbar epidural blockade](https://pubmed.ncbi.nlm.nih.gov/7036799/).
+- Burm et al. (1986). *Anesth Analg*. [Effects of epinephrine on plasma concentration profiles during epidural lidocaine and bupivacaine anesthesia](https://pubmed.ncbi.nlm.nih.gov/3777457/).
+- Abboud et al. (1989). *Reg Anesth*. [Bupivacaine, butorphanol, and epinephrine for obstetric epidural anesthesia](https://pubmed.ncbi.nlm.nih.gov/2486646/).
 - Allam et al. (2008). *Anaesthesia*. [Epidural lidocaine-bicarbonate-adrenaline versus levobupivacaine top-up for emergency cesarean section](https://pubmed.ncbi.nlm.nih.gov/18289229/).
 - Badheka et al. (2017). *Indian J Anaesth*. [Fractionated versus single-bolus hyperbaric bupivacaine spinal anesthesia for cesarean section](https://pubmed.ncbi.nlm.nih.gov/28216705/).
 - Fagraeus et al. (1983). *Anesthesiology*. [Spread of epidural lidocaine analgesia in early pregnancy](https://pubmed.ncbi.nlm.nih.gov/6824173/).

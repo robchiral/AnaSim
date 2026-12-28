@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -54,6 +55,7 @@ class ActionFeedback:
     message: str
     blocked: bool = False
     items: tuple[ActionFeedback, ...] = ()
+    score_safety: bool = True
 
     def all_items(self) -> tuple[ActionFeedback, ...]:
         """Return every distinct feedback item represented by this result."""
@@ -71,7 +73,9 @@ def combine_feedback(*feedbacks: ActionFeedback | None) -> ActionFeedback | None
             if item.code in seen_codes:
                 continue
             seen_codes.add(item.code)
-            flat.append(ActionFeedback(item.code, item.message, blocked=item.blocked))
+            flat.append(ActionFeedback(
+                item.code, item.message, blocked=item.blocked, score_safety=item.score_safety,
+            ))
     if not flat:
         return None
     if any(item.blocked for item in flat):
@@ -83,6 +87,7 @@ def combine_feedback(*feedbacks: ActionFeedback | None) -> ActionFeedback | None
         " ".join(item.message for item in flat),
         blocked=any(item.blocked for item in flat),
         items=tuple(flat),
+        score_safety=any(item.score_safety for item in flat),
     )
 
 
@@ -167,6 +172,12 @@ def _airway_responsiveness(engine: SimulationEngine) -> tuple[float, float, floa
 
 
 def check_intubation(engine: SimulationEngine) -> ActionFeedback | None:
+    if engine.hemo.position == "prone":
+        return ActionFeedback(
+            "prone_airway_blocked",
+            "Tracheal intubation cannot be performed in the prone position; turn supine or place a supraglottic airway as a bridge.",
+            blocked=True,
+        )
     unconscious, drug_unconscious, drug_tolerance = _airway_responsiveness(engine)
     strength = central_muscle_strength(engine)
     in_arrest = _in_arrest(engine)
@@ -216,6 +227,12 @@ def check_sga_placement(engine: SimulationEngine) -> ActionFeedback | None:
     unconscious, drug_unconscious, drug_tolerance = _airway_responsiveness(engine)
     strength = central_muscle_strength(engine)
     in_arrest = _in_arrest(engine)
+    if engine.opioid_toxicity.glottic_obstruction >= 0.5 and strength > 0.5:
+        return ActionFeedback(
+            "opioid_rigidity_blocked",
+            "Opioid-induced glottic and jaw rigidity prevents supraglottic airway placement; give a neuromuscular blocker or naloxone.",
+            blocked=True,
+        )
     sustained_hypnosis = _has_sustained_hypnosis(engine, drug_unconscious, drug_tolerance)
     if not sustained_hypnosis and (drug_unconscious < 0.1 or drug_tolerance < 0.1) and strength > 0.5:
         return ActionFeedback(
@@ -251,6 +268,12 @@ def check_oral_airway(engine: SimulationEngine) -> ActionFeedback | None:
 
 def check_fona(engine: SimulationEngine) -> ActionFeedback | None:
     """Check responsiveness and clinical indication before emergency cricothyrotomy (eFONA)."""
+    if engine.hemo.position == "prone":
+        return ActionFeedback(
+            "prone_airway_blocked",
+            "Emergency anterior neck access (eFONA) cannot be performed in the prone position; turn supine first.",
+            blocked=True,
+        )
     unconscious, drug_unconscious, drug_tolerance = _airway_responsiveness(engine)
     strength = central_muscle_strength(engine)
     in_arrest = _in_arrest(engine)
@@ -318,14 +341,148 @@ def check_airway_removal(engine: SimulationEngine) -> ActionFeedback | None:
         reasons.append("neuromuscular recovery is incomplete")
     if unconscious >= 0.20 and extub_tol < 0.65:
         reasons.append("airway reflexes are reactive (Stage II)")
+    warnings: list[ActionFeedback] = []
     if reasons:
         device = "SGA" if engine.state.airway_mode == AirwayType.SGA else "Tube"
-        return ActionFeedback(
+        warnings.append(ActionFeedback(
             "unsafe_airway_removal",
             f"{device} removed while {' and '.join(reasons)}. "
             "Support ventilation.",
+        ))
+    if engine.hemo.position == "prone" and engine.state.airway_mode in (AirwayType.ETT, AirwayType.SGA):
+        warnings.append(ActionFeedback(
+            "prone_extubation_warning",
+            "Airway removed while prone; return supine before extubation whenever possible so airway rescue remains accessible.",
+        ))
+    return combine_feedback(*warnings)
+
+
+def check_position_change(engine: SimulationEngine, position: str) -> ActionFeedback | None:
+    """Warn if positioning prone without a secured airway."""
+    if position == "prone" and (
+        engine.state.airway_mode not in (AirwayType.ETT, AirwayType.SGA, AirwayType.FONA)
+        or engine.airway_crisis.esophageal_intubation
+    ):
+        return ActionFeedback(
+            "prone_unsecured_airway",
+            "Turning a patient prone without a secured airway risks loss of airway access; secure the airway supine before turning prone.",
         )
     return None
+
+
+def check_compressions(engine: SimulationEngine, active: bool) -> ActionFeedback | None:
+    """Block CPR while sitting and warn when starting chest compressions on a perfusing patient."""
+    if not active:
+        return None
+    if engine.hemo.position == "sitting":
+        return ActionFeedback(
+            "sitting_cpr_blocked",
+            "Effective chest compressions cannot be performed in the sitting position; lay the patient supine first.",
+            blocked=True,
+        )
+    if not _in_arrest(engine) and not engine.hemo.compressions:
+        return ActionFeedback(
+            "cpr_on_perfusing_patient",
+            "Chest compressions started on a patient with spontaneous perfusing circulation; confirm pulselessness before starting CPR.",
+        )
+    return None
+
+
+def check_pacing(
+    engine: SimulationEngine,
+    *,
+    mode: str | None = None,
+    route: str | None = None,
+    rate_bpm: float | None = None,
+    output_ma: float | None = None,
+) -> ActionFeedback | None:
+    """Warn on unsafe temporary pacing modes or awake transcutaneous capture."""
+    _ = rate_bpm
+    pacer = engine.pacemaker
+    eff_mode = (pacer.mode if mode is None else str(mode)).strip().lower()
+    eff_route = (pacer.route if route is None else str(route)).strip().lower()
+    eff_output = pacer.output_ma if output_ma is None else float(output_ma)
+    if eff_mode == "off" or not math.isfinite(eff_output) or eff_output <= 0.0:
+        return None
+    warnings: list[ActionFeedback] = []
+    if engine.hemo.rhythm_type == RhythmType.VFIB:
+        warnings.append(ActionFeedback(
+            "pacing_in_vfib",
+            "Temporary pacing cannot capture ventricular fibrillation; prioritize immediate defibrillation and CPR.",
+        ))
+    if not _in_arrest(engine):
+        if eff_route == "transcutaneous" and eff_output >= 20.0:
+            unconscious, _ = _responsiveness(engine)
+            if unconscious < 0.5:
+                warnings.append(ActionFeedback(
+                    "awake_transcutaneous_pacing",
+                    "Transcutaneous pacing is painful in a responsive patient; provide analgesia and sedation unless emergent.",
+                ))
+        if eff_mode in ("voo", "doo") and engine.hemo.rhythm_type in (
+            RhythmType.SINUS, RhythmType.SINUS_BRADY, RhythmType.SVT, RhythmType.AFIB,
+        ):
+            warnings.append(ActionFeedback(
+                "async_pacing_competing",
+                "Asynchronous pacing (VOO/DOO) competes with organized intrinsic beats and carries R-on-T ventricular fibrillation risk; prefer demand pacing (VVI/DDD).",
+            ))
+    return combine_feedback(*warnings)
+
+
+def check_pe_thrombolysis(engine: SimulationEngine) -> ActionFeedback | None:
+    """Warn on major bleeding contraindications to systemic thrombolysis."""
+    warnings: list[ActionFeedback] = []
+    if engine.active_hemorrhage:
+        warnings.append(ActionFeedback(
+            "thrombolysis_in_hemorrhage",
+            "Systemic thrombolysis during active hemorrhage carries severe bleeding risk; control surgical bleeding or consider mechanical thrombectomy/VA ECMO.",
+        ))
+    if engine.neuraxial.epidural_catheter or engine.neuraxial.active:
+        warnings.append(ActionFeedback(
+            "thrombolysis_with_epidural",
+            "Systemic thrombolysis with an active neuraxial block or indwelling epidural catheter carries high risk of spinal/epidural hematoma.",
+        ))
+    return combine_feedback(*warnings)
+
+
+def check_fgf_n2o(engine: SimulationEngine, n2o_l_min: float) -> ActionFeedback | None:
+    """Warn when delivering nitrous oxide during closed gas-space expansion crises or pulmonary hypertension."""
+    if not math.isfinite(n2o_l_min) or n2o_l_min <= 1e-6:
+        return None
+    warnings: list[ActionFeedback] = []
+    ptx = engine.pneumothorax
+    if ptx.active or ptx.pleural_pressure_mmhg >= 1.5 or ptx.total_volume_l > 0.05:
+        warnings.append(ActionFeedback(
+            "n2o_in_pneumothorax",
+            "Nitrous oxide rapidly expands a pneumothorax into tension physiology; turn N₂O off and switch to 100% O₂.",
+        ))
+    emb = engine.embolism
+    if emb.vae_active or emb.vae_air_ml >= 2.0:
+        warnings.append(ActionFeedback(
+            "n2o_in_vae",
+            "Nitrous oxide expands intravascular air bubbles during venous air embolism; turn N₂O off immediately and give 100% O₂.",
+        ))
+    if engine.patient.pulmonary_hypertension:
+        warnings.append(ActionFeedback(
+            "n2o_in_phtn",
+            "Nitrous oxide elevates pulmonary vascular resistance and can worsen right ventricular strain in chronic pulmonary hypertension.",
+        ))
+    return combine_feedback(*warnings)
+
+
+def check_neuraxial_hemodynamics(engine: SimulationEngine) -> ActionFeedback | None:
+    """Warn before neuraxial sympathectomy in fixed-output or obstructive-shock states."""
+    warnings: list[ActionFeedback] = []
+    if engine.tamponade.pericardial_pressure_mmhg >= 10.0:
+        warnings.append(ActionFeedback(
+            "neuraxial_in_tamponade",
+            "Neuraxial sympathectomy abolishes compensatory venoconstriction and SVR in cardiac tamponade and can precipitate acute obstructive collapse.",
+        ))
+    if engine.patient.aortic_stenosis:
+        warnings.append(ActionFeedback(
+            "neuraxial_in_severe_as",
+            "Abrupt neuraxial sympathectomy in severe aortic stenosis drops SVR and coronary perfusion pressure across a fixed outflow obstruction; titrate cautiously or avoid spinal blockade.",
+        ))
+    return combine_feedback(*warnings)
 
 
 def check_ventilation_withdrawal(engine: SimulationEngine) -> ActionFeedback | None:
@@ -344,7 +501,13 @@ def check_ventilation_withdrawal(engine: SimulationEngine) -> ActionFeedback | N
 
 def check_shock(engine: SimulationEngine, *, synchronized: bool = False) -> ActionFeedback | None:
     if _in_arrest(engine):
-        if not synchronized and engine.hemo.rhythm_type in (RhythmType.VFIB, RhythmType.VTACH):
+        rhythm_now = engine.hemo.rhythm_type
+        if rhythm_now not in (RhythmType.VFIB, RhythmType.VTACH):
+            return ActionFeedback(
+                "shock_nonshockable_rhythm",
+                "Non-shockable arrest rhythm (asystole or PEA); continue high-quality CPR and treat reversible causes rather than defibrillating.",
+            )
+        if not synchronized:
             shocks = [
                 r for r in engine.actions.since_case(ACTION_SHOCK, labels=("unsynchronized",))
                 if engine._last_rosc_time < r.time <= engine.state.time
@@ -427,7 +590,10 @@ def check_sugammadex_dose(engine: SimulationEngine, mg_per_kg: float) -> ActionF
                 "No residual rocuronium block remains; sugammadex does not reverse "
                 "non-steroidal neuromuscular weakness.",
             )
-        return None
+        return ActionFeedback(
+            "sugammadex_unnecessary",
+            "No rocuronium block is present; sugammadex is unnecessary.",
+        )
     nmj = engine.tof_pd
     muscle_sevo = nmj.nmj_mac_sevo
     muscle_n2o = nmj.nmj_mac_n2o
@@ -576,6 +742,25 @@ def check_drug_administration(
         sug_fb = check_sugammadex_dose(engine, amount / max(1.0, engine.patient.weight))
         if sug_fb is not None:
             warnings.append(sug_fb)
+    if key == "neostigmine":
+        neo_fb = _check_neostigmine_administration(engine)
+        if neo_fb is not None:
+            warnings.append(neo_fb)
+    if key == "phenyl" and engine.patient.pulmonary_hypertension:
+        warnings.append(ActionFeedback(
+            "phenylephrine_in_phtn",
+            "Phenylephrine constricts the pulmonary vasculature (alpha-1) and can worsen right ventricular afterload in chronic pulmonary hypertension; vasopressin or norepinephrine preserves the PVR/SVR ratio better.",
+        ))
+    if key in {"nitroglycerin", "nicardipine", "clevidipine"} and engine.patient.aortic_stenosis:
+        warnings.append(ActionFeedback(
+            "vasodilator_in_severe_as",
+            "Arteriolar or venous vasodilators drop SVR and coronary perfusion pressure across a fixed outflow obstruction in severe aortic stenosis and risk acute myocardial ischemia.",
+        ))
+    if key == "labetalol" and (engine.patient.copd_severity >= 0.6 or engine.state.bronchospasm >= 0.25):
+        warnings.append(ActionFeedback(
+            "labetalol_in_bronchospasm",
+            "Non-selective beta-2 blockade with labetalol can worsen bronchospasm in severe COPD or active reactive airways; prefer a beta-1-selective agent (esmolol) or a calcium channel blocker.",
+        ))
     if key == "magnesium_sulfate" and engine.patient.renal_function <= 0.45:
         warnings.append(ActionFeedback(
             "magnesium_in_renal_impairment",
@@ -802,16 +987,88 @@ def check_drug_administration(
     return combine_feedback(*warnings)
 
 
-def check_fluid_administration(engine: SimulationEngine, kind: str) -> ActionFeedback | None:
-    """Warn on IV fluid incompatibilities (e.g. remimazolam precipitation in Ringer's/balanced crystalloids)."""
+def _check_neostigmine_administration(engine: SimulationEngine) -> ActionFeedback | None:
+    """Return depth, necessity, and antimuscarinic pairing advisories for neostigmine."""
+    sync_pk_state(engine)
+    roc_pk = engine.pk["roc"].state
+    roc_exposed = (
+        roc_pk.c1 > 1e-4
+        or roc_pk.ce > 1e-4
+        or engine.tof_pd.complex.state.c1 > 1e-4
+        or engine.actions.total(ACTION_DRUG_BOLUS, "roc") > 1e-6
+        or any(
+            r.amount > 1e-6
+            for r in engine.actions.since_case(ACTION_INFUSION_RATE, labels=("roc",))
+        )
+    )
+    warnings: list[ActionFeedback] = []
+    if not roc_exposed:
+        warnings.append(ActionFeedback(
+            "neostigmine_unnecessary",
+            "No non-depolarizing (rocuronium) block is present; neostigmine is unnecessary and can cause paradoxical muscle weakness.",
+        ))
+    else:
+        nmj = engine.tof_pd
+        muscle_sevo = nmj.nmj_mac_sevo
+        muscle_n2o = nmj.nmj_mac_n2o
+        sux_ce = float(engine.state.succinylcholine_ce)
+        roc_ce = float(engine.state.roc_ce)
+        ce_t1 = nmj.ce_t1
+        roc_t1 = (
+            1.0 - nmj.twitch_block(ce_t1, muscle_sevo, muscle_n2o, sux_ce=sux_ce)
+            if (ce_t1 > 1e-9 or nmj.neostigmine_ce > 1e-9)
+            else 1.0
+        )
+        roc_tof = (
+            nmj.compute_tof_from_ce(roc_ce, muscle_sevo, muscle_n2o, sux_ce=sux_ce)
+            if (roc_ce > 1e-9 or nmj.neostigmine_ce > 1e-9)
+            else 100.0
+        )
+        t1 = max(0.0, min(1.0, float(roc_t1)))
+        ratio = max(0.0, min(1.0, float(roc_tof) / 100.0))
+        tof_count = sum(1 for i in range(4) if t1 * (ratio ** (i / 3.0)) >= DETECTION_THRESHOLD)
+        if 100.0 * t1 >= 90.0 and roc_tof >= 90.0:
+            warnings.append(ActionFeedback(
+                "neostigmine_unnecessary",
+                "Neuromuscular recovery is already complete (TOF ratio ≥ 90%); neostigmine is unnecessary and can cause paradoxical weakness.",
+            ))
+        elif tof_count < 2:
+            warnings.append(ActionFeedback(
+                "neostigmine_deep_block",
+                "Neostigmine is ineffective during deep neuromuscular block (TOF count < 2); wait for spontaneous recovery (TOF count ≥ 2) or use sugammadex.",
+            ))
+    if (
+        engine.hemo._vagal_block < 0.15
+        and engine._pk_atropine.state.c1 < 0.5
+        and engine.pk["glyco"].state.c1 < 0.5
+    ):
+        warnings.append(ActionFeedback(
+            "neostigmine_unopposed",
+            "Administer an antimuscarinic (glycopyrrolate or atropine) with neostigmine to prevent severe muscarinic bradycardia and bronchospasm.",
+        ))
+    return combine_feedback(*warnings)
+
+
+def check_fluid_administration(
+    engine: SimulationEngine, kind: str, *, volume_ml: float | None = None,
+) -> ActionFeedback | None:
+    """Warn on IV fluid incompatibilities and glycemic contraindications."""
+    warnings: list[ActionFeedback] = []
     if kind in {"crystalloid", "plasmalyte"} and (
         engine.infusion_rates.get("remimazolam", 0.0) > 0.0 or "remimazolam" in engine.tci
     ):
-        return ActionFeedback(
+        warnings.append(ActionFeedback(
             "remimazolam_ringers_precipitation",
             "Remimazolam precipitates on Y-site co-infusion with lactated or acetate-buffered balanced crystalloids; flush the line or administer via 0.9% NaCl or a dedicated lumen.",
-        )
-    return None
+        ))
+    if engine.glucose.arterial_glucose_mg_dl >= 250.0 and (
+        kind == "d50w" or (kind == "d10w" and (volume_ml is None or volume_ml >= 250.0))
+    ):
+        warnings.append(ActionFeedback(
+            "dextrose_in_hyperglycemia",
+            "Concentrated dextrose given during severe hyperglycemia (glucose ≥ 250 mg/dL) worsens hyperosmolarity and osmotic diuresis.",
+        ))
+    return combine_feedback(*warnings)
 
 
 def check_extracorporeal_start(engine: SimulationEngine, mode: str) -> ActionFeedback | None:
@@ -985,3 +1242,321 @@ def _induction_in_progress(engine: SimulationEngine) -> bool:
         mac_sevo=engine.state.mac_sevo, mac_n2o=engine.state.mac_n2o,
         ce_ketamine=engine.pk["ketamine"].state.c1,
     ) > 0.9
+
+
+@dataclass(frozen=True, slots=True)
+class CompatibilityRule:
+    """Declarative symmetric drug-crisis or infusion-threshold hazard rule.
+
+    Evaluated symmetrically on runtime state transitions regardless of whether the
+    drug/gas or the clinical crisis/threshold occurred first.
+    """
+
+    code: str
+    message: str
+    predicate: Callable[[SimulationEngine], bool]
+    blocked: bool = False
+    score_on_transition: bool = False
+    clear_predicate: Callable[[SimulationEngine], bool] | None = None
+
+
+def _drug_infusing(engine: SimulationEngine, *keys: str) -> bool:
+    for k in keys:
+        if engine.infusion_rates.get(k, 0.0) > 1e-9:
+            return True
+        tci = engine.tci.get(k)
+        if tci is not None and tci.target > 1e-9:
+            return True
+    return False
+
+
+def _volatile_flowing(engine: SimulationEngine) -> bool:
+    if not engine.config.sevoflurane_enabled:
+        return False
+    if engine.vaporizer.state.setting > 1e-6 and engine.vaporizer.state.level > 0.0:
+        return True
+    return (
+        engine.extracorporeal.is_active
+        and engine.extracorporeal.state.sweep_sevo_percent > 1e-6
+        and engine.extracorporeal.state.blood_flow_l_min > 1e-6
+        and engine.extracorporeal.state.sweep_gas_l_min > 1e-6
+    )
+
+
+def _high_dose_epi_infusing(engine: SimulationEngine) -> bool:
+    rate_s = engine.infusion_rates.get("epi", 0.0)
+    return rate_s > 1e-9 and is_high_dose_epi_in_last(engine.patient.weight, rate_mcg_min=rate_s * 60.0)
+
+
+def _large_propofol_infusing_in_last(engine: SimulationEngine) -> bool:
+    if not (engine.toxicity.conduction_block >= 0.15 or engine.toxicity.contractility_loss >= 0.15):
+        return False
+    rate_s = engine.infusion_rates.get("propofol", 0.0)
+    prop_tci = engine.tci.get("propofol")
+    return is_large_propofol_in_last(
+        engine,
+        rate_mcg_kg_min=(rate_s * 60000.0 / max(1.0, float(engine.patient.weight))) if rate_s > 1e-9 else None,
+        target_ug_ml=(prop_tci.target if prop_tci is not None and prop_tci.target > 1e-9 else None),
+    )
+
+
+def _pred_volatile_in_mh(e: SimulationEngine) -> bool:
+    return (e.malignant_hyperthermia.active or e.malignant_hyperthermia.susceptible) and _volatile_flowing(e)
+
+
+def _pred_ccb_in_mh(e: SimulationEngine) -> bool:
+    return (
+        (e.malignant_hyperthermia.active or e.state.dantrolene_ce > 0.05 or e.pk["dantrolene"].state.c1 > 0.05)
+        and _drug_infusing(e, "nicardipine", "clevidipine")
+    )
+
+
+def _pred_vaso_in_last(e: SimulationEngine) -> bool:
+    return e.event_active("last_crisis") and _drug_infusing(e, "vaso")
+
+
+def _pred_bb_in_last(e: SimulationEngine) -> bool:
+    return e.event_active("last_crisis") and _drug_infusing(e, "esmolol", "labetalol")
+
+
+def _pred_ccb_in_last(e: SimulationEngine) -> bool:
+    return e.event_active("last_crisis") and _drug_infusing(e, "nicardipine", "clevidipine")
+
+
+def _pred_la_in_last(e: SimulationEngine) -> bool:
+    return (
+        e.event_active("last_crisis")
+        and (
+            _drug_infusing(e, "lidocaine", "bupivacaine", "ropivacaine")
+            or e.neuraxial.epidural_infusion_ml_hr > 0.0
+        )
+    )
+
+
+def _pred_high_epi_in_last(e: SimulationEngine) -> bool:
+    return e.event_active("last_crisis") and _high_dose_epi_infusing(e)
+
+
+def _pred_prop_in_last_cv(e: SimulationEngine) -> bool:
+    return e.event_active("last_crisis") and _large_propofol_infusing_in_last(e)
+
+
+def _pred_vasodilator_in_tamponade(e: SimulationEngine) -> bool:
+    return (
+        e.tamponade.pericardial_pressure_mmhg >= 10.0
+        and _drug_infusing(e, "nitroglycerin", "nicardipine", "clevidipine")
+    )
+
+
+def _pred_diuretic_in_tamponade(e: SimulationEngine) -> bool:
+    return e.tamponade.pericardial_pressure_mmhg >= 10.0 and _drug_infusing(e, "furosemide")
+
+
+def _pred_labetalol_in_bronchospasm(e: SimulationEngine) -> bool:
+    return e.state.bronchospasm >= 0.25 and _drug_infusing(e, "labetalol")
+
+
+def _pred_n2o_in_pneumothorax(e: SimulationEngine) -> bool:
+    return (
+        e.circuit.fgf_n2o > 1e-6
+        and (
+            e.pneumothorax.active
+            or e.pneumothorax.pleural_pressure_mmhg >= 1.5
+            or e.pneumothorax.total_volume_l > 0.05
+        )
+    )
+
+
+def _pred_n2o_in_vae(e: SimulationEngine) -> bool:
+    return e.circuit.fgf_n2o > 1e-6 and (e.embolism.vae_active or e.embolism.vae_air_ml >= 2.0)
+
+
+def _pred_insulin_in_hypoglycemia(e: SimulationEngine) -> bool:
+    return _drug_infusing(e, "insulin") and e.glucose.arterial_glucose_mg_dl < 70.0
+
+
+def _pred_insulin_in_hypokalemia(e: SimulationEngine) -> bool:
+    return _drug_infusing(e, "insulin") and e.state.potassium < 3.5
+
+
+def _pred_furosemide_in_hypokalemia(e: SimulationEngine) -> bool:
+    return _drug_infusing(e, "furosemide") and e.state.potassium < 3.5
+
+
+def _pred_furosemide_in_hypovolemia(e: SimulationEngine) -> bool:
+    return (
+        _drug_infusing(e, "furosemide")
+        and (e.hemo._volume_deficit_fraction > 0.10 or e.state.map < 65.0)
+    )
+
+
+def _clear_labetalol_in_bronchospasm(e: SimulationEngine) -> bool:
+    return not _drug_infusing(e, "labetalol") or e.state.bronchospasm < 0.18
+
+
+def _clear_insulin_in_hypoglycemia(e: SimulationEngine) -> bool:
+    return not _drug_infusing(e, "insulin") or e.glucose.arterial_glucose_mg_dl >= 75.0
+
+
+def _clear_insulin_in_hypokalemia(e: SimulationEngine) -> bool:
+    return not _drug_infusing(e, "insulin") or e.state.potassium >= 3.6
+
+
+def _clear_furosemide_in_hypokalemia(e: SimulationEngine) -> bool:
+    return not _drug_infusing(e, "furosemide") or e.state.potassium >= 3.6
+
+
+def _clear_furosemide_in_hypovolemia(e: SimulationEngine) -> bool:
+    return (
+        not _drug_infusing(e, "furosemide")
+        or (e.hemo._volume_deficit_fraction <= 0.08 and e.state.map >= 68.0)
+    )
+
+
+COMPATIBILITY_RULES: tuple[CompatibilityRule, ...] = (
+    CompatibilityRule(
+        code="volatile_in_mh",
+        message="Volatile anesthetic is running during malignant hyperthermia; turn off volatile delivery immediately and switch to non-triggering TIVA.",
+        predicate=_pred_volatile_in_mh,
+        score_on_transition=False,
+    ),
+    CompatibilityRule(
+        code="ccb_in_mh",
+        message="Calcium channel blocker infusion is running during active malignant hyperthermia or dantrolene therapy; stop the CCB immediately.",
+        predicate=_pred_ccb_in_mh,
+        score_on_transition=False,
+    ),
+    CompatibilityRule(
+        code="vasopressin_in_last",
+        message="Vasopressin infusion is running during local anesthetic systemic toxicity; stop vasopressin immediately.",
+        predicate=_pred_vaso_in_last,
+        score_on_transition=False,
+    ),
+    CompatibilityRule(
+        code="beta_blocker_in_last",
+        message="Beta-blocker infusion is running during local anesthetic systemic toxicity; stop the beta-blocker immediately.",
+        predicate=_pred_bb_in_last,
+        score_on_transition=False,
+    ),
+    CompatibilityRule(
+        code="ccb_in_last",
+        message="Calcium channel blocker infusion is running during local anesthetic systemic toxicity; stop the CCB immediately.",
+        predicate=_pred_ccb_in_last,
+        score_on_transition=False,
+    ),
+    CompatibilityRule(
+        code="lidocaine_in_last",
+        message="Local anesthetic infusion is running during LAST; stop all local anesthetic infusions immediately.",
+        predicate=_pred_la_in_last,
+        score_on_transition=False,
+    ),
+    CompatibilityRule(
+        code="high_dose_epi_in_last",
+        message="Epinephrine infusion exceeds LAST limits (> 0.25 mcg/kg/min); reduce epinephrine dosing during lipid rescue.",
+        predicate=_pred_high_epi_in_last,
+        score_on_transition=False,
+    ),
+    CompatibilityRule(
+        code="propofol_in_last_cv",
+        message="High-dose propofol infusion is running during LAST cardiovascular compromise; reduce or stop propofol and treat seizures with benzodiazepines.",
+        predicate=_pred_prop_in_last_cv,
+        score_on_transition=False,
+    ),
+    CompatibilityRule(
+        code="vasodilator_in_tamponade",
+        message="Systemic vasodilator infusion is running during cardiac tamponade; stop vasodilators to preserve compensatory vasoconstriction.",
+        predicate=_pred_vasodilator_in_tamponade,
+        score_on_transition=False,
+    ),
+    CompatibilityRule(
+        code="diuretic_in_tamponade",
+        message="Loop diuretic infusion is running during cardiac tamponade; stop furosemide to preserve venous preload.",
+        predicate=_pred_diuretic_in_tamponade,
+        score_on_transition=False,
+    ),
+    CompatibilityRule(
+        code="labetalol_in_bronchospasm",
+        message="Labetalol infusion is running during active bronchospasm; consider stopping non-selective beta-2 blockade.",
+        predicate=_pred_labetalol_in_bronchospasm,
+        score_on_transition=False,
+        clear_predicate=_clear_labetalol_in_bronchospasm,
+    ),
+    CompatibilityRule(
+        code="n2o_in_pneumothorax",
+        message="Nitrous oxide is flowing during an active pneumothorax; turn N₂O off immediately and switch to 100% O₂.",
+        predicate=_pred_n2o_in_pneumothorax,
+        score_on_transition=False,
+    ),
+    CompatibilityRule(
+        code="n2o_in_vae",
+        message="Nitrous oxide is flowing during venous air embolism; turn N₂O off immediately and give 100% O₂.",
+        predicate=_pred_n2o_in_vae,
+        score_on_transition=False,
+    ),
+    CompatibilityRule(
+        code="insulin_in_hypoglycemia",
+        message="Insulin infusion is running during hypoglycemia (glucose < 70 mg/dL); stop insulin and give IV dextrose.",
+        predicate=_pred_insulin_in_hypoglycemia,
+        score_on_transition=True,
+        clear_predicate=_clear_insulin_in_hypoglycemia,
+    ),
+    CompatibilityRule(
+        code="insulin_in_hypokalemia",
+        message="Insulin infusion is running during hypokalemia (K⁺ < 3.5 mmol/L); check and replete potassium.",
+        predicate=_pred_insulin_in_hypokalemia,
+        score_on_transition=True,
+        clear_predicate=_clear_insulin_in_hypokalemia,
+    ),
+    CompatibilityRule(
+        code="furosemide_in_hypokalemia",
+        message="Furosemide infusion is running during hypokalemia (K⁺ < 3.5 mmol/L); hold diuretic and replete potassium.",
+        predicate=_pred_furosemide_in_hypokalemia,
+        score_on_transition=True,
+        clear_predicate=_clear_furosemide_in_hypokalemia,
+    ),
+    CompatibilityRule(
+        code="furosemide_in_hypovolemia",
+        message="Furosemide infusion is running during hypovolemia or hypotension; hold diuretic and reassess volume status.",
+        predicate=_pred_furosemide_in_hypovolemia,
+        score_on_transition=True,
+        clear_predicate=_clear_furosemide_in_hypovolemia,
+    ),
+)
+
+_MONITORED_OVERLAP_INFUSIONS = (
+    "vaso", "esmolol", "labetalol", "nicardipine", "clevidipine",
+    "lidocaine", "bupivacaine", "ropivacaine", "epi", "propofol",
+    "nitroglycerin", "furosemide", "insulin",
+)
+
+
+def has_monitored_overlap_inputs(engine: SimulationEngine) -> bool:
+    """Fast O(1) gate skipping compatibility scans when no monitored infusion, volatile, or N2O is active."""
+    if engine.circuit.fgf_n2o > 1e-6 or engine.neuraxial.epidural_infusion_ml_hr > 0.0:
+        return True
+    if (engine.malignant_hyperthermia.active or engine.malignant_hyperthermia.susceptible) and _volatile_flowing(engine):
+        return True
+    rates = engine.infusion_rates
+    tci = engine.tci
+    for key in _MONITORED_OVERLAP_INFUSIONS:
+        if rates.get(key, 0.0) > 1e-9:
+            return True
+        if key in tci and tci[key].target > 1e-9:
+            return True
+    return False
+
+
+def evaluate_active_compatibility_rules(engine: SimulationEngine) -> list[ActionFeedback]:
+    """Return all currently triggered CompatibilityRule items for engine."""
+    if not has_monitored_overlap_inputs(engine):
+        return []
+    hits: list[ActionFeedback] = []
+    for rule in COMPATIBILITY_RULES:
+        if rule.predicate(engine):
+            hits.append(ActionFeedback(
+                rule.code,
+                rule.message,
+                blocked=rule.blocked,
+                score_safety=rule.score_on_transition,
+            ))
+    return hits

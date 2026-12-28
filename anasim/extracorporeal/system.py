@@ -829,6 +829,8 @@ class ExtracorporealSystem:
         arrested = require_bool("cardioplegia_arrest", arrested)
         if not self.is_cpb:
             raise ValueError("Cardioplegia arrest can only be adjusted during active CPB")
+        if arrested and self.state.blood_flow_l_min <= 1e-6 and self.state.venous_clamp_open <= 1e-9:
+            raise ValueError("Cardioplegia cannot be delivered while CPB circuit is isolated")
         if arrested and not self.state.aortic_cross_clamp:
             self.state.aortic_cross_clamp = True
         self.cardioplegia.set_manual_hold(arrested)
@@ -1016,6 +1018,9 @@ class ExtracorporealSystem:
         patient_mcfp_mmhg: float,
         patient_blood_volume_ml: float,
         min_patient_blood_volume_ml: float,
+        *,
+        drain_conductance_scale: float = 1.0,
+        outflow_backpressure_mmhg: float = 0.0,
     ) -> float:
         """Instantaneous passive CPB gravity/VAVD venous drainage rate (L/min) for paused sync."""
         st = self.state
@@ -1034,8 +1039,10 @@ class ExtracorporealSystem:
             return 0.0
         stressed = max(0.0, patient_stressed_vol_ml)
         fill_gate = clamp01(stressed / 250.0)
-        driving_head = max(0.0, max(0.0, patient_mcfp_mmhg) + cfg.cpb_drain_siphon_mmhg * fill_gate)
-        drain_cond = cfg.cpb_drain_conductance_l_min_mmhg
+        cond_scale = clamp(float(drain_conductance_scale), 0.0, 2.0) if math.isfinite(drain_conductance_scale) else 1.0
+        back_p = max(0.0, float(outflow_backpressure_mmhg)) if math.isfinite(outflow_backpressure_mmhg) else 0.0
+        driving_head = max(0.0, max(0.0, patient_mcfp_mmhg) + cfg.cpb_drain_siphon_mmhg * fill_gate - back_p)
+        drain_cond = cfg.cpb_drain_conductance_l_min_mmhg * cond_scale
         drain_l_min = min(drain_cond * st.venous_clamp_open * driving_head * fill_gate, 8.0)
         if st.reservoir_volume_ml >= cfg.cpb_reservoir_max_ml - 1e-6:
             return min(drain_l_min, max(0.0, st.blood_flow_l_min))
@@ -1050,6 +1057,8 @@ class ExtracorporealSystem:
         min_patient_blood_volume_ml: float,
         *,
         venous_compliance_ml_mmhg: float = 125.0,
+        drain_conductance_scale: float = 1.0,
+        outflow_backpressure_mmhg: float = 0.0,
     ) -> tuple[float, float]:
         """Compute CPB passive venous drainage and arterial pump return over dt.
 
@@ -1083,20 +1092,22 @@ class ExtracorporealSystem:
         stressed = clamp_finite(patient_stressed_vol_ml, -20000.0, 20000.0, 0.0)
         cv = clamp_finite(venous_compliance_ml_mmhg, 10.0, 5000.0, 100.0)
         safe_mcfp = clamp_finite(patient_mcfp_mmhg, 0.0, 200.0, 0.0)
+        cond_scale = clamp(float(drain_conductance_scale), 0.0, 2.0) if math.isfinite(drain_conductance_scale) else 1.0
+        back_p = max(0.0, float(outflow_backpressure_mmhg)) if math.isfinite(outflow_backpressure_mmhg) else 0.0
         mcfp_offset = safe_mcfp - max(0.0, stressed) / cv
         start_res_ml = res_ml
         pump_sum = 0.0
         drain_last = 0.0
         pump_last = 0.0
 
-        drain_cond = cfg.cpb_drain_conductance_l_min_mmhg
+        drain_cond = cfg.cpb_drain_conductance_l_min_mmhg * cond_scale
         for _ in range(n_sub):
             avail_patient_ml = max(0.0, pat_bv - min_bv)
             pos_stressed = max(0.0, stressed)
             mcfp = max(0.0, pos_stressed / cv + mcfp_offset)
             # Passive gravity/VAVD drainage from patient stressed venous pool (Magder and De Varennes 1998).
             fill_gate = clamp01(pos_stressed / 250.0)
-            driving_head = max(0.0, mcfp + cfg.cpb_drain_siphon_mmhg * fill_gate)
+            driving_head = max(0.0, mcfp + cfg.cpb_drain_siphon_mmhg * fill_gate - back_p)
             drain_l_min = drain_cond * st.venous_clamp_open * driving_head * fill_gate
             max_drain_l_min = avail_patient_ml / 1000.0 * (60.0 / sub_dt)
             drain_l_min = min(drain_l_min, max_drain_l_min, 8.0)

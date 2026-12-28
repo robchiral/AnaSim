@@ -27,7 +27,7 @@
   effects.
 - Added pulmonary vascular resistance and hypoxic pulmonary vasoconstriction
   responses to gases, anesthetics, and vasoactive drugs.
-- Added blocking safety guardrails, concurrent clinical warnings, and
+- Added blocking safety guardrails, order-independent clinical warnings, and
   airway-tool responsiveness checks.
 - Added tracheal extubation surges and emergence tube bucking, and recalibrated
   airway and surgical stimulation responses.
@@ -58,6 +58,8 @@
 - Improved drug-drug interactions and Y-site safety advisories across
   vasoactive, sedative, and antifibrinolytic drugs.
 - Improved pregnancy anesthetic physiology and renal potassium handling.
+- Improved cirrhosis hemostasis, renal hypoglycemia, acidemic neuromuscular
+  block, anaphylaxis airway edema, and neuraxial kinetics.
 - Improved methylene-blue optical pulse-oximetry interference.
 - Removed non-clinical setup, TCI, and browser CPR quality options.
 - Sped up simulation stepping, TCI control, monitor rendering, and Pyodide

@@ -1095,3 +1095,131 @@ def test_remimazolam_ysite_txa_renal_and_clevidipine_extracorporeal_advisories(
     ecmo_eng.start_vv_ecmo(blood_flow_l_min=4.0, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
     fb_clev = check_drug_administration(ecmo_eng, "clevidipine")
     assert fb_clev is not None and not fb_clev.blocked and fb_clev.code == "lipid_on_extracorporeal"
+
+
+@pytest.mark.clinical
+def test_declarative_bidirectional_overlap_rules_and_expanded_clinical_guardrails(
+    engine_factory, advance_time,
+):
+    """Bidirectional CompatibilityRule transitions fire symmetrically regardless of drug-vs-crisis
+    order without duplicates, and expanded guardrails cover prone airway, sitting/perfusing CPR,
+    tamponade/AS neuraxial, thrombolysis contraindications, N2O gas-space/PH, phenylephrine/PH,
+    labetalol/bronchospasm, non-shockable arrest, pacing, hyperglycemia dextrose, and neostigmine."""
+    from anasim.core.clinical_actions import (
+        check_airway_removal,
+        check_compressions,
+        check_fgf_n2o,
+        check_fona,
+        check_intubation,
+        check_neuraxial_hemodynamics,
+        check_pacing,
+        check_pe_thrombolysis,
+        check_position_change,
+        check_sga_placement,
+        check_shock,
+        check_sugammadex_dose,
+    )
+
+    # 1. Bidirectional order-independence: drug-first vs crisis/threshold-first transition alerts.
+    ov = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=98),
+        start=True,
+    )
+    ov.set_drug_rate("nicardipine", 5.0)
+    ov.start_malignant_hyperthermia()
+    advance_time(ov, 2.0, dt=1.0, monitors=False)
+    mh_codes = [fb.code for _, fb in ov.consume_auto_feedback()]
+    assert "ccb_in_mh" in mh_codes and "volatile_in_mh" in mh_codes
+    # No duplicate on subsequent second while condition persists.
+    advance_time(ov, 2.0, dt=1.0, monitors=False)
+    assert "ccb_in_mh" not in [fb.code for _, fb in ov.consume_auto_feedback()]
+
+    # Insulin infusion crossing into hypoglycemia fires scored transition warning.
+    ins = engine_factory(
+        config=SimulationConfig(mode="awake", dt=1.0, maintenance_fluid_ml_hr=0.0, rng_seed=99),
+        start=True, baseline_glucose=75.0,
+    )
+    ins.set_drug_rate("insulin", 12.0)
+    ins.glucose._fluids.glucose_mmol = (62.0 / 18.0182) * ins.glucose._fluids.ecf_l
+    ins.glucose._arterial_glucose_mg_dl = 62.0
+    advance_time(ins, 2.0, dt=1.0, monitors=False)
+    ins_fbs = ins.consume_auto_feedback()
+    assert any(fb.code == "insulin_in_hypoglycemia" and fb.score_safety for _, fb in ins_fbs)
+    # Threshold hysteresis prevents re-spamming across small borderline oscillations (69 <-> 71 mg/dL).
+    ins.glucose._fluids.glucose_mmol = (71.0 / 18.0182) * ins.glucose._fluids.ecf_l
+    ins.glucose._arterial_glucose_mg_dl = 71.0
+    advance_time(ins, 1.0, dt=1.0, monitors=False)
+    ins.glucose._fluids.glucose_mmol = (68.0 / 18.0182) * ins.glucose._fluids.ecf_l
+    ins.glucose._arterial_glucose_mg_dl = 68.0
+    advance_time(ins, 1.0, dt=1.0, monitors=False)
+    assert not any(fb.code == "insulin_in_hypoglycemia" for _, fb in ins.consume_auto_feedback())
+
+    # 2. Prone airway (intubation/FONA blocked, SGA bridge allowed, prone extubation/turn warnings).
+    pr = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=100), start=True, position="prone")
+    fb_ext = check_airway_removal(pr)
+    assert fb_ext is not None and "prone_extubation_warning" in {i.code for i in fb_ext.all_items()}
+    pr.set_airway_mode("Mask")
+    fb_int = check_intubation(pr)
+    assert fb_int is not None and fb_int.blocked and fb_int.code == "prone_airway_blocked"
+    fb_fona = check_fona(pr)
+    assert fb_fona is not None and fb_fona.blocked and fb_fona.code == "prone_airway_blocked"
+    assert check_sga_placement(pr) is None
+    assert check_position_change(pr, "prone") is not None and check_position_change(pr, "prone").code == "prone_unsecured_airway"
+
+    # 3. Sitting CPR blocked; supine CPR on perfusing patient warns.
+    sit = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=101), start=True, position="sitting")
+    fb_sit = check_compressions(sit, True)
+    assert fb_sit is not None and fb_sit.blocked and fb_sit.code == "sitting_cpr_blocked"
+    sup = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=102), start=True)
+    fb_perf = check_compressions(sup, True)
+    assert fb_perf is not None and not fb_perf.blocked and fb_perf.code == "cpr_on_perfusing_patient"
+
+    # 4. Opioid rigidity blocks SGA placement.
+    rig = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=103), start=True)
+    rig.pk["roc"].reset()
+    rig.tof_pd.ce = 0.0
+    rig.opioid_toxicity.glottic_obstruction = 0.8
+    fb_sga_rig = check_sga_placement(rig)
+    assert fb_sga_rig is not None and fb_sga_rig.blocked and fb_sga_rig.code == "opioid_rigidity_blocked"
+
+    # 5. Neuraxial hemodynamics (tamponade & severe AS), vasodilator in AS, phenylephrine/N2O in PH, labetalol/COPD.
+    as_ph = engine_factory(
+        config=SimulationConfig(mode="awake", dt=0.5, rng_seed=104),
+        start=True, aortic_stenosis=True, pulmonary_hypertension=True, copd_severity=0.7,
+    )
+    as_ph.start_tamponade(initial_volume_ml=300.0)
+    nx_codes = {i.code for i in check_neuraxial_hemodynamics(as_ph).all_items()}
+    assert {"neuraxial_in_tamponade", "neuraxial_in_severe_as"} <= nx_codes
+    assert check_drug_administration(as_ph, "phenyl", amount=100.0).code == "phenylephrine_in_phtn"
+    assert "vasodilator_in_severe_as" in {
+        i.code for i in check_drug_administration(as_ph, "nitroglycerin", amount=100.0).all_items()
+    }
+    assert check_drug_administration(as_ph, "labetalol", amount=20.0).code == "labetalol_in_bronchospasm"
+    assert check_fgf_n2o(as_ph, 3.0).code == "n2o_in_phtn"
+
+    # 6. N2O in PTX/VAE & PE thrombolysis with hemorrhage/epidural.
+    th = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=105), start=True)
+    th.start_pneumothorax(severity=0.8, initial_volume_l=0.4)
+    th.start_venous_air_embolism(rate_ml_min=40.0, initial_bolus_ml=20.0)
+    n2o_codes = {i.code for i in check_fgf_n2o(th, 2.0).all_items()}
+    assert {"n2o_in_pneumothorax", "n2o_in_vae"} <= n2o_codes
+    th.start_hemorrhage(300.0)
+    th.place_epidural(True)
+    th_codes = {i.code for i in check_pe_thrombolysis(th).all_items()}
+    assert {"thrombolysis_in_hemorrhage", "thrombolysis_with_epidural"} <= th_codes
+
+    # 7. Shock non-shockable arrest, pacing hazards, dextrose in hyperglycemia, unexposed sugammadex & neostigmine.
+    aw = engine_factory(
+        config=SimulationConfig(mode="awake", dt=0.5, rng_seed=106), start=True, baseline_glucose=280.0,
+    )
+    assert check_sugammadex_dose(aw, 2.0).code == "sugammadex_unnecessary"
+    neo_codes = {i.code for i in check_drug_administration(aw, "neostigmine", amount=2.5).all_items()}
+    assert {"neostigmine_unnecessary", "neostigmine_unopposed"} <= neo_codes
+    from anasim.core.clinical_actions import check_fluid_administration
+    assert check_fluid_administration(aw, "d50w", volume_ml=50.0).code == "dextrose_in_hyperglycemia"
+    pace_codes = {i.code for i in check_pacing(aw, mode="voo", route="transcutaneous", output_ma=80.0).all_items()}
+    assert {"awake_transcutaneous_pacing", "async_pacing_competing"} <= pace_codes
+    aw.set_rhythm("VFIB")
+    assert check_pacing(aw, mode="vvi", route="transcutaneous", output_ma=80.0).code == "pacing_in_vfib"
+    aw.set_rhythm("ASYSTOLE")
+    assert check_shock(aw, synchronized=False).code == "shock_nonshockable_rhythm"

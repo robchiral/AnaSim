@@ -876,6 +876,7 @@ class AnesthesiaVentilator:
     def _set_lung_mandatory_flags(self, lung) -> None:
         has_mandatory = self._mandatory_type() is not None
         lung._mandatory_ventilating = has_mandatory
+        lung._ventilator_managed = self._source is not None
         if not has_mandatory:
             lung._time_triggered_fraction = 0.0
         elif self._recent_totals[0] > 0.0:
@@ -2801,6 +2802,22 @@ class AnesthesiaVentilator:
             self._measured.inspiring = False
             if b.kind != "SPONT":
                 self._measured.net_insp_end = self._measured.net_volume
+            if self._source is not None and math.isfinite(self._measured.paw_peak):
+                meas_peak = self._measured.paw_peak
+                if b.mandatory:
+                    self._mandatory_paw_peak = meas_peak
+                    self._mandatory_peak_age_s = 0.0
+                    self.monitors.paw_peak = meas_peak
+                else:
+                    period = self.mandatory_period_s
+                    if (
+                        period is not None
+                        and math.isfinite(period)
+                        and self._mandatory_peak_age_s <= max(APNEA_S, 1.25 * period)
+                    ):
+                        self.monitors.paw_peak = max(meas_peak, self._mandatory_paw_peak)
+                    else:
+                        self.monitors.paw_peak = meas_peak
         self._since_exhalation, self._valve = 0.0, None
         self._expiration = None
         self._driven_rohrer = None

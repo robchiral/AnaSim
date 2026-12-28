@@ -277,6 +277,7 @@ class ECGMonitor:
         self._last_ionized_calcium = -1.0
         self._last_adenosine_av_block = -1.0
         self._adeno_p_elapsed_s: float | None = None
+        self._dissoc_p_elapsed_s: float | None = None
         self._lead = "II"
         self._lead_gains = _LEAD_GAINS["II"]
 
@@ -485,6 +486,7 @@ class ECGMonitor:
         self._vulnerable_window = None
         self._vulnerable_key = None
         self._adeno_p_elapsed_s = None
+        self._dissoc_p_elapsed_s = None
 
     def _adeno_p_wave_mv(
         self,
@@ -676,6 +678,7 @@ class ECGMonitor:
             self._rhythm = None
             self._vulnerable_window = None
             self._vulnerable_key = None
+            self._dissoc_p_elapsed_s = None
             f_wave_val = 0.0
             if (
                 rhythm_type in (RhythmType.SINUS, RhythmType.SINUS_BRADY, RhythmType.SVT)
@@ -730,6 +733,7 @@ class ECGMonitor:
             self._rhythm = None
             self._vulnerable_window = None
             self._vulnerable_key = None
+            self._dissoc_p_elapsed_s = None
             # Coarse VF becomes fine as the myocardium exhausts its energy.
             cond_f = clamp01(conduction_failure)
             amplitude = 0.3 * (1.0 - 0.85 * cond_f) * (1.0 + 0.35 * self._vf_envelope.step(dt, self.rng))
@@ -808,8 +812,32 @@ class ECGMonitor:
                 val -= total_st_mv * self._st_scale * self._st_profile(elapsed_s)
 
         if rhythm_type is RhythmType.AFIB:
+            self._dissoc_p_elapsed_s = None
             f_amplitude = 0.05 * self._lead_gains[0] * (1.0 + 0.4 * self._f_envelope.step(dt, self.rng))
             val += f_amplitude * self._f_wave.step(dt, self.rng)
+        elif (
+            paced_wide_qrs
+            and rhythm_type in (RhythmType.SINUS, RhythmType.SINUS_BRADY)
+            and not any(-0.26 <= off <= -0.18 for off in pacing_spikes)
+            and sodium_block < SILENT_BLOCK
+            and magnesium_block < SILENT_BLOCK
+            and atrial_hr is not None
+            and math.isfinite(atrial_hr)
+            and atrial_hr > 0.0
+        ):
+            # Ventricular-only pacing (VVI/VOO) preserves intrinsic sinus P waves marching independently (AV dissociation).
+            p_hr = 20.0 if atrial_hr < 20.0 else (260.0 if atrial_hr > 260.0 else atrial_hr)
+            p_period = 60.0 / p_hr
+            if self._dissoc_p_elapsed_s is None:
+                self._dissoc_p_elapsed_s = min(0.285, 0.5 * p_period)
+            else:
+                self._dissoc_p_elapsed_s = (self._dissoc_p_elapsed_s + dt) % p_period
+            val += self._adeno_p_wave_mv(
+                self._dissoc_p_elapsed_s, p_period,
+                conduction_failure, hyperkalemia_block, magnesium_block,
+            )
+        else:
+            self._dissoc_p_elapsed_s = None
 
         u = self.rng.random() if noise_u is None else noise_u
         return val + u * 0.03 - 0.015 + artifact
@@ -896,6 +924,26 @@ class ECGMonitor:
             total_st_mv = safe_st + self._hypok_st_mv
             if total_st_mv > 0.0:
                 val -= total_st_mv * self._st_scale * self._st_profile(elapsed_s)
+        if (
+            paced_wide_qrs
+            and rhythm_type in (RhythmType.SINUS, RhythmType.SINUS_BRADY)
+            and not any(-0.26 <= off <= -0.18 for off in spikes)
+            and sodium_block < SILENT_BLOCK
+            and magnesium_block < SILENT_BLOCK
+            and self._dissoc_p_elapsed_s is not None
+            and atrial_hr is not None
+            and math.isfinite(atrial_hr)
+            and atrial_hr > 0.0
+        ):
+            p_hr = 20.0 if atrial_hr < 20.0 else (260.0 if atrial_hr > 260.0 else atrial_hr)
+            p_period = 60.0 / p_hr
+            val += self._adeno_p_wave_mv(
+                self._dissoc_p_elapsed_s % p_period,
+                p_period,
+                clamp_finite(conduction_failure, 0.0, 1.0, 0.0),
+                hyperkalemia_block,
+                magnesium_block,
+            )
         return float(val)
 
     def step(self, dt: float, cycle: CardiacCycleSample, st_depression_mv: float = 0.0,

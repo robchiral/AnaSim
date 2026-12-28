@@ -1230,3 +1230,113 @@ def test_initialize_state_resets_pk_infusions_crises_and_ecmo(engine_factory, ad
     assert eng.hemo.hb_conc == pytest.approx(hb0, abs=1e-6)
     assert eng.hemo.blood_volume == pytest.approx(bv0, abs=1e-6)
     assert eng.state.alarms == {}
+
+
+@pytest.mark.invariant
+def test_paused_sync_lifecycle_reset_tamponade_light_parity_and_csv_telemetry(
+    engine_factory, advance_time, tmp_path,
+):
+    """Paused gas/position/OLV sync, ThermalModel.reset and _reset_initialized_subsystems
+    parity, stop_last_crisis cleanup, step_light tamponade parity, and CSV position/offset telemetry."""
+    import csv
+
+    # 1. Paused FGF/vent changes sync cylinder_minutes_remaining immediately without consuming gas.
+    gs = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=91), start=False)
+    gs.set_cylinder_valve("o2", True)
+    gs.set_pipeline_connected("o2", False)
+    vol0 = gs.circuit.gas_supply.o2.cylinder_volume_l
+    gs.set_fgf(2.0, 0.0, 0.0)
+    rem_low = gs.circuit.gas_supply.o2.cylinder_minutes_remaining
+    gs.set_fgf(10.0, 0.0, 0.0)
+    rem_high = gs.circuit.gas_supply.o2.cylinder_minutes_remaining
+    assert rem_low is not None and rem_high is not None and rem_high < rem_low * 0.70
+    assert gs.circuit.gas_supply.o2.cylinder_volume_l == pytest.approx(vol0)
+
+    # 2. Paused OLV PVR change updates hemo.state immediately; set_position updates state.position and CSV.
+    gs.set_lung_isolation("dlt_left", isolated_lung="right")
+    assert gs.hemo._olv_pvr_factor > 1.0
+    gs.set_position("trendelenburg")
+    assert gs.state.position == "trendelenburg"
+    gs.set_arterial_transducer_level("brain")
+    gs.start_recording(output_dir=str(tmp_path), sample_interval_sec=0.5)
+    gs.start()
+    for _ in range(4):
+        gs.step(0.5)
+    csv_path = gs.recorder.file_path
+    gs.stop_recording()
+    with open(csv_path, encoding="utf-8") as fh:
+        rows = list(csv.DictReader(fh))
+    assert rows and rows[-1]["position"] == "trendelenburg"
+    assert "arterial_transducer_offset_mmhg" in rows[0]
+
+    # 3. ThermalModel.reset & initialize_state preserve auto_laryngospasm_enabled=True and reset time/thermal.
+    eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=92), start=True)
+    eng.thermal.add_fluid_heat_j(1000.0, 20.0, 37.0)
+    eng.defibrillator.charge(0.0, 200.0)
+    advance_time(eng, 10.0, dt=1.0, monitors=False)
+    eng.initialize_state()
+    assert eng.state.time == 0.0
+    assert eng.thermal._pending_fluid_heat_j == 0.0
+    assert eng.auto_laryngospasm_enabled is True
+    assert eng.defibrillator.status(eng.state.time) == "idle"
+
+    # 4. stop_last_crisis clears residual cardiac congestion/baroreflex and epidural depots.
+    lc = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=93), start=True)
+    lc.give_epidural_bolus("bupivacaine", 15.0, 0.5)
+    lc.trigger_last_crisis("bupivacaine", 120.0)
+    advance_time(lc, 10.0, dt=0.5, monitors=False)
+    lc.hemo._pulmonary_congestion_ml = 180.0
+    lc.stop_last_crisis()
+    assert lc.hemo._pulmonary_congestion_ml == 0.0
+    assert lc._pk_bupivacaine.epidural_depot_mg == 0.0
+
+    # 5. step_light matches full step_monitors on tamponade + VA-ECMO native_share modulation,
+    #    and partial native_share scales PPx linearly (not squared).
+    from anasim.core.projection import reference_arterial_pressures
+
+    t_full = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=94), start=True)
+    t_full.start_tamponade(initial_volume_ml=260.0)
+    t_full.start_va_ecmo(blood_flow_l_min=3.5, sweep_gas_l_min=2.5, prime_volume_ml=0.0)
+    t_light = copy.deepcopy(t_full)
+    advance_time(t_full, 20.0, dt=0.5, monitors=True)
+    advance_time(t_light, 20.0, dt=0.5, monitors=False)
+    assert abs(t_light.state.art_map - t_full.state.art_map) < 3.0
+
+    t_lin = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=95), start=True)
+    t_lin.start_tamponade(initial_volume_ml=220.0)
+    t_lin.tamponade.step(10.0, pit_inst=-2.0, pit_smooth=-2.0, pit_0=-2.0, ppv_active=False, spont_effort_active=True)
+    t_lin.tamponade.step(0.1, pit_inst=-4.5, pit_smooth=-2.0, pit_0=-2.0, ppv_active=False, spont_effort_active=True)
+    t_lin.tamponade.update_hemodynamic_feedback(
+        cvp_mmhg=16.0, rap_tm_mmhg=1.0, co_loss_frac=0.45, sbp_mmhg=95.0,
+        pulsatile_ejection=True, native_flow_share=1.0,
+    )
+    sbp_100, _ = reference_arterial_pressures(t_lin, t_lin.hemo.state, include_tamponade=True)
+    sbp_base, _ = reference_arterial_pressures(t_lin, t_lin.hemo.state, include_tamponade=False)
+    t_lin.tamponade.update_hemodynamic_feedback(
+        cvp_mmhg=16.0, rap_tm_mmhg=1.0, co_loss_frac=0.45, sbp_mmhg=95.0,
+        pulsatile_ejection=True, native_flow_share=0.5,
+    )
+    t_lin.hemo.state.intrinsic_co = 0.5 * t_lin.hemo.state.co
+    sbp_50, _ = reference_arterial_pressures(t_lin, t_lin.hemo.state, include_tamponade=True)
+    d100 = abs(sbp_100 - sbp_base)
+    d50 = abs(sbp_50 - sbp_base)
+    assert d100 > 1.0 and 0.42 <= (d50 / d100) <= 0.58
+
+    # 6. _rebind_owners rebinds pk, infusion_rates, and coronary hook; set_position after step_light
+    #    resyncs art_map; esophageal intubation clears resp_mech._mandatory_ventilating.
+    src = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=96), start=True)
+    dst = object.__new__(type(src))
+    dst.__dict__.update(copy.deepcopy(src).__dict__)
+    dst._rebind_owners()
+    assert dst.pk._owner is dst and dst.infusion_rates._owner is dst
+    assert dst._coronary_substep_hook.engine is dst
+
+    src.start_hemorrhage(900.0)
+    advance_time(src, 90.0, dt=1.0, monitors=False)
+    map_before_pos = src.state.art_map
+    src.set_position("trendelenburg")
+    assert abs(src.state.art_map - map_before_pos) < 2.0
+
+    src.set_esophageal_intubation(True)
+    advance_time(src, 2.0, dt=0.5, monitors=False)
+    assert src.resp_mech._ventilator_managed is False and src.resp_mech._mandatory_ventilating is False

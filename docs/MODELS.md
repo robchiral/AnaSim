@@ -518,7 +518,9 @@ Czarnetzki 2010) and vecuronium data extended to rocuronium (Fuchs-Buder 1995;
 Fuchs-Buder and Tassonyi 1996). Intravenous nicardipine also lowers effective
 rocuronium EC₅₀ while preserving neostigmine reversal, extending vecuronium
 potentiation data (Kawabata 1994) to rocuronium alongside faster bolus onset
-(Lee 2016b).
+(Lee 2016b). Arterial acidemia below pH 7.35 lowers effective rocuronium EC₅₀
+to prolong block duration while preserving the multiplicative neostigmine
+antagonism ratio (Taguchi 2016; rat in vitro data in Aziz 1994).
 
 Sugammadex binds free rocuronium in plasma, accelerates saturable effect-site
 washout across 2 to 16 mg/kg (Kleijn 2011; Pühringer 2008), and clears the
@@ -1445,8 +1447,10 @@ native sinus rate.
 
 Ventricular-only modes (`VVI`, `VOO`) lose atrial kick and lower stroke volume
 relative to AV-synchronous modes (`AAI`, `DDD`, `DOO`), especially at low or
-normal filling pressures (Greenberg 1979), without double-counting atrial-kick
-loss during atrial fibrillation. Demand sensing uses narrow rate hysteresis
+normal filling pressures (Greenberg 1979) and in stiff-ventricle severe aortic
+stenosis, without double-counting atrial-kick loss during atrial fibrillation;
+ECG traces show marching dissociated intrinsic P waves when sinus rhythm
+persists during ventricular capture. Demand sensing uses narrow rate hysteresis
 (2 to 5 bpm) with smoothed stroke-volume transitions between paced and
 intrinsic beats. Fixed-rate capture engages baroreflex vascular regulation, and
 without adrenergic drive paced cardiac output flattens above 100 to 120 bpm and
@@ -1780,9 +1784,11 @@ non-diabetic patients, the resting setpoint caps at 180 mg/dL so acute severe
 preoperative hyperglycemia drifts back down.
 
 Below 68 mg/dL, counterregulatory glucagon and endogenous epinephrine restore
-hepatic EGP and limit peripheral uptake (Rizza 1979; Mitrakou 1991), though
-massive insulin overdoses override this defense. Exogenous epinephrine raises
-glucose through glycogenolysis, reduced peripheral clearance, and blunted
+hepatic and renal EGP and limit peripheral uptake (Rizza 1979; Mitrakou 1991;
+Meyer 1999), though massive insulin overdoses override this defense. Severe
+renal impairment reduces the renal gluconeogenesis reserve, blunting both basal
+EGP and epinephrine-driven counterregulatory recovery (Meyer 1999; Woerle
+2003). Exogenous epinephrine raises glucose through glycogenolysis, reduced peripheral clearance, and blunted
 stimulated insulin secretion (Porte 1966; Clutter 1980), with added calibrated
 basal suppression during high-dose epinephrine and non-septic shock. Systemic
 inhaled albuterol spillover also drives beta-2-mediated hepatic glycogenolysis
@@ -2670,9 +2676,12 @@ scaling adapted from Grassin-Delyle 2013). It inhibits hyperfibrinolysis with
 an EC₅₀ of 6.8 mg/L, bridging in vitro ROTEM EC₅₀ data (Picetti 2019) and a
 5.6 mg/L clinical blood-loss EC₅₀ (Zufferey 2021). Term pregnancy starts with
 elevated fibrinogen at 4.9 g/L, the midpoint of the 3.73 to 6.19 g/L
-third-trimester range (Abbassi-Ghanavati 2009). Hemorrhage replaced with
-crystalloid, colloid, or PRBCs washes out fibrinogen, clotting factors, and
-platelets by mass conservation (Hiippala 1995); hypervolemic loading dilutes
+third-trimester range (Abbassi-Ghanavati 2009). Cirrhosis starts with
+rebalanced hemostasis: lower baseline fibrinogen and prolonged baseline INR
+paired with modest whole-blood ROTEM initiation delay while limiting unprovoked
+bleeding amplification (O'Leary 2019; Bedreli 2017; Adam 2020). Hemorrhage
+replaced with crystalloid, colloid, or PRBCs washes out fibrinogen, clotting
+factors, and platelets by mass conservation (Hiippala 1995); hypervolemic loading dilutes
 all three reversibly (Ruttmann 2002; Mittermayr 2007), and CPB adds dilution,
 mild consumption, and transient platelet dysfunction (Harker 1980; Ternström
 2010).
@@ -2713,7 +2722,10 @@ obstruction), govern success across direct laryngoscopy, videolaryngoscopy
 (VL), VL with bougie, flexible bronchoscopy, second-generation SGA, and eFONA.
 Repeated failed laryngoscopy attempts add cumulative airway edema (Mort 2004b)
 that impairs mask ventilation and progressively causes plain VL, flexible
-bronchoscopy, VL with bougie, and SGA seating to fail. An oral airway and
+bronchoscopy, VL with bougie, and SGA seating to fail. Severe perioperative
+anaphylaxis (severity >= 0.50) adds modest epinephrine-responsive supraglottic
+and laryngeal edema in unintubated and SGA airways while remaining bypassed by
+a tracheal tube or eFONA (Harper 2018; Ma 2025). An oral airway and
 two-handed jaw thrust relieve soft-tissue obstruction (Joffe 2010), with mask
 seal ceilings described under
 [Bag and mask ventilation](#bag-and-mask-ventilation) and SGA seals holding up
@@ -2791,9 +2803,12 @@ extending desflurane (Cho 2017) and sevoflurane and other volatile data
 10 cmH₂O) recruits mediastinal compression (Klingstedt 1990; Fujiwara 2001;
 Slinger 2001; Michelet 2005; Spadaro 2018), whereas excessive PEEP diverts flow
 to the non-ventilated lung (canine data in Domino and Pinsky 1990).
-Non-dependent O₂ CPAP after a reinflation breath lowers shunt, while CPAP of
-8 cmH₂O or higher flags impaired surgical exposure (canine data in Alfery 1981;
-Hogue 1994; Karzai and Schwarzkopf 2009; Kim 2012b).
+Non-dependent O₂ CPAP after a reinflation breath lowers shunt, washes out
+trapped nitrogen and nitrous oxide from the non-ventilated lung, and scales
+continuously with O₂ supply delivery, while CPAP of 8 cmH₂O or higher flags
+impaired surgical exposure (canine data in Alfery 1981; Hogue 1994; Karzai and
+Schwarzkopf 2009; Kim 2012b). Right-sided coaxial bronchial blockers can also
+impinge on the carina during tracheal shortening.
 
 ### Cardiac tamponade
 
@@ -2926,10 +2941,12 @@ height tracks on a continuous dermatome scale from S5 through C2 and brainstem,
 accumulating across split or repeated boluses (Badheka 2017). Hyperbaric spinal
 spread is height- and weight-agnostic (Norris 1990) and rises with age (Veering
 1988). Early Trendelenburg tilt shifts hyperbaric spread cephalad and early
-reverse Trendelenburg or sitting shifts it caudad before intrathecal fixation
-locks block height with a calibrated ~11-minute time constant (Sinclair 1982;
-Loke 2002; Kim 2007a; Ariyama 2009). Isobaric spread instead decreases with
-height, increases with weight (Schnider 1996), and is unaffected by tilt.
+reverse Trendelenburg or upright sitting shifts it caudad before intrathecal
+fixation locks block height with a calibrated ~11-minute time constant
+(Sinclair 1982; Alston 1988; Loke 2002; Kim 2007a; Ariyama 2009; Hajian 2017).
+Cross-drug spinal combinations preserve order symmetry and surgical density on
+rescue top-ups. Isobaric spread instead decreases with height, increases with
+weight (Schnider 1996), and is unaffected by tilt.
 Spinal duration scales with dose and age (Liu 1996; Langesæter 2008), and
 massive intrathecal overdoses retain a supra-ceiling CSF depot until cleared.
 Pregnancy enhances epidural spread from the first trimester (Fagraeus 1983) and
@@ -2940,8 +2957,10 @@ concentrations (0.5% bupivacaine, 0.75% ropivacaine bolus or 0.5% infusion, and
 2.0% lidocaine) and convert smoothly from dilute analgesia to surgical density
 (Allam 2008).
 
-Independent spinal and epidural drug pools preserve agent-specific onset and
-regression kinetics (Seow 1982). Non-intravascular, non-intrathecal epidural
+Independent spinal and epidural drug pools preserve agent-specific onset,
+epidural plateau reserves, and two-segment regression kinetics, with
+epinephrine prolonging epidural lidocaine more than bupivacaine (Seow 1982;
+Burm 1986, 1987; Abboud 1989). Non-intravascular, non-intrathecal epidural
 doses feed biphasic systemic absorption pools slowed by epinephrine (Burm 1987;
 Emanuelsson 1997; Olofsen 2008). Accidental intravascular epidural injection
 delivers the bolus directly into plasma, causing LAST without neuraxial block
@@ -3015,16 +3034,17 @@ opioid rigidity closes the cords.
 
 [`clinical_actions.py`](../anasim/core/clinical_actions.py) checks airway
 placement, safety guardrails, and non-blocking warnings across active learner
-actions, combining all concurrent warnings rather than dropping later checks.
-Hard blocks reject the action while recording a debrief safety event; warnings
-allow the action and surface immediately in guided mode (or in the debrief in
-independent mode).
+actions and evaluates declarative order-independent compatibility rules during
+runtime transitions, combining all concurrent warnings rather than dropping
+later checks. Hard blocks reject the action while recording a debrief safety
+event; warnings allow the action and surface immediately in guided mode (or in
+the debrief in independent mode).
 
 | Category | Hard blocks | Non-blocking debrief warnings |
 |----------|-------------|-------------------------------|
-| Airway and ventilation | Failed tracheal intubation from severe laryngospasm, opioid rigidity, intact reflexes while perfusing, or anatomical/trauma difficulty; failed 4th+ laryngoscopy attempt; failed SGA seating; non-emergent eFONA in an awake unparalyzed patient; removing or replacing eFONA; awake SGA or OPA placement (fires brief pressor bump without spasm) | ETT or SGA in a responsive paralyzed patient; eFONA without hypnosis or airway indication; successful >3rd laryngoscopy attempt; removing ETT or SGA during apnea, Stage II anesthesia, or incomplete neuromuscular or hypermagnesemic recovery (<90%, exempting esophageal tubes and dantrolene weakness); stopping ventilation during apnea without adequate ECMO/CPB flow |
-| Drugs and dosing | Exceeding a drug's plasma ceiling; cumulative ceiling exceeded for 20% lipid (>12 mL/kg lean-scaled), TXA (>50 mg/kg, 2 to 4 g), dantrolene (>10 mg/kg), or methylene blue (>7 mg/kg) | NMBA in a responsive patient without induction drug; sugammadex after prior rocuronium once recovery is complete (T1 and TOF >= 90%) or during non-rocuronium weakness (<90% without rocuronium), underdosed (<3.5 mg/kg over 10 min) in deep block, or >8 mg/kg bolus in moderate block; succinylcholine at K⁺ >= 5.5 mmol/L; succinylcholine or sevoflurane in active or susceptible MH; adenosine in COPD, in VT, or >= 5 mg central; remimazolam co-infused with lactated Ringer's or balanced crystalloids (Ringer's acetate and lactate precipitation in Sasaki 2021) or neutral/alkaline Y-site drugs (sodium bicarbonate, furosemide, TXA, heparin, or insulin; Hofmann 2024) |
-| Resuscitation | None | Shock in a responsive perfusing patient; unsynchronized shock in an organized perfusing or paced-captured rhythm; repeat unsynchronized VF/VT shock within 60 s during arrest; arrest-dose epinephrine (>= 1,000 mcg) after ROSC |
-| Extracorporeal and anticoagulation | Starting CPB with ACT < 400 s; stopping CPB while cross-clamped or cardioplegia-arrested; protamine during active ECMO/CPB, or starting ECMO/CPB during a protamine infusion | Stopping CPB after unclamping with >5% cardioplegic arrest remaining; 20% lipid or clevidipine during active ECMO/CPB (or starting ECMO/CPB with lipid or clevidipine infusing; Lee 2015); oxygenator sevoflurane on a PMP membrane |
-| Neuraxial | Placing or removing a spinal or epidural needle or catheter during active heparinization, thrombolysis, INR >= 1.5 (ASRA 5th edition; Kopp 2026), platelets < 70 × 10⁹/L, or fibrinogen < 1.5 g/L | None |
+| Airway and ventilation | Failed tracheal intubation from severe laryngospasm, opioid rigidity, intact reflexes while perfusing, or anatomical/trauma difficulty; tracheal intubation or eFONA while prone; failed 4th+ laryngoscopy attempt; failed SGA seating or SGA placement during opioid glottic rigidity; non-emergent eFONA in an awake unparalyzed patient; removing or replacing eFONA; awake SGA or OPA placement (fires brief pressor bump without spasm) | ETT or SGA in a responsive paralyzed patient; turning prone with an unsecured airway or extubating while prone; eFONA without hypnosis or airway indication; successful >3rd laryngoscopy attempt; removing ETT or SGA during apnea, Stage II anesthesia, or incomplete neuromuscular or hypermagnesemic recovery (<90%, exempting esophageal tubes and dantrolene weakness); stopping ventilation during apnea without adequate ECMO/CPB flow |
+| Drugs and dosing | Exceeding a drug's plasma ceiling; cumulative ceiling exceeded for 20% lipid (>12 mL/kg lean-scaled), TXA (>50 mg/kg, 2 to 4 g), dantrolene (>10 mg/kg), or methylene blue (>7 mg/kg) | NMBA in a responsive patient without induction drug; sugammadex without prior rocuronium exposure, once recovery is complete (T1 and TOF >= 90%), or during non-rocuronium weakness (<90% without rocuronium), underdosed (<3.5 mg/kg over 10 min) in deep block, or >8 mg/kg bolus in moderate block; neostigmine in deep rocuronium block, without residual block, or without antimuscarinic cover; succinylcholine at K⁺ >= 5.5 mmol/L; succinylcholine or sevoflurane in active or susceptible MH; adenosine in COPD, in VT, or >= 5 mg central; labetalol in active bronchospasm or severe COPD; phenylephrine or N₂O in chronic pulmonary hypertension; N₂O in pneumothorax or VAE; vasodilators in severe aortic stenosis; concentrated dextrose in severe hyperglycemia (>= 250 mg/dL); remimazolam co-infused with lactated Ringer's or balanced crystalloids (Ringer's acetate and lactate precipitation in Sasaki 2021) or neutral/alkaline Y-site drugs (sodium bicarbonate, furosemide, TXA, heparin, or insulin; Hofmann 2024) |
+| Resuscitation | Starting chest compressions while sitting | Chest compressions in a perfusing patient; shock in a non-shockable arrest rhythm (asystole or PEA); shock in a responsive perfusing patient; unsynchronized shock in an organized perfusing or paced-captured rhythm; repeat unsynchronized VF/VT shock within 60 s during arrest; arrest-dose epinephrine (>= 1,000 mcg) after ROSC; temporary pacing during VF, awake transcutaneous pacing (>= 20 mA), or competing asynchronous pacing (`VOO`/`DOO`) during organized intrinsic rhythms |
+| Extracorporeal and anticoagulation | Starting CPB with ACT < 400 s; stopping CPB while cross-clamped or cardioplegia-arrested; protamine during active ECMO/CPB, or starting ECMO/CPB during a protamine infusion | Stopping CPB after unclamping with >5% cardioplegic arrest remaining; 20% lipid or clevidipine during active ECMO/CPB (or starting ECMO/CPB with lipid or clevidipine infusing; Lee 2015); oxygenator sevoflurane on a PMP membrane; systemic thrombolysis during active hemorrhage or with an active neuraxial block or epidural catheter |
+| Neuraxial | Placing or removing a spinal or epidural needle or catheter during active heparinization, thrombolysis, INR >= 1.5 (ASRA 5th edition; Kopp 2026), platelets < 70 × 10⁹/L, or fibrinogen < 1.5 g/L | Neuraxial blockade during cardiac tamponade (pericardial pressure >= 10 mmHg) or severe aortic stenosis |
 | Metabolic and crisis contraindications | None | Insulin in hypoglycemia (<70 mg/dL) or hypokalemia (<3.5 mmol/L); sodium bicarbonate in alkalemia (37 °C pH > 7.50) or hypernatremia (>155 mmol/L); magnesium or TXA in renal impairment (Lecker 2012); furosemide in hypokalemia (<3.5 mmol/L), hypovolemia or hypotension, or rapid bolus >= 160 mg; furosemide or vasodilators (nitroglycerin, nicardipine, clevidipine) during cardiac tamponade (pericardial pressure >= 10 mmHg); nicardipine or clevidipine during active MH or dantrolene therapy; contraindicated drugs during active LAST: vasopressin, beta-blockers, nicardipine, clevidipine, local anesthetics including neuraxial and del Nido cardioplegia, flumazenil, high-dose epinephrine, or large propofol doses during CV compromise |

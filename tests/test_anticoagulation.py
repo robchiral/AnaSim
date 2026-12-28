@@ -1261,3 +1261,31 @@ def test_coagulation_refresh_continuity_across_circ_1_and_rotem_inf_safety():
     cm_inf.state.platelets_10e9_l = math.inf
     rotem = cm_inf.compute_rotem(drawn_at=0.0, ph=math.inf)
     assert math.isfinite(rotem.extem.mcf_mm) and math.isfinite(rotem.fibtem.mcf_mm)
+
+
+@pytest.mark.clinical
+def test_cirrhosis_rebalanced_hemostasis_and_rotem(engine_factory):
+    """O'Leary 2019 / Adam 2020 / Bedreli 2017: cirrhosis reduces baseline fibrinogen and
+    platelets and prolongs lab INR (~1.62) and ROTEM CT (EXTEM ~73 s, INTEM ~205 s), while
+    maintaining rebalanced resting whole-blood hemostasis (bleeding_multiplier == 1.0)."""
+    norm = engine_factory(
+        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True, hepatic_function=1.0,
+    )
+    cirr = engine_factory(
+        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True, hepatic_function=0.5,
+    )
+    assert norm.state.inr == pytest.approx(1.0, abs=0.02)
+    assert norm.state.fibrinogen_g_l == pytest.approx(3.2, abs=0.05)
+    assert norm.state.platelets_10e9_l == pytest.approx(250.0, abs=2.0)
+
+    assert 1.7 <= cirr.state.fibrinogen_g_l <= 2.1
+    assert 90.0 <= cirr.state.platelets_10e9_l <= 115.0
+    assert 1.50 <= cirr.state.inr <= 1.75
+    assert cirr.coagulation.state.bleeding_multiplier == pytest.approx(1.0, abs=0.02)
+
+    rotem_norm = norm.measure_rotem()
+    rotem_cirr = cirr.measure_rotem()
+    assert rotem_cirr.extem.ct_s > rotem_norm.extem.ct_s + 10.0
+    assert rotem_cirr.intem.ct_s > rotem_norm.intem.ct_s + 25.0
+    assert rotem_cirr.extem.mcf_mm < rotem_norm.extem.mcf_mm - 5.0
+    assert rotem_cirr.fibtem.mcf_mm < rotem_norm.fibtem.mcf_mm - 2.0

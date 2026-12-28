@@ -368,7 +368,7 @@ function buildSetup() {
       const matches = Object.entries(preset).every(([key, val]) => {
         if (!preset.pregnant && key === "gestational_age_weeks") return true;
         const field = f[key];
-        if (!field) return true;
+        if (!field || field.disabled) return true;
         return field.type === "checkbox" ? field.checked === Boolean(val) : String(field.value) === String(val);
       });
       button.setAttribute("aria-pressed", String(matches));
@@ -380,7 +380,7 @@ function buildSetup() {
       const f = form.elements;
       for (const [key, val] of Object.entries(preset)) {
         const field = f[key];
-        if (!field) continue;
+        if (!field || field.disabled) continue;
         if (field.type === "checkbox") field.checked = Boolean(val);
         else field.value = String(val);
       }

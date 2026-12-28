@@ -606,3 +606,69 @@ def test_exam_obstruction_effort_stage2_bucking_anaphylaxis_ptx_and_functional_s
             saw_pause = True
             break
     assert saw_pause
+
+
+@pytest.mark.clinical
+def test_exam_covers_hfref_copd_hfpef_hemorrhage_iap_ph_pe_bronch_ptx_olv_hypo_and_vvi(
+    engine_factory, advance_time,
+):
+    """Bedside exam reports compensated HFrEF, severe COPD baseline, HFpEF hemorrhage relative to
+    resting LAP, high-IAP IVC compression, non-duplicated PH+PE RV strain, co-existing bronchospasm
+    with mild PTX/upper obstruction, intentional OLV lung pulse, GA hypoglycemia diaphoresis, and
+    VVI AV dissociation."""
+    # 1. Baseline HFrEF & severe COPD.
+    hf_copd = engine_factory(
+        config=SimulationConfig(mode="awake", dt=0.5, rng_seed=81),
+        start=True, heart_failure="hfref", copd_severity=0.7,
+    )
+    assert "reduced ef" in hf_copd.perform_exam("cardiac").summary.lower()
+    assert "prolonged expiratory" in hf_copd.perform_exam("chest").summary.lower()
+
+    # 2. HFpEF hemorrhage detects underfilled LV relative to elevated resting LAP.
+    hfpef = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=82),
+        start=True, heart_failure="hfpef",
+    )
+    hfpef.state.blood_volume = 0.78 * hfpef.hemo.blood_volume_0
+    hfpef.state.lap = hfpef.hemo.resting_lap_mmhg - 3.0
+    assert hfpef.state.lap > 7.5
+    assert "underfilled" in hfpef.perform_exam("cardiac").summary.lower()
+
+    # 3. High-IAP pneumoperitoneum low CO reports compressed IVC / reduced venous return.
+    pneumo = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=83), start=True)
+    pneumo.pneumoperitoneum.iap_mmhg = 16.0
+    pneumo.state.co = 0.65 * pneumo.hemo.base_co_l_min
+    assert "elevated iap" in pneumo.perform_exam("cardiac").summary.lower()
+
+    # 4. PH + PE does not emit duplicate "RV dilation/hypokinesis" clauses.
+    ph_pe = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=84),
+        start=True, pulmonary_hypertension=True,
+    )
+    ph_pe.start_pulmonary_embolism(obstruction=0.60)
+    advance_time(ph_pe, 35.0, dt=1.0, monitors=False)
+    ph_pe_card = ph_pe.perform_exam("cardiac").summary.lower()
+    assert ph_pe_card.count("rv dilation/hypokinesis") == 1
+    assert "mpap" in ph_pe_card
+
+    # 5. Bronchospasm + mild PTX + upper-airway obstruction co-report, and intentional OLV shows lung pulse.
+    combo = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=85), start=True)
+    combo.set_airway_mode("Mask")
+    combo.set_bronchospasm(0.35)
+    combo.set_airway_obstruction(0.45)
+    combo.start_pneumothorax(severity=0.4, initial_volume_l=0.45)
+    combo_chest = combo.perform_exam("chest").summary.lower()
+    assert "wheezing" in combo_chest and "pneumothorax" in combo_chest and "obstructed upper airway" in combo_chest
+
+    olv = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=86), start=True)
+    olv.set_lung_isolation("dlt_left", isolated_lung="right")
+    assert "lung pulse" in olv.perform_exam("cardiac").summary.lower()
+
+    # 6. Hypoglycemia diaphoresis under GA and VVI AV dissociation on cardiac exam.
+    ga_hypo = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=87), start=True)
+    ga_hypo.glucose.state.hypoglycemic_epi_ng_ml = 0.45
+    assert "diaphoretic" in ga_hypo.perform_exam("circulation").summary.lower()
+    ga_hypo.set_rhythm("SINUS_BRADY")
+    ga_hypo.set_pacing(mode="vvi", route="epicardial", rate_bpm=85.0, output_ma=15.0)
+    advance_time(ga_hypo, 1.0, dt=0.5, monitors=False)
+    assert "av dissociation" in ga_hypo.perform_exam("cardiac").summary.lower()

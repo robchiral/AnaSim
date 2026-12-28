@@ -66,6 +66,7 @@ class RespiratoryMechanics:
         self._prev_ee_excess_l: float | None = None
         self._exp_trough_vol: float | None = None
         self._mandatory_ventilating = False
+        self._ventilator_managed = False
         self._time_triggered_fraction = 0.0
         self.p2 = 0.0  # cmH2O
         self.effort = PatientEffort(max_inspiratory_pressure=max_inspiratory_pressure)
@@ -1316,7 +1317,7 @@ class PatientEffort:
             return
         self.clock = 0.0
         self.period = 60.0 / self.rr
-        if not lung._mandatory_ventilating:
+        if not lung._mandatory_ventilating and not lung._ventilator_managed:
             lung.note_end_expiration(lung.peep)
         self._trough = lung.volume
         self._reference_shift = 0.0

@@ -270,6 +270,7 @@ class HemodynamicModel:
         self._reset_transient_effects()
         # Adrenoceptor occupancy and muscarinic block, 0-1.
         self._beta_occupancy = self._default_blockade.beta_occ
+        self._acute_beta_occupancy = 0.0
         self._vagal_block = 0.0
 
         # Fast HR effects (chemoreflex, baroreflex, vasoactive chronotropy).
@@ -547,6 +548,7 @@ class HemodynamicModel:
         self.magnesium_block = 0.0
         self._silent_block_latched = False
         self._mg_svr_factor = self._mg_sv_factor = 1.0
+        self._acute_beta_occupancy = 0.0
 
     def _calc_rv_pulmonary_outflow(
         self,
@@ -1575,12 +1577,36 @@ class HemodynamicModel:
         ratio = do2 / self.baseline_do2
         return clamp(ratio, 0.0, 2.0)
 
+    def _tamponade_vr_terms(self) -> tuple[float, float]:
+        """Return (tamp_mcfp_add, vr_floor_rap) for Guyton venous-return ceiling under tamponade."""
+        p_peri_tamp = self._tamponade_p_peri
+        if p_peri_tamp <= 0.0:
+            return 0.0, 0.0
+        tamp_mcfp_add = (
+            16.0
+            * math.tanh(0.68 * max(0.0, p_peri_tamp - self.config.rap_baseline) / 16.0)
+            * self._tamponade_venous_keep
+        )
+        return tamp_mcfp_add, max(0.0, p_peri_tamp - 1.0)
+
     def closed_circuit_vr_max_l_min(self, sepsis_sev: float | None = None) -> float:
         """Maximum Guyton venous return (RAP -> 0 Starling-resistor plateau, L/min)."""
         stressed_vol = self._calc_stressed_volume(sepsis_sev)
         mcfp = stressed_vol / self.cv if self.cv > 0.0 else self.mcfp_0
+        tamp_mcfp_add, vr_floor_rap = self._tamponade_vr_terms()
+        eff_mcfp = self._effective_mcfp(mcfp) + tamp_mcfp_add
         eff_rvr = max(0.1, self.venous_return_resistance * self._pneumo_rvr_factor * self._position_rvr_factor())
-        return self._effective_mcfp(mcfp) * self._last_starling_keep / eff_rvr
+        return max(0.0, eff_mcfp - vr_floor_rap) * self._last_starling_keep / eff_rvr
+
+    def cpb_venous_drainage_inputs(self) -> tuple[float, float, float, float]:
+        """Return (signed_stressed_ml, eff_mcfp, drain_conductance_scale, outflow_backpressure_mmhg)."""
+        stressed_ml = self._calc_signed_stressed_volume()
+        mcfp_raw = max(0.0, stressed_ml) / self.cv if self.cv > 0.0 else self.mcfp_0
+        tamp_mcfp_add, vr_floor_rap = self._tamponade_vr_terms()
+        eff_mcfp = self._effective_mcfp(mcfp_raw) + tamp_mcfp_add
+        rvr_scale = max(1.0, self._pneumo_rvr_factor * self._position_rvr_factor())
+        drain_conductance_scale = clamp(self._last_starling_keep / rvr_scale, 0.0, 1.0)
+        return stressed_ml, eff_mcfp, drain_conductance_scale, vr_floor_rap
 
     def _lap(self, preload_factor: float) -> float:
         """Left atrial pressure (mmHg) from LV filling relative to baseline."""
@@ -1794,10 +1820,15 @@ class HemodynamicModel:
             pvr_factor *= 1.0 + (self._alpha_pvr_factor - 1.0) * mech_open
         if self._dex_pvr_factor != 1.0:
             pvr_factor *= 1.0 + (self._dex_pvr_factor - 1.0) * mech_open
+        base_pvr_cap = (
+            self._ph_base_pvr_factor * (1.0 + 0.45 * self.patient.copd_severity) * 2.5
+            if self._pulmonary_hypertension
+            else cfg.pvr_max_factor
+        )
         max_pvr = max(
-            cfg.pvr_max_factor * (2.5 if self._pulmonary_hypertension else 1.0),
-            cfg.pvr_max_factor + (6.0 - cfg.pvr_max_factor) * clamp01((self._protamine_pvr_factor - 1.1) / 0.5),
-            cfg.pvr_max_factor + (15.0 - cfg.pvr_max_factor) * clamp01((self._embolic_pvr_factor - 1.1) / 0.5),
+            base_pvr_cap,
+            base_pvr_cap + (6.0 - cfg.pvr_max_factor) * clamp01((self._protamine_pvr_factor - 1.1) / 0.5),
+            base_pvr_cap + (15.0 - cfg.pvr_max_factor) * clamp01((self._embolic_pvr_factor - 1.1) / 0.5),
         )
         return clamp(pvr_factor, 0.2, max_pvr)
 
@@ -2262,20 +2293,14 @@ class HemodynamicModel:
                     self._trendelenburg_adapted = 0.0
         eff_mcfp = self._effective_mcfp(mcfp)
         p_peri_tamp = self._tamponade_p_peri
+        tamp_mcfp_add, vr_floor_rap = self._tamponade_vr_terms()
         if p_peri_tamp > 0.0:
             # Sympathetic venoconstriction raises MCFP partially behind rising intrapericardial
             # pressure (slope < 1 ensures strictly falling net venous return; canine Cogswell 1986).
-            tamp_mcfp_add = (
-                16.0
-                * math.tanh(0.68 * max(0.0, p_peri_tamp - cfg.rap_baseline) / 16.0)
-                * self._tamponade_venous_keep
-            )
             eff_mcfp += tamp_mcfp_add
             eff_vr_rap = max(vr_rap, p_peri_tamp)
-            vr_floor_rap = max(0.0, p_peri_tamp - 1.0)
         else:
             eff_vr_rap = vr_rap
-            vr_floor_rap = 0.0
         delta_p = max(0.0, eff_mcfp - eff_vr_rap) * starling_keep
         eff_rvr = self.venous_return_resistance * self._pneumo_rvr_factor * self._position_rvr_factor()
         vr_flow_raw = delta_p / max(0.1, eff_rvr)
@@ -2318,10 +2343,16 @@ class HemodynamicModel:
         if p_peri_tamp > 0.0:
             # Phase II/III pericardial compression raises intracavitary RAP toward P_peri
             # while collapsing transmural RA filling pressure (Reddy 1990; Boltwood 1987).
-            rap_ic_tamp = p_peri_tamp + 0.7 * clamp01(vr_flow_factor)
+            # Subtract combined external pressure continuously so PEEP/pneumo/Trend do not
+            # create a step jump in rap_tm as p_peri_tamp crosses zero.
+            ext_non_pit = self._pneumo_icp_add + self._trend_icp_add()
+            pit_cvp_add = max(0.0, (1.0 - f_preload_pit) * 10.0)
+            ext_rap_pleural = max(0.0, max(pit, rap_tm + pit_cvp_add) - rap_tm)
+            eff_p_ext_rap = max(ext_rap_pleural, p_peri_tamp) + ext_non_pit
+            rap_ic_tamp = p_peri_tamp + ext_non_pit + 0.7 * clamp01(vr_flow_factor)
             if rap_ic_tamp > rap:
                 rap = rap_ic_tamp
-            rap_tm = max(0.2, rap - p_peri_tamp)
+            rap_tm = max(0.2, rap - eff_p_ext_rap)
         reference_rap = cfg.rap_baseline * min(1.0, self._venous_reference_mcfp / self.mcfp_0)
         reference_flow_factor = (
             (self._venous_reference_mcfp - reference_rap) / self.venous_return_resistance
@@ -2385,10 +2416,13 @@ class HemodynamicModel:
         if p_peri_tamp > 0.0:
             # Phase III equalization: intracavitary LAP tracks P_peri (= CVP) while transmural
             # lap_tm collapses, preventing false hydrostatic pulmonary edema (Reddy 1990).
-            lap_ic_tamp = p_peri_tamp + 1.0 * clamp01(venous_preload)
+            ext_non_pit = self._pneumo_icp_add + self._trend_icp_add()
+            ext_lap_pleural = max(0.0, max(pit, self._last_lap_tm + pit_lap_add) - self._last_lap_tm)
+            eff_p_ext_lap = max(ext_lap_pleural, p_peri_tamp) + ext_non_pit
+            lap_ic_tamp = p_peri_tamp + ext_non_pit + 1.0 * clamp01(venous_preload)
             if lap_ic_tamp > self._last_lap:
                 self._last_lap = lap_ic_tamp
-            self._last_lap_tm = max(0.2, self._last_lap - p_peri_tamp)
+            self._last_lap_tm = max(0.2, self._last_lap - eff_p_ext_lap)
         self._last_pit = pit
         if dt > 0.0:
             cpr_pit_target = pit if self._compressions else cfg.pit_0
@@ -2644,6 +2678,7 @@ class HemodynamicModel:
         nore_svr_factor: float = 1.0,
         dist_sv: float = 0.0,
         beta_occupancy: float = 0.0,
+        acute_beta_occupancy: float | None = None,
         amiodarone_ees_factor: float = 1.0,
         reversible_o2_loss: float | None = None,
     ) -> float:
@@ -2654,7 +2689,8 @@ class HemodynamicModel:
             # Inotropes already scale SV upstream; bound extra Ea/Ees support so
             # beta-1 catecholamines buffer afterload without double-counting SV gain.
             ees_support = 1.0 + 0.65 * min(0.45, max(0.0, non_phenyl_sv_factor - 1.0))
-            beta_ees = 1.0 - 0.32 * clamp01(beta_occupancy)
+            eff_acute_beta = beta_occupancy if acute_beta_occupancy is None else acute_beta_occupancy
+            beta_ees = 1.0 - 0.32 * clamp01(eff_acute_beta)
             # Direct myocardial depressants lower Ees in heart failure as well.
             drug_ees = 1.0 - 0.35 * clamp01((0.82 - self._drug_sv) / 0.45)
             rev_o2 = self._reversible_o2_loss if reversible_o2_loss is None else reversible_o2_loss
@@ -2754,8 +2790,9 @@ class HemodynamicModel:
                 soft_margin = 0.08 * abs_vr_sv_cap
                 capped = abs_vr_sv_cap + soft_margin * math.tanh((sv - abs_vr_sv_cap) / max(1e-6, soft_margin))
                 sv += vr_any_svr_gate * (capped - sv)
-        # Under severe acute pulmonary vascular obstruction (massive PE, Type III protamine),
-        # LV output cannot exceed pulmonary venous inflow from the afterload-limited RV.
+        # Under severe acute pulmonary vascular obstruction (massive PE, Type III protamine)
+        # or chronic pulmonary hypertension, LV output cannot exceed pulmonary venous inflow
+        # from the afterload-limited RV.
         acute_pvr = max(self._embolic_pvr_factor, self._protamine_pvr_factor)
         if (acute_pvr > 1.50 or self._last_eff_pvr > 2.80) and self._last_lv_inflow >= 0.0:
             pvr_blend = max(
@@ -2844,32 +2881,18 @@ class HemodynamicModel:
         cpr_w = self._cpr_active_weight() if self._compressions else 0.0
         cpb_vaso_sev = clamp01((1.0 - self._extra_vasoplegia_svr_factor) / 0.42)
         cpb_pressor_keep = 1.0 - 0.65 * cpb_vaso_sev
+        reflex_tpr_factor = 1.0
+        blocked_hr = 0.0
         if pacing_active:
             current_hr = clamp(self._pacing_rate_bpm, HR_MIN, HR_MAX)
-            reflex_tpr_factor = 1.0
-            if (
-                not silent
-                and cpr_w < 1.0
-                and self.smoothed_baro_hr > 0.0
-            ):
+            if not silent and cpr_w < 1.0 and self.smoothed_baro_hr > 0.0:
                 reflex_hr = self.smoothed_baro_hr
                 blocked_hr = max(0.0, reflex_hr - max(0.0, current_hr - (sinus_hr - reflex_hr)))
-                if blocked_hr > 0.0:
-                    reflex_hr_base = max(hr_base + eff_crisis_hr + eff_dist_hr - reflex_hr - self.smoothed_epi_hr, HR_MIN)
-                    anoxic_intact = (1.0 - self.myocardial_hypoxia) * (1.0 - coronary.energy_failure)
-                    distributive_intact = (
-                (1.0 - sepsis_sev)
-                * (1.0 - clamp01((anaph_sev - 0.65) / 0.35))
-                * cpb_pressor_keep
-            )
-                    reflex_tpr_gain = self._reflex_alpha_tone * distributive_intact * self.acidosis_factor * anoxic_intact
-                    reflex_tpr_factor = 1.0 + (blocked_hr / reflex_hr_base) * reflex_tpr_gain * (1.0 - cpr_w)
         else:
             rhythm_unpatched = "_rhythm_rate" not in self.__dict__
             current_hr = (
                 sinus_hr if (rhythm is RhythmType.SINUS and rhythm_unpatched) else self._rhythm_rate(sinus_hr)
             )
-            reflex_tpr_factor = 1.0
             if (
                 (rhythm is not RhythmType.SINUS or not rhythm_unpatched)
                 and rhythm not in PULSELESS_RHYTHMS
@@ -2880,17 +2903,18 @@ class HemodynamicModel:
                 # When the rhythm holds rate low during hypotension, vasoconstriction compensates.
                 reflex_hr = self.smoothed_baro_hr
                 blocked_hr = max(0.0, reflex_hr - (current_hr - self._rhythm_rate(sinus_hr - reflex_hr)))
-                # Blocked drug chronotropy must not dilute the vascular reflex.
-                reflex_hr_base = max(hr_base + eff_crisis_hr + eff_dist_hr - reflex_hr - self.smoothed_epi_hr, HR_MIN)
-                anoxic_intact = (1.0 - self.myocardial_hypoxia) * (1.0 - coronary.energy_failure)
-                distributive_intact = (
+            current_hr = self._effective_beating_hr(current_hr)
+        if blocked_hr > 0.0:
+            # Blocked drug chronotropy must not dilute the vascular reflex.
+            reflex_hr_base = max(hr_base + eff_crisis_hr + eff_dist_hr - self.smoothed_baro_hr - self.smoothed_epi_hr, HR_MIN)
+            anoxic_intact = (1.0 - self.myocardial_hypoxia) * (1.0 - coronary.energy_failure)
+            distributive_intact = (
                 (1.0 - sepsis_sev)
                 * (1.0 - clamp01((anaph_sev - 0.65) / 0.35))
                 * cpb_pressor_keep
             )
-                reflex_tpr_gain = self._reflex_alpha_tone * distributive_intact * self.acidosis_factor * anoxic_intact
-                reflex_tpr_factor = 1.0 + (blocked_hr / reflex_hr_base) * reflex_tpr_gain * (1.0 - cpr_w)
-            current_hr = self._effective_beating_hr(current_hr)
+            reflex_tpr_gain = self._reflex_alpha_tone * distributive_intact * self.acidosis_factor * anoxic_intact
+            reflex_tpr_factor = 1.0 + (blocked_hr / reflex_hr_base) * reflex_tpr_gain * (1.0 - cpr_w)
 
         term = self._hr_sv_factor(current_hr)
         if (
@@ -2988,6 +3012,7 @@ class HemodynamicModel:
             nore_svr_factor=self._nore_svr_factor,
             dist_sv=eff_dist_sv,
             beta_occupancy=self._beta_occupancy,
+            acute_beta_occupancy=self._acute_beta_occupancy,
             amiodarone_ees_factor=self._amiodarone_ees_factor,
             reversible_o2_loss=rev_o2_loss,
         )
@@ -3125,9 +3150,11 @@ class HemodynamicModel:
         bronchial_inflow = 0.05 * pump_flow
         cong_drain = 0.012 * self._pulmonary_congestion_ml
         eff_rvr_va = max(0.1, self.venous_return_resistance * self._pneumo_rvr_factor * self._position_rvr_factor())
+        tamp_mcfp_add, vr_floor_rap = self._tamponade_vr_terms()
+        eff_mcfp_va = self._effective_mcfp(self._last_mcfp) + tamp_mcfp_add
         vr_max_rem = max(
             0.0,
-            self._effective_mcfp(self._last_mcfp) * self._last_starling_keep / eff_rvr_va
+            max(0.0, eff_mcfp_va - vr_floor_rap) * self._last_starling_keep / eff_rvr_va
             - self._ecmo_venous_drain_l_min,
         )
         va_inflow_cap = max(
@@ -4170,6 +4197,7 @@ class HemodynamicModel:
             if self._chronic_beta_blocker
             else beta_occ
         )
+        self._acute_beta_occupancy = acute_beta_occ
         alpha_occ = blockade.alpha_occ
         self._vagal_block = vagal = blockade.vagal
         vagal_hr = blockade.vagal_hr
@@ -4368,8 +4396,20 @@ class HemodynamicModel:
             else 0.0
         )
         if ce_adenosine > 0.0:
-            adeno_av_raw = hill_function(
-                ce_adenosine, cfg.adenosine_av_c50, cfg.adenosine_av_gamma,
+            # During CPB aortic cross-clamp or venous drainage diversion, IV adenosine
+            # reaches systemic arteries via the pump while bypassing the isolated heart/lungs.
+            if self._aortic_cross_clamp:
+                adeno_cardiac_delivery = 0.0
+            elif self._ecmo_venous_drain_l_min > 0.0:
+                q_pulm_now = max(0.0, self._last_pulmonary_flow)
+                adeno_cardiac_delivery = clamp01(q_pulm_now / max(0.5, q_pulm_now + self._ecmo_venous_drain_l_min))
+            else:
+                adeno_cardiac_delivery = 1.0
+            eff_ce_adeno_cardiac = ce_adenosine * adeno_cardiac_delivery
+            adeno_av_raw = (
+                hill_function(eff_ce_adeno_cardiac, cfg.adenosine_av_c50, cfg.adenosine_av_gamma)
+                if eff_ce_adeno_cardiac > 0.0
+                else 0.0
             )
             # Beta-blockers, amiodarone, and dexmedetomidine add modest AV-nodal conduction
             # delay alongside adenosine without shifting its A1 block threshold (propranolol
@@ -4380,8 +4420,17 @@ class HemodynamicModel:
             )
             adeno_vasc_hill = hill_function(ce_adenosine, cfg.adenosine_vasc_c50, 1.5)
             adeno_svr_factor = max(0.65, 1.0 + cfg.adenosine_emax_svr * adeno_vasc_hill)
-            self._adenosine_pvr_factor = max(0.60, 1.0 + cfg.adenosine_emax_pvr * adeno_vasc_hill)
-            self._adenosine_coronary_hyperemia = adeno_vasc_hill
+            adeno_pulm_hill = (
+                adeno_vasc_hill
+                if adeno_cardiac_delivery >= 1.0
+                else (
+                    hill_function(eff_ce_adeno_cardiac, cfg.adenosine_vasc_c50, 1.5)
+                    if eff_ce_adeno_cardiac > 0.0
+                    else 0.0
+                )
+            )
+            self._adenosine_pvr_factor = max(0.60, 1.0 + cfg.adenosine_emax_pvr * adeno_pulm_hill)
+            self._adenosine_coronary_hyperemia = adeno_pulm_hill
         else:
             self._adenosine_av_block = 0.0
             adeno_svr_factor = 1.0
@@ -5589,10 +5638,14 @@ class HemodynamicModel:
             self._alpha_pvr_factor = 1.0 + min(0.80 if self._pulmonary_hypertension else 0.45, alpha_pvr_excess)
             # Track estimated mPAP and RV coronary perfusion (ischemia onset below MAP - mPAP 30 mmHg;
             # Pilkington 2015; Arrigo 2024; McGlothlin 2022) in chronic pulmonary hypertension.
-            mpap_now = max(
-                self._last_lap_tm,
-                self._last_lap_tm + max(0.0, self._last_pulmonary_flow) * self._last_pvr,
+            # On VA-ECMO/CPB, RV outflow can continue into the PA even if aortic valve closes.
+            lap_base = max(self._last_lap_tm, self._effective_lap())
+            q_pa = (
+                max(0.0, self._last_pulmonary_flow, self._last_rv_co)
+                if self._ecmo_arterial_flow_l_min > 0.0
+                else max(0.0, self._last_pulmonary_flow)
             )
+            mpap_now = max(lap_base, lap_base + q_pa * self._last_pvr)
             self._last_mpap_mmhg = mpap_now
             if self._pulmonary_hypertension and sub_dt > 0.0:
                 rv_perf_margin = map_prev - mpap_now
@@ -5624,8 +5677,9 @@ class HemodynamicModel:
             # Split resting sinus tone (<=78 bpm, attenuated under GA) from excess sympathetic
             # tachycardia (>78 bpm; Reilly 1985; Gray 1987; Gold 1989), scaled by age chronotropy (Abernethy 1987).
             hr_star_now = self.hr_tone * self._drug_hr
-            hr_base_part = min(hr_star_now, cfg.beta_block_hr_ref)
-            hr_excess_part = max(0.0, hr_star_now - cfg.beta_block_hr_ref)
+            beta_hr_ref = max(cfg.beta_block_hr_ref, self.base_hr) if self._chronic_beta_blocker else cfg.beta_block_hr_ref
+            hr_base_part = min(hr_star_now, beta_hr_ref)
+            hr_excess_part = max(0.0, hr_star_now - beta_hr_ref)
             beta_hr_term = (
                 cfg.beta_block_hr * resting_tone * hr_base_part * acute_beta_occ
                 + cfg.beta_block_hr_excess * hr_excess_part * beta_occ
@@ -5837,8 +5891,15 @@ class HemodynamicModel:
             symp_vasc_gate = anoxic_intact * self.acidosis_factor * vasc_reflex_intact * dex_fb_keep
             rmap_fb_eff = 1.0 + (rmap_fb - 1.0) * viability
             tpr_fb = 1.0 + (rmap_fb_eff - 1.0) * symp_vasc_gate if rmap_fb_eff > 1.0 else rmap_fb_eff
+            as_sv_fb_scale = 0.25 if self._aortic_stenosis else 1.0
             sv_fb = (
-                1.0 + (rmap_fb_eff - 1.0) * anoxic_intact * sympathetic_sv_response * pressor_gain * dex_fb_keep
+                1.0
+                + (rmap_fb_eff - 1.0)
+                * anoxic_intact
+                * sympathetic_sv_response
+                * pressor_gain
+                * dex_fb_keep
+                * as_sv_fb_scale
                 if rmap_fb_eff > 1.0
                 else rmap_fb_eff
             )
@@ -6393,9 +6454,10 @@ class HemodynamicModel:
         self._last_rap_tm = rap_tm_init
         self._last_rap = rap_init
         self._last_pvr = self.config.pvr_wood_baseline * pvr_factor
+        lap_base_init = max(last_lap_tm, last_lap)
         self._last_mpap_mmhg = max(
-            last_lap_tm,
-            last_lap_tm + max(0.0, self.base_co_l_min * self._pulm_flow_factor / max(0.1, self._pulm_reference_factor)) * self._last_pvr,
+            lap_base_init,
+            lap_base_init + max(0.0, self.base_co_l_min * self._pulm_flow_factor / max(0.1, self._pulm_reference_factor)) * self._last_pvr,
         )
         lap_factor = (
             1.0 - 0.22 * clamp01((last_lap_tm - 30.0) / 18.0)
@@ -6434,6 +6496,12 @@ class HemodynamicModel:
 
         init_rhythm = self._rhythm_type
         use_rhythm_mod = init_rhythm is not RhythmType.SINUS and init_rhythm not in PULSELESS_RHYTHMS
+        init_beta_hr_ref = (
+            max(self.config.beta_block_hr_ref, self.base_hr)
+            if self._chronic_beta_blocker
+            else self.config.beta_block_hr_ref
+        )
+        init_symp_sv = init_blockade.beta_response * init_acid_sv * (0.25 if self._aortic_stenosis else 1.0)
 
         def residual(z):
             z_fb = max(0.1, z) ** self.config.fb
@@ -6447,7 +6515,7 @@ class HemodynamicModel:
             hr_star_z = hr_tone_z * self._drug_hr
             beta_hr_z = (
                 self.config.beta_block_hr_excess
-                * max(0.0, hr_star_z - self.config.beta_block_hr_ref)
+                * max(0.0, hr_star_z - init_beta_hr_ref)
                 * init_blockade.beta_occ
                 * self._age_chronotropy
             )
@@ -6466,7 +6534,8 @@ class HemodynamicModel:
                     + self.base_tpr * (init_svr_factor - 1.0)
                 ) * init_ca_tpr,
             )
-            sv_tone_z = min(self.base_sv * z_fb, 2.1 * self.base_sv)
+            sv_fb_z = 1.0 + (z_fb - 1.0) * init_symp_sv if z_fb > 1.0 else z_fb
+            sv_tone_z = min(self.base_sv * sv_fb_z, 2.1 * self.base_sv)
             sv_z = (
                 sv_tone_z
                 * self._drug_sv
@@ -6485,6 +6554,8 @@ class HemodynamicModel:
             sv_z = self._apply_afterload_coupling(
                 sv_z, tpr_z, hr_z, init_non_phenyl_sv,
                 nore_svr_factor=init_nore_svr,
+                beta_occupancy=init_blockade.beta_occ,
+                acute_beta_occupancy=0.0,
             )
             sv_z = self._cap_sv_by_venous_return(sv_z, tpr_z, hr_z, init_sv_factor)
             return hr_z * sv_z * tpr_z * self._inv_base_rmap_denom - z
@@ -6512,10 +6583,18 @@ class HemodynamicModel:
             else raw_hr_fb_ss
         )
         tpr_fb_ss = 1.0 + (z_fb - 1.0) * init_acid_sv if z_fb > 1.0 else z_fb
+        sv_fb_ss = 1.0 + (z_fb - 1.0) * init_symp_sv if z_fb > 1.0 else z_fb
         self._rmap_fb = z_fb
         self.hr_tone = min(self.base_hr * hr_fb_ss, 1.85 * self.base_hr)
-        self.sv_tone = min(self.base_sv * z_fb, 2.1 * self.base_sv)
+        self.sv_tone = min(self.base_sv * sv_fb_ss, 2.1 * self.base_sv)
         self.tpr_tone = min(self.base_tpr * tpr_fb_ss * eff_chemo_tpr * eff_thermo_tpr, 2.3 * self.base_tpr)
+        hr_star_ss = self.hr_tone * self._drug_hr
+        beta_hr_ss = (
+            self.config.beta_block_hr_excess
+            * max(0.0, hr_star_ss - init_beta_hr_ref)
+            * init_blockade.beta_occ
+            * self._age_chronotropy
+        )
         self.ce_prop_cv = cp_prop_pos
         self._ce_remi_cv = cp_remi_pos
         self.ce_opioid_cv = total_opioid_cv
@@ -6526,7 +6605,7 @@ class HemodynamicModel:
         self.smoothed_chemo_hr = init_chemo_hr
         self.smoothed_baro_hr = self.smoothed_baro_vasc = 0.0
         self._unstim_rate = self._unstim_rate_unloaded = 0.0
-        self.smoothed_epi_hr = init_epi_hr
+        self.smoothed_epi_hr = init_epi_hr - beta_hr_ss
         self.vasopressor_sv_factor = init_sv_factor
         self._nore_svr_factor = init_nore_svr
         self._alpha_pulse_factor = 1.0 + self.config.nore_pulse_stiffening_gain * init_nore_afterload

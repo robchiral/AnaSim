@@ -567,6 +567,8 @@ def step_cardiac_monitors(
         _, ionized_calcium = arterial_ph_and_ica(engine, "coronary")
     start_time = engine.state.time
     paced_wide = hemo_state.paced_capture and pacemaker.status.wide_qrs
+    if atrial_hr is None and paced_wide and not pacemaker.atrial_capture and rhythm in _ATRIAL_RHYTHMS:
+        atrial_hr = engine.hemo.atrial_rhythm_hr()
     pacing_spikes = pacemaker.spike_offsets_s() if hemo_state.paced_capture else ()
     check_unpaced_spike = (
         pacemaker.status.delivering_spikes
@@ -616,7 +618,12 @@ def step_cardiac_monitors(
         tamp_sbp_delta = tamp.arterial_sbp_delta_mmhg
         tamp_x_scale = tamp.cvp_x_descent_scale
         tamp_y_scale = tamp.cvp_y_descent_scale
-        if (tamp_stroke != 1.0 or tamp_sbp_delta != 0.0) and not physical_compressions and hemo_sv > 0.0:
+        if (
+            (tamp_stroke != 1.0 or tamp_sbp_delta != 0.0)
+            and not physical_compressions
+            and hemo_sv > 0.0
+            and hemo_state.intrinsic_co > 0.0
+        ):
             hemo_map = max(arterial_static, hemo_map + 0.65 * tamp_sbp_delta)
             hemo_sv = max(1.0, hemo_sv * tamp_stroke)
     else:
@@ -789,7 +796,7 @@ def step_cardiac_monitors(
             co_gate = clamp01((hemo_state.intrinsic_co - 0.05) / 0.35)
             perfusion_co = 0.0 if (physical_compressions or co_gate <= 0.0) else perfusion * co_gate
             arterial_static = arterial_static_pressure(hemo_state)
-            if tamp.is_present and not physical_compressions and hemo_sv > 0.0:
+            if tamp.is_present and not physical_compressions and hemo_sv > 0.0 and hemo_state.intrinsic_co > 0.0:
                 if tamp.arterial_stroke_scale != 1.0 or tamp.arterial_sbp_delta_mmhg != 0.0:
                     hemo_map = max(arterial_static, hemo_map + 0.65 * tamp.arterial_sbp_delta_mmhg)
                     hemo_sv = max(1.0, hemo_sv * tamp.arterial_stroke_scale)
@@ -816,6 +823,8 @@ def step_cardiac_monitors(
                 )
             adeno_av_block = engine.hemo.adenosine_av_block
             atrial_hr, aai_atrial_capture = adenosine_pause_atrial_pacing(engine, rhythm)
+            if atrial_hr is None and paced_wide and not pacemaker.atrial_capture and rhythm in _ATRIAL_RHYTHMS:
+                atrial_hr = engine.hemo.atrial_rhythm_hr()
         # Compressions, when running, envelope any weaker intrinsic beat rather than adding onto MAP.
         comp_pulse = 0.0
         comp_sample = (

@@ -115,6 +115,19 @@ class ThermalModel:
         self._extracorporeal_thermal_engaged = False
         self._thermal_2cpt_weight = 0.0
 
+    def reset(self) -> None:
+        """Reset transient thermal redistribution, shivering, fluid/EC heat, and shell state."""
+        self.redistributed_heat_j = 0.0
+        self.depth_index = 0.0
+        self.shiver_level = 0.0
+        self.metabolic_factor = 1.0
+        self.extra_heat_w = 0.0
+        self._pending_fluid_heat_j = 0.0
+        self._pending_ec_heat_j = 0.0
+        self.peripheral_temp_c = self._equilibrium_peripheral_temp(self.baseline_temp, 0.0)
+        self._extracorporeal_thermal_engaged = False
+        self._thermal_2cpt_weight = 0.0
+
     def _equilibrium_peripheral_temp(self, core_temp_c: float, depth_index: float) -> float:
         """Steady-state passive peripheral shell temperature (°C) at core_temp_c and depth_index."""
         t_core = clamp_finite(core_temp_c, 15.0, self.tuning.temp_max_c, self.baseline_temp)

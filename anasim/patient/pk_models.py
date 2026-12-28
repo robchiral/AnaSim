@@ -1761,7 +1761,7 @@ class RemimazolamPK(MammillaryPK):
             * ((self._m_v2 / 5.12) ** 0.75)
             * math.exp(0.0157 * (age - 35.0) + 1.88 * sev_hep)
         )
-        self._m_renal_capacity = clamp01(patient.renal_clearance_factor)
+        self._m_renal_capacity = max(0.0, float(patient.renal_clearance_factor))
         self._m_renal_perfusion = 1.0
         self._m_remi_cp = 0.0
         self._cns7054_depot = 0.0  # mg in metabolic transit depot
@@ -3257,7 +3257,6 @@ class HeparinPK(MammillaryPK):
         self._co_scale = 1.0
         self._temp_met = 1.0
         self._renal_perf = 1.0
-        self._deficit_scale = 1.0
         super().__init__(
             v1=_pregnancy_v1(patient, 0.062 * lean_w),
             cl1=self._cl_zero_base,
@@ -3274,7 +3273,6 @@ class HeparinPK(MammillaryPK):
         self._co_scale = 1.0
         self._temp_met = 1.0
         self._renal_perf = 1.0
-        self._deficit_scale = 1.0
         self.update_nonlinear_clearance()
 
     def _apply_hemodynamics(
@@ -3296,7 +3294,6 @@ class HeparinPK(MammillaryPK):
         if hemo != prev_hemo:
             self._temp_met = self._temp_met_scale
             self._co_scale = _pow(co_r, self.cl1_co_exponent)
-            self._deficit_scale = 1.0
         self._renal_perf = renal_p
         self.update_nonlinear_clearance()
 
@@ -3331,7 +3328,7 @@ class HeparinPK(MammillaryPK):
         sat_cl = (self._vmax_sat_u_min / (self.KM_SAT_U_L + c1)) * self._co_scale * self._temp_met
         lin_nonrenal = (1.0 - self._lin_renal_frac) * self._co_scale * self._temp_met
         lin_cl = self._cl_linear_base * (lin_nonrenal + self._lin_renal_frac * self._renal_perf)
-        self._cl1 = (sat_cl + lin_cl) * self._deficit_scale
+        self._cl1 = sat_cl + lin_cl
         self.cl1_scale = 1.0
 
     def simulate_decay(self, target_fraction: float = 0.5, max_seconds: int = 3600) -> float:

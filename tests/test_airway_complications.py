@@ -1602,3 +1602,86 @@ def test_one_lung_seeding_side_switch_blocker_o2_supply_and_ptx_overlap(engine_f
     assert frc_eng.resp.frc == pytest.approx(frc_eng.aeration.frc, abs=1e-6)
     assert frc_eng.pk_sevo.frc == pytest.approx(frc_eng.aeration.frc, abs=1e-6)
     assert frc_eng.pk_n2o.frc == pytest.approx(frc_eng.aeration.frc, abs=1e-6)
+
+
+@pytest.mark.clinical
+def test_anaphylaxis_laryngeal_edema_olv_cpap_washout_and_direct_esophageal_reset(
+    engine_factory, advance_time,
+):
+    """NAP6 (Harper 2018) / Ma 2025 epinephrine-responsive supraglottic/laryngeal edema in severe
+    anaphylaxis (bypassed by ETT), OLV O2-CPAP N2/N2O washout & coaxial blocker carina impingement,
+    and direct attempt_intubation esophageal depth reset."""
+    # 1. Anaphylaxis laryngeal edema activates only for severe anaphylaxis (>= 0.50), responds to
+    #    epinephrine, stays modest (<= 0.34), and is bypassed by a tracheal ETT.
+    from anasim.physiology.airway_crisis import AirwayCrisisModel
+
+    ac_mild = AirwayCrisisModel()
+    for _ in range(120):
+        ac_mild.step(1.0, anaphylaxis_severity=0.45)
+    assert ac_mild.anaphylaxis_edema == 0.0
+
+    ana = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=42), start=True)
+    ana.set_airway_mode("Mask")
+    ana.start_anaphylaxis()
+    ana.anaphylaxis.severity = 0.90
+    advance_time(ana, 360.0, dt=2.0, monitors=False)
+    ed_peak = ana.airway_crisis.anaphylaxis_edema
+    assert 0.12 <= ed_peak <= 0.34
+    assert ana.state.airway_obstruction >= ed_peak * 0.5
+
+    ana_epi = copy.deepcopy(ana)
+    ana_epi.give_drug_bolus("epi", 100.0)
+    ana_epi.set_drug_rate("epi", 10.0)
+    advance_time(ana_epi, 360.0, dt=2.0, monitors=False)
+    assert ana_epi.airway_crisis.anaphylaxis_edema < ed_peak * 0.65
+
+    # ETT bypasses supraglottic anaphylaxis edema while mask/SGA reflect it.
+    ana.set_airway_mode("ETT")
+    advance_time(ana, 1.0, dt=0.5, monitors=False)
+    assert ana.airway_status.patency == pytest.approx(1.0, abs=1e-4)
+
+    # stop_events clears anaphylaxis_edema, and anterior_dl VL combines trauma + edema (>= 0.35).
+    ana.stop_events()
+    assert ana.airway_crisis.anaphylaxis_edema == 0.0
+    ac_comb = AirwayCrisisModel()
+    ac_comb.set_difficult_profile("anterior_dl")
+    ac_comb.trauma_obstruction = 0.22
+    ac_comb.anaphylaxis_edema = 0.20
+    assert ac_comb.evaluate_intubation("vl").placed is False
+
+    # 2. OLV O2-CPAP washes out trapped N2/N2O in the non-dependent lung and scales continuously with O2 supply.
+    from anasim.physiology.one_lung import OneLungModel
+
+    ol = OneLungModel()
+    ol.set_ett_in_trachea(True)
+    ol.seed_ventilated_gases(200.0, 0.30, 0.40)
+    ol.set_lung_isolation("dlt_left", isolated_lung="right")
+    fn2o_0 = ol._sides["right"].fn2o
+    assert fn2o_0 == pytest.approx(0.40)
+    ol.set_nondependent_cpap(5.0, reinflate=False, o2_available=True)
+    ol.step(90.0, p_alv_o2_mmhg=200.0, alv_fn2=0.30, alv_fn2o=0.40, o2_supply_available=True, o2_delivery_scale=1.0)
+    assert ol._sides["right"].fn2o < fn2o_0 * 0.30
+
+    ol_deg = OneLungModel()
+    ol_deg.set_ett_in_trachea(True)
+    ol_deg.set_lung_isolation("dlt_left", isolated_lung="right")
+    ol_deg.set_nondependent_cpap(6.0, reinflate=False, o2_available=True)
+    ol_deg.step(1.0, o2_supply_available=False, o2_delivery_scale=0.5)
+    assert 0.0 < ol_deg.delivered_nondep_cpap_cmh2o < 6.0
+
+    # Degraded O2 pipeline pressure scales OLV CPAP auxiliary O2 demand once (linearly, not squared).
+    o2_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=44), start=True)
+    o2_eng.set_lung_isolation("dlt_left", isolated_lung="right")
+    o2_eng.set_nondependent_cpap(5.0, reinflate=False)
+    o2_eng.set_fgf(1.0, 0.0, 0.0)
+    o2_eng.set_pipeline_pressure("o2", 6.25)  # delivery_scale = sqrt(6.25/25) = 0.50
+    advance_time(o2_eng, 2.0, dt=0.5, monitors=False)
+    assert o2_eng.circuit.gas_supply.o2.last_flow_l_min == pytest.approx(3.0, abs=0.15)
+
+    # 3. Direct attempt_intubation() resets esophageal tube depth cleanly on re-intubation.
+    eso = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=43), start=True)
+    eso.set_ett_depth(27.5)
+    eso.set_esophageal_intubation(True)
+    eso.attempt_intubation("vl")
+    assert not eso.airway_crisis.esophageal_intubation
+    assert eso.one_lung.ett_depth_cm == pytest.approx(eso.one_lung.optimal_ett_depth_cm)

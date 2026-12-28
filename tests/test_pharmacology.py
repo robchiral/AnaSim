@@ -1770,3 +1770,48 @@ def test_ntg_zero_co_clearance_morphine_sux_large_dt_and_singular_decay(patient)
     lido_big.add_epidural_dose(100.0)
     lido_big.step(1e7, 0.0)
     assert math.isfinite(lido_big.state.c1) and lido_big.state.c1 >= 0.0
+
+
+@pytest.mark.clinical
+def test_acidemia_rocuronium_potentiation_albuterol_beta2_block_and_remim_renal(
+    engine_factory, advance_time, patient,
+):
+    """Taguchi 2016 / Aziz 1994: arterial acidemia (pH < 7.35) lowers rocuronium EC50 while
+    leaving pH >= 7.35 unchanged and preserving the neostigmine multiplicative antagonism ratio;
+    beta-2 blockade competitively shifts albuterol K+/lactate effects; RemimazolamPK renal
+    capacity covariate is unclamped at high CrCl."""
+    from anasim.patient.pk_models import RemimazolamPK
+
+    tof_norm = TOFModel(patient)
+    tof_alk = TOFModel(patient)
+    tof_acid = TOFModel(patient)
+    tof_norm.arterial_ph = 7.40
+    tof_alk.arterial_ph = 7.55
+    tof_acid.arterial_ph = 7.20
+    assert tof_norm._t1_ec50(0.0, 0.0) == pytest.approx(tof_alk._t1_ec50(0.0, 0.0), rel=1e-9)
+    assert tof_acid._t1_ec50(0.0, 0.0) < 0.85 * tof_norm._t1_ec50(0.0, 0.0)
+    # Neostigmine multiplicative EC50 antagonism ratio is preserved under acidemia (Aziz 1994).
+    tof_norm.neostigmine_ce = tof_acid.neostigmine_ce = 0.0
+    ec50_norm_0, ec50_acid_0 = tof_norm._t1_ec50(0.0, 0.0), tof_acid._t1_ec50(0.0, 0.0)
+    tof_norm.neostigmine_ce = tof_acid.neostigmine_ce = 80.0
+    ratio_norm = tof_norm._t1_ec50(0.0, 0.0) / ec50_norm_0
+    ratio_acid = tof_acid._t1_ec50(0.0, 0.0) / ec50_acid_0
+    assert ratio_acid == pytest.approx(ratio_norm, rel=1e-6)
+
+    # Competitive beta-2 blockade shifts albuterol K+/lactate effects.
+    alb_ctrl = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=31), start=True)
+    alb_bb = copy.deepcopy(alb_ctrl)
+    alb_bb.give_drug_bolus("labetalol", 40.0)
+    advance_time(alb_bb, 120.0, dt=2.0, monitors=False)
+    advance_time(alb_ctrl, 120.0, dt=2.0, monitors=False)
+    k0_c, k0_b = alb_ctrl.state.potassium, alb_bb.state.potassium
+    alb_ctrl.give_albuterol(12.0)
+    alb_bb.give_albuterol(12.0)
+    advance_time(alb_ctrl, 600.0, dt=2.0, monitors=False)
+    advance_time(alb_bb, 600.0, dt=2.0, monitors=False)
+    assert (k0_b - alb_bb.state.potassium) < (k0_c - alb_ctrl.state.potassium)
+
+    # RemimazolamPK._m_renal_capacity scales smoothly above 1.0 under pregnancy GFR hyperfiltration.
+    preg = Patient(age=28.0, weight=65.0, height=165.0, sex="female", gestational_age_weeks=39.0)
+    rem_preg = RemimazolamPK(preg)
+    assert rem_preg._m_renal_capacity > 1.0

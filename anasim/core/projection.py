@@ -1441,6 +1441,7 @@ def sync_neuromuscular_state(engine: SimulationEngine) -> None:
     eff_mg = engine.hemo.effective_magnesium
     tof_pd.effective_magnesium_mmol_l = eff_mg
     tof_pd.nicardipine_ce = s.nicardipine_ce
+    tof_pd.arterial_ph = engine.resp.state.ph
     phase2_fade = _effective_phase2_fade(engine)
     muscle_sevo = tof_pd.nmj_mac_sevo
     muscle_n2o = tof_pd.nmj_mac_n2o
@@ -1598,6 +1599,11 @@ def apply_arterial_transducer_offset(
     transducer_offset_mmhg: float,
 ) -> None:
     """Project arterial catheter readings into state with optional hydrostatic transducer offset."""
+    state.arterial_transducer_offset_mmhg = (
+        float(transducer_offset_mmhg)
+        if math.isfinite(transducer_offset_mmhg)
+        else 0.0
+    )
     if transducer_offset_mmhg != 0.0 and math.isfinite(transducer_offset_mmhg):
         state.art_pressure = max(0.0, float(art_reading.pressure) - transducer_offset_mmhg)
         state.art_sbp = (
@@ -1824,6 +1830,7 @@ def project_hemodynamics(engine: SimulationEngine, hemo_state: HemoState) -> Non
     state.sv = hemo_state.sv
     state.svr = hemo_state.svr
     state.co = hemo_state.co
+    state.position = hemo.position
     state.intrinsic_co = hemo_state.intrinsic_co
     state.pulmonary_flow = hemo_state.pulmonary_flow
     state.pump_flow = hemo_state.pump_flow
@@ -2637,7 +2644,7 @@ def reference_arterial_pressures(
         return p_stat, p_stat
     ref_map = hemo_state.map
     ref_sv = hemo_state.sv
-    if include_tamponade and engine.tamponade.is_present and ref_sv > 0.0:
+    if include_tamponade and engine.tamponade.is_present and ref_sv > 0.0 and hemo_state.intrinsic_co > 0.0:
         tamp = engine.tamponade
         if tamp.arterial_stroke_scale != 1.0 or tamp.arterial_sbp_delta_mmhg != 0.0:
             ref_map = max(arterial_static, ref_map + 0.65 * tamp.arterial_sbp_delta_mmhg)
@@ -2697,7 +2704,7 @@ def build_seeded_arterial_sample(
     static_p = arterial_static_pressure(hemo_state)
     seed_map = hemo_state.map if map_mmhg is None else map_mmhg
     seed_sv = hemo_state.sv if sv_ml is None else sv_ml
-    if engine.tamponade.is_present and not hemo_state.compressions and seed_sv > 0.0:
+    if engine.tamponade.is_present and not hemo_state.compressions and seed_sv > 0.0 and hemo_state.intrinsic_co > 0.0:
         tamp = engine.tamponade
         if tamp.arterial_stroke_scale != 1.0 or tamp.arterial_sbp_delta_mmhg != 0.0:
             seed_map = max(static_p, seed_map + 0.65 * tamp.arterial_sbp_delta_mmhg)
@@ -2850,11 +2857,10 @@ def step_coronary_from_state(
     before = (coronary.ischemia, coronary.shock_stunning, coronary.injury, coronary.energy_failure)
     coronary_temp = effective_myocardial_temp_c(engine)
     cpg_prot = ecmo.state.cardioplegia_protection if ecmo.is_cpb else 1.0
-    # Use transmural LV back-pressure so positive pleural pressure (which raises both
-    # intracavitary LAP and aortic pressure) does not double-count against CO*SVR DBP,
-    # while venous_pressure still enforces elevated RAP back-pressure in PTX and CPR.
-    eff_lap_tm = hemo._effective_lap_tm() if lap_tm is None else float(lap_tm)
-    coronary_lap = max(eff_lap_tm + hemo._pneumo_icp_add, hemo_state.venous_pressure)
+    # Use transmural LV back-pressure so positive pleural and abdominal pressures
+    # do not double-count against CO*SVR DBP; coronary.py separately enforces
+    # intracavitary venous_pressure as the coronary-sinus outflow floor.
+    coronary_lap = hemo._effective_lap_tm() if lap_tm is None else float(lap_tm)
     coronary.step(
         dt, hemo_state.hr, coronary_sbp, coronary_dbp, coronary_lap, coronary_hb,
         coronary_sao2, hemo.myocardial_hypoxia,

@@ -67,6 +67,10 @@ class CoronaryModel:
         self._reference_rpp = hr_val * (ref_sbp + self._ref_lv_grad)
         self._reference_hr = hr_val
         self._reserve = reserve_val
+        # Preserve epicardial CAD reserve separately from severe-AS subendocardial CFR
+        # reduction so clean-coronary AS does not receive phantom CAD nitroglycerin dilation
+        # or adenosine coronary steal.
+        self._epicardial_reserve = raw_reserve
         self._ref_dbp = ref_dbp
         self._last_sbp = ref_sbp
         self._last_dbp = ref_dbp
@@ -294,15 +298,18 @@ class CoronaryModel:
         micro_dil = clamp01(microvascular_dilation) if math.isfinite(microvascular_dilation) else 0.0
         adeno_dil = clamp01(adenosine_hyperemia) if math.isfinite(adenosine_hyperemia) else 0.0
         stenosis = clamp01((2.5 - self._reserve) / 1.5) if self._reserve < 2.5 else 0.0
+        epi_cad = clamp01((2.5 - self._epicardial_reserve) / 1.5) if self._epicardial_reserve < 2.5 else 0.0
         dbp_knee = min(60.0, 0.85 * self._ref_dbp)
         if stenosis_weight > 0.0 and not aortic_cross_clamp and stenosis > 0.0:
             # Fixed epicardial stenosis exhausts distal autoregulatory dilation, so
             # flow falls steeply as aortic diastolic pressure drops below ~58-60 mmHg.
-            # Nitroglycerin dilates dynamic/eccentric epicardial stenoses (Brown 1981;
-            # Kaplan 1976), easing both the stenotic pressure drop and resistance.
+            # Nitroglycerin dilates dynamic/eccentric epicardial CAD stenoses (Brown 1981;
+            # Kaplan 1976), easing only the epicardial CAD component without relieving
+            # non-CAD severe-AS subendocardial vulnerability.
             if dbp_val < dbp_knee:
                 dbp_deficit = clamp01((dbp_knee - dbp_val) / 25.0)
-                stenosis_eff = stenosis * (1.0 - 0.55 * epi_dil)
+                cad_relief = min(stenosis, epi_cad) * 0.55 * epi_dil
+                stenosis_eff = max(0.0, stenosis - cad_relief)
                 pressure *= 1.0 - 0.55 * stenosis_eff * stenosis_weight * (dbp_deficit ** 1.3)
         if not aortic_cross_clamp and (epi_dil > 0.0 or micro_dil > 0.0 or adeno_dil > 0.0):
             # Nicardipine (micro_dil) provides modest dynamic conduit/relaxation
@@ -310,8 +317,8 @@ class CoronaryModel:
             # (Lambert 1985, 1987; Thomassen 1987; Rousseau 1984; van Wezel 1989),
             # tapering to zero in critical stenosis and strictly capped by fixed
             # epicardial stenosis CFR (Aarnoudse 2004; Wilson 1987).
-            if micro_dil > 0.0 and self._reserve < 3.5 and pressure > 0.0 and diastolic_fraction > 0.0:
-                cad_band = clamp01((3.5 - self._reserve) / 1.5) * (1.0 - stenosis)
+            if micro_dil > 0.0 and self._epicardial_reserve < 3.5 and pressure > 0.0 and diastolic_fraction > 0.0:
+                cad_band = clamp01((3.5 - self._epicardial_reserve) / 1.5) * (1.0 - epi_cad)
                 dbp_margin = clamp01((dbp_val - dbp_knee) / 15.0)
                 nic_gain = 0.28 * cad_band * dbp_margin * micro_dil
                 if nic_gain > 0.0:
@@ -320,15 +327,15 @@ class CoronaryModel:
             # Nitroglycerin (epi_dil) preferentially relieves epicardial stenosis and
             # collateral resistance in CAD (CFR < 3.5, Wilson 1987; Brown 1981: -25 to
             # -38% stenosis resistance; Mann 1978; Chiariello 1976).
-            if epi_dil > 0.0 and self._reserve < 3.5:
-                epi_stenosis = clamp01((3.5 - self._reserve) / 2.5)
+            if epi_dil > 0.0 and self._epicardial_reserve < 3.5:
+                epi_stenosis = clamp01((3.5 - self._epicardial_reserve) / 2.5)
                 pressure *= 1.0 + 0.46 * epi_stenosis * epi_dil
             # Adenosine (adeno_dil) cannot dilate fixed epicardial stenoses or lower
             # minimal microvascular resistance below IMR (Aarnoudse 2004; Wilson 1990;
             # Ogilby 1992) and provokes coronary steal at high hyperemia in severe CAD
             # (Ogilby 1992; Takeishi 1994).
-            if adeno_dil > 0.0 and stenosis > 0.0 and stenosis_weight > 0.0:
-                pressure *= 1.0 - 0.22 * (stenosis ** 1.3) * stenosis_weight * adeno_dil
+            if adeno_dil > 0.0 and epi_cad > 0.0 and stenosis_weight > 0.0:
+                pressure *= 1.0 - 0.22 * (epi_cad ** 1.3) * stenosis_weight * adeno_dil
         po2_val = clamp_finite(float(po2), 0.0, 760.0, 0.0) if (po2 is not None and not math.isnan(po2)) else None
         dissolved_excess_hb_eq = (
             0.0031 * max(0.0, po2_val - 110.0) / 1.34

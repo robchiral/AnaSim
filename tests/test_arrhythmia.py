@@ -741,3 +741,45 @@ def test_adenosine_route_potency_under_hypothermia_st_blanking_and_pea_to_vf_log
     pea.set_rhythm("VFIB")
     lost_n = sum(1 for r in pea.actions.records if r.action == ACTION_CIRCULATION_LOST)
     assert lost_n == 1
+
+
+@pytest.mark.clinical
+def test_severe_as_atrial_kick_afib_sv_cap_and_vvi_marching_p_waves(engine_factory, advance_time):
+    """Severe AS incurs stiff-LV atrial-kick loss under VVI capture (28%), AFib rapid-rate VVI
+    pacing never artificially boosts SV above intrinsic rapid-AFib SV, and VVI capture during
+    sinus rhythm superimposes marching intrinsic P waves on the ECG trace."""
+    from anasim.physiology.pacing import CardiacPacemaker
+
+    # 1. Stiff-LV severe AS loses 28% atrial kick under VVI capture vs normal LV (15-20%).
+    p_norm, p_as = CardiacPacemaker(), CardiacPacemaker()
+    p_norm.configure(mode="vvi", route="epicardial", rate_bpm=80.0, output_ma=15.0)
+    p_as.configure(mode="vvi", route="epicardial", rate_bpm=80.0, output_ma=15.0)
+    st_norm = p_norm.evaluate(intrinsic_hr=50.0, intrinsic_rhythm=RhythmType.SINUS, lap=14.0, stiff_lv_atrial_kick=False)
+    st_as = p_as.evaluate(intrinsic_hr=50.0, intrinsic_rhythm=RhythmType.SINUS, lap=14.0, stiff_lv_atrial_kick=True)
+    assert st_norm.captured and st_as.captured
+    assert st_as.sv_multiplier == pytest.approx(0.72, abs=0.01)
+    assert st_as.sv_multiplier < st_norm.sv_multiplier - 0.03
+
+    # 2. VVI overdrive pacing during rapid AFib never yields higher SV multiplier than unpaced AFib.
+    p_af = CardiacPacemaker()
+    p_af.configure(mode="vvi", route="epicardial", rate_bpm=140.0, output_ma=15.0)
+    st_af_paced = p_af.evaluate(intrinsic_hr=120.0, intrinsic_rhythm=RhythmType.AFIB)
+    assert st_af_paced.captured and st_af_paced.sv_multiplier <= 1.0
+
+    # 3. VVI capture during sinus rhythm renders marching dissociated P waves on ECGMonitor.
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.05, rng_seed=7), start=True)
+    eng.set_rhythm("SINUS_BRADY")
+    eng.set_pacing(mode="vvi", route="epicardial", rate_bpm=85.0, output_ma=15.0)
+    advance_time(eng, 2.0, dt=0.05, monitors=True)
+    assert eng.state.pacing_capture
+    assert eng.ecg._dissoc_p_elapsed_s is not None
+    # Preview voltage preserves dissociated P-wave contribution during lead switch while paused.
+    eng.stop()
+    eng.ecg._dissoc_p_elapsed_s = 0.0
+    eng.cardiac_cycle._elapsed_s = 0.50
+    eng.set_ecg_lead("II")
+    v_with_p = eng.state.ecg_voltage
+    eng.ecg._dissoc_p_elapsed_s = 0.40
+    eng.set_ecg_lead("II")
+    v_between_p = eng.state.ecg_voltage
+    assert v_with_p > v_between_p + 0.04

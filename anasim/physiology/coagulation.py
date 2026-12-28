@@ -295,6 +295,7 @@ class CoagulationModel:
         self._baseline_fibrinogen_g_l: float = BASELINE_FIBRINOGEN_G_L
         self._baseline_platelets_10e9_l: float = BASELINE_PLATELETS_10E9_L
         self._baseline_factor_activity_pct: float = BASELINE_FACTOR_ACTIVITY_PCT
+        self._cirrhosis_severity: float = 0.0
         self.state = CoagulationState(act_s=self.baseline_act_s)
         # Transient exposure tracker for Type I rate-dependent vasodilation: captures
         # acute bolus peaks of protamine entering plasma even before heparin binds it.
@@ -369,6 +370,10 @@ class CoagulationModel:
         self._last_temp_c = 37.0
         self._last_ph = 7.4
         self._last_ica = 1.2
+        if self._cirrhosis_severity > 0.0:
+            self.sync_hemostasis(
+                temp_c=self._last_temp_c, ph=self._last_ph, ionized_calcium_mmol_l=self._last_ica,
+            )
 
     def configure_baseline(
         self,
@@ -376,8 +381,10 @@ class CoagulationModel:
         fibrinogen_g_l: float | None = None,
         platelets_10e9_l: float | None = None,
         factor_activity_pct: float | None = None,
+        cirrhosis_severity: float | None = None,
     ) -> None:
-        """Set patient baseline hemostasis (e.g. term pregnancy fibrinogen 4.9 g/L, within the 3.73-6.19 g/L 3rd-trimester range in Abbassi-Ghanavati 2009)."""
+        """Set patient baseline hemostasis (e.g. term pregnancy fibrinogen 4.9 g/L, Abbassi-Ghanavati 2009;
+        or rebalanced cirrhosis hemostasis, O'Leary 2019; Adam 2020; Bedreli 2017)."""
         st = self.state
         if fibrinogen_g_l is not None and math.isfinite(fibrinogen_g_l):
             self._baseline_fibrinogen_g_l = clamp(float(fibrinogen_g_l), 0.2, 8.0)
@@ -388,6 +395,8 @@ class CoagulationModel:
         if factor_activity_pct is not None and math.isfinite(factor_activity_pct):
             self._baseline_factor_activity_pct = clamp(float(factor_activity_pct), 8.0, 130.0)
             st.factor_activity_pct = self._baseline_factor_activity_pct
+        if cirrhosis_severity is not None and math.isfinite(cirrhosis_severity):
+            self._cirrhosis_severity = clamp01(float(cirrhosis_severity))
         self.sync_hemostasis(
             temp_c=self._last_temp_c, ph=self._last_ph, ionized_calcium_mmol_l=self._last_ica,
         )
@@ -455,12 +464,20 @@ class CoagulationModel:
             self._reaction_quiet_s = 0.0
 
     @staticmethod
-    def _compute_inr(factor_activity_pct: float, fibrinogen_g_l: float) -> float:
-        """Compute PT/INR from composite clotting factor activity (%) and severe hypofibrinogenemia."""
-        if factor_activity_pct == 100.0 and fibrinogen_g_l >= 1.0:
+    def _compute_inr(
+        factor_activity_pct: float,
+        fibrinogen_g_l: float,
+        *,
+        cirrhosis_severity: float = 0.0,
+    ) -> float:
+        """Compute PT/INR from composite clotting factor activity (%), severe hypofibrinogenemia, and cirrhosis."""
+        if factor_activity_pct == 100.0 and fibrinogen_g_l >= 1.0 and cirrhosis_severity <= 0.0:
             return 1.0
         fac = max(8.0, factor_activity_pct)
-        inr = math.sqrt(100.0 / fac)
+        # Rebalanced cirrhosis prolongs plasma PT/INR (~1.62 at hepatic_function=0.5;
+        # Bedreli 2017 mean 1.61 +/- 0.05 SEM; Adam 2020 MELD >= 17 1.7 +/- 0.6 SD)
+        # without reflecting equivalent whole-blood spontaneous bleeding risk (O'Leary 2019).
+        inr = math.sqrt(100.0 / fac) * (1.0 + 0.62 * clamp01(cirrhosis_severity))
         if fibrinogen_g_l < 1.0:
             inr += 0.35 * clamp01((1.0 - fibrinogen_g_l) / 0.8)
         return clamp(inr, 0.8, 8.0)
@@ -954,7 +971,11 @@ class CoagulationModel:
         self._last_temp_c = t_c
         self._last_ph = p_h
         self._last_ica = ica
-        st.inr = self._compute_inr(st.factor_activity_pct, st.fibrinogen_g_l)
+        st.inr = self._compute_inr(
+            st.factor_activity_pct,
+            st.fibrinogen_g_l,
+            cirrhosis_severity=self._cirrhosis_severity,
+        )
         st.bleeding_multiplier = self._compute_bleeding_multiplier(
             st.act_s, temp_c=t_c, ph=p_h, ionized_calcium_mmol_l=ica,
         )
@@ -1104,10 +1125,14 @@ class CoagulationModel:
 
         # Clotting times (s): EXTEM neutralizes routine heparin via polybrene up to ~3.5 U/mL;
         # HEPTEM neutralizes heparin via heparinase but retains factor deficiency and excess protamine.
+        # Rebalanced cirrhosis adds modest whole-blood initiation delay (Adam 2020: EXTEM CT ~73 s,
+        # INTEM CT ~202 s; Bedreli 2017: EXTEM CT ~73 s, INTEM CT ~213 s).
         fib_ct_pen = clamp01((1.0 - fib) / 0.8)
+        cirr_sev = self._cirrhosis_severity
         ct_ex_val = clamp(
             (
                 55.0 * (100.0 / fac) ** 0.55
+                + 18.0 * cirr_sev
                 + 45.0 * fib_ct_pen
                 + 25.0 * prot_hill
                 + 35.0 * max(0.0, net_hep - 3.5)
@@ -1118,6 +1143,7 @@ class CoagulationModel:
         ct_hep_val = clamp(
             (
                 165.0 * (100.0 / fac) ** 0.52
+                + 40.0 * cirr_sev
                 + 55.0 * fib_ct_pen
                 + 80.0 * prot_hill
             ) * acid_ct,

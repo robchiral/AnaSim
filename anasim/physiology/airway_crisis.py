@@ -65,6 +65,7 @@ class AirwayCrisisModel:
         self.laryngoscopy_attempts: int = 0
         self.last_view: str = ""
         self.trauma_obstruction: float = 0.0
+        self.anaphylaxis_edema: float = 0.0
         self.oral_airway: bool = False
         self.two_hand_mask: bool = False
         self.esophageal_armed: bool = False
@@ -102,16 +103,47 @@ class AirwayCrisisModel:
             self.laryngoscopy_attempts = 0
             self.last_view = ""
 
-    def step(self, dt: float, *, circulation: float = 1.0) -> None:
-        if self.trauma_obstruction <= 0.0:
+    def step(
+        self,
+        dt: float,
+        *,
+        circulation: float = 1.0,
+        anaphylaxis_severity: float = 0.0,
+        epi_ce_ng_ml: float = 0.0,
+        beta2_dose_ratio: float = 1.0,
+    ) -> None:
+        if (
+            self.trauma_obstruction <= 0.0
+            and self.anaphylaxis_edema <= 0.0
+            and anaphylaxis_severity < 0.50
+        ):
             return
         if not math.isfinite(dt) or dt <= 0.0:
             return
         circ = clamp01(circulation)
-        if circ > 0.0:
+        if self.trauma_obstruction > 0.0 and circ > 0.0:
             self.trauma_obstruction *= math.exp(-dt * circ / TRAUMA_DECAY_TAU_S)
             if self.trauma_obstruction < 1e-4:
                 self.trauma_obstruction = 0.0
+        # Severe perioperative anaphylaxis (Grade >=3) causes modest progressive supraglottic/
+        # laryngeal capillary-leak edema in unintubated/SGA airways, reversed by epinephrine
+        # while staying sub-CICO in routine anatomy (NAP6 Harper 2018: 2.5-3% stridor/edema,
+        # 1/266 eFONA; Ma 2025).
+        anaph = clamp01(anaphylaxis_severity) if math.isfinite(anaphylaxis_severity) else 0.0
+        anaph_excess = clamp01((anaph - 0.50) / 0.50)
+        if anaph_excess > 0.0:
+            dr = max(1.0, float(beta2_dose_ratio)) if math.isfinite(beta2_dose_ratio) else 1.0
+            epi_eff = max(0.0, float(epi_ce_ng_ml)) / dr if math.isfinite(epi_ce_ng_ml) else 0.0
+            epi_x = epi_eff / 2.0
+            epi_relief = (epi_x ** 1.3) / (1.0 + epi_x ** 1.3) if epi_eff > 0.0 else 0.0
+            target_edema = 0.34 * anaph_excess * (1.0 - 0.75 * epi_relief)
+        else:
+            target_edema = 0.0
+        if circ > 0.0 and (target_edema > 0.0 or self.anaphylaxis_edema > 0.0):
+            tau_ed = 180.0 if target_edema >= self.anaphylaxis_edema else 240.0
+            self.anaphylaxis_edema += (target_edema - self.anaphylaxis_edema) * (-math.expm1(-dt * circ / tau_ed))
+            if target_edema == 0.0 and self.anaphylaxis_edema < 1e-4:
+                self.anaphylaxis_edema = 0.0
 
     def _add_attempt_trauma(self) -> float:
         idx = min(len(_TRAUMA_STEPS) - 1, max(0, self.laryngoscopy_attempts - 1))
@@ -181,7 +213,7 @@ class AirwayCrisisModel:
                     ),
                 )
             if tech == "vl":
-                if self.trauma_obstruction >= 0.35:
+                if self.trauma_obstruction + self.anaphylaxis_edema >= 0.35:
                     self._add_attempt_trauma()
                     view = "Grade IIb (anterior + edema)"
                     self.last_view = view
@@ -264,6 +296,13 @@ class AirwayCrisisModel:
             self.esophageal_armed = False
 
         self.clear_esophageal()
+        if self.anaphylaxis_edema >= 0.22 and tech == "dl":
+            self.last_view = "Grade IIb (supraglottic edema)"
+            return IntubationAttemptResult(
+                placed=True,
+                esophageal=False,
+                message="Direct laryngoscopy: Grade IIb view with supraglottic edema; tracheal tube placed.",
+            )
         view = "Glottis visualized (FOI)" if tech == "fiberoptic" else "Grade I"
         self.last_view = view
         return IntubationAttemptResult(
@@ -343,9 +382,9 @@ class AirwayCrisisModel:
 
     def mask_pathology_obstruction(self) -> float:
         """Effective supraglottic narrowing during mask ventilation after adjuncts (Joffe 2010)."""
-        if self.difficult_profile == "none" and self.trauma_obstruction <= 0.0:
+        if self.difficult_profile == "none" and self.trauma_obstruction <= 0.0 and self.anaphylaxis_edema <= 0.0:
             return 0.0
-        raw = clamp01(max(self.base_pathology_obstruction, self.trauma_obstruction))
+        raw = clamp01(max(self.base_pathology_obstruction, self.trauma_obstruction, self.anaphylaxis_edema))
         if raw <= 0.0:
             return 0.0
         relief = 0.0
@@ -361,7 +400,8 @@ class AirwayCrisisModel:
     def sga_pathology_obstruction(self) -> float:
         """Residual supraglottic obstruction under an SGA (bypasses pharyngeal/tongue base collapse)."""
         if self.difficult_profile == "severe_cico":
-            return clamp01(max(self.base_pathology_obstruction, self.trauma_obstruction))
-        if self.trauma_obstruction <= 0.0:
+            return clamp01(max(self.base_pathology_obstruction, self.trauma_obstruction, self.anaphylaxis_edema))
+        swelling = max(self.trauma_obstruction, self.anaphylaxis_edema)
+        if swelling <= 0.0:
             return 0.0
-        return clamp01(0.30 * self.trauma_obstruction)
+        return clamp01(0.30 * swelling)

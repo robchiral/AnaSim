@@ -2364,3 +2364,47 @@ def test_web_remimazolam_clevidipine_positions_zeroing_and_phenotypes(advance_we
     fl_res = cmd(s, "fluid", kind="plasmalyte", volume_ml=250)
     assert fl_res["feedback"]["code"] == "remimazolam_ringers_precipitation"
     assert cmd(s, "drug_rate", key="clevidipine", rate=4.0)["medication"]["key"] == "clevidipine"
+
+
+def test_independent_auto_feedback_no_timeline_leak_and_pacing_titration_no_duplicate_penalties(
+    advance_web_session,
+):
+    """Runtime compatibility warnings never leak to timeline or wipe blocked banners in independent
+    mode, simultaneous guided warnings combine, and upward pacing mA titration does not duplicate
+    safety penalties."""
+    # 1. Independent exam mode: non-blocked runtime transition neither leaks to timeline nor clears blocked banner.
+    s_ind = WebSession({"scenario_id": "tension_pneumothorax", "practice_mode": "independent"})
+    cmd(s_ind, "run", running=True)
+    cmd(s_ind, "fgf", o2=2.0, air=0.0, n2o=2.0)
+    s_ind._clinical_feedback = {
+        "code": "cpb_low_act",
+        "level": "blocked",
+        "message": "Blocked action",
+        "time": s_ind.engine.state.time,
+    }
+    s_ind.engine.start_pneumothorax(severity=0.7, initial_volume_l=0.4)
+    advance_web_session(s_ind, 2.0)
+    assert s_ind._clinical_feedback is not None and s_ind._clinical_feedback["code"] == "cpb_low_act"
+    assert not any("Nitrous oxide" in entry["text"] for entry in s_ind._timeline)
+
+    # 2. Guided mode: simultaneous runtime rules combine in the banner without overwriting each other.
+    s_gui = WebSession({"scenario_id": "hemorrhage_response", "practice_mode": "guided"})
+    cmd(s_gui, "run", running=True)
+    s_gui.engine.set_drug_rate("furosemide", 40.0)
+    fb_mod = s_gui.engine.glucose._fluids
+    fb_mod.amounts["potassium"] = 3.0 * fb_mod.ecf_l
+    s_gui.engine.hemo.blood_volume *= 0.80
+    advance_web_session(s_gui, 2.0)
+    assert s_gui._clinical_feedback is not None
+    assert "hypokalemia" in s_gui._clinical_feedback["message"].lower()
+    assert "hypovolemia" in s_gui._clinical_feedback["message"].lower()
+
+    # 3. Titrating transcutaneous pacing mA upward does not duplicate awake_transcutaneous_pacing penalties.
+    s_pace = WebSession({"scenario_id": "induction_tiva", "practice_mode": "guided"})
+    cmd(s_pace, "pacing", mode="vvi", route="transcutaneous", rate_bpm=80, output_ma=40)
+    cmd(s_pace, "pacing", output_ma=50)
+    cmd(s_pace, "pacing", output_ma=60)
+    cmd(s_pace, "pacing", output_ma=70)
+    assert s_pace.case_run is not None
+    awake_hits = [ev for ev in s_pace.case_run.safety if ev["code"] == "awake_transcutaneous_pacing"]
+    assert len(awake_hits) == 1

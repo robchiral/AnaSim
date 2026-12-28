@@ -121,6 +121,7 @@ def _cache_web_steady_state_engines():
             _reseed_engine_rngs(clone)
         engine.__dict__.clear()
         engine.__dict__.update(clone.__dict__)
+        engine._rebind_owners()
         for cell, (kind, present, saved) in zip(closure, saved_closure, strict=True):
             if kind == "weakkey":
                 mapping = cell.cell_contents

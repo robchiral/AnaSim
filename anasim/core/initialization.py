@@ -91,14 +91,24 @@ def initialize_engine_state(engine: SimulationEngine) -> None:
         engine.hemo.coag_plasma_volume_ml,
         engine.hemo.coag_blood_volume_ml,
     )
-    if engine.patient.gestational_age_weeks > 16.0:
-        # Abbassi-Ghanavati 2009: fibrinogen rises smoothly from non-pregnant (~3.2 g/L)
-        # through 2nd trimester (2.91-5.38 g/L) to 3rd trimester (3.73-6.19 g/L range; midpoint 4.9 g/L).
-        preg_frac = clamp01((engine.patient.gestational_age_weeks - 16.0) / 24.0)
-        engine.coagulation.configure_baseline(fibrinogen_g_l=3.2 + 1.7 * preg_frac)
+    preg_frac = clamp01((engine.patient.gestational_age_weeks - 16.0) / 24.0) if engine.patient.gestational_age_weeks > 16.0 else 0.0
+    cirr_sev = clamp01((1.0 - engine.patient.hepatic_function) / 0.5) if engine.patient.hepatic_function < 1.0 else 0.0
+    if preg_frac > 0.0 or cirr_sev > 0.0:
+        # Abbassi-Ghanavati 2009: pregnancy fibrinogen rises from 3.2 to 4.9 g/L at term.
+        # O'Leary 2019 / Adam 2020 / Bedreli 2017: cirrhosis reduces baseline fibrinogen
+        # (~3.2 -> 1.9 g/L) and platelets (~250 -> 100 x10^9/L) with INR ~1.62 and rebalanced
+        # whole-blood ROTEM (EXTEM CT ~73 s, INTEM CT ~205 s, normal resting bleeding multiplier).
+        base_fib = max(1.0, 3.2 + 1.7 * preg_frac - 1.3 * cirr_sev)
+        base_plt = 250.0 - 150.0 * cirr_sev if cirr_sev > 0.0 else None
+        engine.coagulation.configure_baseline(
+            fibrinogen_g_l=base_fib,
+            platelets_10e9_l=base_plt,
+            cirrhosis_severity=cirr_sev,
+        )
 
 
 def _initialize_awake(engine: SimulationEngine) -> None:
+    engine.state.time = 0.0
     engine.state.airway_mode = AirwayType.NONE
     engine.one_lung.set_ett_in_trachea(False, reset_depth=True)
     engine._sync_airway_dead_space()

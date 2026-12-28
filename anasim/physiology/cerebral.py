@@ -171,7 +171,8 @@ class CerebralModel:
             venous_pressure, trend_l, rt_l, prone_l, sit_l, head_hydrostatic_offset_mmhg,
         )
         self.icp_mmhg = clamp(10.0 + 14.0 * clamp01(self.cortical_injury) + pos_icp, icp_floor, 45.0)
-        outflow_pressure = max(self.icp_mmhg, venous_pressure)
+        cranial_venous_p = max(0.0, venous_pressure - hydro_offset)
+        outflow_pressure = max(self.icp_mmhg, cranial_venous_p)
         cpp = max(0.0, map_mmhg - hydro_offset) - outflow_pressure
         pressure = clamp01((cpp - self._ccp_shift) / self._cpp_span)
         upper_breakthrough = 1.0 + 0.55 * clamp01((cpp - self._upper_cpp) / 40.0)
@@ -303,7 +304,8 @@ class CerebralModel:
         if target_icp != self.icp_mmhg:
             icp_tau = 45.0 if target_icp > self.icp_mmhg else 120.0
             self.icp_mmhg += (target_icp - self.icp_mmhg) * -math.expm1(-dt / icp_tau)
-        outflow_pressure = max(self.icp_mmhg, venous_pressure)
+        cranial_venous_p = max(0.0, venous_pressure - hydro_offset)
+        outflow_pressure = max(self.icp_mmhg, cranial_venous_p)
         cpp = max(0.0, map_mmhg - hydro_offset) - outflow_pressure
         eff_ccp_shift = self._ccp_shift + 5.0 * self._trend_congestion
         # Normal supply holds above CPP 40 mmHg (MAP 50 at ICP 10 mmHg), shifted

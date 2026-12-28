@@ -58,6 +58,7 @@ class CardiacTamponadeModel:
         self._last_co_loss_frac: float = 0.0
         self._last_sbp_mmhg: float = 120.0
         self._baseline_lap_mmhg: float = 9.0
+        self._native_flow_share: float = 1.0
 
         # Dynamic sympathetic compensation (washes out slowly -> rebound HTN post-drainage)
         self.sympathetic_tone: float = 0.0
@@ -308,6 +309,7 @@ class CardiacTamponadeModel:
         self._last_rap_tm_mmhg = 5.0
         self._last_co_loss_frac = 0.0
         self._last_sbp_mmhg = 120.0
+        self._native_flow_share = 1.0
         self.sympathetic_tone = 0.0
         self.arterial_stroke_scale = 1.0
         self.arterial_sbp_delta_mmhg = 0.0
@@ -322,6 +324,7 @@ class CardiacTamponadeModel:
         sbp_mmhg: float,
         baseline_lap_mmhg: float = 9.0,
         pulsatile_ejection: bool = True,
+        native_flow_share: float = 1.0,
     ) -> None:
         """Record observed hemodynamic state for echo grading and pulsus paradoxus amplitude."""
         self._last_cvp_mmhg = clamp_finite(cvp_mmhg, -5.0, 60.0, 5.0)
@@ -330,6 +333,7 @@ class CardiacTamponadeModel:
         self._last_sbp_mmhg = clamp_finite(sbp_mmhg, 0.0, 300.0, 120.0)
         self._baseline_lap_mmhg = clamp_finite(baseline_lap_mmhg, 4.0, 35.0, 9.0)
         self._pulsatile_ejection = bool(pulsatile_ejection)
+        self._native_flow_share = clamp01(native_flow_share) if math.isfinite(native_flow_share) else 1.0
         self._update_pulsus_outputs()
 
     def _update_pulsus_outputs(self) -> None:
@@ -354,9 +358,11 @@ class CardiacTamponadeModel:
             self.pulsus_paradoxus_mmhg = 0.0
             d_pit_swing = clamp(self._pit_inst - self._pit_smooth, -8.0, 8.0)
             # Mild reversed pulsus paradoxus: early-inspiratory lung squeeze augments LV stroke slightly.
-            rev_amp = 0.08 * clamp01((p_peri - 8.0) / 10.0) * equil_gate
+            rev_amp = 0.08 * clamp01((p_peri - 8.0) / 10.0) * equil_gate * self._native_flow_share
             self.arterial_stroke_scale = clamp(1.0 + rev_amp * (d_pit_swing / 2.5), 0.88, 1.14)
-            self.arterial_sbp_delta_mmhg = clamp(4.0 * equil_gate * (d_pit_swing / 2.5), -6.0, 6.0)
+            self.arterial_sbp_delta_mmhg = clamp(
+                4.0 * equil_gate * self._native_flow_share * (d_pit_swing / 2.5), -6.0, 6.0,
+            )
             return
 
         if not self._spont_effort_active:
@@ -365,7 +371,11 @@ class CardiacTamponadeModel:
             self.arterial_sbp_delta_mmhg = 0.0
             return
 
-        ppx_target = clamp(severity_ppx * equil_gate, 0.0, min(42.0, max(0.0, 0.48 * self._last_sbp_mmhg)))
+        ppx_target = clamp(
+            severity_ppx * equil_gate * self._native_flow_share,
+            0.0,
+            min(42.0, max(0.0, 0.48 * self._last_sbp_mmhg * self._native_flow_share)),
+        )
         self.pulsus_paradoxus_mmhg = ppx_target
         # Zero-mean respiratory-phase modulation around the breath-averaged inspiratory depth
         # preserves full peak-to-trough pulsus paradoxus without biasing cycle-averaged MAP.
@@ -388,6 +398,8 @@ class CardiacTamponadeModel:
         inotropic_support: float = 1.0,
         paco2_mmhg: float = 40.0,
         circulation: float = 1.0,
+        arterial_support_frac: float = 0.0,
+        aortic_cross_clamp: bool = False,
     ) -> None:
         """Advance effusion accumulation/drainage, pericardial pressure, and sympathetic tone."""
         if not self.is_present and self._pending_aspiration_ml <= 1e-6:
@@ -414,12 +426,13 @@ class CardiacTamponadeModel:
 
         if dt > 0.0:
             circ = clamp_finite(circulation, 0.0, 1.0, 0.0)
+            art_supp = clamp01(arterial_support_frac) if math.isfinite(arterial_support_frac) else 0.0
             insp_depth = clamp01((self._pit_0 - self._pit_inst) / 2.2)
             self._insp_depth_mean += (insp_depth - self._insp_depth_mean) * (-math.expm1(-dt / 12.0))
             substeps = max(1, math.ceil(dt / 0.5))
             sub_dt = dt / substeps
             for _ in range(substeps):
-                if self.active and self.accumulation_rate_ml_min > 0.0 and not self.drained:
+                if self.active and self.accumulation_rate_ml_min > 0.0 and not self.drained and not aortic_cross_clamp:
                     p_now = self.transpericardial_pressure_mmhg
                     head_keep = clamp(1.0 - p_now / 42.0, 0.15, 1.0)
                     eff_circ = circ
@@ -450,7 +463,11 @@ class CardiacTamponadeModel:
                     self._unreported_drained_ml += removed_now
 
                 p_peri_now = self.pericardial_pressure_mmhg
-                symp_target = clamp01((p_peri_now - 6.0) / 14.0) * clamp01(circ / 0.10)
+                symp_target = (
+                    clamp01((p_peri_now - 6.0) / 14.0)
+                    * clamp01(circ / 0.10)
+                    * (1.0 - art_supp)
+                )
                 tau_symp = SYMPATHETIC_ON_TAU_S if symp_target >= self.sympathetic_tone else SYMPATHETIC_OFF_TAU_S
                 self.sympathetic_tone += (symp_target - self.sympathetic_tone) * (-math.expm1(-sub_dt / tau_symp))
                 if symp_target == 0.0 and self.sympathetic_tone < 1e-4:

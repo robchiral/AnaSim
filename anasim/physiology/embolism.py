@@ -252,6 +252,7 @@ class PulmonaryEmbolismModel:
         pulmonary_ventilation: bool | float = True,
         cvp_mmhg: float | None = None,
         peep_cmh2o: float = 0.0,
+        pneumoperitoneum_iap_mmhg: float = 0.0,
     ) -> None:
         """Advance PE clot kinetics and VAE entrainment, N2O expansion, and washout."""
         if not math.isfinite(dt) or dt <= 0.0:
@@ -306,6 +307,12 @@ class PulmonaryEmbolismModel:
         else:
             pos_head_mmhg = 13.0
             max_scale = 1.25
+        iap_safe = clamp_finite(pneumoperitoneum_iap_mmhg, 0.0, 35.0, 0.0)
+        if iap_safe > 0.0:
+            # Pressurized CO2 pneumoperitoneum adds cavity driving pressure directly at open
+            # abdominal veins, preventing IAP-elevated CVP from falsely suppressing laparoscopic VAE.
+            pos_head_mmhg += 0.65 * iap_safe
+            max_scale = max(max_scale, min(1.90, 1.0 + 0.06 * iap_safe))
         entrainment_gradient_scale = clamp((pos_head_mmhg - eff_venous) / 8.0, 0.0, max_scale)
         if not self._pending_thrombolysis:
             self._step_once(

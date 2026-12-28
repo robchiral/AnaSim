@@ -148,6 +148,9 @@ class GlucoseModel:
         self.hepatic_function = clamp(float(hepatic_function), 0.5, 1.0)
         # Hepatic glycogenolytic reserve scales down in severe liver dysfunction (hepatic_function=0.5).
         self._hep_reserve = 0.35 + 0.65 * ((self.hepatic_function - 0.5) / 0.5)
+        # Renal gluconeogenesis reserve scales with renal_function (Meyer 1999: ~21% basal EGP
+        # and ~50% of epinephrine-driven counterregulatory EGP rebound; Woerle 2003).
+        self._renal_gluconeo_reserve = self.renal_function
         self._fluids = fluids
 
         # Standalone fallback pool when FluidBalance is not attached.
@@ -197,9 +200,11 @@ class GlucoseModel:
         # Initial dynamic insulin is gated when starting hypoglycemic (matching dynamic shutoff below 82 mg/dL).
         hypo_init_gate = clamp01((self.baseline_glucose_mg_dl - 52.0) / 30.0) if self.baseline_glucose_mg_dl < 82.0 else 1.0
         self._init_insulin_mu_l = self.basal_insulin_mu_l * hypo_init_gate
-        # Calibrated beta-cell glucose-stimulated secretion ceiling (blunted in T2D, augmented in late pregnancy).
+        # Calibrated beta-cell glucose-stimulated secretion ceiling (blunted in T2D; in late pregnancy
+        # fasting insulin already scales 1.65x and MCR 1.24x so a modest additional stimulatory
+        # ceiling matches Catalano 1991/1992/1998 3.0-3.5x IVGTT insulin without D50W rebound hypoglycemia).
         self._beta_stim_max = (2.2 if self.type2_diabetes else 8.5) * (
-            1.0 + (0.6 if self.type2_diabetes else 1.8) * preg_ir
+            1.0 + (0.20 if self.type2_diabetes else 0.35) * preg_ir
         )
 
         # Calibrate resting hepatic EGP so normoglycemic, stress-hyperglycemic, and
@@ -545,17 +550,29 @@ class GlucoseModel:
         )
         # Unstimulated GA lowers basal hepatic EGP by 20% (Diltoer and Camu 1988; Cok 2011; Lattermann 2002).
         ga_egp_factor = 1.0 - 0.20 * clamp01(anesthetic_depth)
-        basal_egp = self._egp_uninf_cap * max(0.0, 1.0 - eff_ins_supp) * (1.0 - g_autoreg) * ga_egp_factor
+        basal_egp_raw = self._egp_uninf_cap * max(0.0, 1.0 - eff_ins_supp) * (1.0 - g_autoreg) * ga_egp_factor
+        # Meyer 1999 / Woerle 2003: kidneys supply ~20% of basal EGP (~35% in T2D);
+        # resting equilibrium stays drift-free while hypoglycemic un-suppression above
+        # baseline scales with renal gluconeogenic capacity.
+        rest_basal_ref = self._rest_egp_mg_kg_min * ga_egp_factor
+        if basal_egp_raw > rest_basal_ref and self._renal_gluconeo_reserve < 1.0:
+            renal_basal_share = 0.35 if self.type2_diabetes else 0.20
+            renal_rebound_keep = (1.0 - renal_basal_share) + renal_basal_share * self._renal_gluconeo_reserve
+            basal_egp = rest_basal_ref + (basal_egp_raw - rest_basal_ref) * renal_rebound_keep
+        else:
+            basal_egp = basal_egp_raw
 
         hep_reserve = self._hep_reserve
         oxy_gate = 0.25 + 0.75 * clamp01(oxygen_supply)
 
-        # Counterregulatory glucagon overrides moderate insulin (Rizza 1979).
+        # Counterregulatory glucagon acts selectively on liver (Rizza 1979; Meyer 1999).
         glucagon_egp = 2.65 * clamp01(glucagon_drive) * hep_reserve
-        # Transient epinephrine glycogenolysis (Clutter 1980: peaks 20-30 min, >150-200 pg/mL).
+        # Transient epinephrine gluconeogenesis/glycogenolysis (Clutter 1980; Meyer 1999:
+        # ~50% hepatic and ~50% renal during hypoglycemia, impaired in ESRD).
+        epi_egp_reserve = 0.50 * hep_reserve + 0.50 * self._renal_gluconeo_reserve
         epi_excess = epi_transient - 0.12
         epi_egp = (
-            2.40 * self._age_epi_sensitivity * hill_function(epi_excess, 0.30, 1.6) * hep_reserve
+            2.40 * self._age_epi_sensitivity * hill_function(epi_excess, 0.30, 1.6) * epi_egp_reserve
             if epi_excess > 0.0
             else 0.0
         )

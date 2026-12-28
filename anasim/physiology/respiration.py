@@ -1287,6 +1287,23 @@ class RespiratoryModel:
         return (hb, hct, plasma.albumin_g_l, plasma.phosphate_mmol_l, plasma.cellular_mmol_l,
                 interstitial.albumin_g_l, interstitial.phosphate_mmol_l, interstitial.cellular_mmol_l)
 
+    def pulmonary_artery_po2(
+        self, o2_transfer_l_min: float = 0.0, pulmonary_flow_l_min: float = 0.0,
+    ) -> float:
+        """Pulmonary arterial PO2 (mmHg), incorporating pre-pulmonary VV-ECMO oxygen transfer."""
+        pv_po2 = float(self._blood_po2[2])
+        if o2_transfer_l_min <= 1e-9 or pulmonary_flow_l_min <= 1e-6:
+            return pv_po2
+        pa_o2_content = max(0.0, self.gas_transport.oxygen[2] + o2_transfer_l_min / pulmonary_flow_l_min)
+        pa_po2, _ = _blood_po2_and_sat_from_content(
+            pa_o2_content,
+            self._oxygen_hb,
+            self._blood_p50[0],
+            pv_po2,
+            solubility=self._o2_solubility_now,
+        )
+        return float(pa_po2)
+
     def set_airway_mode(self, airway: str) -> bool:
         """Update conducting dead space for secured airways (intrathoracic + apparatus) vs native airway."""
         if airway == self._last_airway_mode:

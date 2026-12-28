@@ -475,7 +475,7 @@ def step_intravascular_volume(
             # Venodilation and diuretic unloading mobilize congested interstitial edema
             # even before plasma falls below BV0 (Schuster 1984; Marenzi 2001; Miller and Mullan 2014; Miller 2021).
             d_pi_edema = 4.5 * (1.0 - math.exp(-max(0.0, isf_frac) / 0.12))
-            rap_excess = max(0.0, model._last_rap_tm - cfg.rap_baseline)
+            rap_excess = max(0.0, model._last_rap - cfg.rap_baseline)
             lap_excess_tm = max(0.0, model._effective_lap_tm() - model._lung_water_threshold)
             bv_ex_frac = (
                 blood_volume - circ_ext_vol - (model.blood_volume_0 + model._vasodil_unstressed_ml)

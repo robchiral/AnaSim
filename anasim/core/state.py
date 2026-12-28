@@ -303,6 +303,8 @@ class SimulationState:
     art_dbp: float = 80.0
     art_map: float = 93.3
     arterial_transducer_level: str = "heart"
+    arterial_transducer_offset_mmhg: float = 0.0
+    position: str = "supine"
     blood_volume: float = 5000.0  # mL
     hb_g_dl: float = 13.5
     hct: float = 0.42

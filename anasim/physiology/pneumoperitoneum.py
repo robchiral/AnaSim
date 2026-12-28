@@ -160,7 +160,7 @@ class PneumoperitoneumModel:
         Flat across BMI (Fahy 1995; Valenza 2007); viscoelastic resistance scales separately
         with static elastance (Sprung 2002; Nguyen 2004).
         """
-        _ = bmi
+        del bmi
         if self.iap_mmhg <= 1e-6:
             return 0.0
         return 1.95 * (self.iap_mmhg / 15.0) * (1.0 - 0.50 * self._peep_relief(peep_cmh2o))
