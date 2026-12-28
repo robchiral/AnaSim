@@ -915,6 +915,7 @@ class SimulationEngine(DrugControllerMixin):
         remimazolam = raw_get(pk, "remimazolam")
         assert isinstance(remimazolam, RemimazolamPK)
         self._pk_remimazolam = remimazolam
+        self._pk_nicardipine = raw_get(pk, "nicardipine")
         clevidipine = raw_get(pk, "clevidipine")
         assert isinstance(clevidipine, ClevidipinePK)
         self._pk_clevidipine = clevidipine
@@ -2198,7 +2199,16 @@ class SimulationEngine(DrugControllerMixin):
         self._pending_cpg_lido_mg = 0.0
         self._last_propofol_cv_violation = False
         self._last_crisis_elapsed_s = 0.0
-        for sink_key in ("lidocaine", "bupivacaine", "ropivacaine", "amiodarone", "fentanyl", "midazolam"):
+        for sink_key in (
+            "lidocaine",
+            "bupivacaine",
+            "ropivacaine",
+            "amiodarone",
+            "fentanyl",
+            "midazolam",
+            "nicardipine",
+            "dexmedetomidine",
+        ):
             self.pk[sink_key].effect_input_fraction = 1.0
         self.stop_methemoglobinemia()
         self._dantrolene_given_mg = 0.0
@@ -2396,6 +2406,7 @@ class SimulationEngine(DrugControllerMixin):
                 alv_fn2=self.resp.alveolar_fn2,
                 alv_fn2o=self.pk_n2o.state.p_alv,
                 hpv_keep_factor=self.hemo.hpv_keep_factor,
+                non_volatile_hpv_keep=self.hemo.non_volatile_hpv_keep_factor,
                 mac_sevo=mac_sevo_art,
                 ph=self.resp.state.ph,
                 temp_c=self.state.temp_c,
@@ -2981,7 +2992,7 @@ class SimulationEngine(DrugControllerMixin):
             la_pk = self.pk[key]
             la_pk.effect_input_fraction = 1.0
             la_pk.circulation = circ
-        for sink_key in ("amiodarone", "fentanyl", "midazolam"):
+        for sink_key in ("amiodarone", "fentanyl", "midazolam", "nicardipine", "dexmedetomidine"):
             self.pk[sink_key].effect_input_fraction = 1.0
         if self._intravascular_epidural_epi_active:
             if self.infusion_rates.get("epi", 0.0) <= 0.0:

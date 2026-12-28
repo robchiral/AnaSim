@@ -141,6 +141,10 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Kleiman et al. (2020). *Br J Clin Pharmacol*. [Heart-rate and electrocardiographic assessment of intravenous remimazolam](https://pubmed.ncbi.nlm.nih.gov/32144789/).
 - Itaya et al. (2026). *Br J Anaesth*. [Asymmetric autonomic cardiovascular regulation under remimazolam](https://pubmed.ncbi.nlm.nih.gov/42995051/).
 - Sasaki et al. (2021). *Br J Anaesth*. [Ringer's acetate solution precipitation of remimazolam](https://pubmed.ncbi.nlm.nih.gov/33358048/).
+- Hofmann et al. (2024). *BMC Anesthesiol*. [Physical compatibility of remimazolam with intravenous drugs and fluids](https://pubmed.ncbi.nlm.nih.gov/38992570/).
+- Huang et al. (2024). *BMC Anesthesiol*. [Remimazolam reduction of sevoflurane MAC for laryngeal mask insertion](https://pubmed.ncbi.nlm.nih.gov/38454342/).
+- Oh et al. (2024). *PLoS One*. [Respiratory depression during sedation with remimazolam, propofol, and dexmedetomidine](https://pubmed.ncbi.nlm.nih.gov/38630743/).
+- Wei et al. (2023). *BMC Anesthesiol*. [Dexmedetomidine effect on remimazolam ED₅₀ for double-lumen intubation](https://pubmed.ncbi.nlm.nih.gov/37996787/).
 - Vuyk et al. (2009). *Anesth Analg*. [Midazolam reduces propofol clearance](https://pubmed.ncbi.nlm.nih.gov/19372331/).
 - Lichtenbelt et al. (2010). *Anesth Analg*. [Propofol reduces midazolam distribution and clearance](https://pubmed.ncbi.nlm.nih.gov/20435936/).
 - Short et al. (1992). *Br J Anaesth*. [Midazolam-propofol hypnotic synergy](https://pubmed.ncbi.nlm.nih.gov/1389820/).
@@ -212,6 +216,10 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Drummond et al. (2008). *Anesthesiology*. [Dexmedetomidine cerebral blood flow and metabolic coupling](https://pubmed.ncbi.nlm.nih.gov/18212567/).
 - Dallefeld et al. (2020). *Perfusion*. [Dexmedetomidine extraction by ECMO oxygenator circuits](https://pubmed.ncbi.nlm.nih.gov/31431126/).
 - Levänen et al. (1995). *Anesthesiology*. [Dexmedetomidine attenuation of ketamine cardiostimulation](https://pubmed.ncbi.nlm.nih.gov/7741286/).
+- Jalonen et al. (1997). *Anesthesiology*. [Dexmedetomidine adjunct to fentanyl anesthesia during coronary bypass in beta-blocked patients](https://pubmed.ncbi.nlm.nih.gov/9054252/).
+- Leino et al. (2011). *BMC Anesthesiol*. [Renal and diuretic effects of dexmedetomidine during coronary bypass surgery](https://pubmed.ncbi.nlm.nih.gov/21605394/).
+- Balkanay et al. (2015). *Interact Cardiovasc Thorac Surg*. [Dose-dependent renal effects of postoperative dexmedetomidine after coronary bypass](https://pubmed.ncbi.nlm.nih.gov/25392341/).
+- Villela et al. (2005). *Rev Bras Anestesiol*. [Dexmedetomidine vasopressin suppression and free-water diuresis in dogs](https://pubmed.ncbi.nlm.nih.gov/19468631/).
 
 ### Local anesthetics
 
@@ -357,7 +365,9 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Suzuki et al. (2000). *Br J Anaesth*. [Duration of sevoflurane exposure and neuromuscular blockade potentiation](https://pubmed.ncbi.nlm.nih.gov/11094589/).
 - Jeong et al. (2003). *Korean J Anesthesiol*. [First-twitch and post-tetanic recovery from rocuronium under sevoflurane versus propofol](https://doi.org/10.4097/kjae.2003.45.4.442).
 - Kim et al. (2012a). *Korean J Anesthesiol*. [Rocuronium twitch-return times under total intravenous anesthesia](https://pubmed.ncbi.nlm.nih.gov/22474550/).
-- Lee et al. (2016). *BMC Anesthesiol*. [Dose-specific rocuronium recovery to train-of-four ratio 0.90 under sevoflurane versus propofol](https://pubmed.ncbi.nlm.nih.gov/27549387/).
+- Lee et al. (2016a). *BMC Anesthesiol*. [Dose-specific rocuronium recovery to train-of-four ratio 0.90 under sevoflurane versus propofol](https://pubmed.ncbi.nlm.nih.gov/27549387/).
+- Kawabata et al. (1994). *Anesth Analg*. [Nicardipine potentiation of vecuronium neuromuscular block and neostigmine reversal](https://pubmed.ncbi.nlm.nih.gov/7978442/).
+- Lee et al. (2016b). *J Clin Anesth*. [Pre-induction intravenous nicardipine acceleration of rocuronium onset](https://pubmed.ncbi.nlm.nih.gov/27290958/).
 - Şahin et al. (2019). *Acta Medica*. [Rocuronium twitch return under sevoflurane in nondiabetic and diabetic surgical patients](https://doi.org/10.32552/2019.ActaMedica.343).
 - Schmartz et al. (2021). *BMC Anesthesiol*. [Rocuronium onset and recovery in patients aged 80 years and older](https://pubmed.ncbi.nlm.nih.gov/34517841/).
 - Eleveld et al. (2007). *Anesth Analg*. [Temporary rebound of neuromuscular block after low-dose sugammadex](https://pubmed.ncbi.nlm.nih.gov/17312212/).
@@ -691,6 +701,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Rankin et al. (1989). *Br Heart J*. [Value and limitations of adenosine in narrow and broad complex tachycardias](https://pubmed.ncbi.nlm.nih.gov/2789911/).
 - Favale et al. (1985). *J Am Coll Cardiol*. [Adenosine and ATP effects on atrioventricular conduction in humans](https://pubmed.ncbi.nlm.nih.gov/3989134/).
 - Glatter et al. (1999). *Circulation*. [Electrophysiologic effects of adenosine in supraventricular tachycardia](https://pubmed.ncbi.nlm.nih.gov/10051297/).
+- Lai et al. (1996). *Am Heart J*. [Propranolol and verapamil effects on adenosine-induced atrioventricular nodal conduction block](https://pubmed.ncbi.nlm.nih.gov/8831364/).
+- Lauer et al. (1994). *Am J Cardiol*. [Effect of beta-adrenergic stimulation on minimal adenosine dose for supraventricular tachycardia termination](https://pubmed.ncbi.nlm.nih.gov/8279375/).
 - Belardinelli et al. (1989). *Prog Cardiovasc Dis*. [The cardiac effects of adenosine](https://pubmed.ncbi.nlm.nih.gov/2664879/).
 - Sollevi et al. (1984). *Anesthesiology*. [Controlled hypotension with adenosine in cerebral aneurysm surgery](https://pubmed.ncbi.nlm.nih.gov/6486502/).
 - Biaggioni et al. (1987). *Circ Res*. [Cardiovascular and respiratory effects of adenosine in conscious man](https://pubmed.ncbi.nlm.nih.gov/3677336/).
@@ -843,6 +855,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Peter et al. (2000). *Eur J Clin Pharmacol*. [Pharmacokinetics and organ distribution of intravenous and oral methylene blue](https://pubmed.ncbi.nlm.nih.gov/10952480/).
 - Licker et al. (2008). *Anaesthesia*. [Effects of methylene blue on propofol requirement during anesthesia induction and surgery](https://pubmed.ncbi.nlm.nih.gov/18336484/).
 - Kirov et al. (2001). *Crit Care Med*. [Infusion of methylene blue in human septic shock](https://pubmed.ncbi.nlm.nih.gov/11588440/).
+- Gruetter et al. (1981). *Can J Physiol Pharmacol*. [Methylene blue inhibition of nitroglycerin relaxation and soluble guanylate cyclase in bovine coronary artery](https://pubmed.ncbi.nlm.nih.gov/6112057/).
+- Lecker et al. (2012). *J Clin Invest*. [Tranexamic acid competitive glycine-receptor inhibition and reversal by general anesthetics](https://pubmed.ncbi.nlm.nih.gov/23187124/).
 
 ## Fluids
 
@@ -891,6 +905,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Oster et al. (1978). *Am J Physiol*. [Blood pH and potassium changes during mineral versus organic metabolic acidosis in dogs](https://pubmed.ncbi.nlm.nih.gov/29495/).
 - Allon et al. (1993). *Am J Med*. [Extrarenal disposal of an acute potassium load in end-stage renal disease](https://pubmed.ncbi.nlm.nih.gov/8498392/).
 - Allon and Shanklin (1991). *Kidney Int*. [Adrenergic modulation of extrarenal potassium disposal in end-stage renal disease](https://pubmed.ncbi.nlm.nih.gov/1662320/).
+- Lipworth et al. (1989). *Br J Clin Pharmacol*. [Beta-adrenoceptor blockade of inhaled salbutamol hypokalemic and chronotropic effects](https://pubmed.ncbi.nlm.nih.gov/2558701/).
 - Smith et al. (2008). *Anesth Analg*. [Intraoperative hyperkalemic cardiac arrest during red blood cell transfusion](https://pubmed.ncbi.nlm.nih.gov/18349174/).
 - Sjöstrand et al. (2001). *Br J Anaesth*. [Volume kinetics of intravenous glucose solutions](https://pubmed.ncbi.nlm.nih.gov/11878683/).
 - Sjöstrand and Hahn (2004). *Br J Anaesth*. [Volume kinetics of 2.5% glucose during laparoscopic surgery](https://pubmed.ncbi.nlm.nih.gov/14977794/).

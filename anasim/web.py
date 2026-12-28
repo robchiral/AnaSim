@@ -2521,9 +2521,15 @@ class WebSession:
         return {"shock": {"time": engine.state.time, "text": text}}
 
     def _cmd_maintenance_fluid(self, ml_hr: float):
-        self.engine.set_continuous_fluid_rate(
-            domain.bounded_number("maintenance fluid rate", ml_hr, 0.0, 5000.0, unit="mL/hr")
-        )
+        rate = domain.bounded_number("maintenance fluid rate", ml_hr, 0.0, 5000.0, unit="mL/hr")
+        prev_rate = self.engine.get_continuous_fluid_rate()
+        self.engine.set_continuous_fluid_rate(rate)
+        applied = self.engine.get_continuous_fluid_rate()
+        if applied > 0.0 and applied > prev_rate + 1e-12:
+            fb = check_fluid_administration(self.engine, "crystalloid")
+            if fb is not None:
+                return self._clinical_result(fb)
+        return None
 
     def _cmd_disturbance_profile(self, profile: str | None):
         if profile is None:

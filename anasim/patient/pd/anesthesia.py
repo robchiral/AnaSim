@@ -91,7 +91,9 @@ FENTANYL_REMI_POTENCY = 1.37 / 1.67
 # does not blunt stimulus-evoked BP/HR surges while unifying mu-opioids via
 # FENTANYL_REMI_POTENCY (Lang 1996; McEwan 1993), excluding etomidate and
 # midazolam (Samuelson 1981; Stockham 1988; No 2015; Jiang 2023; Hao 2025)
-# and extending that exclusion to remimazolam (Takaki 2024).
+# and extending that benzodiazepine exclusion to remimazolam (Takaki 2024
+# measured comparable post-intubation MAP under sevoflurane + remifentanil;
+# Wei 2023 measured remimazolam intubation blunting with dexmedetomidine/sufentanil).
 #
 # 1. Mu-opioid pathway with saturable propofol and alpha-2 potentiation, calibrated across
 #    lone/etomidate intubation (Jiang 2023; Hao 2025), clinical propofol-opioid
@@ -204,16 +206,20 @@ MIDAZOLAM_PROPOFOL_SYNERGY = 1.364
 MIDAZOLAM_PROPOFOL_BIS_SYNERGY = 0.25
 
 # Remimazolam (mcg/mL) acts at the same GABA-A benzodiazepine site with strong
-# propofol/sevoflurane/opioid hypnosis synergy (Zhou 2024; Vellinga 2025) but
-# poor solo noxious/upper-airway reflex suppression without opioids or
-# neuromuscular block (Vellinga 2025) and mild solo respiratory depression with
-# strong opioid apnea synergy (Schüttler 2020; Doi 2020).
+# propofol/sevoflurane/opioid hypnosis synergy (Zhou 2024; Vellinga 2025;
+# sevoflurane MAC_LMA sparing in Huang 2024) but poor solo noxious/upper-airway
+# reflex suppression without opioids or neuromuscular block (Vellinga 2025) and
+# mild solo respiratory depression with strong opioid apnea synergy (Schüttler
+# 2020; Doi 2020; Oh 2024). Respiratory synergy with propofol/sevoflurane uses a
+# smaller coefficient than hypnosis synergy so benzodiazepine co-administration
+# remains consistent across volatile and IV maintenance.
 REMIMAZOLAM_MAX_PROPOFOL_EQUIVALENT = 2.0 * PROPOFOL_LOSS_OF_RESPONSE
 REMIMAZOLAM_NOXIOUS_MAX_PROPOFOL_EQUIVALENT = 0.80 * PROPOFOL_LOSS_OF_RESPONSE
 REMIMAZOLAM_AIRWAY_MAX_PROPOFOL_EQUIVALENT = 0.55 * PROPOFOL_LOSS_OF_RESPONSE
 REMIMAZOLAM_RESPIRATORY_MAX_PROPOFOL_EQUIVALENT = 1.40
 REMIMAZOLAM_PROPOFOL_SYNERGY = 1.45
 REMIMAZOLAM_PROPOFOL_BIS_SYNERGY = 0.25
+BDZ_RESPIRATORY_SYNERGY = 0.35
 
 # Etomidate (mcg/mL whole blood) converts to propofol at equal
 # loss-of-response concentrations: the plasma OAA/S Ce50 is 0.554 mcg/mL
@@ -322,8 +328,8 @@ def hypnotic_equivalent(
     etomidate and benzodiazepines use their separate respiratory conversions. With
     `noxious`, benzodiazepines cap direct immobility below 1 MAC while retaining
     saturable volatile/propofol synergy (Inagaki 1993; Hendrickx 2008; Vellinga 2025).
-    With `airway_reflex`, etomidate (Erhan 2003; Uzun 2007) and remimazolam also
-    cap at low upper-airway ceilings reflecting preserved laryngeal reflexes.
+    With `airway_reflex`, etomidate (Erhan 2003; Uzun 2007) and remimazolam (Huang 2024)
+    also cap at low upper-airway ceilings reflecting preserved laryngeal reflexes.
     """
     age_f = (
         clamp_finite(float(age_factor), 1e-3, 100.0, 1.0)
@@ -364,18 +370,22 @@ def hypnotic_equivalent(
         return ce_prop
     if ventilation:
         max_m, max_r = MIDAZOLAM_RESPIRATORY_MAX_PROPOFOL_EQUIVALENT, REMIMAZOLAM_RESPIRATORY_MAX_PROPOFOL_EQUIVALENT
+        syn_m = syn_r = BDZ_RESPIRATORY_SYNERGY
     elif airway_reflex:
         max_m, max_r = MIDAZOLAM_NOXIOUS_MAX_PROPOFOL_EQUIVALENT, REMIMAZOLAM_AIRWAY_MAX_PROPOFOL_EQUIVALENT
+        syn_m, syn_r = MIDAZOLAM_PROPOFOL_SYNERGY, REMIMAZOLAM_PROPOFOL_SYNERGY
     elif noxious:
         max_m, max_r = MIDAZOLAM_NOXIOUS_MAX_PROPOFOL_EQUIVALENT, REMIMAZOLAM_NOXIOUS_MAX_PROPOFOL_EQUIVALENT
+        syn_m, syn_r = MIDAZOLAM_PROPOFOL_SYNERGY, REMIMAZOLAM_PROPOFOL_SYNERGY
     else:
         max_m, max_r = MIDAZOLAM_MAX_PROPOFOL_EQUIVALENT, REMIMAZOLAM_MAX_PROPOFOL_EQUIVALENT
+        syn_m, syn_r = MIDAZOLAM_PROPOFOL_SYNERGY, REMIMAZOLAM_PROPOFOL_SYNERGY
     propofol_share = min(ce_prop / loss_of_response, 1.0)
     sevo_val = _nonneg_drug_value(mac_sevo)
     sevo_share = sevo_val / (sevo_val + MIDAZOLAM_SEVO_SYNERGY_MAC50) if sevo_val > 0.0 else 0.0
     gaba_share = 1.0 - (1.0 - propofol_share) * (1.0 - sevo_share)
-    eff_m = max_m * age_f * (1.0 + MIDAZOLAM_PROPOFOL_SYNERGY * gaba_share)
-    eff_r = max_r * age_f * (1.0 + REMIMAZOLAM_PROPOFOL_SYNERGY * gaba_share)
+    eff_m = max_m * age_f * (1.0 + syn_m * gaba_share)
+    eff_r = max_r * age_f * (1.0 + syn_r * gaba_share)
     bdz_blend = (eff_m * u_m + eff_r * u_r) / (u_bdz + 1.0)
     if u_m > 0.0 and u_r > 0.0:
         bdz_eq = max(bdz_blend, eff_m * (u_m / (u_m + 1.0)), eff_r * (u_r / (u_r + 1.0)))

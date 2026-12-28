@@ -76,6 +76,20 @@ def methylene_blue_propofol_ec50_scale(methylene_blue_ce: float) -> float:
     return clamp(1.0 - 0.38 * hill_function(mb, 1.20, 1.4), 0.62, 1.0)
 
 
+def methylene_blue_ntg_sgc_keep(methylene_blue_ce: float) -> float:
+    """Soluble guanylate cyclase retention multiplier for nitroglycerin under IV methylene blue.
+
+    Bovine coronary artery strips show 42-70% inhibition of nitroglycerin relaxation at
+    10 uM methylene blue and 86.6% sGC inhibition at 200 uM (Gruetter 1981). Calibrated
+    to partial antagonism (~30-50% attenuation) at clinical 1-4 mg/kg IV effect-site
+    levels (~0.7-3.0 mcg/mL) while staying 1.0 when methylene blue is absent.
+    """
+    mb = saturate_nonneg(float(methylene_blue_ce), 1e6)
+    if mb <= 0.0:
+        return 1.0
+    return clamp(1.0 - 0.65 * hill_function(mb, 1.20, 1.4), 0.35, 1.0)
+
+
 class MethemoglobinModel:
     """Tracks arterial and systemic methemoglobin fraction and methylene blue rescue."""
 

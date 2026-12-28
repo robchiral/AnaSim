@@ -152,14 +152,18 @@ def _solve_two_site_free_uM(
 # 55-drug Table 4):
 #   % decrease ~ -12.36 + 10.02 * logP + 10.18 * log10(Vd_L_kg).
 # Used to quantify concurrent lipid-emulsion sequestration of non-LA lipophilic
-# drugs (amiodarone 83%, fentanyl 35%, verapamil 34% in French 2011; propofol ~32%
-# and midazolam ~21% are AnaSim extrapolations from the same regression).
+# drugs (amiodarone 83%, fentanyl 35%, verapamil 34% in French 2011; propofol ~32%,
+# nicardipine ~26%, midazolam ~21%, dexmedetomidine ~18%, and remimazolam ~10%
+# are AnaSim extrapolations from the same regression).
 _LIPOPHILIC_DRUG_PROPS: dict[str, tuple[float, float]] = {
     # drug: (logP, Vd_L_kg)
     "amiodarone": (7.6, 83.0),
     "fentanyl": (4.0, 5.5),
     "propofol": (3.8, 4.0),
+    "nicardipine": (3.8, 1.1),
     "midazolam": (3.1, 1.5),
+    "dexmedetomidine": (2.8, 1.7),
+    "remimazolam": (2.5, 0.5),
     "verapamil": (3.8, 4.5),
     "bupivacaine": (3.4, 0.7),
     "ropivacaine": (2.9, 0.6),
@@ -439,6 +443,7 @@ class LocalAnestheticToxicity:
         epi_ce: float = 0.0,
         vaso_ce: float = 0.0,
         flumazenil_ce: float = 0.0,
+        txa_cp: float = 0.0,
         circulation: float = 1.0,
         brainstem_viability: float = 1.0,
         albumin_g_l: float = 42.0,
@@ -518,6 +523,7 @@ class LocalAnestheticToxicity:
             + mac_sevo
             + mac_n2o
             + flumazenil_ce
+            + txa_cp
         ):
             ph = clamp(ph, 6.5, 7.8)
             sodium = clamp(sodium, 100.0, 180.0)
@@ -530,6 +536,7 @@ class LocalAnestheticToxicity:
             mac_sevo = mac_sevo if mac_sevo > 0.0 else 0.0
             mac_n2o = mac_n2o if mac_n2o > 0.0 else 0.0
             flumazenil_ce = flumazenil_ce if flumazenil_ce > 0.0 else 0.0
+            txa_cp = 0.0 if txa_cp <= 0.0 else (1e6 if txa_cp > 1e6 else txa_cp)
         else:
             ph = clamp_finite(ph, 6.5, 7.8, 7.4)
             sodium = clamp_finite(sodium, 100.0, 180.0, 140.0)
@@ -542,6 +549,7 @@ class LocalAnestheticToxicity:
             mac_sevo = saturate_nonneg(mac_sevo, 1e6)
             mac_n2o = saturate_nonneg(mac_n2o, 1e6)
             flumazenil_ce = saturate_nonneg(flumazenil_ce, 1e6)
+            txa_cp = saturate_nonneg(txa_cp, 1e6)
 
         # Alkalinization and extracellular Na+ loading accelerate Na+-channel
         # recovery and QRS narrowing (porcine bupivacaine in Zaballos 2019,
@@ -604,7 +612,20 @@ class LocalAnestheticToxicity:
             if flumazenil_ce > 0.0 and neural_raw > 0.0
             else 1.0
         )
-        neural = neural_raw * flum_proconvulsant
+        # High plasma tranexamic acid (>40 mcg/mL, especially with renal impairment)
+        # competitively inhibits tonic CNS glycine receptors and lowers seizure threshold
+        # (mouse neurons/slices and human cardiac-surgery CSF in Lecker 2012); isoflurane
+        # (extended to sevoflurane) and propofol reverse this inhibition whereas midazolam does not.
+        if txa_cp > 40.0 and neural_raw > 0.0:
+            vol_prop_protect = 1.0 - (1.0 - hill_function(mac_sevo, 0.65, 2.0)) * (
+                1.0 - hill_function(propofol_ce, 3.0, 2.0)
+            )
+            txa_proconvulsant = 1.0 + 0.25 * hill_function(txa_cp - 40.0, 120.0, 1.5) * (
+                1.0 - 0.70 * vol_prop_protect
+            )
+        else:
+            txa_proconvulsant = 1.0
+        neural = neural_raw * flum_proconvulsant * txa_proconvulsant
         lido_cardiac = (
             lido_cv
             * la_acidemia_free_multiplier("lidocaine", lido_cv, ph, albumin_g_l=alb_val, aag_scale=aag_val)

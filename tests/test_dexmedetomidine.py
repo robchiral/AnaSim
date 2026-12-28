@@ -899,6 +899,71 @@ def test_dexmedetomidine_paused_sync_teardown_and_nonfinite_guards(engine_factor
 
 
 @pytest.mark.clinical
+def test_dexmedetomidine_remimazolam_shared_sympatholysis_and_vagolytic_blunting(
+    engine_factory, advance_time,
+):
+    """Wei 2023: dexmedetomidine pre-treatment suppresses remimazolam vagolytic HR rise
+    and saturates central arterial sympatholysis monotonically without SVR collapse or rebound."""
+    awake = _awake(engine_factory, advance_time, age=40, weight=70, height=175)
+    remim_only = copy.deepcopy(awake)
+    dex_base = copy.deepcopy(awake)
+
+    remim_only.give_drug_bolus("remimazolam", 14.0)
+    remim_only.set_drug_rate("remimazolam", 1.5)
+    advance_time(remim_only, 180.0, dt=2.0, monitors=False)
+
+    dex_base.set_drug_rate("dexmedetomidine", 4.0)
+    advance_time(dex_base, 600.0, dt=2.0, monitors=False)
+    dex_base.set_drug_rate("dexmedetomidine", 0.5)
+    dex_only = copy.deepcopy(dex_base)
+    dex_remim = copy.deepcopy(dex_base)
+    dex_remim.give_drug_bolus("remimazolam", 10.0)
+    dex_remim.set_drug_rate("remimazolam", 1.5)
+    advance_time(dex_only, 180.0, dt=2.0, monitors=False)
+    advance_time(dex_remim, 180.0, dt=2.0, monitors=False)
+
+    assert remim_only.state.hr > awake.state.hr + 10.0
+    assert dex_remim.state.hr < remim_only.state.hr - 8.0
+    assert dex_only.state.svr * 0.80 < dex_remim.state.svr < dex_only.state.svr
+
+
+@pytest.mark.clinical
+def test_dexmedetomidine_aquaresis_and_chronic_beta_blocker_hr_preservation(
+    engine_factory, advance_time,
+):
+    """Jalonen 1997 / Leino 2011 / Balkanay 2015 / canine Villela 2005: moderate dexmedetomidine
+    induces concentration-dependent hypotonic aquaresis (reversed by vasopressin) with mild Na+
+    rise while avoiding excessive resting HR collapse under chronic beta-blockade."""
+    bb_ctrl = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=2.0, rng_seed=1),
+        start=True, chronic_beta_blocker=True,
+    )
+    bb_dex = copy.deepcopy(bb_ctrl)
+    bb_low = copy.deepcopy(bb_ctrl)
+    bb_dex.set_drug_rate("dexmedetomidine", 1.5)
+    bb_low.set_drug_rate("dexmedetomidine", 0.15)
+    for eng in (bb_ctrl, bb_dex, bb_low):
+        advance_time(eng, 3600.0, dt=5.0, monitors=False)
+
+    # Jalonen 1997: chronic beta-blocker + dex preserves resting HR near control without collapse.
+    assert bb_ctrl.state.hr - bb_dex.state.hr < 7.0
+    # Leino 2011 / Balkanay 2015: moderate dex markedly increases UOP with mild Na+ rise; low dose minimal.
+    assert bb_dex.hemo.total_urine_out_ml > bb_ctrl.hemo.total_urine_out_ml * 1.35
+    assert bb_low.hemo.total_urine_out_ml < bb_dex.hemo.total_urine_out_ml * 0.85
+    assert bb_dex.state.sodium > bb_ctrl.state.sodium + 0.02
+
+    # Normotensive vasopressin abolishes alpha-2 AVP-suppression aquaresis.
+    awake_dex = _awake(engine_factory, advance_time, age=40, weight=70, height=175)
+    awake_vaso = copy.deepcopy(awake_dex)
+    awake_dex.set_drug_rate("dexmedetomidine", 1.2)
+    awake_vaso.set_drug_rate("dexmedetomidine", 1.2)
+    awake_vaso.set_drug_rate("vaso", 0.04)
+    advance_time(awake_dex, 1800.0, dt=5.0, monitors=False)
+    advance_time(awake_vaso, 1800.0, dt=5.0, monitors=False)
+    assert awake_vaso.hemo.total_urine_out_ml < awake_dex.hemo.total_urine_out_ml * 0.85
+
+
+@pytest.mark.clinical
 def test_dexmedetomidine_bis_ga_sparing_symmetry_and_midazolam_arousal():
     """GA dexmedetomidine-opioid BIS-50 sparing stays in clinical bounds (Le Guen 2014; Ohtani 2008),
     iso-BIS propofol and sevoflurane combine symmetrically with dexmedetomidine, and deep

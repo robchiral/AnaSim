@@ -1193,6 +1193,7 @@ class FluidBalance:
     def step(self, dt: float, *, ph: float, paco2: float, resting_paco2: float,
              renal_function: float, renal_perfusion: float, hepatic_function: float,
              oxygen_supply: float, epinephrine: float,
+             albuterol_k_equiv: float = 0.0,
              succinylcholine_ce: float = 0.0, mh_severity: float = 0.0,
              circulation: float = 1.0, lactate_acid_meq_l: float = 0.0,
              temp_c: float = 37.0, insulin_k_uptake: float = 0.0,
@@ -1204,8 +1205,8 @@ class FluidBalance:
             return 0.0
         if math.isfinite(
             ph + paco2 + resting_paco2 + renal_function + renal_perfusion + hepatic_function
-            + oxygen_supply + epinephrine + succinylcholine_ce + mh_severity + circulation
-            + lactate_acid_meq_l + temp_c + insulin_k_uptake
+            + oxygen_supply + epinephrine + albuterol_k_equiv + succinylcholine_ce + mh_severity
+            + circulation + lactate_acid_meq_l + temp_c + insulin_k_uptake
         ):
             ph = 5.0 if ph < 5.0 else (9.5 if ph > 9.5 else ph)
             paco2 = 1.0 if paco2 < 1.0 else (500.0 if paco2 > 500.0 else paco2)
@@ -1215,6 +1216,9 @@ class FluidBalance:
             hepatic_function = clamp01(hepatic_function)
             oxygen_supply = clamp01(oxygen_supply)
             epinephrine = 0.0 if epinephrine < 0.0 else (1e6 if epinephrine > 1e6 else epinephrine)
+            albuterol_k_equiv = (
+                0.0 if albuterol_k_equiv < 0.0 else (1e6 if albuterol_k_equiv > 1e6 else albuterol_k_equiv)
+            )
             succinylcholine_ce = (
                 0.0 if succinylcholine_ce < 0.0 else (1e6 if succinylcholine_ce > 1e6 else succinylcholine_ce)
             )
@@ -1234,6 +1238,7 @@ class FluidBalance:
             hepatic_function = clamp_finite(hepatic_function, 0.0, 1.0, 0.0)
             oxygen_supply = clamp_finite(oxygen_supply, 0.0, 1.0, 0.0)
             epinephrine = clamp_finite(epinephrine, 0.0, 1e6, 0.0)
+            albuterol_k_equiv = clamp_finite(albuterol_k_equiv, 0.0, 1e6, 0.0)
             succinylcholine_ce = clamp_finite(succinylcholine_ce, 0.0, 1e6, 0.0)
             mh_severity = clamp_finite(mh_severity, 0.0, 1.0, 0.0)
             circulation = clamp_finite(circulation, 0.0, 1.0, 0.0)
@@ -1311,7 +1316,8 @@ class FluidBalance:
         osm_frac = -math.expm1(-dt * circ / 2.0) if circ > 0.0 else 0.0
         osmotic_plasma_ml = self._equilibrate_cell_water(osm_frac)
         self._exchange_potassium(
-            minutes, epinephrine, ph=ph, paco2=paco2, resting_paco2=resting_paco2,
+            minutes, epinephrine, albuterol_k_equiv=albuterol_k_equiv,
+            ph=ph, paco2=paco2, resting_paco2=resting_paco2,
             succinylcholine_ce=succinylcholine_ce, mh_severity=mh_severity,
             oxygen_supply=oxygen_supply, lactate_acid_meq_l=lactate_acid_meq_l,
             insulin_k_uptake=insulin_k_uptake,
@@ -1708,7 +1714,8 @@ class FluidBalance:
                         self._renal_k_deficit_mmol = min(200.0, self._renal_k_deficit_mmol + rem_k)
 
     def _exchange_potassium(
-        self, minutes: float, epinephrine: float, *, ph: float = 7.4,
+        self, minutes: float, epinephrine: float, *, albuterol_k_equiv: float = 0.0,
+        ph: float = 7.4,
         paco2: float = 40.0, resting_paco2: float = 40.0,
         succinylcholine_ce: float = 0.0, mh_severity: float = 0.0,
         oxygen_supply: float = 1.0, lactate_acid_meq_l: float = 0.0,
@@ -1752,13 +1759,21 @@ class FluidBalance:
             if self._renal_k_deficit_mmol < 1e-12 and self._circulation >= 0.01:
                 self._renal_k_deficit_mmol = 0.0
         # Allon and Shanklin 1991: enhanced alpha-adrenergic K+ efflux in ESRD blunts
-        # net epinephrine hypokalemia while leaving insulin-mediated K+ uptake intact.
-        epi_beta_scale = 1.0 - 0.50 * uremia
-        beta = (
-            0.20 * hill_function(epinephrine, 0.6, 2.0) * epi_beta_scale
-            if epinephrine > 0.0
-            else 0.0
-        ) * atp_gate
+        # net epinephrine hypokalemia while selective beta-2 agonist K+ uptake (albuterol;
+        # Allon and Copkney 1990) and insulin-mediated K+ uptake remain preserved.
+        if epinephrine > 0.0 or albuterol_k_equiv > 0.0:
+            u_epi = min(1e6, epinephrine / 0.6) ** 2 if epinephrine > 0.0 else 0.0
+            u_alb = min(1e6, albuterol_k_equiv / 0.6) ** 2 if albuterol_k_equiv > 0.0 else 0.0
+            u_b2 = u_epi + u_alb
+            b2_hill = u_b2 / (1.0 + u_b2)
+            epi_alpha_offset = (
+                0.50 * uremia * (u_epi / (1.0 + u_epi))
+                if (uremia > 0.0 and u_epi > 0.0)
+                else 0.0
+            )
+            beta = max(0.0, 0.20 * (b2_hill - epi_alpha_offset)) * atp_gate
+        else:
+            beta = 0.0
         sux_ce = max(0.0, succinylcholine_ce)
         active_ecf = self.active_ecf_l
         if sux_ce > 0.0 or self._sux_k_efflux_mmol > 0.0:

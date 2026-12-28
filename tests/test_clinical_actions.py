@@ -1037,3 +1037,61 @@ def test_furosemide_and_adenosine_advisories_and_central_model_ceiling(engine_fa
     dant.give_drug_bolus("dantrolene", 175.0)
     fb_dant = check_drug_administration(dant, "nicardipine", amount=0.5)
     assert fb_dant is not None and not fb_dant.blocked and fb_dant.code == "ccb_in_mh"
+
+
+def test_remimazolam_ysite_txa_renal_and_clevidipine_extracorporeal_advisories(
+    engine_factory, advance_time,
+):
+    """Hofmann 2024 remimazolam Y-site drug/maintenance-crystalloid precipitation advisories,
+    Lecker 2012 TXA renal-impairment warning and low-weight ceiling consistency, and
+    Lee 2015 lipid-emulsion extracorporeal warnings extended to clevidipine's 20% lipid vehicle."""
+    from anasim.core.clinical_actions import check_extracorporeal_start
+
+    # Symmetric remimazolam Y-site precipitation with alkaline IV drugs and maintenance crystalloid.
+    sess = WebSession({"age": 40, "weight": 70, "height": 170, "sex": "male", "mode": "awake"})
+    sess.engine.start()
+    # Default background maintenance fluid must not falsely flag routine remimazolam administration.
+    res_rem_clean = command(sess, "drug_rate", key="remimazolam", rate=1.0)
+    assert "feedback" not in res_rem_clean
+    res_furo = command(sess, "drug_bolus", key="furosemide", amount=20.0)
+    assert res_furo["feedback"]["code"] == "remimazolam_ysite_precipitation"
+    assert res_furo["feedback"]["level"] == "warning"
+    # Zeroing maintenance fluid and sending a snapped sub-threshold value does not warn; raising it does.
+    command(sess, "maintenance_fluid", ml_hr=0.0)
+    assert command(sess, "maintenance_fluid", ml_hr=1e-10) is None
+    res_maint = command(sess, "maintenance_fluid", ml_hr=150.0)
+    assert res_maint is not None and res_maint["feedback"]["code"] == "remimazolam_ringers_precipitation"
+    command(sess, "fluid", kind="crystalloid", volume_ml=500.0)
+    fb_rem_back = check_drug_administration(sess.engine, "remimazolam", amount=5.0)
+    assert fb_rem_back is not None and "remimazolam_ringers_precipitation" in {
+        item.code for item in fb_rem_back.all_items()
+    }
+    sess.engine.set_drug_rate("remimazolam", 0.0)
+    sess.engine.set_drug_rate("txa", 500.0)
+    fb_rev = check_drug_administration(sess.engine, "remimazolam", amount=5.0)
+    assert fb_rev is not None and "remimazolam_ysite_precipitation" in {
+        item.code for item in fb_rev.all_items()
+    }
+
+    # TXA renal impairment advisory and cumulative weight-based auto-stop ceiling consistency.
+    esrd = engine_factory(
+        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=96),
+        start=True, weight=50.0, height=155.0, renal_function=0.20,
+    )
+    fb_txa_ren = check_drug_administration(esrd, "txa", amount=1000.0)
+    assert fb_txa_ren is not None and not fb_txa_ren.blocked and fb_txa_ren.code == "txa_in_renal_impairment"
+    esrd.give_drug_bolus("txa", 2495.0)
+    esrd.set_drug_rate("txa", 600.0)
+    advance_time(esrd, 60.0, dt=1.0, monitors=False)
+    auto_txa = [fb for _, fb in esrd._pending_auto_feedback if fb.code == "txa_max_dose"]
+    assert auto_txa and "2500 mg" in auto_txa[0].message
+
+    # Bidirectional clevidipine 20% lipid emulsion warning on extracorporeal circulation.
+    ecmo_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=97), start=True)
+    ecmo_eng.set_drug_rate("clevidipine", 4.0)
+    fb_start = check_extracorporeal_start(ecmo_eng, "vv_ecmo")
+    assert fb_start is not None and not fb_start.blocked and fb_start.code == "lipid_on_extracorporeal"
+    ecmo_eng.set_drug_rate("clevidipine", 0.0)
+    ecmo_eng.start_vv_ecmo(blood_flow_l_min=4.0, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
+    fb_clev = check_drug_administration(ecmo_eng, "clevidipine")
+    assert fb_clev is not None and not fb_clev.blocked and fb_clev.code == "lipid_on_extracorporeal"

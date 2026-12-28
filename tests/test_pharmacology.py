@@ -620,7 +620,7 @@ def test_jeong_2003_lowry_1998_and_sahin_2019_rocuronium_sevoflurane_recovery():
 
 @pytest.mark.clinical
 def test_lee_2016_rocuronium_dose_response_under_tiva_and_sevoflurane():
-    """Lee 2016 Table 4: dose-specific TOF 0.90 under TIVA (42.7/74.8/118.4 min) and
+    """Lee 2016a Table 4: dose-specific TOF 0.90 under TIVA (42.7/74.8/118.4 min) and
     sevoflurane (66.5/110.2/144.4 min) across 0.3, 0.6, and 0.9 mg/kg."""
     pt_lee = Patient(age=55.0, weight=60.0, height=161.0, sex="female")
     tiva_f90 = [_replay_rocuronium_recovery(pt_lee, d)[0]["f90"] for d in (0.3, 0.6, 0.9)]
@@ -630,6 +630,43 @@ def test_lee_2016_rocuronium_dose_response_under_tiva_and_sevoflurane():
     assert sevo_f90[0] < sevo_f90[1] < sevo_f90[2]
     assert 30.0 <= tiva_f90[0] <= 55.0 and 58.0 <= tiva_f90[1] <= 90.0 and 88.0 <= tiva_f90[2] <= 135.0
     assert 50.0 <= sevo_f90[0] <= 85.0 and 85.0 <= sevo_f90[1] <= 135.0 and 115.0 <= sevo_f90[2] <= 165.0
+
+
+@pytest.mark.clinical
+def test_nicardipine_potentiates_rocuronium_while_preserving_neostigmine_reversal(
+    engine_factory, advance_time,
+):
+    """Human vecuronium potentiation in Kawabata 1994 (extended to rocuronium) and
+    20 mcg/kg nicardipine rocuronium onset acceleration in Lee 2016b: IV nicardipine
+    accelerates rocuronium T1 block onset while leaving neostigmine reversal effective."""
+    base = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
+    ctrl = copy.deepcopy(base)
+    nic = copy.deepcopy(base)
+    nic.give_drug_bolus("nicardipine", 1.4)
+    nic.set_drug_rate("nicardipine", 8.4)
+    advance_time(ctrl, 120.0, dt=1.0, monitors=False)
+    advance_time(nic, 120.0, dt=1.0, monitors=False)
+
+    ctrl.give_drug_bolus("roc", 42.0)
+    nic.give_drug_bolus("roc", 42.0)
+    t_ctrl = t_nic = None
+    for sec in range(1, 241):
+        advance_time(ctrl, 1.0, dt=1.0, monitors=False)
+        advance_time(nic, 1.0, dt=1.0, monitors=False)
+        if t_ctrl is None and ctrl.state.twitch <= 10.0:
+            t_ctrl = sec
+        if t_nic is None and nic.state.twitch <= 10.0:
+            t_nic = sec
+    assert t_ctrl is not None and t_nic is not None
+    assert t_nic < t_ctrl - 6
+    assert nic.tof_pd.potentiation_factor() < 0.88
+
+    # Neostigmine still raises TOF recovery under nicardipine (Kawabata 1994 Table 4).
+    nic_mod = copy.deepcopy(nic)
+    nic_mod.tof_pd.ce = 1.05
+    tof_pre = nic_mod.tof_pd.compute_tof_from_ce(1.05, neostigmine_ce=0.0)
+    tof_rev = nic_mod.tof_pd.compute_tof_from_ce(1.05, neostigmine_ce=40.0)
+    assert tof_rev > tof_pre + 40.0
 
 
 @pytest.mark.clinical

@@ -614,6 +614,11 @@ def check_drug_administration(
                 f"Tranexamic acid held: cumulative dose exceeds the {limit_mg:.0f} mg ceiling (high-dose seizure risk).",
                 blocked=True,
             ))
+        if engine.patient.renal_function <= 0.45:
+            warnings.append(ActionFeedback(
+                "txa_in_renal_impairment",
+                "Tranexamic acid is predominantly renally cleared and accumulates in renal impairment, increasing seizure risk; reduce the maintenance infusion or total dose.",
+            ))
     if key == "protamine" and engine.extracorporeal.is_active:
         warnings.append(ActionFeedback(
             "protamine_on_bypass",
@@ -722,12 +727,33 @@ def check_drug_administration(
                 "ccb_in_mh",
                 "Avoid calcium channel blockers (including nicardipine and clevidipine) during active malignant hyperthermia or dantrolene therapy; CCBs are ineffective for MH, can precipitate hyperkalemia and cardiovascular collapse with dantrolene (especially non-dihydropyridines), and dihydropyridines may promote skeletal-muscle Ca²⁺ release.",
             ))
-    if key == "remimazolam" and any(
-        inf.label in {"crystalloid", "plasmalyte"} for inf in engine.pending_infusions
+    if key == "clevidipine" and engine.extracorporeal.is_active:
+        warnings.append(ActionFeedback(
+            "lipid_on_extracorporeal",
+            "Clevidipine is formulated in a 20% lipid emulsion (0.2 g fat/mL) and adds to circuit lipid load during extracorporeal circulation (especially alongside propofol); monitor oxygenator pressures, ACT, and plasma triglycerides.",
+        ))
+    # Hofmann 2024: alkaline/neutral IV drugs precipitate on simulated Y-site mixing with acidic remimazolam (pH 3.44).
+    remim_ysite_incompat = {"sodium_bicarbonate", "furosemide", "txa", "heparin", "insulin"}
+    if key == "remimazolam":
+        if any(inf.label in {"crystalloid", "plasmalyte"} for inf in engine.pending_infusions):
+            warnings.append(ActionFeedback(
+                "remimazolam_ringers_precipitation",
+                "Remimazolam precipitates on Y-site co-infusion with lactated or acetate-buffered balanced crystalloids; flush the line or administer via 0.9% NaCl or a dedicated lumen.",
+            ))
+        if any(
+            engine.infusion_rates.get(drug_k, 0.0) > 0.0 or drug_k in engine.tci
+            for drug_k in remim_ysite_incompat
+        ):
+            warnings.append(ActionFeedback(
+                "remimazolam_ysite_precipitation",
+                "Remimazolam precipitates on Y-site co-infusion with neutral or alkaline IV drugs (furosemide, sodium bicarbonate, tranexamic acid, heparin, insulin); flush with 0.9% NaCl or use a dedicated lumen.",
+            ))
+    elif key in remim_ysite_incompat and (
+        engine.infusion_rates.get("remimazolam", 0.0) > 0.0 or "remimazolam" in engine.tci
     ):
         warnings.append(ActionFeedback(
-            "remimazolam_ringers_precipitation",
-            "Remimazolam precipitates on Y-site co-infusion with lactated or acetate-buffered balanced crystalloids; flush the line or administer via 0.9% NaCl or a dedicated lumen.",
+            "remimazolam_ysite_precipitation",
+            "Remimazolam precipitates on Y-site co-infusion with neutral or alkaline IV drugs (furosemide, sodium bicarbonate, tranexamic acid, heparin, insulin); flush with 0.9% NaCl or use a dedicated lumen.",
         ))
     if key == "succinylcholine":
         if engine.malignant_hyperthermia.active or engine.malignant_hyperthermia.susceptible:
@@ -803,10 +829,14 @@ def check_extracorporeal_start(engine: SimulationEngine, mode: str) -> ActionFee
             "Perfusionist holds bypass: stop the active protamine infusion before starting extracorporeal circulation.",
             blocked=True,
         ))
-    if engine.lipid_infusion_ml_min > 1e-9 or any(inf.label == "lipid" for inf in engine.pending_infusions):
+    if (
+        engine.lipid_infusion_ml_min > 1e-9
+        or any(inf.label == "lipid" for inf in engine.pending_infusions)
+        or engine.infusion_rates.get("clevidipine", 0.0) > 1e-9
+    ):
         warnings.append(ActionFeedback(
             "lipid_on_extracorporeal",
-            "Concurrent 20% lipid emulsion during extracorporeal circulation risks lipid agglutination, oxygenator fouling, and circuit thrombosis (especially >10 mL/kg cumulative); prefer a separate IV line and monitor circuit pressures, ACT, and plasma triglycerides.",
+            "Concurrent 20% lipid emulsion (or clevidipine's 20% lipid vehicle) during extracorporeal circulation risks lipid agglutination, oxygenator fouling, and circuit thrombosis (especially >10 mL/kg cumulative); prefer a separate IV line and monitor circuit pressures, ACT, and plasma triglycerides.",
         ))
     return combine_feedback(*warnings)
 

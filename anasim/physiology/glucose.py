@@ -529,6 +529,7 @@ class GlucoseModel:
         temp_q10: float,
         shock_stress: float = 0.0,
         anesthetic_depth: float = 0.0,
+        albuterol_eff_ng_ml: float = 0.0,
     ) -> float:
         # Hepatic suppression by fast hepatic insulin (Rizza 1981; Insel 1975).
         ins_supp = self._hepatic_insulin_suppression(hepatic_insulin_mu_l)
@@ -572,8 +573,22 @@ class GlucoseModel:
         sepsis_egp = 1.25 * self._rest_egp_mg_kg_min * clamp01(sepsis_severity) * hep_reserve
         surg_egp = 0.52 * surg * hep_reserve
         shock_egp = 0.45 * clamp01(shock_stress) * hep_reserve
+        # Systemic beta-2 agonist hepatic glycogenolysis (Allon and Copkney 1990),
+        # antagonized by beta-2 blockade via beta2_dr and raising glucose modestly at high inhaled doses.
+        alb_egp = (
+            0.45 * hill_function(albuterol_eff_ng_ml, 12.0, 1.6) * hep_reserve
+            if albuterol_eff_ng_ml > 0.0
+            else 0.0
+        )
 
-        return (basal_egp + (glucagon_egp + epi_egp) * counterreg_scale + sepsis_egp + surg_egp + shock_egp) * temp_q10 * oxy_gate
+        return (
+            basal_egp
+            + (glucagon_egp + epi_egp) * counterreg_scale
+            + sepsis_egp
+            + surg_egp
+            + shock_egp
+            + alb_egp
+        ) * temp_q10 * oxy_gate
 
     def _sync_circulation_and_pool(
         self,
@@ -649,6 +664,7 @@ class GlucoseModel:
         fluids=None,
         exo_insulin_cp: float = 0.0,
         exo_epinephrine_ng_ml: float = 0.0,
+        albuterol_ng_ml: float = 0.0,
         beta2_dose_ratio: float = 1.0,
         mac_sevo: float = 0.0,
         anesthetic_depth: float = 0.0,
@@ -703,10 +719,13 @@ class GlucoseModel:
         substeps = max(1, math.ceil(dt / 2.0)) if dt > 2.0 else 1
         h = dt / substeps
         h_min = h / 60.0
-        if math.isfinite(temp_c + beta2_dose_ratio + exo_epinephrine_ng_ml + mac_sevo + co_ratio + renal_perfusion):
+        if math.isfinite(
+            temp_c + beta2_dose_ratio + exo_epinephrine_ng_ml + albuterol_ng_ml + mac_sevo + co_ratio + renal_perfusion
+        ):
             clamped_t = clamp(temp_c, 18.0, 42.0)
             beta2_dr = clamp(float(beta2_dose_ratio), 1.0, 1e6)
             exo_epi = clamp(float(exo_epinephrine_ng_ml), 0.0, 1e6)
+            alb_ng = clamp(float(albuterol_ng_ml), 0.0, 1e6)
             mac_sevo_safe = clamp(mac_sevo, 0.0, 20.0)
             co_ratio_safe = clamp(co_ratio, 0.1, 10.0)
             renal_perf_safe = clamp(renal_perfusion, 0.0, 2.0)
@@ -714,9 +733,11 @@ class GlucoseModel:
             clamped_t = clamp_finite(temp_c, 18.0, 42.0, 37.0)
             beta2_dr = clamp_finite(beta2_dose_ratio, 1.0, 1e6, 1.0)
             exo_epi = clamp_finite(exo_epinephrine_ng_ml, 0.0, 1e6, 0.0)
+            alb_ng = clamp_finite(albuterol_ng_ml, 0.0, 1e6, 0.0)
             mac_sevo_safe = clamp_finite(mac_sevo, 0.0, 20.0, 0.0)
             co_ratio_safe = clamp_finite(co_ratio, 0.1, 10.0, 1.0)
             renal_perf_safe = clamp_finite(renal_perfusion, 0.0, 2.0, 1.0)
+        alb_eff = alb_ng / beta2_dr if alb_ng > 0.0 else 0.0
         temp_q10 = 2.0 ** ((clamped_t - 37.0) / 10.0) if clamped_t != 37.0 else 1.0
         ga_depth = clamp_finite(float(anesthetic_depth), 0.0, 1.0, 0.0)
         sepsis = clamp01(sepsis_severity)
@@ -832,9 +853,16 @@ class GlucoseModel:
             # Multiply by temp_q10 * hypo_beta_scale so hypothermic beta-cell suppression drops
             # plasma insulin ~50% despite reduced clearance, rebounding on rewarming (Lehot 1992).
             basal_supp = max(0.25, (1.0 - 0.35 * epi_supp_hill) * non_septic_keep)
+            # Selective beta-2 stimulation modestly raises pancreatic insulin secretion
+            # (Allon and Copkney 1990), gated off during hypoglycemia and blocked by beta-2 antagonists.
+            alb_ins_stim = (
+                0.35 * hill_function(alb_eff, 12.0, 1.6) * hypo_shutoff
+                if alb_eff > 0.0
+                else 0.0
+            )
             secretion_mu_min = (
                 self._basal_secretion_mu_min
-                * (hypo_shutoff * sepsis_sec * basal_supp + stim_factor)
+                * (hypo_shutoff * sepsis_sec * basal_supp + stim_factor + alb_ins_stim)
                 * temp_q10
                 * hypo_beta_scale
                 * pancreatic_flow
@@ -864,6 +892,7 @@ class GlucoseModel:
                 temp_q10=temp_q10,
                 shock_stress=non_septic_shock,
                 anesthetic_depth=ga_depth,
+                albuterol_eff_ng_ml=alb_eff,
             ) + cpb_oxy_scale * self._surg_stress
             rd_rate = self._compute_rd_mg_kg_min(
                 g_now,

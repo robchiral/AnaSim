@@ -1443,3 +1443,33 @@ def test_post_onset_propofol_into_last_cv_collapse_flags_violation_unlike_preexi
     advance_time(eng_ss, 20.0, dt=5.0, monitors=False)
     assert eng_ss.toxicity.conduction_block >= 0.15 or eng_ss.toxicity.contractility_loss >= 0.15
     assert eng_ss._last_propofol_cv_violation is False
+
+
+@pytest.mark.clinical
+@pytest.mark.invariant
+def test_txa_lowers_last_seizure_threshold_and_lipid_extracts_lipophilic_adjuncts(
+    engine_factory, advance_time,
+):
+    """Lecker 2012 (mouse/human CSF TXA glycine-receptor antagonism reversed by isoflurane
+    and propofol, extended to sevoflurane) and French 2011 (logP/Vd lipid-sink regression
+    extrapolated to nicardipine, dexmedetomidine, and remimazolam)."""
+    t_base = LocalAnestheticToxicity(70.0)
+    t_txa = LocalAnestheticToxicity(70.0)
+    t_txa_sevo = LocalAnestheticToxicity(70.0)
+    _step(t_base, seconds=20.0, neural_ce=5.6)
+    _step(t_txa, seconds=20.0, neural_ce=5.6, txa_cp=250.0)
+    _step(t_txa_sevo, seconds=20.0, neural_ce=5.6, txa_cp=250.0, mac_sevo=1.0)
+    assert t_txa.seizure_activity > t_base.seizure_activity + 0.15
+    assert t_txa_sevo.seizure_activity < t_txa.seizure_activity * 0.45
+
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=8), start=True)
+    eng.give_lipid_emulsion(250.0)
+    eng.set_lipid_infusion(25.0)
+    advance_time(eng, 240.0, dt=2.0, monitors=False)
+    assert eng.pk["nicardipine"].effect_input_fraction < 0.88
+    assert eng.pk["dexmedetomidine"].effect_input_fraction < 0.92
+    assert eng.pk["remimazolam"].effect_input_fraction < 0.97
+    assert eng.pk["nicardipine"].effect_input_fraction < eng.pk["dexmedetomidine"].effect_input_fraction
+    eng.stop_last_crisis()
+    assert eng.pk["nicardipine"].effect_input_fraction == 1.0
+    assert eng.pk["dexmedetomidine"].effect_input_fraction == 1.0

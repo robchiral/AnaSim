@@ -1213,3 +1213,21 @@ def test_lundh_1984_dantzker_1975_high_fio2_closure_shunt_and_eep_absorption(eng
             ae.advance(1.0, 8.2, end_expiratory_pressure=5.0)
     assert lean_ae.atelectatic == pytest.approx(0.25, abs=1e-6)
     assert ob_ae.atelectatic > 0.32
+
+
+@pytest.mark.invariant
+def test_olv_non_volatile_hpv_keep_avoids_high_mac_floor_distortion():
+    """Passing non_volatile_hpv_keep directly into OneLungModel preserves vasodilator HPV
+    inhibition under high sevoflurane MAC without floor-division distortion."""
+    from anasim.physiology.one_lung import OneLungModel
+
+    ol_sevo = OneLungModel()
+    ol_sevo_ntg = OneLungModel()
+    for ol in (ol_sevo, ol_sevo_ntg):
+        ol.set_ett_in_trachea(True)
+        ol.set_lung_isolation("dlt_left", isolated_lung="right")
+    for _ in range(300):
+        ol_sevo.step(2.0, hpv_keep_factor=0.40, non_volatile_hpv_keep=1.0, mac_sevo=2.5)
+        ol_sevo_ntg.step(2.0, hpv_keep_factor=0.25, non_volatile_hpv_keep=0.35, mac_sevo=2.5)
+    assert ol_sevo_ntg.nonvent_perfusion_fraction > ol_sevo.nonvent_perfusion_fraction + 0.04
+    assert ol_sevo_ntg.olv_shunt_fraction > ol_sevo.olv_shunt_fraction + 0.04

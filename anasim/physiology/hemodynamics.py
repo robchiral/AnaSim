@@ -460,6 +460,7 @@ class HemodynamicModel:
         self._ca_tpr_factor = 1.0
         self._co2_pvr_factor = 1.0
         self._hpv_keep_factor = 1.0
+        self._non_volatile_hpv_keep_factor = 1.0
         self._hypothermia_hr_factor, self._hypothermia_sv_factor = self._hypothermia_factors(
             patient.baseline_temp
         )
@@ -510,16 +511,19 @@ class HemodynamicModel:
         self._pneumo_renal_factor = self._pneumo_humoral_gain = 1.0
         self._extra_vasoplegia_svr_factor = self._mb_svr_factor = 1.0
         self._mil_pvr_factor = self._dobu_pvr_factor = 1.0
-        self._ntg_pvr_factor = self._nicardipine_pvr_factor = self._clevidipine_pvr_factor = 1.0
+        self._ntg_pvr_factor = 1.0
+        self._nicardipine_pvr_drop = self._clevidipine_pvr_drop = 0.0
         self._adenosine_pvr_factor = 1.0
         self._adenosine_av_block = 0.0
         self._ntg_tolerance_state = 0.0
         self._vasodilator_hpv_inhib = 0.0
+        self._non_volatile_hpv_keep_factor = 1.0
         self._ntg_epicardial_dilation = 0.0
         self._microvascular_coronary_dilation = 0.0
         self._adenosine_coronary_hyperemia = 0.0
         self._ntg_icp_add = 0.0
         self._last_ce_vaso = 0.0
+        self._last_ce_dex_cv = 0.0
         self._neuraxial_svr_factor = 1.0
         self._neuraxial_venous_pool_frac = self._neuraxial_symp_vasc_block = 0.0
         self._neuraxial_cardioaccel_block = self._neuraxial_vasomotor_frac = self._neuraxial_hr_effect = 0.0
@@ -646,6 +650,7 @@ class HemodynamicModel:
         hypo_tachy_depth: float,
         etom_occ: float = 0.0,
         midaz_symp: float = 0.0,
+        remim_symp: float = 0.0,
         cns_depression: float = 0.0,
         dex_symp: float = 0.0,
         need_co2_keep: bool = True,
@@ -673,6 +678,7 @@ class HemodynamicModel:
                 ce_opioid_cv,
                 etom_occ=etom_occ,
                 midaz_symp=midaz_symp,
+                remim_symp=remim_symp,
                 hypo_tachy_depth=hypo_tachy_depth,
                 cns_depression=cns_depression,
                 dex_symp=dex_symp,
@@ -819,6 +825,11 @@ class HemodynamicModel:
     def hpv_keep_factor(self) -> float:
         """Fraction (0.25-1.0) of hypoxic pulmonary vasoconstriction preserved under volatiles/vasodilators."""
         return self._hpv_keep_factor
+
+    @property
+    def non_volatile_hpv_keep_factor(self) -> float:
+        """Fraction (0.25-1.0) of hypoxic pulmonary vasoconstriction preserved under non-volatile vasodilators."""
+        return self._non_volatile_hpv_keep_factor
 
     @property
     def vasodilator_hpv_inhib(self) -> float:
@@ -1739,16 +1750,16 @@ class HemodynamicModel:
             pvr_factor *= self._dobu_pvr_factor
         if self._ntg_pvr_factor != 1.0:
             pvr_factor *= self._ntg_pvr_factor
-        if self._nicardipine_pvr_factor != 1.0:
-            # Nicardipine reduces PVR predominantly when pulmonary vascular tone is elevated
-            # (Aroney 1989; Bernard 1992; Vincent 1997).
-            nic_pvr_scale = 0.35 + 0.65 * clamp01((pvr_factor - 1.0) / 0.50)
-            pvr_factor *= 1.0 + (self._nicardipine_pvr_factor - 1.0) * nic_pvr_scale
-        if self._clevidipine_pvr_factor != 1.0:
-            # Clevidipine lowers PVR ~56% as much as SVR in post-CABG patients (Kieler-Jensen 2000)
-            # and dilates constricted pulmonary vasculature further under elevated tone.
-            clev_pvr_scale = 0.55 + 0.45 * clamp01((pvr_factor - 1.0) / 0.50)
-            pvr_factor *= 1.0 + (self._clevidipine_pvr_factor - 1.0) * clev_pvr_scale
+        if self._nicardipine_pvr_drop > 0.0 or self._clevidipine_pvr_drop > 0.0:
+            # Nicardipine and clevidipine share vascular L-type Ca2+ channels and reduce
+            # PVR more strongly when pulmonary vascular tone is elevated (Aroney 1989;
+            # Bernard 1992; Vincent 1997; Kieler-Jensen 2000).
+            tone_excess = clamp01((pvr_factor - 1.0) / 0.50)
+            nic_pvr_d = self._nicardipine_pvr_drop * (0.35 + 0.65 * tone_excess)
+            clev_pvr_d = self._clevidipine_pvr_drop * (0.55 + 0.45 * tone_excess)
+            dhp_pvr_cap = 0.22 + 0.13 * tone_excess
+            dhp_pvr_drop = nic_pvr_d + clev_pvr_d - (nic_pvr_d * clev_pvr_d) / dhp_pvr_cap
+            pvr_factor *= max(0.65, 1.0 - dhp_pvr_drop)
         if self._adenosine_pvr_factor != 1.0:
             pvr_factor *= self._adenosine_pvr_factor
         if self._prone_level > 0.0 and pvr_factor > 1.35:
@@ -2477,6 +2488,7 @@ class HemodynamicModel:
         ce_opioid_cv: float,
         etom_occ: float = 0.0,
         midaz_symp: float = 0.0,
+        remim_symp: float = 0.0,
         hypo_tachy_depth: float = 0.0,
         cns_depression: float = 0.0,
         dex_symp: float = 0.0,
@@ -2492,6 +2504,7 @@ class HemodynamicModel:
         opioid_dep = clamp01(cfg.co2_opioid_depression * clamp01(ce_opioid_cv / cfg.opioid_reflex_ce))
         etom_dep = clamp01(cfg.co2_etom_depression * clamp01(etom_occ))
         midaz_dep = clamp01(cfg.midazolam_baro_tachy_depth * clamp01(midaz_symp))
+        remim_dep = clamp01(cfg.remimazolam_baro_tachy_depth * clamp01(remim_symp)) if remim_symp > 0.0 else 0.0
         dex_dep = clamp01(0.50 * clamp01(dex_symp)) if dex_symp > 0.0 else 0.0
         drug_keep = (
             (1.0 - sevo_dep)
@@ -2499,6 +2512,7 @@ class HemodynamicModel:
             * (1.0 - opioid_dep)
             * (1.0 - etom_dep)
             * (1.0 - midaz_dep)
+            * (1.0 - remim_dep)
             * (1.0 - dex_dep)
         )
         non_drug_dep = max(hypo_tachy_depth, clamp01(cns_depression))
@@ -3743,6 +3757,7 @@ class HemodynamicModel:
              pneumo_vagal_hr_delta: float = 0.0,
              extra_vasoplegia_svr_factor: float = 1.0,
              methylene_blue_svr_factor: float = 1.0,
+             ntg_sgc_keep: float = 1.0,
              neuraxial_svr_factor: float = 1.0,
              neuraxial_venous_pool_frac: float = 0.0,
              neuraxial_symp_vasc_block: float = 0.0,
@@ -3841,6 +3856,7 @@ class HemodynamicModel:
             and -35.0 <= pneumo_vagal_hr_delta <= 0.0
             and 0.45 <= extra_vasoplegia_svr_factor <= 1.0
             and 1.0 <= methylene_blue_svr_factor <= 1.55
+            and 0.35 <= ntg_sgc_keep <= 1.0
             and 0.40 <= neuraxial_svr_factor <= 1.0
             and 0.0 <= neuraxial_venous_pool_frac <= 0.20
             and 0.0 <= neuraxial_symp_vasc_block <= 1.0
@@ -3921,6 +3937,7 @@ class HemodynamicModel:
             pneumo_vagal_hr_delta = clamp_finite(pneumo_vagal_hr_delta, -35.0, 0.0, 0.0)
             extra_vasoplegia_svr_factor = clamp_finite(extra_vasoplegia_svr_factor, 0.45, 1.0, 1.0)
             methylene_blue_svr_factor = clamp_finite(methylene_blue_svr_factor, 1.0, 1.55, 1.0)
+            ntg_sgc_keep = clamp_finite(ntg_sgc_keep, 0.35, 1.0, 1.0)
             neuraxial_svr_factor = clamp_finite(neuraxial_svr_factor, 0.40, 1.0, 1.0)
             neuraxial_venous_pool_frac = clamp_finite(neuraxial_venous_pool_frac, 0.0, 0.20, 0.0)
             neuraxial_symp_vasc_block = clamp_finite(neuraxial_symp_vasc_block, 0.0, 1.0, 0.0)
@@ -4021,7 +4038,9 @@ class HemodynamicModel:
         else:
             self._extra_vasoplegia_svr_factor = float(extra_vasoplegia_svr_factor)
         self._mb_svr_factor = float(methylene_blue_svr_factor)
+        ntg_sgc_keep = float(ntg_sgc_keep)
         self._last_ce_vaso = float(ce_vaso)
+        self._last_ce_dex_cv = float(ce_dex_cv)
         # Neuraxial sympathectomy withdraws preganglionic thoracolumbar outflow,
         # which requires intact brainstem vasomotor and cardioaccelerator drive,
         # while spinal transmission-block fractions remain physical axonal barriers.
@@ -4207,10 +4226,10 @@ class HemodynamicModel:
         catechol_gain = pressor_gain * acidosis_efficacy
         if alb_sys > 0.0:
             alb_b2 = hill_function(alb_sys / beta2_dr, 18.0, 2.0)
-            albuterol_hr = 22.0 * alb_b2 * self._age_chronotropy * self._hf_beta_hr * catechol_gain
+            albuterol_hr_raw = 22.0 * alb_b2 * self._age_chronotropy * self._hf_beta_hr
             albuterol_svr_factor = 1.0 - 0.14 * alb_b2 * catechol_gain
         else:
-            albuterol_hr = 0.0
+            albuterol_hr_raw = 0.0
             albuterol_svr_factor = 1.0
         ce_amio_vasc = max(0.0, ce_amiodarone_vasc)
         ce_ket_hr = ce_ketamine if ce_ketamine_hr is None else ce_ketamine_hr
@@ -4293,34 +4312,44 @@ class HemodynamicModel:
             mil_delta_hr, mil_sv_factor, mil_svr_factor = 0.0, 1.0, 1.0
             self._mil_pvr_factor = 1.0
             mil_hpv_inhib = 0.0
+        # Nicardipine and clevidipine share vascular L-type Ca2+ channels, so co-infusion
+        # saturates on a shared DHP ceiling while preserving exact single-drug responses.
         if ce_nicardipine > 0.0:
             nic_hill = hill_function(ce_nicardipine, cfg.nicardipine_c50, cfg.nicardipine_gamma)
-            nic_svr_factor = max(0.35, 1.0 + cfg.nicardipine_emax_svr * nic_hill)
+            nic_svr_drop = -cfg.nicardipine_emax_svr * nic_hill
             nic_sv_factor = max(
                 0.75,
                 1.0 + cfg.nicardipine_emax_sv * hill_function(
                     ce_nicardipine, cfg.nicardipine_sv_c50, cfg.nicardipine_sv_gamma,
                 ),
             )
-            self._nicardipine_pvr_factor = max(0.65, 1.0 + cfg.nicardipine_emax_pvr * nic_hill)
+            self._nicardipine_pvr_drop = min(0.35, -cfg.nicardipine_emax_pvr * nic_hill)
             nic_hpv_inhib = cfg.nicardipine_hpv_max_inhib * nic_hill
         else:
             nic_hill = 0.0
-            nic_svr_factor = 1.0
+            nic_svr_drop = 0.0
             nic_sv_factor = 1.0
-            self._nicardipine_pvr_factor = 1.0
+            self._nicardipine_pvr_drop = 0.0
             nic_hpv_inhib = 0.0
         if ce_clevidipine > 0.0:
             clev_hill = hill_function(ce_clevidipine, cfg.clevidipine_c50, cfg.clevidipine_gamma)
-            clev_svr_factor = max(0.45, 1.0 + cfg.clevidipine_emax_svr * clev_hill)
-            self._clevidipine_pvr_factor = max(0.65, 1.0 + cfg.clevidipine_emax_pvr * clev_hill)
+            clev_svr_drop = -cfg.clevidipine_emax_svr * clev_hill
+            self._clevidipine_pvr_drop = min(0.35, -cfg.clevidipine_emax_pvr * clev_hill)
             clev_hpv_inhib = cfg.clevidipine_hpv_max_inhib * clev_hill
         else:
             clev_hill = 0.0
-            clev_svr_factor = 1.0
-            self._clevidipine_pvr_factor = 1.0
+            clev_svr_drop = 0.0
+            self._clevidipine_pvr_drop = 0.0
             clev_hpv_inhib = 0.0
-        self._microvascular_coronary_dilation = max(nic_hill, clev_hill)
+        if nic_hill > 0.0 or clev_hill > 0.0:
+            dhp_svr_drop = nic_svr_drop + clev_svr_drop - (nic_svr_drop * clev_svr_drop) / 0.60
+            dhp_svr_factor = max(0.35, 1.0 - dhp_svr_drop)
+            dhp_hpv_inhib = nic_hpv_inhib + clev_hpv_inhib - (nic_hpv_inhib * clev_hpv_inhib) / 0.68
+            self._microvascular_coronary_dilation = nic_hill + clev_hill - nic_hill * clev_hill
+        else:
+            dhp_svr_factor = 1.0
+            dhp_hpv_inhib = 0.0
+            self._microvascular_coronary_dilation = 0.0
         if ce_ntg > 0.0:
             ntg_tol_drive = hill_function(ce_ntg, cfg.ntg_tol_drive_c50, cfg.ntg_tol_drive_gamma)
             ntg_ven_hill = hill_function(ce_ntg, cfg.ntg_venous_c50, cfg.ntg_venous_gamma)
@@ -4339,8 +4368,15 @@ class HemodynamicModel:
             else 0.0
         )
         if ce_adenosine > 0.0:
-            self._adenosine_av_block = hill_function(
+            adeno_av_raw = hill_function(
                 ce_adenosine, cfg.adenosine_av_c50, cfg.adenosine_av_gamma,
+            )
+            # Beta-blockers, amiodarone, and dexmedetomidine add modest AV-nodal conduction
+            # delay alongside adenosine without shifting its A1 block threshold (propranolol
+            # additive AH prolongation in Lai 1996; beta-agonist invariance in Lauer 1994).
+            adeno_nodal_add = 0.08 * beta_occ + 0.07 * amiodarone_hr + 0.06 * dex_hr_occ
+            self._adenosine_av_block = clamp01(
+                adeno_av_raw + adeno_nodal_add * adeno_av_raw * (1.0 - adeno_av_raw) * 2.5
             )
             adeno_vasc_hill = hill_function(ce_adenosine, cfg.adenosine_vasc_c50, 1.5)
             adeno_svr_factor = max(0.65, 1.0 + cfg.adenosine_emax_svr * adeno_vasc_hill)
@@ -4710,33 +4746,38 @@ class HemodynamicModel:
                     brainstem_viability=viability,
                     cardiac_symp_keep=(1.0 - 0.85 * self._neuraxial_cardioaccel_block) * (1.0 - 0.70 * beta_occ),
                 )
+            midaz_symp_tpr = 0.0
+            midaz_extra_tpr = 0.0
             if midaz_cv_occ > 0.0:
                 midaz_vasc = cfg.midazolam_vascular_scale * midaz_cv_occ
-                # Central arterial sympatholysis overlaps with propofol and sevoflurane
-                # (premedication hemodynamic stability in Wilder-Smith 2001); direct
-                # relaxation is minor and opioid-potentiated collapse requires high
-                # fentanyl-equivalent doses with remaining sympathetic tone (Heikkilä 1984).
-                midaz_tpr_drop = (
-                    cfg.midazolam_symp_tpr * self._sympathetic_gain * (1.0 - other_arterial_symp) * viability
-                    + cfg.midazolam_direct_tpr
+                # Central arterial sympatholysis overlaps with propofol, sevoflurane,
+                # remimazolam, and dexmedetomidine (Wilder-Smith 2001); direct relaxation is
+                # minor and opioid-potentiated collapse requires high fentanyl-equivalent doses
+                # with remaining sympathetic tone (Heikkilä 1984).
+                midaz_symp_tpr = cfg.midazolam_symp_tpr * midaz_vasc * viability
+                midaz_extra_tpr = (
+                    cfg.midazolam_direct_tpr
                     + cfg.midazolam_high_opioid_tpr * high_opioid_midaz * midaz_high_opioid_keep * viability
                 ) * midaz_vasc
-                self._drug_tpr *= max(0.3, 1.0 - midaz_tpr_drop)
+            remim_symp_tpr = 0.0
+            remim_extra_tpr = 0.0
             remim_vagal_hr = 0.0
             if remim_cv_occ > 0.0:
                 # Remimazolam lowers SVR less than propofol while preserving CO through
                 # cardiac vagal withdrawal (Itaya 2026; Kleiman 2020; Qiu 2022; Doi 2020).
-                remim_other_symp = clamp01(other_arterial_symp + 0.70 * midaz_symp)
-                remim_tpr_drop = (
-                    cfg.remimazolam_symp_tpr * self._sympathetic_gain * (1.0 - remim_other_symp) * viability
-                    + cfg.remimazolam_direct_tpr
-                    + cfg.remimazolam_opioid_tpr * opioid_remim * (1.0 - 0.75 * remim_other_symp) * viability
+                # Dexmedetomidine pre-treatment shares central sympatholysis and suppresses
+                # the vagolytic HR rise (Wei 2023).
+                remim_symp_tpr = cfg.remimazolam_symp_tpr * remim_cv_occ * viability
+                remim_op_overlap = clamp01(other_arterial_symp + 0.70 * midaz_symp + 0.85 * dex_symp)
+                remim_extra_tpr = (
+                    cfg.remimazolam_direct_tpr
+                    + cfg.remimazolam_opioid_tpr * opioid_remim * (1.0 - 0.75 * remim_op_overlap) * viability
                 ) * remim_cv_occ
-                self._drug_tpr *= max(0.4, 1.0 - remim_tpr_drop)
                 # Cardiac vagal withdrawal (Itaya 2026: HFRRI -98.7%, HR +22.7%; Kleiman 2020: +15 bpm)
-                # is attenuated by antimuscarinic block, opioids, propofol/sevoflurane, aging, and beta-blockade.
+                # is attenuated by antimuscarinic block, opioids, propofol/sevoflurane, dexmedetomidine,
+                # aging, and beta-blockade.
                 remim_op_keep = 1.0 - 0.55 * opioid_remim
-                remim_anest_keep = 1.0 / (1.0 + ce_prop / 2.2 + self.ce_sevo / 1.5)
+                remim_anest_keep = (1.0 / (1.0 + ce_prop / 2.2 + self.ce_sevo / 1.5)) * (1.0 - 0.88 * dex_symp)
                 remim_vagal_hr = (
                     cfg.remimazolam_vagal_hr
                     * remim_cv_occ
@@ -4747,24 +4788,36 @@ class HemodynamicModel:
                     * (1.0 - 0.50 * beta_occ)
                     * viability
                 )
+            dex_symp_tpr = cfg.dex_symp_tpr * dex_symp if dex_symp > 0.0 else 0.0
+            if midaz_symp_tpr > 0.0 or remim_symp_tpr > 0.0 or dex_symp_tpr > 0.0:
+                # Midazolam, remimazolam, and dexmedetomidine withdraw from the same remaining
+                # central sympathetic arterial tone, so co-administration saturates monotonically
+                # on a shared pool while preserving exact single-drug responses (Wei 2023;
+                # Wilder-Smith 2001; Talke 2003; Talke and Stapelfeldt 2006).
+                symp_pool_cap = 0.62
+                adj_symp_tpr = symp_pool_cap * (
+                    1.0
+                    - (1.0 - min(symp_pool_cap, midaz_symp_tpr) / symp_pool_cap)
+                    * (1.0 - min(symp_pool_cap, remim_symp_tpr) / symp_pool_cap)
+                    * (1.0 - min(symp_pool_cap, dex_symp_tpr) / symp_pool_cap)
+                )
+                adj_symp_drop = adj_symp_tpr * self._sympathetic_gain * (1.0 - other_arterial_symp)
+                tpr_floor = max(0.30, min(0.50 - 0.20 * midaz_cv_occ, 0.50 - 0.10 * remim_cv_occ))
+                self._drug_tpr *= max(tpr_floor, 1.0 - adj_symp_drop - midaz_extra_tpr - remim_extra_tpr)
+            elif midaz_extra_tpr > 0.0 or remim_extra_tpr > 0.0:
+                tpr_floor = max(0.30, min(0.50 - 0.20 * midaz_cv_occ, 0.50 - 0.10 * remim_cv_occ))
+                self._drug_tpr *= max(tpr_floor, 1.0 - midaz_extra_tpr - remim_extra_tpr)
             dex_hr_mult = 1.0
             if dex_symp > 0.0 or dex_hr_occ > 0.0:
-                # Central alpha-2A sympatholysis withdraws only active sympathetic tone
-                # (attenuating under GA or spinal sympathetic block per Talke 2003,
-                # Talke and Stapelfeldt 2006, Kunisawa 2009, and Kaya 2010);
-                # cardiac slowing combines sympatholysis with antimuscarinic-reversible
+                # Cardiac slowing combines central sympatholysis (attenuating under GA,
+                # high thoracic block, or chronic/acute beta-blockade per Talke 2003,
+                # Kunisawa 2009, Kaya 2010, and Jalonen 1997) with antimuscarinic-reversible
                 # vagal enhancement (Lawrence and De Lange 1997).
-                dex_tpr_drop = (
-                    cfg.dex_symp_tpr
-                    * self._sympathetic_gain
-                    * (1.0 - other_arterial_symp)
-                    * dex_symp
-                )
-                self._drug_tpr *= max(0.5, 1.0 - dex_tpr_drop)
                 other_cardiac_symp = clamp01(
                     self.ce_sevo
                     + max(ce_prop / 2.8, 0.75 * self._prop_symp_venous_depth)
                     + self._neuraxial_cardioaccel_block
+                    + 0.85 * beta_occ
                 )
                 dex_hr_symp = cfg.dex_symp_hr * dex_symp * (1.0 - 0.85 * other_cardiac_symp)
                 dex_opioid_vagal_keep = (
@@ -4821,6 +4874,7 @@ class HemodynamicModel:
                         anesthetic_depth,
                         0.75 * midaz_symp,
                         0.75 * remim_symp,
+                        0.75 * dex_symp,
                         0.70 * etom_cv_occ,
                         self._neuraxial_symp_vasc_block,
                     )
@@ -4902,12 +4956,13 @@ class HemodynamicModel:
             else:
                 ntg_tol_keep = 1.0
             if ce_ntg > 0.0:
-                ntg_venous_eff = ntg_ven_hill * ntg_tol_keep
-                ntg_svr_factor = max(0.45, 1.0 + cfg.ntg_emax_svr * ntg_art_hill * ntg_tol_keep)
-                self._ntg_pvr_factor = max(0.60, 1.0 + cfg.ntg_emax_pvr * copd_ntg_keep * ntg_pvr_hill * ntg_tol_keep)
-                ntg_hpv_inhib = cfg.ntg_hpv_max_inhib * copd_ntg_keep * ntg_pvr_hill * ntg_tol_keep
-                self._ntg_epicardial_dilation = ntg_cor_hill * ntg_tol_keep
-                self._ntg_icp_add = 6.5 * ntg_icp_hill * ntg_tol_keep
+                ntg_eff_keep = ntg_tol_keep * ntg_sgc_keep
+                ntg_venous_eff = ntg_ven_hill * ntg_eff_keep
+                ntg_svr_factor = max(0.45, 1.0 + cfg.ntg_emax_svr * ntg_art_hill * ntg_eff_keep)
+                self._ntg_pvr_factor = max(0.60, 1.0 + cfg.ntg_emax_pvr * copd_ntg_keep * ntg_pvr_hill * ntg_eff_keep)
+                ntg_hpv_inhib = cfg.ntg_hpv_max_inhib * copd_ntg_keep * ntg_pvr_hill * ntg_eff_keep
+                self._ntg_epicardial_dilation = ntg_cor_hill * ntg_eff_keep
+                self._ntg_icp_add = 6.5 * ntg_icp_hill * ntg_eff_keep
             else:
                 ntg_venous_eff = 0.0
                 ntg_svr_factor = 1.0
@@ -4971,7 +5026,11 @@ class HemodynamicModel:
                 if mac_sevo > 0.0
                 else 0.0
             )
-            self._vasodilator_hpv_inhib = 1.0 - (1.0 - ntg_hpv_inhib) * (1.0 - nic_hpv_inhib) * (1.0 - clev_hpv_inhib)
+            self._vasodilator_hpv_inhib = 1.0 - (1.0 - ntg_hpv_inhib) * (1.0 - dhp_hpv_inhib)
+            self._non_volatile_hpv_keep_factor = max(
+                0.25,
+                (1.0 - mil_hpv_inhib) * (1.0 - self._vasodilator_hpv_inhib),
+            )
             self._hpv_keep_factor = max(
                 0.25,
                 (1.0 - sevo_hpv_inhib) * (1.0 - mil_hpv_inhib) * (1.0 - self._vasodilator_hpv_inhib),
@@ -4980,6 +5039,7 @@ class HemodynamicModel:
                 tamp_veno_dil = clamp01(
                     0.50 * hill_function(ce_prop, 2.5, 1.5)
                     + 0.45 * clamp01(self.ce_sevo / 1.2)
+                    + 0.30 * bdz_ven_depth
                     + 0.55 * ntg_venous_eff
                     + 0.35 * clamp01(ce_mil / 150.0)
                     + 0.25 * clamp01(furo_venous_eff)
@@ -5327,11 +5387,12 @@ class HemodynamicModel:
                 and nore_delta_hr == 0.0
                 and dobu_delta_hr == 0.0
                 and ephedrine_hr == 0.0
+                and albuterol_hr_raw == 0.0
             ):
                 catechol_chrono = 0.0
             else:
                 catechol_chrono = _drug_combine_saturating_gains(
-                    (self._epi_chrono_effect, nore_delta_hr, dobu_delta_hr, ephedrine_hr),
+                    (self._epi_chrono_effect, nore_delta_hr, dobu_delta_hr, ephedrine_hr, albuterol_hr_raw),
                     cfg.catechol_beta1_hr_scale,
                 )
             nore_anest_sv_factor = nore_sv_factor / nore_beta1_sv if nore_sv_factor > nore_beta1_sv else 1.0
@@ -5380,21 +5441,28 @@ class HemodynamicModel:
                 cfg.total_pressor_svr_cap,
             )
             catechol_svr_factor = sat_raw_alpha
-            self._adrenergic_chrono = max(0.0, catechol_chrono + mil_delta_hr + albuterol_hr)
+            self._adrenergic_chrono = max(0.0, catechol_chrono + mil_delta_hr)
 
             # Blockade removes resting sympathetic tone; vagal block removes vagal
             # tone; ketamine adds sympathetic tone through intact efferent pathways.
             ket_cardiac_beta = beta_response * (1.0 - 0.85 * self._neuraxial_cardioaccel_block)
+            raw_vasodil_svr = (
+                albuterol_svr_factor
+                * mil_svr_factor
+                * ntg_svr_factor
+                * dhp_svr_factor
+                * adeno_svr_factor
+            )
+            vasodil_svr_factor = (
+                0.40 - 0.14 * math.tanh((0.40 - raw_vasodil_svr) / 0.14)
+                if raw_vasodil_svr < 0.40
+                else raw_vasodil_svr
+            )
             combined_svr_factor = (
                 pressor_svr_factor *
                 dobu_svr_eff *
                 epi_beta2_eff *
-                albuterol_svr_factor *
-                mil_svr_factor *
-                ntg_svr_factor *
-                nic_svr_factor *
-                clev_svr_factor *
-                adeno_svr_factor *
+                vasodil_svr_factor *
                 shiver_svr_factor *
                 (1.0 + cfg.ketamine_emax_svr * ketamine * self._reflex_alpha_tone) *
                 (1.0 - 0.15 * ket_raw * ket_exhaustion)
@@ -5601,7 +5669,7 @@ class HemodynamicModel:
                 # (canine Cogswell 1986; Fowler 1988); blunted by sympatholytic induction or vasodilators,
                 # preserved by ketamine, and washing out slowly after drainage (rebound HTN).
                 tamp_anest_keep = 1.0 - 0.75 * clamp01(
-                    max(anesthetic_depth, 0.70 * midaz_symp, 0.65 * remim_symp)
+                    max(anesthetic_depth, 0.70 * midaz_symp, 0.65 * remim_symp, 0.70 * dex_symp)
                 )
                 tamp_svr_add = (
                     0.95
@@ -5624,7 +5692,7 @@ class HemodynamicModel:
             # (gated on brainstem viability) with a smaller direct inflammatory/H2 SA-node share.
             inflam_hr_gate = 0.25 + 0.75 * viability
             combined_delta_hr = (
-                catechol_chrono + vaso_delta_hr + mil_delta_hr + albuterol_hr
+                catechol_chrono + vaso_delta_hr + mil_delta_hr
                 + (
                     cfg.ketamine_emax_hr * ketamine_hr * self._hf_beta_hr
                     + (cfg.sepsis_hr_increase * sepsis_sev + anaph_hr_raw) * inflam_hr_gate
@@ -5643,7 +5711,7 @@ class HemodynamicModel:
             # Track LV systolic emptying from positive inotropes and arterial afterload
             # unloading so inodilators and vasodilators relieve elevated LAP in heart failure.
             afterload_unload = clamp(
-                1.0 / max(0.65, mil_svr_factor * dobu_svr_factor * nic_svr_factor * clev_svr_factor * ntg_svr_factor),
+                1.0 / max(0.65, mil_svr_factor * dobu_svr_factor * dhp_svr_factor * ntg_svr_factor),
                 1.0,
                 1.35,
             )
@@ -5787,6 +5855,7 @@ class HemodynamicModel:
                         hypo_tachy_depth=hypo_tachy_depth,
                         etom_occ=max(etom_fast_occ, etom_cv_occ),
                         midaz_symp=midaz_symp,
+                        remim_symp=remim_symp,
                         cns_depression=cns_depression,
                         dex_symp=dex_symp,
                         need_co2_keep=(co2_symp_drive > 0.0 or co2_direct_vaso > 0.0),

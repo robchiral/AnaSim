@@ -30,7 +30,7 @@ SUGAMMADEX_K1_PER_UM_MIN = SUGAMMADEX_K2_PER_MIN / SUGAMMADEX_KD_UM
 # postjunctional T1 twitch height equilibrates faster (ke0 0.22/min), reproducing
 # onset-vs-recovery fade hysteresis and spontaneous recovery across Carroll 1998
 # Tables 2-4, Lowry 1998 Table 3, Kim 2012a Table 2, Jeong 2003 Table 2, Şahin
-# 2019 Table 2, Schmartz 2021, and Lee 2016 Table 4.
+# 2019 Table 2, Schmartz 2021, and Lee 2016a Table 4.
 ROCURONIUM_TOF_EC50 = 0.93  # mg/L
 ROCURONIUM_TOF_HILL = 6.6
 ROCURONIUM_T1_EC50 = 1.08  # mg/L
@@ -45,7 +45,7 @@ TOF_FADE_EXPONENT = 1.5
 # Neuromuscular-junction volatile equilibration half-times (min):
 # Suzuki 2000 showed 30 min of 1.7% end-tidal sevoflurane is required for stable
 # vecuronium potentiation (extended to rocuronium; ~82% equilibrated at t1/2 = 12 min;
-# Lowry 1998; Lee 2016), whereas low-solubility N2O equilibrates rapidly (~0.5 min).
+# Lowry 1998; Lee 2016a), whereas low-solubility N2O equilibrates rapidly (~0.5 min).
 NMJ_SEVO_EQUIL_HALF_TIME_MIN = 12.0
 NMJ_N2O_EQUIL_HALF_TIME_MIN = 0.5
 
@@ -180,7 +180,7 @@ class TOFModel:
         # Sevoflurane potentiates TOF fade more strongly (Kleijn 2011: -39.5% EC50)
         # than T1 twitch height (Lowry 1998 Table 2: -22.4% ED50 at ~0.85-0.95 MAC;
         # prolonged T1/PTC recovery in Jeong 2003 and Şahin 2019), while keeping
-        # bolus onset and effect-site equilibration rate unchanged (Lowry 1998; Lee 2016).
+        # bolus onset and effect-site equilibration rate unchanged (Lowry 1998; Lee 2016a).
         self.sevo_ec50_reduction = 0.395
         self.sevo_t1_ec50_reduction = 0.26
         # Calibrated nitrous oxide EC50 multiplier at 1 MAC (70% N2O = 0.67 MAC
@@ -219,10 +219,11 @@ class TOFModel:
         self._rebound_drive = 0.0
         self.neostigmine_ce = 0.0
         self.effective_magnesium_mmol_l = 0.8
+        self.nicardipine_ce = 0.0
         self._temp_c = self.patient.baseline_temp
         self.nmj_mac_sevo = 0.0
         self.nmj_mac_n2o = 0.0
-        self._pot_cache_key: tuple[float, float, float, float, float] | None = None
+        self._pot_cache_key: tuple[float, float, float, float, float, float] | None = None
         self._pot_cache_vals: tuple[float, float] = (1.0, 1.0)
 
     def seed_volatile_equilibration(self, mac_sevo: float = 0.0, mac_n2o: float = 0.0) -> None:
@@ -538,11 +539,12 @@ class TOFModel:
         neostigmine_ce: float | None = None,
         twitch: bool = False,
     ) -> float:
-        """Relative NMBA EC50 multiplier under volatile, N2O, hypothermia, hypermagnesemia, and neostigmine."""
+        """Relative NMBA EC50 multiplier under volatile, N2O, hypothermia, hypermagnesemia, nicardipine, and neostigmine."""
         t = self._temp_c
         eff_mg = self.effective_magnesium_mmol_l
         eff_neo = self.neostigmine_ce if neostigmine_ce is None else neostigmine_ce
-        cache_key = (mac_sevo, mac_n2o, t, eff_mg, eff_neo)
+        nic_ce = self.nicardipine_ce
+        cache_key = (mac_sevo, mac_n2o, t, eff_mg, eff_neo, nic_ce)
         if cache_key == self._pot_cache_key:
             return self._pot_cache_vals[1] if twitch else self._pot_cache_vals[0]
         # Extrapolated from vecuronium (Caldwell 2000, 34.0-38.0 °C): C50 is unchanged
@@ -568,8 +570,17 @@ class TOFModel:
             if mg_ex > 0.0
             else 1.0
         )
+        # IV nicardipine potentiates nondepolarizing block (human vecuronium Css90 -35.5%
+        # at ~120 ng/mL in Kawabata 1994 extended to rocuronium; 20 mcg/kg nicardipine
+        # shortened rocuronium onset 30.8% in Lee 2016b) while leaving neostigmine reversal intact.
+        nic_val = saturate_nonneg(float(nic_ce), 1e6)
+        nic_pot = (
+            1.0 - 0.34 * hill_function(nic_val, 100.0, 1.4)
+            if nic_val > 0.0
+            else 1.0
+        )
         n2o_eff = clamp01(mac_n2o) if math.isfinite(mac_n2o) else (1.0 if mac_n2o > 0.0 else 0.0)
-        shared = (1.0 - (1.0 - self.f_n2o) * n2o_eff) * temp_ec50 * mg_pot
+        shared = (1.0 - (1.0 - self.f_n2o) * n2o_eff) * temp_ec50 * mg_pot * nic_pot
         base_tof = clamp(max(0.25, 1.0 - self.sevo_ec50_reduction * sevo_eff) * shared, 0.12, 1.0)
         base_t1 = clamp(max(0.25, 1.0 - self.sevo_t1_ec50_reduction * sevo_eff) * shared, 0.12, 1.0)
         neo_occ = self._neostigmine_occupancy(eff_neo)

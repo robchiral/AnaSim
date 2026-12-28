@@ -981,3 +981,67 @@ def test_clevidipine_arterial_selectivity_rapid_washout_hypothermia_hpv_and_guar
     advance_time(mh_eng, 30.0, dt=1.0, monitors=False)
     fb_mh = check_drug_administration(mh_eng, "clevidipine")
     assert fb_mh is not None and fb_mh.code == "ccb_in_mh"
+
+
+@pytest.mark.clinical
+def test_methylene_blue_antagonizes_nitroglycerin_sgc_vasodilation(engine_factory, advance_time):
+    """Bovine coronary artery sGC/GTN inhibition (Gruetter 1981) calibrated to partial
+    human antagonism: IV methylene blue blunts nitroglycerin hypotension, epicardial
+    coronary dilation, and cerebral venodilator ICP rise."""
+    base = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
+    ntg = copy.deepcopy(base)
+    ntg_mb = copy.deepcopy(base)
+    ntg.set_drug_rate("nitroglycerin", 100.0)
+    ntg_mb.give_drug_bolus("methylene_blue", 140.0)
+    ntg_mb.set_drug_rate("nitroglycerin", 100.0)
+    advance_time(ntg, 600.0, dt=2.0, monitors=False)
+    advance_time(ntg_mb, 600.0, dt=2.0, monitors=False)
+    assert ntg.state.map < base.state.map - 10.0
+    assert ntg_mb.state.map > ntg.state.map + 6.0
+    assert ntg_mb.hemo.epicardial_coronary_dilation < ntg.hemo.epicardial_coronary_dilation * 0.70
+    assert ntg_mb.hemo.vasodilator_icp_add < ntg.hemo.vasodilator_icp_add * 0.70
+
+
+@pytest.mark.invariant
+def test_dhp_shared_saturation_and_multiclass_vasodilator_svr_floor(engine_factory, advance_time):
+    """Nicardipine and clevidipine saturate monotonically on shared L-type Ca2+ channels
+    without partial-agonist reversal, and stacked vasodilators stay bounded above the SVR floor."""
+    from anasim.physiology.hemodynamics import HemodynamicModel
+
+    h_nic = HemodynamicModel(Patient())
+    h_both = HemodynamicModel(Patient())
+    s_nic = h_nic.step(1.0, 0.0, 0.0, 0.25, -2.0, 40.0, 95.0, ce_nicardipine=500.0)
+    s_both = h_both.step(1.0, 0.0, 0.0, 0.25, -2.0, 40.0, 95.0, ce_nicardipine=500.0, ce_clevidipine=500.0)
+    assert s_both.svr <= s_nic.svr + 1e-9
+    assert s_both.svr > s_nic.svr * 0.80
+    assert h_both.vasodilator_hpv_inhib >= h_nic.vasodilator_hpv_inhib
+    assert h_both.vasodilator_hpv_inhib < 0.70
+
+    base = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
+    stacked = copy.deepcopy(base)
+    stacked.set_drug_rate("nicardipine", 15.0)
+    stacked.set_drug_rate("nitroglycerin", 200.0)
+    stacked.set_drug_rate("milri", 0.75)
+    advance_time(stacked, 600.0, dt=2.0, monitors=False)
+    assert stacked.state.svr > base.state.svr * 0.35
+    assert stacked.state.map > 30.0
+
+
+@pytest.mark.clinical
+def test_adenosine_beta_blocker_additive_av_delay_without_threshold_shift(engine_factory, advance_time):
+    """Lai 1996 / Lauer 1994: beta-blockade adds modest AV-nodal conduction delay to
+    sub-maximal adenosine without dramatically shifting its A1 block threshold."""
+    ctrl = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
+    bb = copy.deepcopy(ctrl)
+    bb.give_drug_bolus("esmolol", 70.0)
+    advance_time(ctrl, 30.0, dt=0.5, monitors=False)
+    advance_time(bb, 30.0, dt=0.5, monitors=False)
+    ctrl.give_drug_bolus("adenosine", 3.0)
+    bb.give_drug_bolus("adenosine", 3.0)
+    peak_ctrl = peak_bb = 0.0
+    for _ in range(80):
+        advance_time(ctrl, 0.5, dt=0.5, monitors=False)
+        advance_time(bb, 0.5, dt=0.5, monitors=False)
+        peak_ctrl = max(peak_ctrl, ctrl.hemo.adenosine_av_block)
+        peak_bb = max(peak_bb, bb.hemo.adenosine_av_block)
+    assert 0.01 < (peak_bb - peak_ctrl) < 0.12

@@ -55,6 +55,8 @@
   cardioplegia, and thermal alarms.
 - Improved neuromuscular block recovery, magnesium potentiation, and opioid
   reversal.
+- Improved drug-drug interactions and Y-site safety advisories across
+  vasoactive, sedative, and antifibrinolytic drugs.
 - Improved pregnancy anesthetic physiology and renal potassium handling.
 - Improved methylene-blue optical pulse-oximetry interference.
 - Removed non-clinical setup, TCI, and browser CPR quality options.

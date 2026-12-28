@@ -628,6 +628,7 @@ class OneLungModel:
         *,
         position: str,
         hpv_keep_factor: float,
+        non_volatile_hpv_keep: float | None = None,
         mac_sevo: float,
         ph: float,
         temp_c: float,
@@ -661,9 +662,12 @@ class OneLungModel:
         # Couple volatile MAC directly to OLV HPV (Lumb and Slinger 2015; desflurane Cho 2017;
         # Schorer 2023) without double-counting hemodynamics.py's sevo_hpv_inhib term.
         mac_s = clamp_finite(mac_sevo, 0.0, 6.0, 0.0)
-        base_keep = clamp_finite(hpv_keep_factor, 0.25, 1.0, 1.0)
-        hemo_sevo_keep = max(0.40, 1.0 - (0.60 * hill_function(mac_s, 1.80, 3.0) if mac_s > 0.0 else 0.0))
-        non_sevo_keep = clamp(base_keep / hemo_sevo_keep, 0.25, 1.0)
+        if non_volatile_hpv_keep is not None:
+            non_sevo_keep = clamp_finite(non_volatile_hpv_keep, 0.25, 1.0, 1.0)
+        else:
+            base_keep = clamp_finite(hpv_keep_factor, 0.25, 1.0, 1.0)
+            hemo_sevo_keep = max(0.40, 1.0 - (0.60 * hill_function(mac_s, 1.80, 3.0) if mac_s > 0.0 else 0.0))
+            non_sevo_keep = clamp(base_keep / hemo_sevo_keep, 0.25, 1.0)
         sevo_olv_inhib = 0.78 * hill_function(mac_s, 1.20, 2.2) if mac_s > 0.0 else 0.0
         olv_hpv_keep = clamp((1.0 - sevo_olv_inhib) * non_sevo_keep, 0.18, 1.0)
 
@@ -734,6 +738,7 @@ class OneLungModel:
         alv_fn2: float | None = None,
         alv_fn2o: float | None = None,
         hpv_keep_factor: float = 1.0,
+        non_volatile_hpv_keep: float | None = None,
         mac_sevo: float = 0.0,
         ph: float = 7.4,
         temp_c: float = 37.0,
@@ -762,6 +767,7 @@ class OneLungModel:
         self._compute_perfusion_and_shunt(
             position=position,
             hpv_keep_factor=hpv_keep_factor,
+            non_volatile_hpv_keep=non_volatile_hpv_keep,
             mac_sevo=mac_sevo,
             ph=ph,
             temp_c=temp_c,
@@ -785,6 +791,7 @@ class OneLungModel:
         alv_fn2: float = 0.75,
         alv_fn2o: float = 0.0,
         hpv_keep_factor: float = 1.0,
+        non_volatile_hpv_keep: float | None = None,
         mac_sevo: float = 0.0,
         ph: float = 7.4,
         temp_c: float = 37.0,
@@ -828,6 +835,7 @@ class OneLungModel:
             self._compute_perfusion_and_shunt(
                 position=position,
                 hpv_keep_factor=hpv_keep_factor,
+                non_volatile_hpv_keep=non_volatile_hpv_keep,
                 mac_sevo=mac_sevo,
                 ph=ph,
                 temp_c=temp_c,
@@ -947,6 +955,7 @@ class OneLungModel:
         self._compute_perfusion_and_shunt(
             position=position,
             hpv_keep_factor=hpv_keep_factor,
+            non_volatile_hpv_keep=non_volatile_hpv_keep,
             mac_sevo=mac_sevo,
             ph=ph,
             temp_c=temp_c,

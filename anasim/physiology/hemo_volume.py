@@ -310,6 +310,34 @@ def step_intravascular_volume(
             model.crystalloid.central_ml *= max(0.0, 1.0 - cdi_out_ml / plasma_volume)
             blood_volume -= cdi_out_ml
             model.total_urine_out_ml += cdi_out_ml
+    # Concentration-dependent alpha-2 aquaresis via AVP suppression (human CABG RCTs:
+    # Jalonen 1997 +46% intraop UOP; Leino 2011 +74% 0-4 h UOP at 0.6 ng/mL with mild Na+
+    # rise; Balkanay 2015 no UOP effect at low ICU doses; canine AVP drop in Villela 2005).
+    if (
+        model._last_ce_dex_cv > 0.0
+        and model._brainstem_viability > 0.0
+        and cfg.vol_clearance is None
+        and circulation > 0.0
+    ):
+        vaso_adh_keep = 1.0 - hill_function(model._last_ce_vaso, 12.0, 1.5)
+        dex_vol_keep = clamp01(1.0 - model._volume_deficit_fraction / 0.15)
+        dex_uop_ml_min = (
+            1.05
+            * (model.fluids.lean_mass_kg / 70.0)
+            * hill_function(model._last_ce_dex_cv, 0.55, 1.8)
+            * vaso_adh_keep
+            * renal_factor
+            * dex_vol_keep
+            * clamp01(model._brainstem_viability)
+            * clamp01(circulation / 0.05)
+        )
+        dex_out_ml = min(dex_uop_ml_min * dt_min, max(0.0, blood_volume - minimum_blood_volume))
+        if dex_out_ml > 0.0:
+            model.fluids.lose_free_water_urine(dex_out_ml, solute_fraction=0.35)
+            plasma_volume = max(1e-6, blood_volume - rbc_ml)
+            model.crystalloid.central_ml *= max(0.0, 1.0 - dex_out_ml / plasma_volume)
+            blood_volume -= dex_out_ml
+            model.total_urine_out_ml += dex_out_ml
     if anaph_sev <= 0.0 and model._anaphylaxis_leak_ml > 0.0:
         model._anaphylaxis_leak_ml = 0.0
     if (leak_rate_per_s > 0.0 or anaph_leak_rate_per_s > 0.0) and circulation > 0.0:

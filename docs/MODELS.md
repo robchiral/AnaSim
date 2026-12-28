@@ -326,10 +326,12 @@ esterase offset than midazolam (Schüttler 2020; Doi 2020; Chae 2022; Eleveld
 2025). Its BIS curve approaches an asymptotic floor of 46, keeping typical
 surgical maintenance BIS near 50 to 58, higher than propofol at equivalent
 unresponsiveness (Doi 2020; Shirozu 2022; Eleveld 2025). It acts
-synergistically with propofol, sevoflurane, and opioids for hypnosis (Zhou
-2024; Vellinga 2025) while leaving upper-airway reflexes less suppressed than
-propofol, and produces milder solo respiratory depression that becomes strongly
-synergistic with opioids (Schüttler 2020; Doi 2020). During prolonged high-dose
+synergistically with propofol, sevoflurane, dexmedetomidine, and opioids for
+hypnosis and sevoflurane MAC reduction (Wei 2023; Huang 2024; Zhou 2024;
+Vellinga 2025) while leaving upper-airway reflexes less suppressed than
+propofol, and produces milder solo respiratory depression that becomes
+synergistic with opioids and companion sedatives (Schüttler 2020; Doi 2020;
+Oh 2024). During prolonged high-dose
 infusions, accumulating CNS7054 metabolite produces modest competitive partial
 acute tolerance (Eleveld 2025), enhanced when co-infused remifentanil slows
 CNS7054 clearance (Vellinga 2025). Flumazenil competitively reverses
@@ -496,11 +498,11 @@ rocuronium and sugammadex pharmacokinetics and prejunctional TOF equilibration,
 paired with a faster postjunctional first-twitch (T1) effect site and separate
 T1 and TOF-fade Hill curves calibrated to onset-versus-recovery fade hysteresis
 and spontaneous recovery data (Carroll 1998; Lowry 1998; Jeong 2003; Kim 2012a;
-Lee 2016; Şahin 2019; Schmartz 2021).
+Lee 2016a; Şahin 2019; Schmartz 2021).
 
 Sevoflurane potentiates TOF fade more strongly than T1 depression (Kleijn 2011;
 Lowry 1998; prolonged T1 and PTC recovery in Jeong 2003 and Şahin 2019) without
-slowing bolus onset (Lowry 1998; Lee 2016). Peripheral NMJ volatile equilibration uses a calibrated 12-minute half-time so
+slowing bolus onset (Lowry 1998; Lee 2016a). Peripheral NMJ volatile equilibration uses a calibrated 12-minute half-time so
 potentiation approaches steady state by 30 minutes, extending 30-minute
 vecuronium equilibration (Suzuki 2000; Lowry 1998) to rocuronium, and continues
 gently above 1 MAC. High-perfusion central muscles track brain MAC directly. Nitrous oxide
@@ -513,7 +515,10 @@ requirements at 25 to 28 °C during hypothermic CPB (Smeulers 1995).
 Hypermagnesemia lowers effective rocuronium EC₅₀, prolonging block and allowing
 recurarization during shallow recovery, anchored to rocuronium (Kussman 1997;
 Czarnetzki 2010) and vecuronium data extended to rocuronium (Fuchs-Buder 1995;
-Fuchs-Buder and Tassonyi 1996).
+Fuchs-Buder and Tassonyi 1996). Intravenous nicardipine also lowers effective
+rocuronium EC₅₀ while preserving neostigmine reversal, extending vecuronium
+potentiation data (Kawabata 1994) to rocuronium alongside faster bolus onset
+(Lee 2016b).
 
 Sugammadex binds free rocuronium in plasma, accelerates saturable effect-site
 washout across 2 to 16 mg/kg (Kleijn 2011; Pühringer 2008), and clears the
@@ -684,7 +689,10 @@ than propofol across routine and cardiac surgical inductions (Doi 2020; Qiu
 rise (Schüttler 2020; Kleiman 2020) and asymmetric baroreflex preservation
 (Itaya 2026). Co-administered opioids blunt up to 55% of its vagolytic HR rise
 and add modest vasodilation and venous pooling at routine opioid
-concentrations.
+concentrations, while dexmedetomidine further blunts its vagolytic tachycardia
+(Wei 2023). Remimazolam also attenuates hypercapnic chemoreflex drive and
+shares a saturating central arterial sympatholysis pool with midazolam and
+dexmedetomidine.
 
 **Etomidate** preserves baroreflex control (Ebert 1992) and lowers blood
 pressure very little alone in healthy adults (Gooding and Corssen 1977; canine
@@ -718,10 +726,13 @@ general anesthesia unmasks peripheral alpha-2B vasoconstriction (Talke 2003;
 Talke and Stapelfeldt 2006). High neuraxial block similarly limits further
 central sympatholytic hypotension (anchored to spinal bupivacaine data in Kaya
 2010) while preserving vagal bradycardia and peripheral vasoconstriction, and
-co-induction reduces propofol-opioid induction drops (Kunisawa 2009). Severe
-acidemia blunts peripheral alpha-2B vasoconstriction alongside catecholamine
-attenuation, based on rat microvessel data (McGillivray-Anderson and Faber
-1990).
+co-induction reduces propofol-opioid induction drops (Kunisawa 2009). Beta
+blockade overlaps with its cardiac sympatholytic slowing while preserving
+antimuscarinic-reversible vagal bradycardia (Jalonen 1997), and central
+sympatholysis engages the chronic ACE inhibitor or ARB vasoplegia pathway.
+Severe acidemia blunts peripheral alpha-2B vasoconstriction alongside
+catecholamine attenuation, based on rat microvessel data (McGillivray-Anderson
+and Faber 1990).
 
 ### Reflexes
 
@@ -1142,9 +1153,15 @@ hypothermic CPB data (Vuylsteke 2000). Like nicardipine, it selectively dilates
 systemic arterioles while preserving venous capacitance and filling pressures
 (Kieler-Jensen 2000; Powroznyk 2003), unloads HFrEF afterload, inhibits HPV,
 and leaves cerebral blood flow velocity and CO₂ reactivity unchanged (modeled
-as ICP-neutral like nicardipine; Lemkuil 2016). Both nicardipine and
-clevidipine raise non-blocking advisories during active LAST and MH or
-dantrolene therapy, and all three vasodilators warn during cardiac tamponade.
+as ICP-neutral like nicardipine; Lemkuil 2016). Co-infused nicardipine and
+clevidipine saturate monotonically on a shared L-type calcium-channel pool
+across SVR, PVR, HPV, and microvascular coronary dilation, and stacked
+multi-class arterial vasodilators compress smoothly toward a physiological SVR
+floor without altering single-drug curves. Both nicardipine and clevidipine
+raise non-blocking advisories during active LAST and MH or dantrolene therapy,
+clevidipine warns during active ECMO or CPB for its 20% lipid emulsion vehicle
+(extended from lipid-emulsion circuit thrombosis in Lee 2015), and all three
+vasodilators warn during cardiac tamponade.
 
 ### Antiarrhythmics
 
@@ -1164,17 +1181,21 @@ central boluses enter the three cardiac stages directly for calibrated ~5 s
 arrival and ~2-fold higher cardiac potency, reflecting faster termination and
 ~1.7-fold lower central effective doses (McIntosh-Yellin 1993). A1 activation
 prolongs PR and causes a single transient AV-block pause with preserved atrial
-P waves without cardiac arrest (Favale 1985; Glatter 1999). SVT converts
-dose-dependently, AFib pauses with unmasked f-waves without converting, and VT
-is unaffected (DiMarco 1983, 1985, 1990; Belardinelli 1989; Rankin 1989).
-Ventricular and dual-chamber pacing (`VVI`, `VOO`, `DDD`, `DOO`) bypasses AV
-block, whereas `AAI` loses capture. Cardiac arrival adds brief A2A systemic,
-coronary, and pulmonary vasodilation (calibrated from Sollevi 1984, Biaggioni
-1987, Wilson 1990, and Fullerton 1996) with coronary steal across severe fixed
-stenoses (Ogilby 1992; Takeishi 1994; Aarnoudse 2004). In COPD, adenosine triggers albuterol-reversible bronchospasm, extrapolated
-from inhaled adenosine in asthma (Cushley 1983), while leaving normal airways
-neutral and adding brief awake ventilatory stimulation (Biaggioni 1987; Burki
-2005).
+P waves without cardiac arrest (Favale 1985; Glatter 1999); beta-blockers,
+amiodarone, and dexmedetomidine add modest additive AV-nodal delay without
+shifting adenosine's AV-block concentration threshold (Lauer 1994; Lai 1996).
+SVT converts dose-dependently, AFib pauses with unmasked f-waves without
+converting, and VT is unaffected (DiMarco 1983, 1985, 1990; Belardinelli 1989;
+Rankin 1989). Ventricular and dual-chamber pacing (`VVI`, `VOO`, `DDD`, `DOO`)
+bypasses AV block, whereas `AAI` loses capture. Cardiac arrival adds brief A2A
+systemic, coronary, and pulmonary vasodilation (calibrated from Sollevi 1984,
+Biaggioni 1987, Wilson 1990, and Fullerton 1996) with coronary steal across
+severe fixed stenoses (Ogilby 1992; Takeishi 1994; Aarnoudse 2004). In COPD,
+adenosine triggers albuterol-reversible bronchospasm, extrapolated from
+inhaled adenosine in asthma (Cushley 1983), while leaving normal airways
+neutral and adding brief awake ventilatory stimulation attenuated by
+dexmedetomidine alongside hypoxic drive depression (Biaggioni 1987; Burki
+2005; Lodenius 2016).
 
 ## Heart and brain oxygen supply
 
@@ -1485,14 +1506,18 @@ rhythm without arrest, matching the post-infusion concentration in Armstrong
 Midazolam, remimazolam, propofol, etomidate, sevoflurane, and nitrous oxide
 suppress LAST seizures and their sympathetic surge; flumazenil removes
 benzodiazepine protection and unmasks seizures (Klotz and Kanto 1988, extended
-to LAST). Neuromuscular blockers mask convulsions without halting cerebral
+to LAST). High arterial tranexamic acid (>40 mg/L) lowers the LAST seizure
+threshold through competitive glycine-receptor inhibition, reversible by
+propofol or sevoflurane (extending mouse-neuron isoflurane data in Lecker
+2012). Neuromuscular blockers mask convulsions without halting cerebral
 seizure activity.
 
 Intravenous 20% lipid emulsion rescue scales with local anesthetic
 lipophilicity, strongest for bupivacaine, intermediate for ropivacaine, and
 smallest for lidocaine. It also partitions co-administered lipophilic drugs,
-including amiodarone, fentanyl, and by model extrapolation propofol and
-midazolam, based on human-serum regression data (French 2011). Partitioning
+including amiodarone, fentanyl, and by model extrapolation propofol,
+midazolam, remimazolam, dexmedetomidine, and nicardipine, based on human-serum
+regression data (French 2011). Partitioning
 draws on in vitro binding (Mazoit 2009), isolated rat hearts (Zausig 2009),
 volunteer PK (Litonius 2012; Heinonen 2015; levobupivacaine and ropivacaine in
 Dureau 2016), and PBPK shuttle analysis (Kuo and Akpa 2013). Because acidemia
@@ -1542,7 +1567,11 @@ toward a 38% asymptotic cap, calibrated from ~50% lower propofol doses and
 2 mg/kg and 29 to 31% after 5 mg/kg, with higher transient peaks near 28% and
 35% around 15 minutes. Finally, it restores vascular tone in
 catecholamine-refractory septic, anaphylactic, and post-CPB vasoplegia on top
-of a calibrated 10% non-vasoplegic floor (Kirov 2001; Leyh 2003; Levin 2004).
+of a calibrated 10% non-vasoplegic floor (Kirov 2001; Leyh 2003; Levin 2004),
+and partially antagonizes nitroglycerin's soluble-guanylate-cyclase
+vasodilation, HPV blunting, epicardial dilation, and ICP rise without altering
+tolerance, calibrated conservatively from bovine coronary artery inhibition
+(Gruetter 1981).
 
 ## Fluids
 
@@ -1559,7 +1588,11 @@ ovine (Vane 2004) and human data (Li 2012), with only a mild baseline trim at
 high SVR; high venous pressure during low-flow or arrest states continues to
 drive extravasation. Urine output depends on MAP, cardiac output, blood volume,
 renal vasoconstriction, age, and renal function, with hypervolemic diuresis at
-high blood volumes. Under anesthesia, lactated Ringer's 150-minute excretion is
+high blood volumes. Dexmedetomidine adds concentration-dependent hypotonic
+aquaresis through central ADH suppression, attenuated by exogenous
+vasopressin, hypovolemia, renal impairment, and anoxic brainstem failure
+(Jalonen 1997; Leino 2011; Balkanay 2015; canine vasopressin suppression in
+Villela 2005). Under anesthesia, lactated Ringer's 150-minute excretion is
 calibrated near 8%, anchored to acetated Ringer's medians of 11% under
 isoflurane and 7% under propofol (Ewaldsson and Hahn 2005), whereas 0.9% saline
 excretes more slowly, matching Hartmann's versus saline comparisons (Reid 2003).
@@ -1642,10 +1675,12 @@ extrarenal disposal in ESRD, extending oral KCl data (Allon 1993) to IV and
 transfusion loads.
 
 Alkalemia, epinephrine, and systemic inhaled albuterol spillover (Duarte 1996)
-shift potassium into cells via beta-2 receptors. Beta-2 blockade blunts this
-shift, and ESRD attenuates it by a calibrated up to 50%, reflecting blunted
-epinephrine hypokalemia from enhanced alpha-adrenergic K⁺ efflux (Allon and
-Shanklin 1991). Insulin shifts potassium into cells even in ESRD (Alvestrand
+shift potassium into cells via beta-2 receptors on a shared saturating
+Na⁺/K⁺-ATPase ceiling antagonized by beta-2 blockade (Lipworth 1989). ESRD
+attenuates epinephrine's hypokalemic shift by a calibrated up to 50% via
+enhanced alpha-adrenergic K⁺ efflux (Allon and Shanklin 1991), whereas
+selective beta-2 albuterol preserves potassium uptake in ESRD (Allon and
+Copkney 1990). Insulin shifts potassium into cells even in ESRD (Alvestrand
 1984; Allon and Copkney 1990), succinylcholine releases skeletal-muscle
 potassium (Martyn and Richtsfeld 2006), and malignant hyperthermia or severe
 hypoxia releases cumulative cellular potassium that clears slowly over hours.
@@ -1749,10 +1784,13 @@ hepatic EGP and limit peripheral uptake (Rizza 1979; Mitrakou 1991), though
 massive insulin overdoses override this defense. Exogenous epinephrine raises
 glucose through glycogenolysis, reduced peripheral clearance, and blunted
 stimulated insulin secretion (Porte 1966; Clutter 1980), with added calibrated
-basal suppression during high-dose epinephrine and non-septic shock. This
-glycemic response is blunted in older adults (Marker 1998), and general
-anesthesia attenuates the cardiovascular response to hypoglycemic epinephrine
-surges.
+basal suppression during high-dose epinephrine and non-septic shock. Systemic
+inhaled albuterol spillover also drives beta-2-mediated hepatic glycogenolysis
+and mild pancreatic insulin stimulation (Allon and Copkney 1990), both
+antagonized by beta-2 blockade. Epinephrine's glycemic response is blunted in
+older adults
+(Marker 1998), and general anesthesia attenuates the cardiovascular response
+to hypoglycemic epinephrine surges.
 
 General anesthesia reduces obligate CNS glucose uptake by up to 30% alongside
 cerebral metabolic suppression (Kaisti 2003), matching the 24 to 29%
@@ -1793,8 +1831,9 @@ a calibrated respiratory lag and potency shift beyond its EEG effect site
 volatile tachypnea and lengthen expiration so tidal volume rises slightly as
 minute ventilation falls, extending fentanyl data (Ferguson and Drummond 2006)
 to remifentanil. Sub-anesthetic propofol (Olofsen 2010), sevoflurane (anchored
-to alfentanil in Dahan 2001), and midazolam (extended analogously) shift
-hypercapnic opioid C₅₀ leftward synergistically, whereas hypoxic ventilatory
+to alfentanil in Dahan 2001), and benzodiazepines (midazolam and remimazolam;
+Oh 2024) shift hypercapnic opioid C₅₀ leftward synergistically and add modest
+benzodiazepine-hypnotic respiratory synergy, whereas hypoxic ventilatory
 depression remains additive (Dahan 2001).
 
 Sevoflurane causes rapid shallow breathing at surgical concentrations (Doi and
@@ -2049,9 +2088,11 @@ with prolonged passive expiratory time constants (Lourens 2000), mild
 compliance elevation, and passive tidal flow limitation (Mead 1967).
 Bronchospasm raises expiratory resistance as lung volume falls, worsens steeply
 in anaphylaxis, and causes gas trapping and auto-PEEP. Epinephrine and inhaled
-MDI albuterol reverse bronchospasm via beta-2 receptors and are antagonized by
-beta-2 blockade; MDI delivery (Dhand 1996) is gated by airway patency, seal,
-and ventilation, with high-dose systemic spillover (Duarte 1996). Sevoflurane
+MDI albuterol reverse bronchospasm via beta-2 receptors on a shared
+bronchodilation ceiling (and share catecholamine chronotropic gain)
+antagonized by beta-2 blockade (Lipworth 1989); MDI delivery (Dhand 1996) is
+gated by airway patency, seal, and ventilation, with high-dose systemic
+spillover (Duarte 1996). Sevoflurane
 (Goff 2000), ketamine, and IV magnesium sulfate (Silverman 2002) provide
 additional bronchodilation, whereas unopposed neostigmine triggers M3
 bronchospasm (Pratt 1988; Hazizaj and Hatija 2006).
@@ -2602,9 +2643,9 @@ nonzero sweep-scaled exchange (Philipp 2002; Wiesenack 2002; Prasser 2008;
 Nitzschke 2013; Morales Castro 2026). Ventilator-delivered volatile maintains
 anesthesia during PMP ECMO, anchored to isoflurane data (Rand 2018; Scherer
 2020) and partitioned across the femoral VA ECMO watershed (Stevens 2017).
-Giving 20% lipid emulsion during active ECMO or CPB raises a non-blocking
-advisory for thrombosis and oxygenator failure at high cumulative loads (Lee
-2015; Neal 2018).
+Giving 20% lipid emulsion or lipid-formulated clevidipine during active ECMO
+or CPB raises a non-blocking advisory for thrombosis and oxygenator failure at
+high cumulative loads (Lee 2015; Neal 2018).
 
 ### Heparin, protamine, ACT, and dilutional hemostasis
 
@@ -2767,8 +2808,9 @@ versus 1.08 for positive pressure, modeled as 1.0 (Möller 1979). Rising intrape
 three-phase intracavitary equalization (`CVP ≈ LAP ≈ P_peri`) while collapsing
 transmural `lap_tm` so hydrostatic pulmonary edema does not develop (Boltwood
 1987; canine data in Fowler 1988; Reddy 1990). Compensatory alpha-adrenergic
-SVR and tachycardia defend MAP until sympathetic tone is lost to propofol or
-vasodilators, whereas spontaneous-breathing ketamine preserves perfusion
+SVR and tachycardia defend MAP until sympathetic tone is lost to propofol,
+benzodiazepines, dexmedetomidine, or vasodilators, whereas
+spontaneous-breathing ketamine preserves perfusion
 (canine adrenergic data in Cogswell 1986; Madhivathanan 2020).
 
 During spontaneous breathing with pulsatile native ejection, respiratory swings
@@ -2981,8 +3023,8 @@ independent mode).
 | Category | Hard blocks | Non-blocking debrief warnings |
 |----------|-------------|-------------------------------|
 | Airway and ventilation | Failed tracheal intubation from severe laryngospasm, opioid rigidity, intact reflexes while perfusing, or anatomical/trauma difficulty; failed 4th+ laryngoscopy attempt; failed SGA seating; non-emergent eFONA in an awake unparalyzed patient; removing or replacing eFONA; awake SGA or OPA placement (fires brief pressor bump without spasm) | ETT or SGA in a responsive paralyzed patient; eFONA without hypnosis or airway indication; successful >3rd laryngoscopy attempt; removing ETT or SGA during apnea, Stage II anesthesia, or incomplete neuromuscular or hypermagnesemic recovery (<90%, exempting esophageal tubes and dantrolene weakness); stopping ventilation during apnea without adequate ECMO/CPB flow |
-| Drugs and dosing | Exceeding a drug's plasma ceiling; cumulative ceiling exceeded for 20% lipid (>12 mL/kg lean-scaled), TXA (>50 mg/kg, 2 to 4 g), dantrolene (>10 mg/kg), or methylene blue (>7 mg/kg) | NMBA in a responsive patient without induction drug; sugammadex after prior rocuronium once recovery is complete (T1 and TOF >= 90%) or during non-rocuronium weakness (<90% without rocuronium), underdosed (<3.5 mg/kg over 10 min) in deep block, or >8 mg/kg bolus in moderate block; succinylcholine at K⁺ >= 5.5 mmol/L; succinylcholine or sevoflurane in active or susceptible MH; adenosine in COPD, in VT, or >= 5 mg central; remimazolam co-infused with lactated Ringer's or balanced crystalloids (Ringer's acetate and lactate precipitation in Sasaki 2021) |
+| Drugs and dosing | Exceeding a drug's plasma ceiling; cumulative ceiling exceeded for 20% lipid (>12 mL/kg lean-scaled), TXA (>50 mg/kg, 2 to 4 g), dantrolene (>10 mg/kg), or methylene blue (>7 mg/kg) | NMBA in a responsive patient without induction drug; sugammadex after prior rocuronium once recovery is complete (T1 and TOF >= 90%) or during non-rocuronium weakness (<90% without rocuronium), underdosed (<3.5 mg/kg over 10 min) in deep block, or >8 mg/kg bolus in moderate block; succinylcholine at K⁺ >= 5.5 mmol/L; succinylcholine or sevoflurane in active or susceptible MH; adenosine in COPD, in VT, or >= 5 mg central; remimazolam co-infused with lactated Ringer's or balanced crystalloids (Ringer's acetate and lactate precipitation in Sasaki 2021) or neutral/alkaline Y-site drugs (sodium bicarbonate, furosemide, TXA, heparin, or insulin; Hofmann 2024) |
 | Resuscitation | None | Shock in a responsive perfusing patient; unsynchronized shock in an organized perfusing or paced-captured rhythm; repeat unsynchronized VF/VT shock within 60 s during arrest; arrest-dose epinephrine (>= 1,000 mcg) after ROSC |
-| Extracorporeal and anticoagulation | Starting CPB with ACT < 400 s; stopping CPB while cross-clamped or cardioplegia-arrested; protamine during active ECMO/CPB, or starting ECMO/CPB during a protamine infusion | Stopping CPB after unclamping with >5% cardioplegic arrest remaining; 20% lipid during active ECMO/CPB (or starting ECMO/CPB with lipid infusing); oxygenator sevoflurane on a PMP membrane |
+| Extracorporeal and anticoagulation | Starting CPB with ACT < 400 s; stopping CPB while cross-clamped or cardioplegia-arrested; protamine during active ECMO/CPB, or starting ECMO/CPB during a protamine infusion | Stopping CPB after unclamping with >5% cardioplegic arrest remaining; 20% lipid or clevidipine during active ECMO/CPB (or starting ECMO/CPB with lipid or clevidipine infusing; Lee 2015); oxygenator sevoflurane on a PMP membrane |
 | Neuraxial | Placing or removing a spinal or epidural needle or catheter during active heparinization, thrombolysis, INR >= 1.5 (ASRA 5th edition; Kopp 2026), platelets < 70 × 10⁹/L, or fibrinogen < 1.5 g/L | None |
-| Metabolic and crisis contraindications | None | Insulin in hypoglycemia (<70 mg/dL) or hypokalemia (<3.5 mmol/L); sodium bicarbonate in alkalemia (37 °C pH > 7.50) or hypernatremia (>155 mmol/L); magnesium in severe renal impairment; furosemide in hypokalemia (<3.5 mmol/L), hypovolemia or hypotension, or rapid bolus >= 160 mg; furosemide or vasodilators (nitroglycerin, nicardipine, clevidipine) during cardiac tamponade (pericardial pressure >= 10 mmHg); nicardipine or clevidipine during active MH or dantrolene therapy; contraindicated drugs during active LAST: vasopressin, beta-blockers, nicardipine, clevidipine, local anesthetics including neuraxial and del Nido cardioplegia, flumazenil, high-dose epinephrine, or large propofol doses during CV compromise |
+| Metabolic and crisis contraindications | None | Insulin in hypoglycemia (<70 mg/dL) or hypokalemia (<3.5 mmol/L); sodium bicarbonate in alkalemia (37 °C pH > 7.50) or hypernatremia (>155 mmol/L); magnesium or TXA in renal impairment (Lecker 2012); furosemide in hypokalemia (<3.5 mmol/L), hypovolemia or hypotension, or rapid bolus >= 160 mg; furosemide or vasodilators (nitroglycerin, nicardipine, clevidipine) during cardiac tamponade (pericardial pressure >= 10 mmHg); nicardipine or clevidipine during active MH or dantrolene therapy; contraindicated drugs during active LAST: vasopressin, beta-blockers, nicardipine, clevidipine, local anesthetics including neuraxial and del Nido cardioplegia, flumazenil, high-dose epinephrine, or large propofol doses during CV compromise |

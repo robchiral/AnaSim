@@ -49,7 +49,10 @@ from anasim.physiology.airway_crisis import ESOPHAGEAL_RETURN_FRACTION
 from anasim.physiology.blood_chemistry import plasma_bicarbonate, standard_base_excess
 from anasim.physiology.disturbances import DisturbanceEffects, Disturbances
 from anasim.physiology.hemo_volume import MAX_HEMATOCRIT
-from anasim.physiology.methemoglobin import methylene_blue_vasoplegia_svr_factor
+from anasim.physiology.methemoglobin import (
+    methylene_blue_ntg_sgc_keep,
+    methylene_blue_vasoplegia_svr_factor,
+)
 from anasim.physiology.thermal import (
     dex_shivering_shift_c,
     dex_vasoconstriction_shift_c,
@@ -738,16 +741,22 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
             "ropivacaine", ph=art_ph_pre, concentration_ug_ml=ropivacaine.state.c1,
         )
         # In vitro 2% Intralipid serum extraction regression (French 2011 for amiodarone
-        # and fentanyl, extrapolated by logP/Vd to propofol and midazolam in AnaSim).
+        # and fentanyl, extrapolated by logP/Vd to propofol, midazolam, nicardipine,
+        # dexmedetomidine, and remimazolam in AnaSim).
         if toxicity.lipid_effect > 0.0:
             engine._pk_amiodarone.effect_input_fraction = toxicity.effect_input_fraction_for_lipophilic("amiodarone")
             engine._pk_fentanyl.effect_input_fraction = toxicity.effect_input_fraction_for_lipophilic("fentanyl")
             engine._pk_midazolam.effect_input_fraction = toxicity.effect_input_fraction_for_lipophilic("midazolam")
+            engine._pk_nicardipine.effect_input_fraction = toxicity.effect_input_fraction_for_lipophilic("nicardipine")
+            engine._pk_dexmedetomidine.effect_input_fraction = toxicity.effect_input_fraction_for_lipophilic("dexmedetomidine")
             engine._pk_propofol.effect_input_fraction *= toxicity.effect_input_fraction_for_lipophilic("propofol")
+            engine._pk_remimazolam.effect_input_fraction *= toxicity.effect_input_fraction_for_lipophilic("remimazolam")
         else:
             engine._pk_amiodarone.effect_input_fraction = 1.0
             engine._pk_fentanyl.effect_input_fraction = 1.0
             engine._pk_midazolam.effect_input_fraction = 1.0
+            engine._pk_nicardipine.effect_input_fraction = 1.0
+            engine._pk_dexmedetomidine.effect_input_fraction = 1.0
     else:
         lidocaine.effect_input_fraction = 1.0
         bupivacaine.effect_input_fraction = 1.0
@@ -755,6 +764,8 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
         engine._pk_amiodarone.effect_input_fraction = 1.0
         engine._pk_fentanyl.effect_input_fraction = 1.0
         engine._pk_midazolam.effect_input_fraction = 1.0
+        engine._pk_nicardipine.effect_input_fraction = 1.0
+        engine._pk_dexmedetomidine.effect_input_fraction = 1.0
     step_pk(
         engine, dt, fi_sevo, fi_n2o, cardiac_output,
         cpb_flow_override=cpb_flow_override, upper_ph_37=upper_ph_37,
@@ -796,6 +807,7 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
             epi_ce=state.epi_ce,
             vaso_ce=state.vaso_ce,
             flumazenil_ce=state.flumazenil_ce,
+            txa_cp=engine.coagulation.state.txa_plasma_mg_l,
             circulation=circ,
             brainstem_viability=engine.cerebral.brainstem_viability,
             albumin_g_l=engine.hemo.effective_protein_albumin_g_l,
@@ -1118,6 +1130,7 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
             alv_fn2=engine.resp.alveolar_fn2,
             alv_fn2o=engine.pk_n2o.state.p_alv,
             hpv_keep_factor=hemo.hpv_keep_factor,
+            non_volatile_hpv_keep=hemo.non_volatile_hpv_keep_factor,
             mac_sevo=ol_mac_sevo,
             ph=engine.resp.state.ph,
             temp_c=state.temp_c,
@@ -2923,7 +2936,7 @@ def step_pk(
 
         engine.infusion_rates["txa"] = 0.0
         engine.actions.record(state.time + dt, ACTION_INFUSION_RATE, label="txa", amount=0.0)
-        txa_limit_mg = min(4000.0, 50.0 * engine.patient.weight)
+        txa_limit_mg = max(2000.0, min(4000.0, 50.0 * max(1.0, engine.patient.weight)))
         engine._pending_auto_feedback.append(
             (
                 state.time + dt,
@@ -3176,6 +3189,7 @@ def _step_roc_drug(
     ):
         return
     neo_ce = engine._pk_neostigmine.state.ce_nmj
+    tof.nicardipine_ce = engine._pk_nicardipine.state.ce
     if seg_dt > 0.05 and (tof.sugammadex.state.c1 > 1e-3 or tof.complex.state.c1 > 1e-3):
         substeps = max(1, math.ceil(seg_dt / 0.05))
         h = seg_dt / substeps
@@ -3723,10 +3737,14 @@ def update_airway_complications(engine: SimulationEngine, dt: float) -> None:
             if bronch > 0.45 and eff_mg > 1.1
             else 0.0
         )
+        beta2_bronch_cap = max(airway_tuning.epi_bronchodilation_max, 0.62)
+        if epi_dil > 0.0 and albuterol_dil > 0.0:
+            beta2_dil = epi_dil + albuterol_dil - (epi_dil * albuterol_dil) / beta2_bronch_cap
+        else:
+            beta2_dil = epi_dil + albuterol_dil
         bronchodilation = (
             1.0
-            - (1.0 - epi_dil)
-            * (1.0 - albuterol_dil)
+            - (1.0 - beta2_dil)
             * (1.0 - sevo_dil)
             * (1.0 - ket_dil)
             * (1.0 - mg_dil)
@@ -4093,6 +4111,7 @@ def step_hemodynamics_from_engine(
             if mb_ce > 0.0
             else 1.0
         ),
+        ntg_sgc_keep=methylene_blue_ntg_sgc_keep(mb_ce) if mb_ce > 0.0 else 1.0,
         neuraxial_svr_factor=neuraxial.svr_factor,
         neuraxial_venous_pool_frac=neuraxial.venous_pool_fraction,
         neuraxial_symp_vasc_block=neuraxial.symp_vasc_block,
@@ -4340,6 +4359,7 @@ def step_physiology(
         fluids=hemo.fluids,
         exo_insulin_cp=engine._pk_insulin.state.c1,
         exo_epinephrine_ng_ml=state.epi_ce + neuraxial.absorbed_epi_ng_ml,
+        albuterol_ng_ml=engine.pk_albuterol.systemic_ce,
         beta2_dose_ratio=beta2_dr,
         mac_sevo=mac_sevo,
         anesthetic_depth=clamp01(engine.thermal.depth_index),
@@ -4694,7 +4714,8 @@ def step_physiology(
         renal_clearance_factor=engine.patient.renal_clearance_factor,
         renal_perfusion=hemo.renal_perfusion,
         hepatic_function=engine.patient.hepatic_function, oxygen_supply=engine.resp.oxygen_supply_fraction,
-        epinephrine=(state.epi_ce + hypo_epi + neuraxial.absorbed_epi_ng_ml + albuterol_k_equiv) / beta2_dr,
+        epinephrine=(state.epi_ce + hypo_epi + neuraxial.absorbed_epi_ng_ml) / beta2_dr,
+        albuterol_k_equiv=albuterol_k_equiv / beta2_dr,
         succinylcholine_ce=state.succinylcholine_ce,
         mh_severity=engine.malignant_hyperthermia.severity * engine.malignant_hyperthermia.anoxic_reserve,
         circulation=fluid_circulation,
@@ -4790,7 +4811,10 @@ def step_physiology(
             hemo.invalidate_state_cache()
             hemo_state = hemo.state
             hemo_state_updated = True
-    if hemo.effective_magnesium != engine.tof_pd.effective_magnesium_mmol_l:
+    if (
+        hemo.effective_magnesium != engine.tof_pd.effective_magnesium_mmol_l
+        or state.nicardipine_ce != engine.tof_pd.nicardipine_ce
+    ):
         sync_neuromuscular_state(engine)
     hypoxia, energy_failure, silent = myocardial_substrate(engine)
     cardioplegia_silent = ecmo_art and ecmo.state.cardioplegia_arrest

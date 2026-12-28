@@ -949,14 +949,11 @@ def thermal_hypnotic_ce(engine: SimulationEngine) -> float:
     # Lee 2022b: remimazolam preserves the vasoconstriction threshold ~0.4 °C higher
     # than propofol during general anesthesia (35.2 vs 34.8 °C; Choi 2025).
     remim = effective_remimazolam_ce(engine, state.remimazolam_ce)
+    e_midaz = 1.80 * hill_function(midaz, 150.0, 1.0) if midaz > 0.0 else 0.0
+    e_remim = 2.40 * hill_function(remim, 0.35, 1.0) if remim > 0.0 else 0.0
+    bdz_thermal = e_midaz + e_remim - (e_midaz * e_remim) / 2.55
     ketamine = 0.25 * engine.thermal.tuning.depth_propofol_scale * max(0.0, state.ketamine_ce) / KETAMINE_MAC_EQUIVALENT
-    return (
-        propofol
-        + etomidate
-        + ketamine
-        + 1.80 * midaz / (midaz + 150.0)
-        + 2.40 * remim / (remim + 0.35)
-    )
+    return propofol + etomidate + ketamine + bdz_thermal
 
 
 def thermal_mac(engine: SimulationEngine) -> float:
@@ -1247,7 +1244,9 @@ def cardiovascular_propofol_ce(engine: SimulationEngine) -> float:
     Excludes etomidate and midazolam, which neither blunt sympathetic pressor
     responses alone nor potentiate opioid or volatile MAC-BAR suppression
     (Samuelson 1981; Stockham 1988; No 2015; Jiang 2023; Hao 2025), and extends
-    that exclusion to remimazolam (intubation responses under remimazolam: Takaki 2024).
+    that benzodiazepine exclusion to remimazolam (Takaki 2024 measured equivalent
+    post-intubation MAP under sevoflurane + remifentanil; Wei 2023 measured
+    remimazolam intubation blunting with dexmedetomidine/sufentanil).
     Preserves direct test overrides of state.hypnotic_ce.
     """
     prop_ce = engine._pk_propofol.state.ce
@@ -1415,6 +1414,7 @@ def sync_pk_state(
         and state.dantrolene_ce <= 0.0
         and engine._pk_succinylcholine.phase2_exposure <= 32.0
         and engine.hemo.effective_magnesium == tof_pd.effective_magnesium_mmol_l
+        and state.nicardipine_ce == tof_pd.nicardipine_ce
         and state.tof == 100.0
     ):
         sync_neuromuscular_state(engine)
@@ -1440,6 +1440,7 @@ def sync_neuromuscular_state(engine: SimulationEngine) -> None:
     tof_pd = engine.tof_pd
     eff_mg = engine.hemo.effective_magnesium
     tof_pd.effective_magnesium_mmol_l = eff_mg
+    tof_pd.nicardipine_ce = s.nicardipine_ce
     phase2_fade = _effective_phase2_fade(engine)
     muscle_sevo = tof_pd.nmj_mac_sevo
     muscle_n2o = tof_pd.nmj_mac_n2o
@@ -2237,7 +2238,7 @@ def step_respiration(
         if state.etomidate_ce <= 0.0 and midaz_eff <= 0.0 and remim_eff <= 0.0
         else hypnotic_equivalent(
             prop_resp, state.etomidate_ce, midaz_eff, engine.midazolam_c50, ventilation=True,
-            ce_remimazolam=remim_eff, remimazolam_c50=engine.remimazolam_c50,
+            mac_sevo=state.mac_sevo, ce_remimazolam=remim_eff, remimazolam_c50=engine.remimazolam_c50,
         )
     )
     nal_dr = naloxone_dose_ratio(engine)
@@ -2378,7 +2379,14 @@ def step_respiration(
                     else nociceptive_drive
                 )
                 + (
-                    0.65 * hill_function(state.adenosine_ce, 0.14, 1.5) * (1.0 - 0.85 * clamp01(resp_unconscious))
+                    0.65
+                    * hill_function(state.adenosine_ce, 0.14, 1.5)
+                    * (1.0 - 0.85 * clamp01(resp_unconscious))
+                    * (
+                        1.0 - 0.40 * hill_function(engine._pk_dexmedetomidine.state.ce_response, 0.50, 1.5)
+                        if has_dex
+                        else 1.0
+                    )
                     if state.adenosine_ce > 0.0
                     else 0.0
                 ),

@@ -631,3 +631,33 @@ def test_albuterol_mdi_bronchodilation_and_high_dose_potassium_shift(engine_fact
     p_cpb.pulmonary_circulation = 0.0
     p_cpb.step(600.0)
     assert p_cpb.systemic_ce == 0.0
+
+
+@pytest.mark.clinical
+def test_albuterol_esrd_potassium_preservation_glucose_and_beta2_blockade(
+    engine_factory, advance_time,
+):
+    """Allon and Copkney 1990 / Allon and Shanklin 1991 / Lipworth 1989: selective beta-2
+    albuterol preserves K+ uptake in ESRD, modestly raises glucose and endogenous insulin,
+    and is antagonized across K+ and glucose by non-selective beta-blockade."""
+    esrd = engine_factory(
+        config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1),
+        start=True, renal_function=0.05,
+    )
+    esrd.set_airway_mode("Mask")
+    ctrl = copy.deepcopy(esrd)
+    alb = copy.deepcopy(esrd)
+    alb_lab = copy.deepcopy(esrd)
+    alb.give_albuterol(16.0)
+    alb_lab.give_drug_bolus("labetalol", 40.0)
+    alb_lab.give_albuterol(16.0)
+    for eng in (ctrl, alb, alb_lab):
+        advance_time(eng, 1800.0, dt=5.0, monitors=False)
+
+    dk_alb = alb.state.potassium - ctrl.state.potassium
+    dk_lab = alb_lab.state.potassium - ctrl.state.potassium
+    assert dk_alb <= -0.12
+    assert abs(dk_lab) < abs(dk_alb) * 0.35
+    assert alb.glucose.state.glucose_mg_dl > ctrl.glucose.state.glucose_mg_dl + 0.8
+    assert alb.glucose.state.endogenous_insulin_mu_l > ctrl.glucose.state.endogenous_insulin_mu_l + 1.0
+    assert alb_lab.glucose.state.glucose_mg_dl < alb.glucose.state.glucose_mg_dl - 0.5
