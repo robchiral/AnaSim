@@ -3,8 +3,6 @@
 import math
 from dataclasses import dataclass
 
-import numpy as np
-
 _LN10 = math.log(10.0)
 _CELLULAR_PK = 6.96
 _TRANSITION_K = 10.0**6.9
@@ -60,47 +58,19 @@ _HERMITE_TABLE: tuple[tuple[float, float, float, float, float, float, float, flo
 
 
 def _build_hermite_table() -> tuple[tuple[float, float, float, float, float, float, float, float], ...]:
-    phs = _TABLE_MIN_PH + np.arange(_TABLE_STEPS + 1, dtype=np.float64) * _TABLE_H
-    x = np.power(10.0, phs)
-    charge = np.full_like(x, _ACID_TOTAL)
-    deriv = np.zeros_like(x)
-    for count, constant in _FIXED_SITES:
-        fraction = constant / (x + constant)
-        charge -= count * fraction
-        deriv += count * fraction * (1.0 - fraction)
-    transition = x / (x + _TRANSITION_K)
-    shift = np.power(10.0, -0.4 * transition)
-    slope = 1.0 + 0.4 * _LN10 * transition * (1.0 - transition)
-    trans_deriv = np.zeros_like(x)
-    for constant in _TRANSITION_SITES:
-        shifted = constant * shift
-        fraction = shifted / (x + shifted)
-        charge -= fraction
-        trans_deriv += fraction * (1.0 - fraction)
-    a = charge / 66.5
-    da = (_LN10 * (deriv + slope * trans_deriv)) / 66.5
-    q1 = 1.22e-2 * x
-    q2 = q1 * 2.19e-7 * x
-    q3 = q2 * 1.66e-12 * x
-    denom = 1.0 + q1 + q2 + q3
-    p = (q1 + 2.0 * q2 + 3.0 * q3) / denom
-    dp = _LN10 * ((q1 + 4.0 * q2 + 9.0 * q3) / denom - p * p)
     h = _TABLE_H
-    a0, a1 = a[:-1], a[1:]
-    m0, m1 = da[:-1] * h, da[1:] * h
-    ac2 = 3.0 * (a1 - a0) - 2.0 * m0 - m1
-    ac3 = 2.0 * (a0 - a1) + m0 + m1
-    p0, p1 = p[:-1], p[1:]
-    n0, n1 = dp[:-1] * h, dp[1:] * h
-    pc2 = 3.0 * (p1 - p0) - 2.0 * n0 - n1
-    pc3 = 2.0 * (p0 - p1) + n0 + n1
-    return tuple(
-        zip(
-            a0.tolist(), m0.tolist(), ac2.tolist(), ac3.tolist(),
-            p0.tolist(), n0.tolist(), pc2.tolist(), pc3.tolist(),
-            strict=True,
-        )
-    )
+    nodes = [_exact_buffer_coefficients(_TABLE_MIN_PH + i * h) for i in range(_TABLE_STEPS + 1)]
+    rows: list[tuple[float, float, float, float, float, float, float, float]] = []
+    for i in range(_TABLE_STEPS):
+        a0, da0, p0, dp0 = nodes[i]
+        a1, da1, p1, dp1 = nodes[i + 1]
+        m0, m1 = da0 * h, da1 * h
+        n0, n1 = dp0 * h, dp1 * h
+        rows.append((
+            a0, m0, 3.0 * (a1 - a0) - 2.0 * m0 - m1, 2.0 * (a0 - a1) + m0 + m1,
+            p0, n0, 3.0 * (p1 - p0) - 2.0 * n0 - n1, 2.0 * (p0 - p1) + n0 + n1,
+        ))
+    return tuple(rows)
 
 
 def get_hermite_table() -> tuple[tuple[float, float, float, float, float, float, float, float], ...]:

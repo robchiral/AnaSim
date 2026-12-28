@@ -534,6 +534,15 @@ def pulse_ox_target_spo2(engine: SimulationEngine) -> float:
     return pulse_ox_methemoglobin_spo2(func_sao2, art_methb, mb_optical_dip=dip)
 
 
+def _mb_propofol_divisor(engine: SimulationEngine) -> float:
+    """Propofol EC50 divisor from methylene blue potentiation (clamped >= 0.5)."""
+    mb_ce = engine.state.methylene_blue_ce
+    if mb_ce <= 0.0:
+        return 1.0
+    scale = methylene_blue_propofol_ec50_scale(mb_ce)
+    return scale if scale > 0.5 else 0.5
+
+
 def loss_of_response(
     engine: SimulationEngine, *, ketamine: bool = True, dexmedetomidine: bool = True,
     dex_sedation: bool = True, include_non_drug: bool = True,
@@ -547,12 +556,7 @@ def loss_of_response(
     LOC sparing intact when primary hypnotics are present.
     """
     state = engine.state
-    mb_prop_scale = (
-        methylene_blue_propofol_ec50_scale(state.methylene_blue_ce)
-        if state.methylene_blue_ce > 0.0
-        else 1.0
-    )
-    prop_ce = PROPOFOL_LOC_TRANSFER * engine._pk_propofol.state.ce_response / max(0.5, mb_prop_scale)
+    prop_ce = PROPOFOL_LOC_TRANSFER * engine._pk_propofol.state.ce_response / _mb_propofol_divisor(engine)
     eto_ce = engine._pk_etomidate.state.ce
     midaz_ce = effective_midazolam_ce(engine)
     remim_ce = effective_remimazolam_ce(engine)
@@ -592,23 +596,26 @@ def _combine_coma_tolerance(engine: SimulationEngine, drug_tolerance: float) -> 
     )
 
 
-def noxious_hypnotic_ce(engine: SimulationEngine) -> float:
-    """Noxious-endpoint propofol-equivalent Ce including volatile-benzodiazepine synergy (Inagaki 1993 midazolam-halothane extended to sevoflurane and remimazolam) and MB potentiation."""
+def _response_hypnotic_ce(engine: SimulationEngine, *, airway_reflex: bool = False) -> float:
+    """Shared propofol-equivalent Ce for noxious or airway-reflex endpoints, preserving state overrides."""
     state = engine.state
-    mb_prop_scale = (
-        methylene_blue_propofol_ec50_scale(state.methylene_blue_ce)
-        if state.methylene_blue_ce > 0.0
-        else 1.0
-    )
-    if state.mac_sevo <= 0.0 and mb_prop_scale >= 1.0 - 1e-9:
+    mb_div = _mb_propofol_divisor(engine)
+    if not airway_reflex and state.mac_sevo <= 0.0 and mb_div >= 1.0 - 1e-9:
         return float(state.hypnotic_response_ce)
     prop_ce = engine._pk_propofol.state.ce_response
     eto_ce = engine._pk_etomidate.state.ce
     midaz_ce = effective_midazolam_ce(engine)
     remim_ce = effective_remimazolam_ce(engine)
-    if state.mac_sevo > 0.0 and midaz_ce <= 0.0 and remim_ce <= 0.0 and mb_prop_scale >= 1.0 - 1e-9:
+    if (
+        not airway_reflex
+        and state.mac_sevo > 0.0
+        and midaz_ce <= 0.0
+        and remim_ce <= 0.0
+        and mb_div >= 1.0 - 1e-9
+    ):
         return float(state.hypnotic_response_ce)
-    if eto_ce <= 0.0 and midaz_ce <= 0.0 and remim_ce <= 0.0:
+    no_adj = eto_ce <= 0.0 and midaz_ce <= 0.0 and remim_ce <= 0.0
+    if no_adj:
         expected_iv = prop_ce if prop_ce > 0.0 else 0.0
     else:
         expected_iv = float(hypnotic_equivalent(
@@ -618,14 +625,19 @@ def noxious_hypnotic_ce(engine: SimulationEngine) -> float:
     if abs(state.hypnotic_response_ce - expected_iv) > 1e-9:
         val = float(state.hypnotic_response_ce)
         return val if math.isfinite(val) and val > 0.0 else (1e9 if val > 0.0 else 0.0)
-    prop_eff = (prop_ce / max(0.5, mb_prop_scale)) if prop_ce > 0.0 else 0.0
-    if eto_ce <= 0.0 and midaz_ce <= 0.0 and remim_ce <= 0.0:
+    prop_eff = (prop_ce / mb_div) if prop_ce > 0.0 else 0.0
+    if no_adj:
         return float(prop_eff)
     return float(hypnotic_equivalent(
         prop_eff, eto_ce, midaz_ce, engine.midazolam_c50, engine.response.noxious_age_factor,
-        mac_sevo=state.mac_sevo, noxious=True,
+        mac_sevo=state.mac_sevo, noxious=not airway_reflex, airway_reflex=airway_reflex,
         ce_remimazolam=remim_ce, remimazolam_c50=engine.remimazolam_c50,
     ))
+
+
+def noxious_hypnotic_ce(engine: SimulationEngine) -> float:
+    """Noxious-endpoint propofol-equivalent Ce including volatile-benzodiazepine synergy and MB potentiation."""
+    return _response_hypnotic_ce(engine, airway_reflex=False)
 
 
 def stimulus_tolerance(
@@ -647,40 +659,8 @@ def stimulus_tolerance(
 
 
 def airway_reflex_hypnotic_ce(engine: SimulationEngine) -> float:
-    """Upper-airway/laryngeal reflex propofol-equivalent Ce (caps etomidate and remimazolam reflex suppression).
-
-    Etomidate (Erhan 2003; Uzun 2007) and remimazolam lack propofol's pharyngeal
-    and laryngeal reflex suppression, while preserving direct test overrides of
-    state.hypnotic_response_ce.
-    """
-    state = engine.state
-    mb_prop_scale = (
-        methylene_blue_propofol_ec50_scale(state.methylene_blue_ce)
-        if state.methylene_blue_ce > 0.0
-        else 1.0
-    )
-    prop_ce = engine._pk_propofol.state.ce_response
-    eto_ce = engine._pk_etomidate.state.ce
-    midaz_ce = effective_midazolam_ce(engine)
-    remim_ce = effective_remimazolam_ce(engine)
-    if eto_ce <= 0.0 and midaz_ce <= 0.0 and remim_ce <= 0.0:
-        expected_iv = prop_ce if prop_ce > 0.0 else 0.0
-    else:
-        expected_iv = float(hypnotic_equivalent(
-            prop_ce, eto_ce, midaz_ce, engine.midazolam_c50, engine.response.noxious_age_factor, noxious=True,
-            ce_remimazolam=remim_ce, remimazolam_c50=engine.remimazolam_c50,
-        ))
-    if abs(state.hypnotic_response_ce - expected_iv) > 1e-9:
-        val = float(state.hypnotic_response_ce)
-        return val if math.isfinite(val) and val > 0.0 else (1e9 if val > 0.0 else 0.0)
-    prop_eff = (prop_ce / max(0.5, mb_prop_scale)) if prop_ce > 0.0 else 0.0
-    if eto_ce <= 0.0 and midaz_ce <= 0.0 and remim_ce <= 0.0:
-        return float(prop_eff)
-    return float(hypnotic_equivalent(
-        prop_eff, eto_ce, midaz_ce, engine.midazolam_c50, engine.response.noxious_age_factor,
-        mac_sevo=state.mac_sevo, airway_reflex=True,
-        ce_remimazolam=remim_ce, remimazolam_c50=engine.remimazolam_c50,
-    ))
+    """Upper-airway/laryngeal reflex propofol-equivalent Ce (caps etomidate and remimazolam reflex suppression)."""
+    return _response_hypnotic_ce(engine, airway_reflex=True)
 
 
 def airway_reflex_tolerance(
@@ -714,13 +694,8 @@ def extubation_tolerance(engine: SimulationEngine) -> float:
     reactive Stage II airway reflexes.
     """
     state = engine.state
-    mb_prop_scale = (
-        methylene_blue_propofol_ec50_scale(state.methylene_blue_ce)
-        if state.methylene_blue_ce > 0.0
-        else 1.0
-    )
     prop_steady_raw = engine._pk_propofol.state.ce
-    prop_steady = (prop_steady_raw / max(0.5, mb_prop_scale)) if prop_steady_raw > 0.0 else 0.0
+    prop_steady = (prop_steady_raw / _mb_propofol_divisor(engine)) if prop_steady_raw > 0.0 else 0.0
     steady_hyp = float(hypnotic_equivalent(
         prop_steady,
         engine._pk_etomidate.state.ce,
@@ -807,12 +782,7 @@ def bis_hypnotic_inputs(engine: SimulationEngine) -> tuple[float, float, float, 
     hyp_ce = engine.state.hypnotic_ce
     if abs(hyp_ce - expected) > 1e-9:
         return _nonneg_drug_value(hyp_ce), 0.0, 0.0, 0.0, 0.0
-    mb_prop_scale = (
-        methylene_blue_propofol_ec50_scale(engine.state.methylene_blue_ce)
-        if engine.state.methylene_blue_ce > 0.0
-        else 1.0
-    )
-    prop_eff = (prop_raw / max(0.5, mb_prop_scale)) if prop_raw > 0.0 else 0.0
+    prop_eff = (prop_raw / _mb_propofol_divisor(engine)) if prop_raw > 0.0 else 0.0
     return (
         prop_eff,
         0.0,
@@ -845,9 +815,7 @@ def depth_monitor_inputs(
     midaz_raw = effective_midazolam_ce(engine)
     remim_raw = effective_remimazolam_ce(engine)
     remim_bis_raw = effective_remimazolam_bis_ce(engine)
-    mb_ce = state.methylene_blue_ce
-    mb_prop_scale = methylene_blue_propofol_ec50_scale(mb_ce) if mb_ce > 0.0 else 1.0
-    mb_div = mb_prop_scale if mb_prop_scale > 0.5 else 0.5
+    mb_div = _mb_propofol_divisor(engine)
 
     expected_bis = _expected_bis_hypnotic_ce(engine, prop_raw, eto_raw, midaz_raw, remim_bis_raw)
     hyp_ce = state.hypnotic_ce
@@ -884,7 +852,7 @@ def depth_monitor_inputs(
         ce_ketamine=ket_ce, ce_dex=dex_resp, include_dex_sedation=True,
     )
 
-    if (mac_sevo <= 0.0 or (midaz_raw <= 0.0 and remim_raw <= 0.0)) and mb_prop_scale >= 1.0 - 1e-9:
+    if (mac_sevo <= 0.0 or (midaz_raw <= 0.0 and remim_raw <= 0.0)) and mb_div >= 1.0 - 1e-9:
         nox_hyp = float(state.hypnotic_response_ce)
     else:
         expected_iv = (
@@ -956,19 +924,44 @@ def thermal_hypnotic_ce(engine: SimulationEngine) -> float:
     return propofol + etomidate + ketamine + bdz_thermal
 
 
+def metabolic_hypnotic_ce(engine: SimulationEngine) -> float:
+    """Propofol-equivalent Ce (mcg/mL) for resting VO2/VCO2 metabolic suppression.
+
+    Matches `thermal_hypnotic_ce` for all agents except remimazolam, which
+    spares peripheral thermoregulatory vasoconstriction (Lee 2022b; Choi 2025)
+    while suppressing resting VO2 and VCO2 similarly to propofol at surgical
+    anesthetic depth (Yarimizu 2026: VO2 -17.4% vs -17.6%, P=0.47; VCO2 -31.2%
+    vs -26.1%, P=0.59).
+    """
+    state = engine.state
+    prop_scale = PROPOFOL_BIS_C50_REF_40 / max(1e-6, engine.bis.c50_typical)
+    propofol = max(0.0, state.propofol_ce) * prop_scale
+    etomidate = (
+        max(0.0, state.etomidate_ce)
+        * PROPOFOL_LOSS_OF_RESPONSE
+        / ETOMIDATE_LOSS_OF_RESPONSE
+    )
+    midaz = effective_midazolam_ce(engine, state.midazolam_ce)
+    remim = effective_remimazolam_ce(engine, state.remimazolam_ce)
+    e_midaz = 1.80 * hill_function(midaz, 150.0, 1.0) if midaz > 0.0 else 0.0
+    e_remim = (
+        remim * (PROPOFOL_LOSS_OF_RESPONSE / max(0.10, engine.remimazolam_c50))
+        if remim > 0.0
+        else 0.0
+    )
+    ketamine = 0.25 * engine.thermal.tuning.depth_propofol_scale * max(0.0, state.ketamine_ce) / KETAMINE_MAC_EQUIVALENT
+    return propofol + etomidate + ketamine + e_midaz + e_remim
+
+
 def thermal_mac(engine: SimulationEngine) -> float:
     """Thermoregulatory MAC equivalent (N2O impairs thermoregulation half as much as sevoflurane)."""
     state = engine.state
     return max(0.0, state.mac_sevo) + 0.5 * max(0.0, state.mac_n2o)
 
 
-def _succinylcholine_phase2_exposure(engine: SimulationEngine) -> float:
-    return engine._pk_succinylcholine.phase2_exposure
-
-
 def _effective_phase2_fade(engine: SimulationEngine) -> float:
     """Phase II succinylcholine TOF fraction, including neostigmine antagonism once Phase I clears (Donati and Bevan 1985)."""
-    exposure = _succinylcholine_phase2_exposure(engine)
+    exposure = engine._pk_succinylcholine.phase2_exposure
     if exposure <= 32.0:
         return 1.0
     neo_occ = engine.tof_pd._neostigmine_occupancy()
@@ -1026,20 +1019,7 @@ def blood_viscosity_ratio(engine: SimulationEngine) -> float:
 
 def arterial_ph_and_ica(engine: SimulationEngine, bed: str = "upper") -> tuple[float, float]:
     """Return (arterial pH at 37 C, arterial ionized calcium mmol/L) for the requested bed."""
-    ecmo = engine.extracorporeal
-    if ecmo.is_arterial_support:
-        st = ecmo.state
-        ph = float(
-            st.coronary_ph_37 if bed == "coronary"
-            else (st.lower_body_ph_37 if bed == "lower" else st.upper_body_ph_37)
-        )
-    elif engine.resp.has_regional_arterial_pools:
-        ph = float(
-            engine.resp.coronary_arterial_gases[3] if bed == "coronary"
-            else (engine.resp.lower_arterial_gases[3] if bed == "lower" else engine.resp.upper_arterial_gases[3])
-        )
-    else:
-        ph = float(engine.resp.state.ph_37)
+    ph = float(regional_arterial_gases(engine, bed)[3])
     return ph, engine.hemo.fluids.arterial_ionized_calcium(ph)
 
 
@@ -1307,62 +1287,35 @@ def sync_pk_state(
     synced = engine._pk_synced
     sync_indexed = engine._pk_sync_indexed
     if active_indices is None:
-        for idx, model, ce_field, cp_field in sync_indexed:
-            pk_state = model.state
-            ce_val = pk_state.ce
-            cp_val = pk_state.c1
-            if ce_val or cp_val:
-                if ce_field is not None:
-                    setattr(state, ce_field, float(ce_val))
-                if cp_field is not None:
-                    setattr(state, cp_field, float(cp_val))
+        to_sync: object = range(len(sync_indexed))
+    elif not active_indices and not synced:
+        to_sync = ()
+    elif not synced:
+        to_sync = active_indices
+    elif not active_indices:
+        to_sync = tuple(synced)
+    elif all(idx in active_indices for idx in synced):
+        to_sync = active_indices
+    else:
+        to_sync = (*active_indices, *(idx for idx in tuple(synced) if idx not in active_indices))
+    for idx in to_sync:  # type: ignore[attr-defined]
+        _, model, ce_field, cp_field = sync_indexed[idx]
+        pk_state = model.state
+        ce_val = pk_state.ce
+        cp_val = pk_state.c1
+        if ce_val or cp_val:
+            if ce_field is not None:
+                setattr(state, ce_field, float(ce_val))
+            if cp_field is not None:
+                setattr(state, cp_field, float(cp_val))
+            if idx not in synced:
                 synced.add(idx)
-            elif idx in synced:
-                if ce_field is not None and getattr(state, ce_field):
-                    setattr(state, ce_field, 0.0)
-                if cp_field is not None and getattr(state, cp_field):
-                    setattr(state, cp_field, 0.0)
-                synced.discard(idx)
-    elif active_indices or synced:
-        seen_synced = 0
-        for idx in active_indices:
-            _, model, ce_field, cp_field = sync_indexed[idx]
-            pk_state = model.state
-            ce_val = pk_state.ce
-            cp_val = pk_state.c1
-            if ce_val or cp_val:
-                if ce_field is not None:
-                    setattr(state, ce_field, float(ce_val))
-                if cp_field is not None:
-                    setattr(state, cp_field, float(cp_val))
-                if idx not in synced:
-                    synced.add(idx)
-                seen_synced += 1
-            elif idx in synced:
-                if ce_field is not None and getattr(state, ce_field):
-                    setattr(state, ce_field, 0.0)
-                if cp_field is not None and getattr(state, cp_field):
-                    setattr(state, cp_field, 0.0)
-                synced.discard(idx)
-        if seen_synced < len(synced):
-            for idx in tuple(synced):
-                if idx in active_indices:
-                    continue
-                _, model, ce_field, cp_field = sync_indexed[idx]
-                pk_state = model.state
-                ce_val = pk_state.ce
-                cp_val = pk_state.c1
-                if ce_val or cp_val:
-                    if ce_field is not None:
-                        setattr(state, ce_field, float(ce_val))
-                    if cp_field is not None:
-                        setattr(state, cp_field, float(cp_val))
-                else:
-                    if ce_field is not None and getattr(state, ce_field):
-                        setattr(state, ce_field, 0.0)
-                    if cp_field is not None and getattr(state, cp_field):
-                        setattr(state, cp_field, 0.0)
-                    synced.discard(idx)
+        elif idx in synced:
+            if ce_field is not None and getattr(state, ce_field):
+                setattr(state, ce_field, 0.0)
+            if cp_field is not None and getattr(state, cp_field):
+                setattr(state, cp_field, 0.0)
+            synced.discard(idx)
     tof_pd = engine.tof_pd
     tof_pd.neostigmine_ce = engine._pk_neostigmine.state.ce_nmj
     state.roc_ce = tof_pd.ce
@@ -1406,7 +1359,6 @@ def sync_pk_state(
     )
     if not (
         live_step
-        and engine._nmb_idle_clean
         and state.roc_ce <= 1e-9
         and tof_pd.ce_t1 <= 1e-9
         and tof_pd.neostigmine_ce <= 1e-9
@@ -1471,15 +1423,6 @@ def sync_neuromuscular_state(engine: SimulationEngine) -> None:
     dant_t1 = dantrolene_twitch_fraction(s.dantrolene_ce) if s.dantrolene_ce > 0.0 else 1.0
     mg_t1 = magnesium_muscle_strength(eff_mg)
     s.twitch = 100.0 * roc_t1 * sux_t1 * phase2_t1 * dant_t1 * mg_t1
-    engine._nmb_idle_clean = (
-        s.roc_ce <= 1e-9
-        and ce_t1 <= 1e-9
-        and neo_ce <= 1e-9
-        and s.succinylcholine_ce <= 0.0
-        and s.dantrolene_ce <= 0.0
-        and engine._pk_succinylcholine.phase2_exposure <= 32.0
-        and s.tof == 100.0
-    )
 
 
 def sync_gas_supply(engine: SimulationEngine) -> None:
@@ -1496,9 +1439,6 @@ def sync_gas_supply(engine: SimulationEngine) -> None:
     state.air_cylinder_psig = air.cylinder_pressure_psig
     state.n2o_cylinder_psig = n2o.cylinder_pressure_psig
     state.o2_cylinder_l = o2.cylinder_volume_l
-    state.air_cylinder_l = air.cylinder_volume_l
-    state.n2o_cylinder_l = n2o.cylinder_volume_l
-    state.o2_supply_source = o2.active_source
     state.vent_drive_gas_l_min = gs.last_drive_gas_l_min
 
 
@@ -1649,50 +1589,19 @@ def cached_st_analyzable_scale(
     hemo_state: HemoState,
     sodium_block: float | None = None,
 ) -> float:
-    """Return cached st_analyzable_scale for the current conduction/rhythm state."""
+    """Return st_analyzable_scale for the current conduction/rhythm state."""
     hemo = engine.hemo
     sb = engine.toxicity.conduction_block if sodium_block is None else sodium_block
-    adeno_paused = hemo.adenosine_av_block >= hemo.config.adenosine_pause_threshold
-    zero_hr = hemo_state.hr <= 0.0
-    st_key = (
+    return st_analyzable_scale(
         hemo_state.rhythm_type,
         hemo.coronary.energy_failure,
         sb,
         hemo.hyperkalemia_block,
         hemo.magnesium_block,
-        hemo_state.paced_capture and hemo_state.paced_mode != "aai",
-        adeno_paused,
-        zero_hr,
-    )
-    cached = engine._st_scale_cache
-    if cached is not None and cached[0] == st_key:
-        return cached[1]
-    st_scale = st_analyzable_scale(
-        st_key[0], st_key[1], st_key[2], st_key[3], st_key[4],
-        paced_wide_qrs=st_key[5],
+        paced_wide_qrs=hemo_state.paced_capture and hemo_state.paced_mode != "aai",
         adenosine_av_block=hemo.adenosine_av_block,
         hr=hemo_state.hr,
     )
-    engine._st_scale_cache = (st_key, st_scale)
-    return st_scale
-
-
-def _projected_st_depression(hemo, hemo_state: HemoState, engine: SimulationEngine | None = None) -> float:
-    if engine is not None:
-        st_scale = cached_st_analyzable_scale(engine, hemo_state, sodium_block=hemo.sodium_block)
-    else:
-        paced_wide = hemo_state.paced_capture and hemo_state.paced_mode != "aai"
-        st_scale = st_analyzable_scale(
-            hemo_state.rhythm_type,
-            hemo.coronary.energy_failure,
-            hemo.sodium_block,
-            hemo.hyperkalemia_block,
-            hemo.magnesium_block,
-            paced_wide_qrs=paced_wide,
-            adenosine_av_block=hemo.adenosine_av_block,
-            hr=hemo_state.hr,
-        )
-    return hemo.coronary.st_depression_mv * st_scale
 
 
 def project_coronary_state(engine: SimulationEngine, hemo_state: HemoState) -> None:
@@ -1701,7 +1610,9 @@ def project_coronary_state(engine: SimulationEngine, hemo_state: HemoState) -> N
     coronary = engine.hemo.coronary
     state.myocardial_ischemia = float(coronary.ischemia)
     state.coronary_supply_demand_ratio = float(coronary.supply_demand_ratio)
-    state.st_depression_mv = _projected_st_depression(engine.hemo, hemo_state, engine)
+    state.st_depression_mv = coronary.st_depression_mv * cached_st_analyzable_scale(
+        engine, hemo_state, sodium_block=engine.hemo.sodium_block,
+    )
 
 
 def project_arterial_chemistry(engine: SimulationEngine, *, upper_ica: float | None = None) -> None:
@@ -1709,8 +1620,6 @@ def project_arterial_chemistry(engine: SimulationEngine, *, upper_ica: float | N
     state = engine.state
     fluids = engine.hemo.fluids
     state.lactate = float(engine.lactate.arterial_concentration)
-    state.acetate = float(fluids.arterial_acetate)
-    state.gluconate = float(fluids.arterial_gluconate)
     state.sodium = float(fluids.arterial_sodium)
     state.potassium = float(fluids.arterial_potassium)
     state.chloride = float(fluids.arterial_chloride)
@@ -1730,13 +1639,32 @@ def project_neuraxial(engine: SimulationEngine) -> None:
     """Copy active neuraxial block levels and epidural catheter state into public state."""
     state = engine.state
     nx = engine.neuraxial
-    state.neuraxial_mode = str(nx.last_mode)
     state.neuraxial_sensory_level = float(nx.sensory_level)
     state.neuraxial_sensory_label = str(nx.sensory_label)
-    state.neuraxial_motor_label = str(nx.motor_label)
     state.neuraxial_bromage = int(nx.bromage_score)
     state.epidural_catheter = bool(nx.epidural_catheter)
     state.epidural_infusion_ml_hr = float(nx.epidural_infusion_ml_hr)
+
+
+def project_one_lung(engine: SimulationEngine) -> None:
+    """Copy ETT depth and one-lung isolation telemetry into public state."""
+    state = engine.state
+    ol = engine.one_lung
+    state.ett_depth_cm = float(ol.ett_depth_cm)
+    state.ett_tip_to_carina_cm = float(ol.ett_tip_to_carina_cm)
+    state.lung_isolation_mode = ol.lung_isolation_mode
+    state.isolated_lung = ol.isolated_lung
+    state.nondep_cpap_cmh2o = float(ol.delivered_nondep_cpap_cmh2o)
+    state.olv_shunt_fraction = float(ol.olv_shunt_fraction)
+
+
+def project_tamponade(engine: SimulationEngine) -> None:
+    """Copy pericardial effusion and tamponade hemodynamic telemetry into public state."""
+    state = engine.state
+    tamp = engine.tamponade
+    state.pericardial_volume_ml = float(tamp.effusion_ml)
+    state.pericardial_pressure_mmhg = float(tamp.pericardial_pressure_mmhg)
+    state.pulsus_paradoxus_mmhg = float(tamp.pulsus_paradoxus_mmhg)
 
 
 def sync_thermal_metabolism(engine: SimulationEngine) -> None:
@@ -1746,6 +1674,7 @@ def sync_thermal_metabolism(engine: SimulationEngine) -> None:
         thermal_hypnotic_ce(engine),
         thermal_mac(engine),
         ce_dex=engine._pk_dexmedetomidine.state.ce_response,
+        met_prop_ce=metabolic_hypnotic_ce(engine),
     )
     engine.thermal.metabolic_factor *= engine.toxicity.metabolic_factor
     engine.thermal.metabolic_factor += (
@@ -1770,45 +1699,25 @@ def project_extracorporeal(engine: SimulationEngine) -> None:
         state.ecmo_co2_removal = st.co2_removal_ml_min
         state.cpb_reservoir_ml = st.reservoir_volume_ml if is_cpb else 0.0
         state.cpb_cross_clamp = st.aortic_cross_clamp
-        state.cpb_cardioplegia_protocol = st.cardioplegia_protocol
-        state.cpb_cardioplegia_route = st.cardioplegia_route
-        state.cpb_cardioplegia_active = st.cardioplegia_active_infusion if is_cpb else False
         state.cpb_cardioplegia_protection = st.cardioplegia_protection if is_cpb else 0.0
-        state.cpb_cardioplegia_redose_due_s = st.cardioplegia_redose_due_s if is_cpb else 0.0
         state.cpb_cs_pressure = st.coronary_sinus_pressure_mmhg if is_cpb else 0.0
-        state.cpb_myocardial_temp_c = effective_myocardial_temp_c(engine)
-        state.ecmo_outlet_temp_c = st.arterial_outlet_temp_c if st.heater_cooler_on else state.temp_c
-        state.ecmo_venous_suction_alarm = st.venous_suction_alarm
-        state.ecmo_rewarm_gradient_alarm = st.rewarming_gradient_alarm
-        state.post_cpb_vasoplegia = st.post_cpb_vasoplegia
-        if ecmo.is_arterial_support:
-            state.upper_sao2 = st.upper_body_sao2
-            state.lower_sao2 = st.lower_body_sao2
-            return
-    else:
-        if state.ecmo_mode != "none":
-            state.ecmo_mode = "none"
-            state.ecmo_flow = 0.0
-            state.ecmo_sweep = 0.0
-            state.ecmo_recirculation = 0.0
-            state.ecmo_o2_transfer = 0.0
-            state.ecmo_co2_removal = 0.0
-            state.cpb_reservoir_ml = 0.0
-            state.cpb_cross_clamp = False
-            state.cpb_cardioplegia_active = False
-            state.cpb_cardioplegia_protection = 0.0
-            state.cpb_cardioplegia_redose_due_s = 0.0
-            state.cpb_cs_pressure = 0.0
-            state.ecmo_venous_suction_alarm = False
-            state.ecmo_rewarm_gradient_alarm = False
-        if state.cpb_cardioplegia_protocol != st.cardioplegia_protocol:
-            state.cpb_cardioplegia_protocol = st.cardioplegia_protocol
-        if state.cpb_cardioplegia_route != st.cardioplegia_route:
-            state.cpb_cardioplegia_route = st.cardioplegia_route
-        state.cpb_myocardial_temp_c = effective_myocardial_temp_c(engine)
-        state.ecmo_outlet_temp_c = state.temp_c
-        state.post_cpb_vasoplegia = st.post_cpb_vasoplegia
-    if engine.resp.has_regional_arterial_pools:
+    elif state.ecmo_mode != "none":
+        state.ecmo_mode = "none"
+        state.ecmo_flow = 0.0
+        state.ecmo_sweep = 0.0
+        state.ecmo_recirculation = 0.0
+        state.ecmo_o2_transfer = 0.0
+        state.ecmo_co2_removal = 0.0
+        state.cpb_reservoir_ml = 0.0
+        state.cpb_cross_clamp = False
+        state.cpb_cardioplegia_protection = 0.0
+        state.cpb_cs_pressure = 0.0
+    state.cpb_myocardial_temp_c = effective_myocardial_temp_c(engine)
+    state.post_cpb_vasoplegia = st.post_cpb_vasoplegia
+    if ecmo.is_active and ecmo.is_arterial_support:
+        state.upper_sao2 = st.upper_body_sao2
+        state.lower_sao2 = st.lower_body_sao2
+    elif engine.resp.has_regional_arterial_pools:
         state.upper_sao2 = engine.resp.upper_arterial_gases[0]
         state.lower_sao2 = engine.resp.lower_arterial_gases[0]
     else:
@@ -1839,14 +1748,8 @@ def project_hemodynamics(engine: SimulationEngine, hemo_state: HemoState) -> Non
     state.cpr_rate = hemo.cpr_rate
     state.cpr_depth_cm = hemo.cpr_depth_cm
     state.cpr_recoil = hemo.cpr_recoil
-    state.shock_energy_j = engine.defibrillator.energy_j
-    pacer = engine.pacemaker
-    state.pacing_mode = pacer.mode
-    state.pacing_route = pacer.route
-    state.pacing_rate = pacer.rate_bpm
-    state.pacing_output_ma = pacer.output_ma
+    state.pacing_mode = engine.pacemaker.mode
     state.pacing_capture = hemo_state.paced_capture
-    state.pacing_threshold_ma = pacer.status.threshold_ma
     state.blood_volume = hemo.blood_volume
     hct_now = hemo.get_hematocrit()
     hemo_hb = hemo.hb_conc
@@ -1919,23 +1822,11 @@ def _project_respiratory_observables(engine: SimulationEngine, snapshot: Physiol
     state.oral_airway = crisis.oral_airway
     state.two_hand_mask = crisis.two_hand_mask
     state.pneumothorax_pressure = engine.pneumothorax.pleural_pressure_mmhg
-    state.pneumothorax_decompressed = engine.pneumothorax.decompressed
     state.pneumoperitoneum_iap = engine.pneumoperitoneum.iap_mmhg
     state.pe_obstruction = engine.embolism.pe_obstruction
     state.vae_air_ml = engine.embolism.vae_air_ml
-    ol = engine.one_lung
-    state.ett_depth_cm = float(ol.ett_depth_cm)
-    state.ett_tip_to_carina_cm = float(ol.ett_tip_to_carina_cm)
-    state.lung_isolation_mode = ol.lung_isolation_mode
-    state.isolated_lung = ol.isolated_lung
-    state.nondep_cpap_cmh2o = float(ol.delivered_nondep_cpap_cmh2o)
-    state.olv_shunt_fraction = float(ol.olv_shunt_fraction)
-    tamp = engine.tamponade
-    state.tamponade_active = bool(tamp.active)
-    state.pericardial_volume_ml = float(tamp.effusion_ml)
-    state.pericardial_pressure_mmhg = float(tamp.pericardial_pressure_mmhg)
-    state.pulsus_paradoxus_mmhg = float(tamp.pulsus_paradoxus_mmhg)
-    state.tamponade_drained = bool(tamp.drained)
+    project_one_lung(engine)
+    project_tamponade(engine)
     project_neuraxial(engine)
     state.pit = snapshot.pit_estimate
     state.paw = snapshot.paw_display
@@ -2487,7 +2378,6 @@ def _pit_paw_baseline(engine: SimulationEngine) -> float:
         + CMH2O_TO_MMHG * hemo_cfg.paw_transmission * trans_scale * engine.current_mean_paw
         + engine.pneumothorax.mediastinal_pit_mmhg
         + engine.pneumoperitoneum.pit_add_mmhg
-        + engine.hemo.trend_pit_add_mmhg
     )
 
 
@@ -2854,7 +2744,13 @@ def step_coronary_from_state(
     else:
         coronary_po2 = float(engine.resp.state.p_arterial_o2)
     coronary = hemo.coronary
-    before = (coronary.ischemia, coronary.shock_stunning, coronary.injury, coronary.energy_failure)
+    before = (
+        coronary.ischemia,
+        coronary.ischemic_stunning,
+        coronary.shock_stunning,
+        coronary.injury,
+        coronary.energy_failure,
+    )
     coronary_temp = effective_myocardial_temp_c(engine)
     cpg_prot = ecmo.state.cardioplegia_protection if ecmo.is_cpb else 1.0
     # Use transmural LV back-pressure so positive pleural and abdominal pressures
@@ -2881,7 +2777,13 @@ def step_coronary_from_state(
         adenosine_hyperemia=hemo.adenosine_coronary_hyperemia,
         lv_pressure_add_mmhg=hemo.as_peak_gradient_mmhg,
     )
-    after = (coronary.ischemia, coronary.shock_stunning, coronary.injury, coronary.energy_failure)
+    after = (
+        coronary.ischemia,
+        coronary.ischemic_stunning,
+        coronary.shock_stunning,
+        coronary.injury,
+        coronary.energy_failure,
+    )
     if (
         after != before
         and (
@@ -2889,6 +2791,7 @@ def step_coronary_from_state(
             or abs(after[1] - before[1]) > 1e-6
             or abs(after[2] - before[2]) > 1e-6
             or abs(after[3] - before[3]) > 1e-6
+            or abs(after[4] - before[4]) > 1e-6
         )
     ):
         if invalidate_cache:

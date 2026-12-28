@@ -134,19 +134,7 @@ class VolatilePK:
             max(0.0, float(hepatic_clearance_l_min)) * ffm_scale * self.patient.hepatic_function
         )
 
-        self.state = VolatileState()
-        self.frc = patient.functional_residual_capacity()
-        self._temp_c = float(patient.baseline_temp)
-        self.last_blood_uptake_l_min = 0.0
-        self.last_metabolism_l_min = 0.0
-        self.cumulative_metabolized_l = 0.0
-        self.last_exhaust_fraction = 0.0
-        self._last_p_pa: float | None = None
-        self._recorded_fi_agent: float | None = None
-        self._mac_temp_cache_key: tuple[float, float] | None = None
-        self._mac_temp_cache_val = self.mac_age
-        self._lbg_temp_cache_key: tuple[float, float] | None = None
-        self._lbg_temp_cache_val = self.lambda_b_g
+        self.reset()
 
     def reset(self) -> None:
         """Clear volatile anesthetic compartments and exchange history."""
@@ -154,14 +142,13 @@ class VolatilePK:
         self.frc = self.patient.functional_residual_capacity()
         self._temp_c = float(self.patient.baseline_temp)
         self.last_blood_uptake_l_min = 0.0
-        self.last_metabolism_l_min = 0.0
         self.cumulative_metabolized_l = 0.0
         self.last_exhaust_fraction = 0.0
-        self._last_p_pa = None
-        self._recorded_fi_agent = None
-        self._mac_temp_cache_key = None
+        self._last_p_pa: float | None = None
+        self._recorded_fi_agent: float | None = None
+        self._mac_temp_cache_key: tuple[float, float] | None = None
         self._mac_temp_cache_val = self.mac_age
-        self._lbg_temp_cache_key = None
+        self._lbg_temp_cache_key: tuple[float, float] | None = None
         self._lbg_temp_cache_val = self.lambda_b_g
 
     def flow_fractions(self, cardiac_output_l: float) -> tuple[float, float, float]:
@@ -696,7 +683,6 @@ class VolatilePK:
         state = self.state
         state.p_ds = state.p_et = state.p_ven = state.p_art = state.p_art_upper = state.p_art_lower = state.mac = 0.0
         self.last_blood_uptake_l_min = 0.0
-        self.last_metabolism_l_min = 0.0
         self.last_exhaust_fraction = 0.0
         self._last_p_pa = None
 
@@ -789,8 +775,6 @@ class VolatilePK:
         dt_min = dt / 60.0
         blood_rate = result.blood_uptake_btps_l / dt_min if dt_min > 0.0 else 0.0
         self.last_blood_uptake_l_min = blood_rate if math.isfinite(blood_rate) else 0.0
-        met_rate = result.metabolized_btps_l / dt_min if dt_min > 0.0 else 0.0
-        self.last_metabolism_l_min = met_rate if math.isfinite(met_rate) else 0.0
         if math.isfinite(result.metabolized_btps_l):
             self.cumulative_metabolized_l += result.metabolized_btps_l
         self.last_exhaust_fraction = result.exhaust_fraction

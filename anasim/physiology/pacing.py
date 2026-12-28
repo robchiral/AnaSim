@@ -81,7 +81,6 @@ class CardiacPacemaker:
         self._last_intrinsic_rhythm: RhythmType | None = None
         self._competition_threshold: float | None = None
         self._competition_vulnerability: float = 0.0
-        self._last_off_threshold_key: tuple[object, ...] | None = None
 
     @property
     def is_on(self) -> bool:
@@ -141,7 +140,6 @@ class CardiacPacemaker:
         self.rate_bpm = new_rate
         self.output_ma = new_output
         self._unpaced_rate_bpm = new_rate
-        self._last_off_threshold_key = None
         if self.mode == "off":
             self._competition_threshold = None
             self._competition_vulnerability = 0.0
@@ -182,17 +180,6 @@ class CardiacPacemaker:
             + temp_c
             + base_excess
         ):
-            if (
-                ischemia <= 0.0
-                and hypoxia <= 0.0
-                and energy_failure <= 0.0
-                and hyperkalemia_block <= 0.0
-                and sodium_block <= 0.0
-                and magnesium_block <= 0.0
-                and temp_c >= 34.0
-                and -2.0 <= base_excess <= 2.0
-            ):
-                return base
             isch = clamp01(ischemia)
             hyp = clamp01(hypoxia)
             ef = clamp01(energy_failure)
@@ -210,17 +197,17 @@ class CardiacPacemaker:
             mg = clamp01(magnesium_block) if math.isfinite(magnesium_block) else (1.0 if magnesium_block > 0.0 else 0.0)
             t_c = clamp_finite(float(temp_c), 15.0, 42.0, 37.0)
             be = float(base_excess) if math.isfinite(base_excess) else (100.0 if (be_val := float(base_excess)) == math.inf or be_val == -math.inf else 0.0)
-            if (
-                isch <= 0.0
-                and hyp <= 0.0
-                and ef <= 0.0
-                and hk <= 0.0
-                and sb <= 0.0
-                and mg <= 0.0
-                and t_c >= 34.0
-                and -2.0 <= be <= 2.0
-            ):
-                return base
+        if (
+            isch <= 0.0
+            and hyp <= 0.0
+            and ef <= 0.0
+            and hk <= 0.0
+            and sb <= 0.0
+            and mg <= 0.0
+            and t_c >= 34.0
+            and -2.0 <= be <= 2.0
+        ):
+            return base
         # Hughes 1975 (canine): metabolic acidosis and alkalosis (BE +-15 mEq/L) both elevate
         # ventricular capture threshold symmetrically (~+56% voltage); scaled conservatively
         # so metabolic acidemia does not double-count concurrent hyperkalemia_block.
@@ -250,6 +237,36 @@ class CardiacPacemaker:
         t = clamp_finite(float(temp_c), 15.0, 37.0, 37.0)
         erp_ms = 260.0 * (1.0 + 0.075 * max(0.0, 37.0 - t))
         return 60000.0 / erp_ms
+
+    def _step_sv_and_discomfort(
+        self,
+        target_sv_mult: float,
+        raw_discomfort: float,
+        dt: float | None,
+        *,
+        captured: bool,
+    ) -> tuple[float, float]:
+        """Advance smoothed SV multiplier and transcutaneous discomfort over dt."""
+        if dt is None:
+            self._smoothed_sv_mult = target_sv_mult
+            self._sv_transition_active = captured
+            self._smoothed_discomfort = raw_discomfort
+        elif math.isfinite(dt) and dt > 0.0:
+            if self._sv_transition_active:
+                self._smoothed_sv_mult += (target_sv_mult - self._smoothed_sv_mult) * -math.expm1(-dt / 2.5)
+                if not captured and abs(target_sv_mult - self._smoothed_sv_mult) < 1e-6:
+                    self._smoothed_sv_mult = target_sv_mult
+                    self._sv_transition_active = False
+            else:
+                self._smoothed_sv_mult = target_sv_mult
+            if raw_discomfort != self._smoothed_discomfort:
+                tau_d = 5.0 if raw_discomfort > self._smoothed_discomfort else 35.0
+                self._smoothed_discomfort += (raw_discomfort - self._smoothed_discomfort) * -math.expm1(-dt / tau_d)
+                if raw_discomfort == 0.0 and self._smoothed_discomfort < 1e-6:
+                    self._smoothed_discomfort = 0.0
+        elif not self._sv_transition_active:
+            self._smoothed_sv_mult = target_sv_mult
+        return self._smoothed_sv_mult, self._smoothed_discomfort
 
     def evaluate(
         self,
@@ -297,26 +314,8 @@ class CardiacPacemaker:
             if rhythm_changed_to_arrhythmia:
                 self._smoothed_sv_mult = base_sv
                 self._sv_transition_active = False
-            if dt is None:
-                self._smoothed_discomfort = 0.0
-                self._smoothed_sv_mult = base_sv
-                self._sv_transition_active = False
-            elif math.isfinite(dt) and dt > 0.0:
-                if self._smoothed_discomfort > 0.0:
-                    self._smoothed_discomfort *= math.exp(-dt / 35.0)
-                    if self._smoothed_discomfort < 1e-6:
-                        self._smoothed_discomfort = 0.0
-                if self._sv_transition_active:
-                    self._smoothed_sv_mult += (base_sv - self._smoothed_sv_mult) * -math.expm1(-dt / 2.5)
-                    if abs(base_sv - self._smoothed_sv_mult) < 1e-6:
-                        self._smoothed_sv_mult = base_sv
-                        self._sv_transition_active = False
-                else:
-                    self._smoothed_sv_mult = base_sv
-            elif not self._sv_transition_active:
-                self._smoothed_sv_mult = base_sv
+            sv_mult, discomfort = self._step_sv_and_discomfort(base_sv, 0.0, dt, captured=False)
             self._last_intrinsic_rhythm = intrinsic_rhythm
-            discomfort = self._smoothed_discomfort
             st = self.status
             if st.mode == "off":
                 st.route = self.route
@@ -324,7 +323,7 @@ class CardiacPacemaker:
                 st.output_ma = self.output_ma
                 st.threshold_ma = threshold
                 st.discomfort_stress = discomfort
-                st.sv_multiplier = self._smoothed_sv_mult
+                st.sv_multiplier = sv_mult
                 return st
             self.status = PacingStatus(
                 mode="off",
@@ -333,7 +332,7 @@ class CardiacPacemaker:
                 output_ma=self.output_ma,
                 threshold_ma=threshold,
                 discomfort_stress=discomfort,
-                sv_multiplier=self._smoothed_sv_mult,
+                sv_multiplier=sv_mult,
             )
             return self.status
 
@@ -503,22 +502,6 @@ class CardiacPacemaker:
             if rhythm_changed_to_arrhythmia:
                 self._smoothed_sv_mult = base_sv
                 self._sv_transition_active = False
-        if dt is None:
-            self._smoothed_sv_mult = target_sv_mult
-            self._sv_transition_active = captured
-        elif math.isfinite(dt) and dt > 0.0:
-            if self._sv_transition_active:
-                self._smoothed_sv_mult += (target_sv_mult - self._smoothed_sv_mult) * -math.expm1(-dt / 2.5)
-                if not captured and abs(target_sv_mult - self._smoothed_sv_mult) < 1e-6:
-                    self._smoothed_sv_mult = target_sv_mult
-                    self._sv_transition_active = False
-            else:
-                self._smoothed_sv_mult = target_sv_mult
-        elif not self._sv_transition_active:
-            self._smoothed_sv_mult = target_sv_mult
-        self._last_intrinsic_rhythm = intrinsic_rhythm
-        sv_mult = self._smoothed_sv_mult
-
         # Zoll 1985: conscious transcutaneous pacing produces skeletal-muscle discomfort
         # proportional to current output when not sedated/analgesed; smooth over a brief
         # autonomic time constant so demand sensing does not chatter step-to-step.
@@ -526,15 +509,10 @@ class CardiacPacemaker:
         if self.route == "transcutaneous" and delivering_spikes and self.output_ma >= 20.0:
             intensity = clamp01((self.output_ma - 20.0) / 70.0)
             raw_discomfort = intensity * clamp01(1.0 - tol_safe)
-        if dt is None:
-            self._smoothed_discomfort = raw_discomfort
-            discomfort = raw_discomfort
-        elif math.isfinite(dt) and dt > 0.0:
-            tau_d = 5.0 if raw_discomfort > self._smoothed_discomfort else 35.0
-            self._smoothed_discomfort += (raw_discomfort - self._smoothed_discomfort) * -math.expm1(-dt / tau_d)
-            discomfort = self._smoothed_discomfort
-        else:
-            discomfort = self._smoothed_discomfort
+        sv_mult, discomfort = self._step_sv_and_discomfort(
+            target_sv_mult, raw_discomfort, dt, captured=captured,
+        )
+        self._last_intrinsic_rhythm = intrinsic_rhythm
 
         self.status = PacingStatus(
             mode=mode,
@@ -556,10 +534,10 @@ class CardiacPacemaker:
         )
         return self.status
 
-    def step_unpaced_spikes(self, dt: float) -> int:
-        """Advance free-running pacer clock for non-captured spikes; returns count of spikes emitted."""
+    def step_unpaced_spike(self, dt: float) -> bool:
+        """Advance free-running pacer clock for non-captured spikes on the ECG; returns True on spike."""
         if not math.isfinite(dt) or dt <= 0.0:
-            return 0
+            return False
         unpaced_rate = self._unpaced_rate_bpm if self._unpaced_rate_bpm > 0.0 else self.rate_bpm
         if (
             not self.status.delivering_spikes
@@ -567,19 +545,15 @@ class CardiacPacemaker:
             or unpaced_rate <= 0.0
         ):
             self._spike_elapsed_s = 0.0
-            return 0
+            return False
         period = 60.0 / unpaced_rate
         self._spike_elapsed_s += dt
         eps = 1e-9 * max(1.0, period)
         if self._spike_elapsed_s + eps >= period:
             count = int((self._spike_elapsed_s + eps) // period)
             self._spike_elapsed_s = max(0.0, self._spike_elapsed_s - count * period)
-            return count
-        return 0
-
-    def step_unpaced_spike(self, dt: float) -> bool:
-        """Advance free-running pacer clock for non-captured spikes on the ECG; returns True on spike."""
-        return self.step_unpaced_spikes(dt) > 0
+            return count > 0
+        return False
 
     @property
     def atrial_capture(self) -> bool:

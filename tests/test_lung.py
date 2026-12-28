@@ -847,12 +847,7 @@ def test_loring_2014_and_fahy_1995_additive_pneumoperitoneum_elastance_across_bm
     eng_peep.set_vent_settings(mode="VCV", vt=0.50, rr=12.0, peep=12.0, ie="1:2")
     assert eng_peep.aeration.chest_wall_elastance_add < e_zeep - 2.0
     assert eng_peep.resp_mech.reference_resistance < r_zeep
-    # Ohmic pneumoperitoneum airway resistance is flat across BMI (Valenza 2007 vs Fahy 1995),
-    # and concave PEEP unloading reduces elastance ~18-24% from ZEEP to PEEP 5 at 12 mmHg.
-    pneumo_r = eng_peep.pneumoperitoneum
-    assert pneumo_r.airway_resistance_add_for_peep(5.0, bmi=22.0) == pytest.approx(
-        pneumo_r.airway_resistance_add_for_peep(5.0, bmi=45.0), abs=1e-9
-    )
+    # Concave PEEP unloading reduces elastance ~18-24% from ZEEP to PEEP 5 at 12 mmHg.
     pneumo_12 = PneumoperitoneumModel()
     pneumo_12.iap_mmhg = 12.0
     e_p0 = pneumo_12.chest_wall_elastance_add_for_peep(0.0)

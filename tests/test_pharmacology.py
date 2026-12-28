@@ -118,33 +118,33 @@ def test_eleveld_reference_adult_and_opioid_covariate_match_publication():
 
 
 @pytest.mark.clinical
-def test_propofol_half_time_is_context_sensitive(patient):
+def test_propofol_half_time_is_context_sensitive(patient, measure_decay):
     """Hughes 1992: propofol CSHT is 10-40 min after 2 h and rises with duration."""
     model = PropofolPKEleveld(patient)
     rate = 10.0 * patient.weight / 3600.0
     _infuse(model, 2 * 3600, rate)
-    two_hours = model.simulate_decay(target_fraction=0.5, max_seconds=3600)
+    two_hours = measure_decay(model, target_fraction=0.5, max_seconds=3600)
     _infuse(model, 2 * 3600, rate)
-    four_hours = model.simulate_decay(target_fraction=0.5, max_seconds=3600)
+    four_hours = measure_decay(model, target_fraction=0.5, max_seconds=3600)
     assert 6 < two_hours < 45
     assert four_hours > two_hours
 
 
 @pytest.mark.invariant
-def test_decay_prediction_preserves_basal_input_and_reports_first_crossing(patient):
+def test_decay_prediction_preserves_basal_input_and_reports_first_crossing(patient, measure_decay):
     model = MammillaryPK(v1=1.0, cl1=1.0, ke0=1.0, basal_input_rate=1.0 / 60.0)
     model.state.c1 = model.state.ce = 3.0
     initial = model.state_vector()
     # Ce(t) = 1 + 2(1 + t) exp(-t), with t in minutes. Ce reaches 1.5
     # after 161.56 seconds; basal input keeps it above 1 indefinitely.
-    assert model.simulate_decay(max_seconds=600) == 162.0 / 60.0
-    assert model.simulate_decay(target_fraction=0.25, max_seconds=600) == 10.0
+    assert measure_decay(model, max_seconds=600) == 162.0 / 60.0
+    assert measure_decay(model, target_fraction=0.25, max_seconds=600) == 10.0
     np.testing.assert_array_equal(model.state_vector(), initial)
 
     redist = MammillaryPK(v1=1.0, cl1=0.05, ke0=4.0, v2=10.0, cl2=0.2)
     redist.set_state_vector([0.0, 4.0, 1.0])
     # Ce drops below 0.5 at 12 s, then rises above 1 as peripheral drug returns.
-    assert redist.simulate_decay(max_seconds=120) == 12 / 60
+    assert measure_decay(redist, max_seconds=120) == 12 / 60
 
     # Residual secondary effect-site mass still decays after plasma is empty.
     prop = PropofolPKEleveld(patient)
@@ -156,7 +156,7 @@ def test_decay_prediction_preserves_basal_input_and_reports_first_crossing(patie
 
 
 @pytest.mark.clinical
-def test_remifentanil_reference_pk_and_context_insensitive_offset():
+def test_remifentanil_reference_pk_and_context_insensitive_offset(measure_decay):
     """Eleveld 2017 Table 3; Egan 1993 and Kapila 1995 report a 3-5 min offset."""
     model = RemifentanilPKEleveld(Patient(age=35, weight=70, height=170, sex="male"))
     assert (model.v1, model.v2, model.v3) == pytest.approx((5.81, 8.82, 5.03))
@@ -164,9 +164,9 @@ def test_remifentanil_reference_pk_and_context_insensitive_offset():
     assert model.ke0 == pytest.approx(1.09)
     rate = 0.1 * 70 / 60.0
     _infuse(model, 15 * 60, rate)
-    short = model.simulate_decay(max_seconds=1200)
+    short = measure_decay(model, max_seconds=1200)
     _infuse(model, (240 - 15) * 60, rate)
-    long = model.simulate_decay(max_seconds=1200)
+    long = measure_decay(model, max_seconds=1200)
     assert model.state.c1 == pytest.approx(7.0 / 2.58, rel=0.01)
     assert 2.0 < short < 6.0 and 2.0 < long < 6.0
     assert long == pytest.approx(short, abs=2.0)
@@ -823,7 +823,7 @@ def test_low_dose_sugammadex_produces_recurarization_rebound(patient):
     assert min_after_tof < peak_tof - 8.0
 
 
-def test_esrd_accumulates_morphine_m6g_and_deepens_respiratory_depression(engine_factory, advance_time):
+def test_esrd_accumulates_morphine_m6g_and_deepens_respiratory_depression(engine_factory, advance_time, measure_decay):
     """ESRD accumulates active morphine-6-glucuronide with longer CSHT and deeper late respiratory depression."""
     normal_renal = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     esrd = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True, renal_function=0.05)
@@ -837,7 +837,10 @@ def test_esrd_accumulates_morphine_m6g_and_deepens_respiratory_depression(engine
         norm_pk.step(60.0, 0.0)
         esrd_pk.step(60.0, 0.0)
     assert esrd_pk.m6g_excess_ce > norm_pk.m6g_excess_ce + 8.0
-    assert esrd_pk.simulate_decay(max_seconds=28800) > norm_pk.simulate_decay(max_seconds=28800) + 30.0
+    assert (
+        measure_decay(esrd_pk, max_seconds=28800, step_s=5.0)
+        > measure_decay(norm_pk, max_seconds=28800, step_s=5.0) + 30.0
+    )
     advance_time(normal_renal, 600.0, dt=2.0, monitors=False)
     advance_time(esrd, 600.0, dt=2.0, monitors=False)
     assert esrd.state.pa_co2 > normal_renal.state.pa_co2 + 8.0
@@ -1230,6 +1233,55 @@ def test_caldwell_2000_and_smeulers_1995_hypothermic_rocuronium():
     assert t25s[0] < t25s[1] < t25s[2]
     assert t25s[1] > t25s[0] * 1.15
     assert t25s[2] > t25s[0] * 2.0
+
+    # Smeulers 1995: at 27.7 C CPB, peripheral EC50 halves (~0.50x) and persists during
+    # core rewarming to 36.3 C while peripheral muscle remains cool (~29.8 C), normalizing
+    # once peripheral shell rewarming completes (and remaining neutral at steady 33 C core).
+    tof_rw = TOFModel(patient)
+    tof_rw.update_hemodynamics(1.0, 1.0, 1.0, temp_c=36.3)
+    pot_norm = tof_rw.potentiation_factor(0.0, 0.0, twitch=True)
+    tof_rw.update_hemodynamics(1.0, 1.0, 1.0, temp_c=27.7)
+    pot_cold = tof_rw.potentiation_factor(0.0, 0.0, twitch=True)
+    assert pot_cold == pytest.approx(0.52 * pot_norm, abs=0.05)
+    tof_rw.update_hemodynamics(1.0, 1.0, 1.0, temp_c=36.3)
+    tof_rw._peripheral_temp_c = 29.8  # Post-CPB core rewarmed with cool peripheral shell
+    pot_lag = tof_rw.potentiation_factor(0.0, 0.0, twitch=True)
+    assert pot_lag < pot_norm * 0.65
+    tof_rw._peripheral_temp_c = 31.8  # Steady mild-hypothermia peripheral shell stays neutral
+    assert tof_rw.potentiation_factor(0.0, 0.0, twitch=True) == pytest.approx(pot_norm)
+    tof_rw._peripheral_temp_c = 35.0
+    assert tof_rw.potentiation_factor(0.0, 0.0, twitch=True) == pytest.approx(pot_norm)
+
+
+@pytest.mark.clinical
+def test_masui_2022_kim_2026_remimazolam_obesity_abw_scaling():
+    """Masui 2022 (ABW 0.40 excess weight scaling) and Kim 2026 (BMI >= 25 TBW vs IBW):
+    RemimazolamPK stays exact Eleveld 2025 through BMI 25, scales sub-linearly above BMI 25,
+    and TBW-based dosing yields higher exposure than IBW dosing in obesity."""
+    from anasim.patient.pk_models import RemimazolamPK
+
+    lean = Patient(age=45, weight=70, height=170, sex="male")  # BMI 24.2
+    obese = Patient(age=45, weight=120, height=170, sex="male")  # BMI 41.5
+    pk_lean = RemimazolamPK(lean, concomitant_opioids=False)
+    pk_obese = RemimazolamPK(obese, concomitant_opioids=False)
+    assert pk_lean.v1 == pytest.approx(4.30730, rel=1e-5)
+    assert pk_lean.cl1 == pytest.approx(1.11977, rel=1e-5)
+    # Obesity scales V1 and CL sub-linearly relative to linear TBW (120/70 = 1.714x).
+    assert 1.15 < pk_obese.v1 / pk_lean.v1 < 1.40
+    assert 1.10 < pk_obese.cl1 / pk_lean.cl1 < 1.30
+
+    # Kim 2026 dosing comparison in obesity: TBW-based loading + infusion produces higher Ce than IBW.
+    ibw = 50.0 + 0.91 * (170.0 - 152.4)
+    pk_tbw = RemimazolamPK(obese, concomitant_opioids=False)
+    pk_ibw = RemimazolamPK(obese, concomitant_opioids=False)
+    for pk, wt in ((pk_tbw, obese.weight), (pk_ibw, ibw)):
+        load_rate = (0.075 * wt) / 60.0
+        for _ in range(60):
+            pk.step(1.0, load_rate)
+        maint_rate = (0.5 * wt) / 3600.0
+        for _ in range(1800):
+            pk.step(1.0, maint_rate)
+    assert pk_tbw.state.ce > pk_ibw.state.ce * 1.45
 
 
 @pytest.mark.clinical
@@ -1731,9 +1783,9 @@ def test_young_adult_crcl_matches_organ_function_validation():
 
 
 @pytest.mark.invariant
-def test_ntg_zero_co_clearance_morphine_sux_large_dt_and_singular_decay(patient):
+def test_ntg_zero_co_clearance_morphine_sux_large_dt_and_singular_decay(patient, measure_decay):
     """Nitroglycerin intravascular clearance persists at co_ratio=0, Morphine/Succinylcholine stay
-    dt-invariant at dt=5 s, and MammillaryPK.simulate_decay handles singular rate matrices cleanly."""
+    dt-invariant at dt=5 s, and zero-clearance MammillaryPK stepping stays finite and mass-conserving."""
     from anasim.patient.pk_models import (
         MammillaryPK,
         MorphinePK,
@@ -1759,10 +1811,10 @@ def test_ntg_zero_co_clearance_morphine_sux_large_dt_and_singular_decay(patient)
             m_coarse.step(5.0, 0.0)
         assert m_coarse.state.ce == pytest.approx(m_fine.state.ce, rel=0.02)
 
-    # 3. Singular rate matrix (cl1=0, ke0=0) in simulate_decay returns finite max time without LinAlgError.
+    # 3. Degenerate zero-rate PK (cl1=0, ke0=0) stays finite and holds initial concentrations.
     deg = MammillaryPK(v1=5.0, cl1=0.0, ke0=0.0)
     deg.state.c1 = deg.state.ce = 2.0
-    t_dec = deg.simulate_decay(0.5, max_seconds=30)
+    t_dec = measure_decay(deg, 0.5, max_seconds=30)
     assert math.isfinite(t_dec) and t_dec >= 0.5
 
     # 4. Lidocaine epidural absorption stays finite and non-negative across extreme dt.
@@ -1815,3 +1867,21 @@ def test_acidemia_rocuronium_potentiation_albuterol_beta2_block_and_remim_renal(
     preg = Patient(age=28.0, weight=65.0, height=165.0, sex="female", gestational_age_weeks=39.0)
     rem_preg = RemimazolamPK(preg)
     assert rem_preg._m_renal_capacity > 1.0
+
+    # MorphinePK invalidates _last_hemo_args after setting baseline_temp, and non-finite temp_met/dist fall back to Q10.
+    hypo_patient = Patient(age=40.0, weight=70.0, height=170.0, sex="male")
+    hypo_patient.baseline_temp = 35.0
+    mpk = MorphinePK(hypo_patient)
+    mpk.step(0.1, 100.0)
+    mpk.update_hemodynamics(1.0, 1.0, 1.0, temp_c=37.0)
+    assert mpk._temp_c == pytest.approx(37.0)
+    mpk.reset()
+    mpk.step(0.1, 100.0)
+    mpk.update_hemodynamics(1.0, 1.0, 1.0, temp_c=37.0)
+    assert mpk._temp_c == pytest.approx(37.0)
+
+    ppk = PropofolPKEleveld(patient)
+    ppk.step(0.1, 10.0)
+    ppk.update_hemodynamics(1.0, 1.0, 1.0, temp_c=37.0, temp_met=math.inf, temp_dist=-math.inf)
+    assert ppk._temp_met_scale == pytest.approx(1.0)
+    assert ppk._temp_dist_scale == pytest.approx(1.0)

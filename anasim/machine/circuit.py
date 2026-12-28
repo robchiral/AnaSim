@@ -82,20 +82,17 @@ class CircleSystem:
 
     def fgf_total(self) -> float:
         """Return delivered carrier flow before added vapor, L/min."""
-        o2 = self.fgf_o2 * self.gas_supply.o2.delivery_scale if self.fgf_o2 > 0.0 else 0.0
-        air = self.fgf_air * self.gas_supply.air.delivery_scale if self.fgf_air > 0.0 else 0.0
-        if self.fgf_n2o > 0.0 and self.gas_supply.o2.available:
-            n2o = min(self.fgf_n2o, 3.0 * o2) * self.gas_supply.n2o.delivery_scale
-        else:
-            n2o = 0.0
-        return o2 + air + n2o
+        return self.delivered_o2_flow() + self.delivered_air_flow() + self.delivered_n2o_flow()
+
+    def _vapor_flow_for(self, fgf_l_min: float) -> float:
+        if not self.vaporizer_on or self.vaporizer_setting <= 0.0 or fgf_l_min <= 0.0:
+            return 0.0
+        fg_agent = self.vaporizer_setting / 100.0
+        return fgf_l_min * fg_agent / max(1e-6, 1.0 - fg_agent)
 
     def vapor_flow(self) -> float:
         """Return vaporizer output flow added to fresh carrier gas, L/min."""
-        if not self.vaporizer_on or self.vaporizer_setting <= 0.0:
-            return 0.0
-        fg_agent = self.vaporizer_setting / 100.0
-        return max(0.0, self.fgf_total()) * fg_agent / max(1e-6, 1.0 - fg_agent)
+        return self._vapor_flow_for(max(0.0, self.fgf_total()))
 
     def total_inflow(
         self, vapor_flow: float | None = None, *, fgf: float | None = None,
@@ -103,11 +100,7 @@ class CircleSystem:
         """Return total fresh gas inflow including O2 flush and added vapor, L/min."""
         fgf_eff = max(0.0, self.fgf_total() if fgf is None else fgf)
         if vapor_flow is None:
-            if self.vaporizer_on and self.vaporizer_setting > 0.0 and fgf_eff > 0.0:
-                fg_agent = self.vaporizer_setting / 100.0
-                vapor_flow = fgf_eff * fg_agent / max(1e-6, 1.0 - fg_agent)
-            else:
-                vapor_flow = 0.0
+            vapor_flow = self._vapor_flow_for(fgf_eff)
         return fgf_eff + self.delivered_o2_flush_flow() + vapor_flow
 
     def deliverable_flow(
@@ -170,24 +163,13 @@ class CircleSystem:
         """
         if not math.isfinite(dt) or dt <= 0.0:
             return
-        if math.isfinite(
-            uptake_o2 + uptake_agent + uptake_n2o + uptake_n2 + leak_l_min + drive_gas_l_min + aux_o2_flow_l_min
-        ):
-            uptake_o2 = -1e4 if uptake_o2 < -1e4 else (1e4 if uptake_o2 > 1e4 else uptake_o2)
-            uptake_agent = -1e4 if uptake_agent < -1e4 else (1e4 if uptake_agent > 1e4 else uptake_agent)
-            uptake_n2o = -1e4 if uptake_n2o < -1e4 else (1e4 if uptake_n2o > 1e4 else uptake_n2o)
-            uptake_n2 = -1e4 if uptake_n2 < -1e4 else (1e4 if uptake_n2 > 1e4 else uptake_n2)
-            leak_l_min = 0.0 if leak_l_min < 0.0 else (1e4 if leak_l_min > 1e4 else leak_l_min)
-            drive_gas_l_min = 0.0 if drive_gas_l_min < 0.0 else (1e4 if drive_gas_l_min > 1e4 else drive_gas_l_min)
-            aux_o2_flow_l_min = 0.0 if aux_o2_flow_l_min < 0.0 else (1e4 if aux_o2_flow_l_min > 1e4 else aux_o2_flow_l_min)
-        else:
-            uptake_o2 = clamp_finite(uptake_o2, -1e4, 1e4, 0.0)
-            uptake_agent = clamp_finite(uptake_agent, -1e4, 1e4, 0.0)
-            uptake_n2o = clamp_finite(uptake_n2o, -1e4, 1e4, 0.0)
-            uptake_n2 = clamp_finite(uptake_n2, -1e4, 1e4, 0.0)
-            leak_l_min = clamp_finite(leak_l_min, 0.0, 1e4, 0.0)
-            drive_gas_l_min = clamp_finite(drive_gas_l_min, 0.0, 1e4, 0.0)
-            aux_o2_flow_l_min = clamp_finite(aux_o2_flow_l_min, 0.0, 1e4, 0.0)
+        uptake_o2 = clamp_finite(uptake_o2, -1e4, 1e4, 0.0)
+        uptake_agent = clamp_finite(uptake_agent, -1e4, 1e4, 0.0)
+        uptake_n2o = clamp_finite(uptake_n2o, -1e4, 1e4, 0.0)
+        uptake_n2 = clamp_finite(uptake_n2, -1e4, 1e4, 0.0)
+        leak_l_min = clamp_finite(leak_l_min, 0.0, 1e4, 0.0)
+        drive_gas_l_min = clamp_finite(drive_gas_l_min, 0.0, 1e4, 0.0)
+        aux_o2_flow_l_min = clamp_finite(aux_o2_flow_l_min, 0.0, 1e4, 0.0)
         delivered_o2, delivered_flush, delivered_air, delivered_n2o = self.gas_supply.step(
             dt,
             o2_fgf=self.fgf_o2,
@@ -220,47 +202,19 @@ class CircleSystem:
         eff_volume = max(1e-6, self.volume - (self.reservoir_capacity - prev_reservoir))
         inv_dt_vol = eff_volume / dt_min
         comp = self.composition
-        if uptake_o2 > 0.0:
-            max_o2 = o2_flow + comp.fio2 * inv_dt_vol
-            if uptake_o2 > max_o2:
-                uptake_o2 = max_o2
-        if uptake_agent > 0.0:
-            max_agent = vapor_flow + comp.fi_agent * inv_dt_vol
-            if uptake_agent > max_agent:
-                uptake_agent = max_agent
-        if uptake_n2o > 0.0:
-            max_n2o = delivered_n2o + comp.fin2o * inv_dt_vol
-            if uptake_n2o > max_n2o:
-                uptake_n2o = max_n2o
-        if uptake_n2 > 0.0:
-            max_n2 = n2_flow + comp.fin2 * inv_dt_vol
-            if uptake_n2 > max_n2:
-                uptake_n2 = max_n2
-        avail = (
-            self.deliverable_flow_l_min
-            - min(0.0, uptake_o2)
-            - min(0.0, uptake_agent)
-            - min(0.0, uptake_n2o)
-            - min(0.0, uptake_n2)
-        )
-        pos_demand = (
-            max(0.0, uptake_o2)
-            + max(0.0, uptake_agent)
-            + max(0.0, uptake_n2o)
-            + max(0.0, uptake_n2)
-            + leak_l_min
-        )
+        uptake_o2 = min(uptake_o2, o2_flow + comp.fio2 * inv_dt_vol) if uptake_o2 > 0.0 else uptake_o2
+        uptake_agent = min(uptake_agent, vapor_flow + comp.fi_agent * inv_dt_vol) if uptake_agent > 0.0 else uptake_agent
+        uptake_n2o = min(uptake_n2o, delivered_n2o + comp.fin2o * inv_dt_vol) if uptake_n2o > 0.0 else uptake_n2o
+        uptake_n2 = min(uptake_n2, n2_flow + comp.fin2 * inv_dt_vol) if uptake_n2 > 0.0 else uptake_n2
+        uptakes = (uptake_o2, uptake_agent, uptake_n2o, uptake_n2)
+        avail = self.deliverable_flow_l_min - sum(u for u in uptakes if u < 0.0)
+        pos_demand = sum(u for u in uptakes if u > 0.0) + leak_l_min
         uptake_scale = 1.0
         if pos_demand > avail and pos_demand > 1e-12:
             uptake_scale = max(0.0, avail) / pos_demand
-            if uptake_o2 > 0.0:
-                uptake_o2 *= uptake_scale
-            if uptake_agent > 0.0:
-                uptake_agent *= uptake_scale
-            if uptake_n2o > 0.0:
-                uptake_n2o *= uptake_scale
-            if uptake_n2 > 0.0:
-                uptake_n2 *= uptake_scale
+            uptake_o2, uptake_agent, uptake_n2o, uptake_n2 = (
+                u * uptake_scale if u > 0.0 else u for u in uptakes
+            )
             leak_l_min *= uptake_scale
         self.last_uptake_scale = uptake_scale
         bag_flow = (

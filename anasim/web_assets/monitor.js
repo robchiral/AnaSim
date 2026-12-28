@@ -36,6 +36,32 @@ const css = (name) => getComputedStyle(document.documentElement).getPropertyValu
 const whole = (value) => (value === null || value === undefined ? "--" : String(Math.round(value)));
 const fixed = (value, digits) => (value === null || value === undefined ? "--" : value.toFixed(digits));
 
+function ensureCachedBackdrop(ctx, cache, key, width, height, dpr, drawFn) {
+  if (
+    typeof ctx.drawImage !== "function"
+    || typeof document === "undefined"
+    || typeof document.createElement !== "function"
+  ) {
+    return false;
+  }
+  if (cache.key === key && cache.canvas) return false;
+  const off = cache.canvas || document.createElement("canvas");
+  const offCtx = typeof off.getContext === "function" ? off.getContext("2d") : null;
+  if (offCtx && typeof offCtx.setTransform === "function") {
+    off.width = Math.max(1, Math.round(width * dpr));
+    off.height = Math.max(1, Math.round(height * dpr));
+    offCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    offCtx.clearRect(0, 0, width, height);
+    drawFn(offCtx);
+    cache.canvas = off;
+    cache.key = key;
+  } else {
+    cache.canvas = null;
+    cache.key = "";
+  }
+  return true;
+}
+
 class Sweep {
   constructor(container, channel, sampleInterval, style = null) {
     this.canvas = container.querySelector("canvas");
@@ -48,8 +74,7 @@ class Sweep {
     this.labelColor = read("--text-dim");
     this.markerColor = read("--text-secondary");
     this.dpr = 1;
-    this.gridCanvas = null;
-    this.gridKey = "";
+    this.gridCache = { canvas: null, key: "" };
     const size = Math.max(2, Math.round(channel.seconds / sampleInterval));
     this.data = new Float32Array(size).fill(NaN);
     // Pacer pulse markers, flagged when pacing is on.
@@ -259,27 +284,12 @@ class Sweep {
 
     const hasBackdrop = channel.axis || channel.ecg;
     if (hasBackdrop) {
-      if (typeof ctx.drawImage === "function" && typeof document !== "undefined" && typeof document.createElement === "function") {
-        const dpr = this.dpr || 1;
-        const key = `${width}|${height}|${dpr}|${lo}|${hi}|${this.labelColor}|${this.color}`;
-        if (this.gridKey !== key || !this.gridCanvas) {
-          const off = this.gridCanvas || document.createElement("canvas");
-          const offCtx = typeof off.getContext === "function" ? off.getContext("2d") : null;
-          if (offCtx && typeof offCtx.setTransform === "function") {
-            off.width = Math.max(1, Math.round(width * dpr));
-            off.height = Math.max(1, Math.round(height * dpr));
-            offCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-            offCtx.clearRect(0, 0, width, height);
-            this.drawBackdrop(offCtx, width, height, lo, hi, yOffset, yScale);
-            this.gridCanvas = off;
-            this.gridKey = key;
-            this.fullRedraw = true;
-          } else {
-            this.gridCanvas = null;
-            this.gridKey = "";
-            this.fullRedraw = true;
-          }
-        }
+      const dpr = this.dpr || 1;
+      const key = `${width}|${height}|${dpr}|${lo}|${hi}|${this.labelColor}|${this.color}`;
+      if (ensureCachedBackdrop(ctx, this.gridCache, key, width, height, dpr, (offCtx) => {
+        this.drawBackdrop(offCtx, width, height, lo, hi, yOffset, yScale);
+      })) {
+        this.fullRedraw = true;
       }
     }
     const size = data.length;
@@ -348,7 +358,7 @@ class Sweep {
       && typeof ctx.restore === "function"
       && typeof ctx.rect === "function"
       && typeof ctx.clip === "function"
-      && (!hasBackdrop || this.gridCanvas)
+      && (!hasBackdrop || this.gridCache.canvas)
     );
     if (canIncremental) {
       if (this.dirtyCount === 0) return;
@@ -362,8 +372,8 @@ class Sweep {
         ctx.rect(x0, 0, x1 - x0, height);
         ctx.clip();
         ctx.clearRect(x0, 0, x1 - x0, height);
-        if (hasBackdrop && this.gridCanvas) {
-          const grid = this.gridCanvas;
+        if (hasBackdrop && this.gridCache.canvas) {
+          const grid = this.gridCache.canvas;
           const scaleX = grid.width / width;
           ctx.drawImage(grid, x0 * scaleX, 0, (x1 - x0) * scaleX, grid.height, x0, 0, x1 - x0, height);
         }
@@ -396,8 +406,8 @@ class Sweep {
 
     ctx.clearRect(0, 0, width, height);
     if (hasBackdrop) {
-      if (this.gridCanvas) {
-        ctx.drawImage(this.gridCanvas, 0, 0, width, height);
+      if (this.gridCache.canvas) {
+        ctx.drawImage(this.gridCache.canvas, 0, 0, width, height);
       } else {
         this.drawBackdrop(ctx, width, height, lo, hi, yOffset, yScale);
       }
@@ -730,42 +740,21 @@ function plotLoop(surface, prevTrace, curTrace, prevRef, [x0, x1], [y0, y1], xUn
   const yScale = -(bottom - top) / (y1 - y0 + 2 * yPad);
   const yOffset = bottom + (yPad - y0) * yScale;
 
-  if (typeof ctx.drawImage === "function" && typeof document !== "undefined" && typeof document.createElement === "function") {
-    const key = `${w}|${h}|${dpr}|${x0}|${x1}|${y0}|${y1}|${traceColor}`;
-    if (surface.bgKey !== key || surface.bgPrev !== prevRef || !surface.bgCanvas) {
-      const off = surface.bgCanvas || document.createElement("canvas");
-      const offCtx = typeof off.getContext === "function" ? off.getContext("2d") : null;
-      if (offCtx && typeof offCtx.setTransform === "function") {
-        off.width = Math.max(1, Math.round(w * dpr));
-        off.height = Math.max(1, Math.round(h * dpr));
-        offCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        offCtx.clearRect(0, 0, w, h);
-        drawLoopBackdrop(
-          offCtx, w, h, left, right, top, bottom, x0, x1, y0, y1,
-          xOffset, xScale, yOffset, yScale, xUnit, yUnit, traceColor, prevTrace,
-        );
-        surface.bgCanvas = off;
-        surface.bgKey = key;
-        surface.bgPrev = prevRef;
-      } else {
-        surface.bgCanvas = null;
-        surface.bgKey = "";
-        surface.bgPrev = null;
-      }
-    }
-    if (surface.bgCanvas) {
-      ctx.drawImage(surface.bgCanvas, 0, 0, w, h);
-    } else {
-      drawLoopBackdrop(
-        ctx, w, h, left, right, top, bottom, x0, x1, y0, y1,
-        xOffset, xScale, yOffset, yScale, xUnit, yUnit, traceColor, prevTrace,
-      );
-    }
+  const drawBg = (targetCtx) => drawLoopBackdrop(
+    targetCtx, w, h, left, right, top, bottom, x0, x1, y0, y1,
+    xOffset, xScale, yOffset, yScale, xUnit, yUnit, traceColor, prevTrace,
+  );
+  const bgCache = (surface.bgCache ??= { canvas: null, key: "", prev: null });
+  if (bgCache.prev !== prevRef) {
+    bgCache.key = "";
+    bgCache.prev = prevRef;
+  }
+  const key = `${w}|${h}|${dpr}|${x0}|${x1}|${y0}|${y1}|${traceColor}`;
+  ensureCachedBackdrop(ctx, bgCache, key, w, h, dpr, drawBg);
+  if (bgCache.canvas) {
+    ctx.drawImage(bgCache.canvas, 0, 0, w, h);
   } else {
-    drawLoopBackdrop(
-      ctx, w, h, left, right, top, bottom, x0, x1, y0, y1,
-      xOffset, xScale, yOffset, yScale, xUnit, yUnit, traceColor, prevTrace,
-    );
+    drawBg(ctx);
   }
 
   if (curTrace) {

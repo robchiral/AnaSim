@@ -95,12 +95,12 @@ def run_headless(args):
                     raise RecordingError(str(error)) from error
             engine.start()
             if steps == 0 and args.duration < MIN_DT_S and engine.recorder and engine.recorder.is_recording:
-                engine.recorder.log(engine.state, force=True)
+                engine.recorder.log(engine.state, engine=engine, force=True)
             for i in range(steps):
                 engine.step(sim_config.dt)
                 if engine.irreversible_arrest or engine.max_time_reached:
                     if engine.recorder and engine.recorder.is_recording:
-                        engine.recorder.log(engine.state, force=True)
+                        engine.recorder.log(engine.state, engine=engine, force=True)
                     break
                 if i % 100 == 0:
                     state = engine.state
@@ -117,7 +117,7 @@ def run_headless(args):
                         and engine.recorder
                         and engine.recorder.is_recording
                     ):
-                        engine.recorder.log(engine.state, force=True)
+                        engine.recorder.log(engine.state, engine=engine, force=True)
         except BaseException:
             # Report the original error even if closing the CSV also fails.
             engine.stop()

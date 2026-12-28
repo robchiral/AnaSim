@@ -1,6 +1,7 @@
 """Body water, electrolytes, protein, calcium binding, and renal net acid balance."""
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from anasim.core.utils import (
@@ -183,7 +184,6 @@ _ARTERIAL_SCALAR_SPECS: tuple[tuple[str, str], ...] = (
     ("_arterial_k", "_last_central_k"),
     ("_arterial_cl", "_last_central_cl"),
     ("_arterial_mg", "_last_central_mg"),
-    ("_arterial_acetate", "_last_central_acetate"),
     ("_arterial_gluconate", "_last_central_gluconate"),
     ("_arterial_citrate", "_last_central_citrate"),
     ("_arterial_alb", "_last_central_alb"),
@@ -321,7 +321,6 @@ class FluidBalance:
         self.gluconate_mmol = 0.0
         self.gluconate_unmixed_mmol = 0.0
         self._mgso4_ecf_mmol = 0.0
-        self._mgso4_peri_mmol = 0.0
         self.calcium_unmixed_mmol = 0.0
         self._strong_ion_unmixed: dict[str, float] = {ion: 0.0 for ion in _STRONG_UNMIXED_IONS}
         self.amounts["calcium"] = self.ecf_l * self._total_calcium(_IONIZED_CALCIUM, 7.4)
@@ -352,7 +351,6 @@ class FluidBalance:
         self._arterial_k = self._last_central_k = 4.0
         self._arterial_cl = self._last_central_cl = 104.0
         self._arterial_mg = self._last_central_mg = _MAGNESIUM_RESTING
-        self._arterial_acetate = self._last_central_acetate = 0.0
         self._arterial_gluconate = self._last_central_gluconate = 0.0
         self._arterial_citrate = self._last_central_citrate = 0.0
         self._arterial_ica = self._last_central_ica = self.calcium_set_point
@@ -504,14 +502,6 @@ class FluidBalance:
         )
 
     @property
-    def arterial_acetate(self) -> float:
-        """Arterial-sample acetate (mmol/L); frozen during zero-flow arrest."""
-        curr = self.plasma_acetate
-        if self._arterial_synced:
-            return curr if curr > 0.0 else 0.0
-        return self._arterial_sample(self._arterial_acetate, self._last_central_acetate, curr)
-
-    @property
     def plasma_gluconate(self) -> float:
         """Plasma gluconate (mmol/L), including central pass not yet mixed across ECF."""
         if self.gluconate_mmol <= 0.0 and self.gluconate_unmixed_mmol <= 0.0:
@@ -523,14 +513,6 @@ class FluidBalance:
             self.gluconate_mmol / ecf
             + self.gluconate_unmixed_mmol / (_GLUCONATE_CENTRAL_FRACTION * ecf)
         )
-
-    @property
-    def arterial_gluconate(self) -> float:
-        """Arterial-sample gluconate (mmol/L); frozen during zero-flow arrest."""
-        curr = self.plasma_gluconate
-        if self._arterial_synced:
-            return curr if curr > 0.0 else 0.0
-        return self._arterial_sample(self._arterial_gluconate, self._last_central_gluconate, curr)
 
     @property
     def arterial_plasma_albumin_g_l(self) -> float:
@@ -568,55 +550,12 @@ class FluidBalance:
         """Return (arterial_ionized_calcium(ph), arterial_ionized_calcium(resting_ph)) sharing cache."""
         eff_ph = clamp(float(ph), 5.0, 9.5) if math.isfinite(ph) else self.ph
         if self._arterial_synced:
-            rest_ph = self.resting_ph
-            if abs(eff_ph - rest_ph) < 1e-9:
-                ica = self.ionized_calcium(eff_ph)
-                ica_pos = ica if ica > 0.0 else 0.0
+            ica = self.ionized_calcium(eff_ph)
+            ica_pos = ica if ica > 0.0 else 0.0
+            if abs(eff_ph - self.resting_ph) < 1e-9:
                 return ica_pos, ica_pos
-            ecf = self.ecf_l if self.ecf_l > 1e-3 else 1e-3
-            ca_amt = self.amounts["calcium"]
-            ca_unmixed = self.calcium_unmixed_mmol
-            p_alb = self.active_plasma_albumin_g
-            i_alb = self.interstitial_albumin_g
-            cit = self.citrate_mmol
-            gluc = self.gluconate_mmol
-            gluc_u = self.gluconate_unmixed_mmol
-            p_vol = self.plasma_l if self.plasma_l > 1e-3 else 1e-3
-            key_eff = (eff_ph, ca_amt, ca_unmixed, ecf, p_vol, p_alb, i_alb, cit, gluc, gluc_u)
-            key_rest = (rest_ph, ca_amt, ca_unmixed, ecf, p_vol, p_alb, i_alb, cit, gluc, gluc_u)
-            ck = self._ica_cache_key
-            pk = self._ica_prev_key
-            val_eff = (
-                self._ica_cache_val if key_eff == ck
-                else (self._ica_prev_val if key_eff == pk else None)
-            )
-            val_rest = (
-                self._ica_cache_val if key_rest == ck
-                else (self._ica_prev_val if key_rest == pk else None)
-            )
-            if val_eff is None or val_rest is None:
-                total = (
-                    ca_amt / ecf
-                    + (ca_unmixed / self._central_ca_vol_l if ca_unmixed != 0.0 else 0.0)
-                )
-                alb = (p_alb + i_alb) / ecf
-                gbind = (
-                    0.0
-                    if (gluc <= 0.0 and gluc_u <= 0.0)
-                    else self.plasma_gluconate / _GLUCONATE_CA_KD
-                )
-                cit_conc = 0.0 if cit == 0.0 else cit / (ecf + 0.1 * self.lean_mass_kg)
-                if val_eff is None:
-                    a_eff = 1.0 + _albumin_binding(alb, eff_ph) + gbind
-                    val_eff = total / a_eff if cit == 0.0 else _solve_citrate_ca_free(total, a_eff, cit_conc)
-                if val_rest is None:
-                    a_rest = 1.0 + _albumin_binding(alb, rest_ph) + gbind
-                    val_rest = total / a_rest if cit == 0.0 else _solve_citrate_ca_free(total, a_rest, cit_conc)
-                self._ica_prev_key = key_rest
-                self._ica_prev_val = val_rest
-                self._ica_cache_key = key_eff
-                self._ica_cache_val = val_eff
-            return (val_eff if val_eff > 0.0 else 0.0), (val_rest if val_rest > 0.0 else 0.0)
+            ica_rest = self.ionized_calcium(self.resting_ph)
+            return ica_pos, (ica_rest if ica_rest > 0.0 else 0.0)
         return self.arterial_ionized_calcium(eff_ph), self.arterial_ionized_calcium(self.resting_ph)
 
     def _extracellular_solute(self) -> float:
@@ -899,6 +838,25 @@ class FluidBalance:
         self.plasma_albumin_g += plasma_water * fluid.albumin
         self.interstitial_albumin_g += (water - plasma_water) * fluid.albumin
 
+    @staticmethod
+    def _bleed_two_pool(
+        amount: float, unmixed: float, shed: float, conc: float, central_frac: float, ecf_after: float,
+    ) -> tuple[float, float]:
+        after = max(0.0, amount - shed)
+        if after <= 1e-9:
+            return after, 0.0
+        if unmixed > 1e-9:
+            u_next = central_frac * ecf_after * (conc - after / ecf_after)
+            return after, (0.0 if u_next < 1e-9 else min(unmixed, u_next))
+        return after, unmixed
+
+    @staticmethod
+    def _consume_two_pool(amount: float, unmixed: float, removed: float) -> tuple[float, float]:
+        after = max(0.0, amount - removed)
+        if after < 1e-9:
+            return 0.0, 0.0
+        return after, (unmixed * (after / amount) if amount > 0.0 else unmixed)
+
     def bleed(self, amount_ml: float, hematocrit: float) -> None:
         if (
             not math.isfinite(amount_ml)
@@ -967,13 +925,10 @@ class FluidBalance:
                 if ca_after <= 1e-9:
                     u_ca_after = 0.0
             elif ion == "magnesium":
-                amt_after = max(0.0, self.amounts[ion] - shed_mg)
-                self.amounts[ion] = amt_after
-                if amt_after <= 1e-9:
-                    self.magnesium_unmixed_mmol = 0.0
-                elif self.magnesium_unmixed_mmol > 1e-9:
-                    u_mg = _MAGNESIUM_CENTRAL_FRACTION * ecf_after * (c_mg - amt_after / ecf_after)
-                    self.magnesium_unmixed_mmol = 0.0 if u_mg < 1e-9 else min(self.magnesium_unmixed_mmol, u_mg)
+                self.amounts[ion], self.magnesium_unmixed_mmol = self._bleed_two_pool(
+                    self.amounts[ion], self.magnesium_unmixed_mmol, shed_mg, c_mg,
+                    _MAGNESIUM_CENTRAL_FRACTION, ecf_after,
+                )
             elif ion in _STRONG_UNMIXED_IONS:
                 c_ecf = self.amounts[ion] / active_ecf_before
                 u_before = self._strong_ion_unmixed[ion]
@@ -994,21 +949,15 @@ class FluidBalance:
         self.calcium_unmixed_mmol = u_ca_after
         self._mgso4_ecf_mmol = max(0.0, self._mgso4_ecf_mmol * keep_ecf - extra_unmixed_mg)
         if self.acetate_mmol > 0.0 or self.acetate_unmixed_mmol > 0.0:
-            ac_after = max(0.0, self.acetate_mmol - shed_ac)
-            self.acetate_mmol = ac_after
-            if ac_after <= 1e-9:
-                self.acetate_unmixed_mmol = 0.0
-            elif self.acetate_unmixed_mmol > 1e-9:
-                u_ac = _ACETATE_CENTRAL_FRACTION * ecf_after * (c_ac - ac_after / ecf_after)
-                self.acetate_unmixed_mmol = 0.0 if u_ac < 1e-9 else min(self.acetate_unmixed_mmol, u_ac)
+            self.acetate_mmol, self.acetate_unmixed_mmol = self._bleed_two_pool(
+                self.acetate_mmol, self.acetate_unmixed_mmol, shed_ac, c_ac,
+                _ACETATE_CENTRAL_FRACTION, ecf_after,
+            )
         if self.gluconate_mmol > 0.0 or self.gluconate_unmixed_mmol > 0.0:
-            gl_after = max(0.0, self.gluconate_mmol - shed_gl)
-            self.gluconate_mmol = gl_after
-            if gl_after <= 1e-9:
-                self.gluconate_unmixed_mmol = 0.0
-            elif self.gluconate_unmixed_mmol > 1e-9:
-                u_gl = _GLUCONATE_CENTRAL_FRACTION * ecf_after * (c_gl - gl_after / ecf_after)
-                self.gluconate_unmixed_mmol = 0.0 if u_gl < 1e-9 else min(self.gluconate_unmixed_mmol, u_gl)
+            self.gluconate_mmol, self.gluconate_unmixed_mmol = self._bleed_two_pool(
+                self.gluconate_mmol, self.gluconate_unmixed_mmol, shed_gl, c_gl,
+                _GLUCONATE_CENTRAL_FRACTION, ecf_after,
+            )
         self.exogenous_calcium_mmol = max(0.0, self.exogenous_calcium_mmol * keep_ecf - extra_unmixed_ca)
         self.citrate_mmol *= max(0.0, 1.0 - water / self.citrate_volume_l)
         self.d_lactate_mmol *= max(0.0, 1.0 - water / self.lactate_volume_l)
@@ -1073,42 +1022,36 @@ class FluidBalance:
         sync.albumin_shift_retained_g -= protein
         self._running_blood_base_meq = running_blood_base + volume * self.blood_base_meq_l
 
+    def _deduct_urine_volume(self, amount_ml: float) -> float:
+        if not math.isfinite(amount_ml) or amount_ml <= 0.0:
+            return 0.0
+        self._ensure_running_blood_base()
+        volume = min(amount_ml / 1000.0, max(0.0, self.active_plasma_l - 1e-3), max(0.0, self.ecf_l - 1e-3))
+        if volume <= 0.0:
+            return 0.0
+        vc0 = self._central_strong_ion_vol_l if self._has_strong_ion_unmixed() else 0.0
+        vca0 = self._central_ca_vol_l if self.calcium_unmixed_mmol > 0.0 else 0.0
+        self.ecf_l -= volume
+        self.plasma_l -= volume
+        if vc0 > 0.0 or vca0 > 0.0:
+            self._rescale_unmixed_pools(vc0, vca0, shrink_only=True)
+        self._blood_sync.blood_urine_l += volume
+        return volume
+
     def lose_urine(self, amount_ml: float) -> None:
         self.lose_free_water_urine(amount_ml, solute_fraction=1.0)
 
     def lose_free_water_urine(self, amount_ml: float, *, solute_fraction: float = 0.20) -> None:
         """Lose dilute hypotonic urine (e.g. brain-death central diabetes insipidus), raising Na+."""
-        if not math.isfinite(amount_ml) or amount_ml <= 0.0:
-            return
-        self._ensure_running_blood_base()
-        volume = min(amount_ml / 1000.0, max(0.0, self.active_plasma_l - 1e-3), max(0.0, self.ecf_l - 1e-3))
-        if volume <= 0.0:
-            return
-        vc0 = self._central_strong_ion_vol_l if self._has_strong_ion_unmixed() else 0.0
-        vca0 = self._central_ca_vol_l if self.calcium_unmixed_mmol > 0.0 else 0.0
-        self.ecf_l -= volume
-        self.plasma_l -= volume
-        if vc0 > 0.0 or vca0 > 0.0:
-            self._rescale_unmixed_pools(vc0, vca0, shrink_only=True)
-        self.urine_pending_l += volume * clamp01(solute_fraction)
-        self._blood_sync.blood_urine_l += volume
+        volume = self._deduct_urine_volume(amount_ml)
+        if volume > 0.0:
+            self.urine_pending_l += volume * clamp01(solute_fraction)
 
     def lose_loop_diuretic_urine(self, amount_ml: float) -> None:
         """Lose loop-diuretic urine (furosemide) whose Na+/K+/Cl-/Ca2+/Mg2+ excretion runs in _renal_balance."""
-        if not math.isfinite(amount_ml) or amount_ml <= 0.0:
-            return
-        self._ensure_running_blood_base()
-        volume = min(amount_ml / 1000.0, max(0.0, self.active_plasma_l - 1e-3), max(0.0, self.ecf_l - 1e-3))
-        if volume <= 0.0:
-            return
-        vc0 = self._central_strong_ion_vol_l if self._has_strong_ion_unmixed() else 0.0
-        vca0 = self._central_ca_vol_l if self.calcium_unmixed_mmol > 0.0 else 0.0
-        self.ecf_l -= volume
-        self.plasma_l -= volume
-        if vc0 > 0.0 or vca0 > 0.0:
-            self._rescale_unmixed_pools(vc0, vca0, shrink_only=True)
-        self.loop_urine_pending_l += volume
-        self._blood_sync.blood_urine_l += volume
+        volume = self._deduct_urine_volume(amount_ml)
+        if volume > 0.0:
+            self.loop_urine_pending_l += volume
 
     def _central_arterial_snapshot(
         self,
@@ -1122,8 +1065,17 @@ class FluidBalance:
         snap_ph = self.ph if ph is None else ph
         gl = self.plasma_gluconate
         ecf_alb = (self.active_plasma_albumin_g + self.interstitial_albumin_g) * inv_ecf
-        ica, _ = self._ionized_calcium_pair(
-            snap_ph, ecf_alb, gl, active_ecf=ecf_l, ph_validated=ph_validated,
+        total_ca = (
+            self.amounts["calcium"] * inv_ecf
+            + (self.calcium_unmixed_mmol / self._central_ca_vol_l if self.calcium_unmixed_mmol != 0.0 else 0.0)
+        )
+        ica = self._ionized_calcium_from_total(
+            total_ca,
+            snap_ph,
+            ecf_alb=ecf_alb,
+            glu_bind=(gl / _GLUCONATE_CA_KD if gl > 0.0 else 0.0),
+            active_ecf=ecf_l,
+            ph_validated=ph_validated,
         )
         cit = self.citrate_mmol / (ecf_l + 0.1 * self.lean_mass_kg) if self.citrate_mmol > 0.0 else 0.0
         scalars = (
@@ -1131,7 +1083,6 @@ class FluidBalance:
             self.concentration("potassium"),
             self.concentration("chloride"),
             self.serum_magnesium(),
-            self.plasma_acetate,
             gl,
             cit,
             ecf_alb,
@@ -1420,12 +1371,9 @@ class FluidBalance:
                 c_acet = prev_acet / ecf
                 k_acet = acet_vmax / (ecf * (2.0 + c_acet))
                 acet_removed = prev_acet * -math.expm1(-k_acet * minutes)
-                self.acetate_mmol = max(0.0, prev_acet - acet_removed)
-                if self.acetate_mmol < 1e-9:
-                    self.acetate_mmol = 0.0
-                    self.acetate_unmixed_mmol = 0.0
-                elif prev_acet > 0.0:
-                    self.acetate_unmixed_mmol *= self.acetate_mmol / prev_acet
+                self.acetate_mmol, self.acetate_unmixed_mmol = self._consume_two_pool(
+                    prev_acet, self.acetate_unmixed_mmol, acet_removed,
+                )
         if self.gluconate_unmixed_mmol > 0.0:
             self.gluconate_unmixed_mmol *= math.exp(-_GLUCONATE_MIXING_PER_MIN * minutes * circ)
             if self.gluconate_unmixed_mmol < 1e-9:
@@ -1441,12 +1389,9 @@ class FluidBalance:
             if cl_gluc_met > 0.0:
                 prev_gluc = self.gluconate_mmol
                 gluc_met = prev_gluc * -math.expm1(-(cl_gluc_met / self.active_ecf_l) * minutes)
-                self.gluconate_mmol = max(0.0, prev_gluc - gluc_met)
-                if self.gluconate_mmol < 1e-9:
-                    self.gluconate_mmol = 0.0
-                    self.gluconate_unmixed_mmol = 0.0
-                elif prev_gluc > 0.0:
-                    self.gluconate_unmixed_mmol *= self.gluconate_mmol / prev_gluc
+                self.gluconate_mmol, self.gluconate_unmixed_mmol = self._consume_two_pool(
+                    prev_gluc, self.gluconate_unmixed_mmol, gluc_met,
+                )
         organic_base = 3.0 * citrate_removed + d_removed + acet_removed + gluc_met
         self.base_meq += organic_base + rbc_acid_removed
         # Chioléro 1993: aerobic oxidation of exogenous sodium lactate lowers RER
@@ -1619,12 +1564,9 @@ class FluidBalance:
                 non_na_cations *= osm_scale
                 net_acid = basal_cap + compensation
         if gluconate_urine > 0.0 and prev_gluc > 0.0:
-            self.gluconate_mmol = max(0.0, prev_gluc - gluconate_urine)
-            if self.gluconate_mmol < 1e-9:
-                self.gluconate_mmol = 0.0
-                self.gluconate_unmixed_mmol = 0.0
-            else:
-                self.gluconate_unmixed_mmol *= self.gluconate_mmol / prev_gluc
+            self.gluconate_mmol, self.gluconate_unmixed_mmol = self._consume_two_pool(
+                prev_gluc, self.gluconate_unmixed_mmol, gluconate_urine,
+            )
         self.renal_base_meq += compensation
         self.net_acid_excretion_mmol += basal_cap_fixed + compensation
         self.fixed_acid_mmol += basal * minutes
@@ -1686,13 +1628,9 @@ class FluidBalance:
                 l_gluc = min(gluconate_loop, self.gluconate_mmol, l_raw_cl) if gluconate_loop > 0.0 else 0.0
                 l_cl = min(amounts["chloride"], max(0.0, l_raw_cl - l_gluc))
                 if l_gluc > 0.0 and self.gluconate_mmol > 0.0:
-                    prev_g_loop = self.gluconate_mmol
-                    self.gluconate_mmol = max(0.0, prev_g_loop - l_gluc)
-                    if self.gluconate_mmol < 1e-9:
-                        self.gluconate_mmol = 0.0
-                        self.gluconate_unmixed_mmol = 0.0
-                    else:
-                        self.gluconate_unmixed_mmol *= self.gluconate_mmol / prev_g_loop
+                    self.gluconate_mmol, self.gluconate_unmixed_mmol = self._consume_two_pool(
+                        self.gluconate_mmol, self.gluconate_unmixed_mmol, l_gluc,
+                    )
                 l_sid = l_na + l_non_na - l_cl - l_gluc
                 self.base_meq -= l_sid
                 self.renal_base_meq -= l_sid
@@ -1966,33 +1904,6 @@ class FluidBalance:
         cit_vol = self.citrate_volume_l if active_ecf is None else (active_ecf + 0.1 * self.lean_mass_kg)
         return _solve_citrate_ca_free(total, a, self.citrate_mmol / cit_vol)
 
-    def _ionized_calcium_pair(
-        self,
-        ph: float,
-        ecf_alb: float,
-        plasma_glu: float,
-        *,
-        active_ecf: float | None = None,
-        ph_validated: bool = False,
-    ) -> tuple[float, float]:
-        """Compute (ionized_calcium(ph), ionized_calcium(resting_ph)) sharing total Ca, albumin, and gluconate."""
-        eff_ph = ph if (ph_validated or math.isfinite(ph)) else self.ph
-        ecf = self.active_ecf_l if active_ecf is None else active_ecf
-        total = (
-            self.amounts["calcium"] / ecf
-            + self.calcium_unmixed_mmol / self._central_ca_vol_l
-        )
-        glu_bind = plasma_glu / _GLUCONATE_CA_KD if plasma_glu > 0.0 else 0.0
-        ica = self._ionized_calcium_from_total(
-            total, eff_ph, ecf_alb=ecf_alb, glu_bind=glu_bind, active_ecf=ecf, ph_validated=True,
-        )
-        if abs(eff_ph - self.resting_ph) < 1e-9:
-            return ica, ica
-        ica_rest = self._ionized_calcium_from_total(
-            total, self.resting_ph, ecf_alb=ecf_alb, glu_bind=glu_bind, active_ecf=ecf, ph_validated=True,
-        )
-        return ica, ica_rest
-
     def _ionized_calcium_mixed(self, ph: float) -> float:
         eff_ph = ph if math.isfinite(ph) else self.ph
         ecf = self.active_ecf_l
@@ -2049,32 +1960,50 @@ class FluidBalance:
         self.calcium_unmixed_mmol += mmol * max(0.0, 1.0 - ca_frac)
         self._strong_ion_unmixed["chloride"] += 2.0 * mmol * max(0.0, 1.0 - vc_frac)
 
-    def give_calcium_chloride(
-        self, mmol: float, circulation: float | None = None, *, bolus_push_s: float = 0.0,
+    def _queue_bolus_push(
+        self,
+        mmol: float,
+        circulation: float | None,
+        bolus_push_s: float,
+        default_push_s: float,
+        immediate_base: float,
+        push_decay_s: float,
+        deliver: Callable[[float], None],
+        pending_attr: str,
+        tau_attr: str,
     ) -> None:
         if not math.isfinite(mmol) or mmol <= 0.0:
             return
         circ = self._circulation if circulation is None else clamp01(circulation)
-        push_s = max(0.0, float(bolus_push_s)) if math.isfinite(bolus_push_s) else 0.0
+        push_s = max(0.0, float(bolus_push_s)) if math.isfinite(bolus_push_s) else default_push_s
         if circ >= 1.0 and push_s <= 0.0:
-            self._deliver_calcium(mmol)
+            deliver(mmol)
             return
-        # Smooth immediate central pass (100% when push_s == 0, tapering continuously
-        # toward 40% for slower pushes) scaled by circulation squared (zero in arrest).
-        push_frac = 0.40 + 0.60 * math.exp(-push_s / 5.0)
+        push_frac = immediate_base + (1.0 - immediate_base) * math.exp(-push_s / push_decay_s)
         immediate = push_frac * (circ * circ) * mmol
         if immediate > 0.0:
-            self._deliver_calcium(immediate)
+            deliver(immediate)
         added = mmol - immediate
         if added <= 1e-12:
             return
         tau = max(5.0, push_s)
-        prev = self.pending_calcium_mmol
-        if prev + added > 0.0:
-            self._ca_push_tau_s = (prev * self._ca_push_tau_s + added * tau) / (prev + added)
-        else:
-            self._ca_push_tau_s = tau
-        self.pending_calcium_mmol = prev + added
+        prev = getattr(self, pending_attr)
+        setattr(
+            self,
+            tau_attr,
+            (prev * getattr(self, tau_attr) + added * tau) / (prev + added) if prev + added > 0.0 else tau,
+        )
+        setattr(self, pending_attr, prev + added)
+
+    def give_calcium_chloride(
+        self, mmol: float, circulation: float | None = None, *, bolus_push_s: float = 0.0,
+    ) -> None:
+        # Smooth immediate central pass (100% when push_s == 0, tapering continuously
+        # toward 40% for slower pushes) scaled by circulation squared (zero in arrest).
+        self._queue_bolus_push(
+            mmol, circulation, bolus_push_s, 0.0, 0.40, 5.0,
+            self._deliver_calcium, "pending_calcium_mmol", "_ca_push_tau_s",
+        )
 
     def _deliver_magnesium(self, mmol: float) -> None:
         if mmol <= 0.0:
@@ -2113,13 +2042,7 @@ class FluidBalance:
             target_ecf = total_so4_excess * active_ecf / (active_ecf + peri_vol)
             transfer = (so4_excess_ecf - target_ecf) * -math.expm1(-_MAGNESIUM_PERI_EXCHANGE_PER_MIN * minutes)
             transfer = clamp(transfer, -self.magnesium_peripheral_mmol, so4_excess_ecf)
-            if transfer > 0.0:
-                self._mgso4_ecf_mmol = max(0.0, self._mgso4_ecf_mmol - transfer)
-                self._mgso4_peri_mmol += transfer
-            elif transfer < 0.0:
-                ret = min(self._mgso4_peri_mmol, -transfer)
-                self._mgso4_peri_mmol = max(0.0, self._mgso4_peri_mmol - ret)
-                self._mgso4_ecf_mmol += ret
+            self._mgso4_ecf_mmol = max(0.0, self._mgso4_ecf_mmol - transfer)
             self.amounts["magnesium"] -= transfer
             self.magnesium_peripheral_mmol += transfer
             excess_ecf = max(0.0, self.amounts["magnesium"] - resting_amount)
@@ -2152,27 +2075,10 @@ class FluidBalance:
         self, mmol: float, circulation: float | None = None, *, bolus_push_s: float = 60.0,
     ) -> None:
         """Administer IV magnesium sulfate (mmol of Mg2+; 1 g MgSO4·7H2O = 4.057 mmol)."""
-        if not math.isfinite(mmol) or mmol <= 0.0:
-            return
-        circ = self._circulation if circulation is None else clamp01(circulation)
-        push_s = max(0.0, float(bolus_push_s)) if math.isfinite(bolus_push_s) else 60.0
-        if circ >= 1.0 and push_s <= 0.0:
-            self._deliver_magnesium(mmol)
-            return
-        push_frac = math.exp(-push_s / 6.0)
-        immediate = push_frac * (circ * circ) * mmol
-        if immediate > 0.0:
-            self._deliver_magnesium(immediate)
-        added = mmol - immediate
-        if added <= 1e-12:
-            return
-        tau = max(5.0, push_s)
-        prev = self.pending_magnesium_mmol
-        if prev + added > 0.0:
-            self._mg_push_tau_s = (prev * self._mg_push_tau_s + added * tau) / (prev + added)
-        else:
-            self._mg_push_tau_s = tau
-        self.pending_magnesium_mmol = prev + added
+        self._queue_bolus_push(
+            mmol, circulation, bolus_push_s, 60.0, 0.0, 6.0,
+            self._deliver_magnesium, "pending_magnesium_mmol", "_mg_push_tau_s",
+        )
 
     def _add_exogenous_k_load(self, k_meq: float) -> None:
         if k_meq <= 0.0:

@@ -315,8 +315,9 @@ def test_sevoflurane_uptake_and_hepatic_biotransformation_match_yasuda_and_shira
     assert closed.cumulative_metabolized_l > 0.0
     assert body_mass + closed.cumulative_metabolized_l == pytest.approx(initial_mass, abs=1e-12)
     # Zero cardiac output halts hepatic metabolism.
+    met_before = closed.cumulative_metabolized_l
     closed.step(60.0, fi_agent=0.0, alveolar_vent_l=0.0, cardiac_output_l=0.0)
-    assert closed.last_metabolism_l_min == 0.0
+    assert closed.cumulative_metabolized_l == met_before
 
     # Shiraishi and Ikeda 1990 (n=8 ASA I, 35.4 yr, 56.4 kg, 159.5 cm, Fi=1.88% for 60 min):
     # 1-h uptake 702.9 ± 130.1 mL, FA/FI 84.5 ± 3.0%, 1-h washout elim 40.2 ± 12.8%, degradation 3.3 ± 1.7%.

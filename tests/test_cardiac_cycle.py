@@ -509,7 +509,6 @@ def test_spo2_step_raw_and_step_light_agree_on_first_beat_delay_and_timer_thresh
     # Beat #1 peripheral delay: _has_pulse stays False before 0.18 s and latches at/after 0.18 s.
     raw = SpO2Monitor()
     light_ev = SpO2Monitor()
-    light_cnt = SpO2Monitor()
     rr = 1.0
     n_delay = round(0.4 / dt)
     for idx in range(n_delay):
@@ -517,12 +516,10 @@ def test_spo2_step_raw_and_step_light_agree_on_first_beat_delay_and_timer_thresh
         started = idx == 0
         raw.step_raw(dt, True, started, t_end, rr, 1.0, 98.0, 1.0, 1.0)
         events = [(0.0, rr, 1.0)] if started else []
-        light_ev.step_light(dt, True, int(started), t_end, rr, 1.0, 98.0, 1.0, 1.0, beat_events=events)
-        light_cnt.step_light(dt, True, int(started), t_end, rr, 1.0, 98.0, 1.0, 1.0)
+        light_ev.step_light(dt, True, t_end, rr, 1.0, 98.0, 1.0, 1.0, beat_events=events)
         expected_pulse = t_end + 1e-9 >= raw.peripheral_delay_s
         assert raw._has_pulse is expected_pulse
         assert light_ev._has_pulse is expected_pulse
-        assert light_cnt._has_pulse is expected_pulse
 
     # Exact 1.0 s beat boundary on CardiacCycle at 60 bpm across dt.
     cyc = CardiacCycle(np.random.default_rng(21))
@@ -535,13 +532,13 @@ def test_spo2_step_raw_and_step_light_agree_on_first_beat_delay_and_timer_thresh
     raw_t = SpO2Monitor()
     light_t = SpO2Monitor()
     raw_t.step_raw(dt, False, False, 0.0, 3.0, 0.0, 98.0, 0.0, 1.0)
-    light_t.step_light(dt, False, 0, 0.0, 3.0, 0.0, 98.0, 0.0, 1.0)
+    light_t.step_light(dt, False, 0.0, 3.0, 0.0, 98.0, 0.0, 1.0)
     n_25 = round(2.5 / dt)
     for idx in range(n_25):
         t_end = (idx + 1) * dt
         started = idx == 0
         raw_t.step_raw(dt, True, started, t_end, 3.0, 1.0, 98.0, 1.0, 1.0)
-        light_t.step_light(dt, True, int(started), t_end, 3.0, 1.0, 98.0, 1.0, 1.0)
+        light_t.step_light(dt, True, t_end, 3.0, 1.0, 98.0, 1.0, 1.0, beat_events=[(0.0, 3.0, 1.0)] if started else ())
         if idx < n_25 - 1:
             assert raw_t.signal_valid is False and light_t.signal_valid is False
         else:
@@ -566,13 +563,13 @@ def test_ecg_vulnerable_refreshes_mid_beat_electrolytes_and_sync_baselines_inval
         sample = cycle.step(0.01, 60.0, RhythmType.SINUS)
         ecg.step(0.01, sample, ionized_calcium=1.20)
     assert not sample.beat_started
-    assert ecg.vulnerable(sample) is False
+    assert ecg.vulnerable_for_state(sample, ionized_calcium=1.20) is False
 
     # Same beat with acute hypocalcemia refreshes the cached vulnerable window immediately.
     ecg.step(0.01, sample, ionized_calcium=0.55)
     assert ecg._vulnerable_window is not None and ecg._vulnerable_window != win_norm
-    assert ecg.vulnerable(sample) == ecg.vulnerable_for_state(sample, ionized_calcium=0.55)
-    assert ecg.vulnerable(sample) is True
+    assert ecg._vulnerable_window[0] <= sample.elapsed_s <= ecg._vulnerable_window[1]
+    assert ecg.vulnerable_for_state(sample, ionized_calcium=0.55) is True
 
     # sync_monitor_baselines invalidates the cached ECG vulnerability window.
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.05, rng_seed=24), start=True)

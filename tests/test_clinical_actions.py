@@ -689,7 +689,15 @@ def test_cumulative_max_dose_ceilings_block(engine_factory, advance_time):
     eng.give_drug_bolus("dantrolene", 7.5 * w)
     assert check_drug_administration(eng, "dantrolene", amount=2.5 * w) is None
     fb_dant = check_drug_administration(eng, "dantrolene", amount=3.0 * w)
-    assert fb_dant is not None and fb_dant.code == "dantrolene_max_dose" and fb_dant.blocked
+    assert fb_dant is not None and fb_dant.code == "dantrolene_max_dose" and not fb_dant.blocked and fb_dant.score_safety
+    eng.give_drug_bolus("succinylcholine", 100.0)
+    eng.start_malignant_hyperthermia()
+    fb_dant_mh = check_drug_administration(eng, "dantrolene", amount=3.0 * w)
+    assert fb_dant_mh is not None and fb_dant_mh.code == "dantrolene_max_dose" and not fb_dant_mh.blocked and not fb_dant_mh.score_safety
+    eng.stop_malignant_hyperthermia()
+    eng.give_drug_bolus("dantrolene", 25.0 * w)
+    fb_dant_ceil = check_drug_administration(eng, "dantrolene", amount=10.0 * w)
+    assert fb_dant_ceil is not None and fb_dant_ceil.blocked and fb_dant_ceil.code == "drug_model_ceiling"
 
     eng.give_drug_bolus("txa", 2000.0)
     assert check_drug_administration(eng, "txa", amount=1000.0) is None
@@ -1018,8 +1026,8 @@ def test_furosemide_and_adenosine_advisories_and_central_model_ceiling(engine_fa
             eng.give_drug_bolus("adenosine", 24.0)
         assert blocked_at is not None and 7 <= blocked_at <= 10
 
-    # Nicardipine warns (non-blocking) during active MH or dantrolene therapy (including paused),
-    # but stays silent for MH susceptibility alone without active crisis or dantrolene.
+    # Nicardipine warns (non-blocking) during active MH, but stays silent for MH susceptibility
+    # alone or non-MH dantrolene exposure (MHAUS distinguishes dihydropyridines from verapamil/diltiazem).
     from anasim.scenarios.runtime import SAFETY_REVIEW
 
     mh = engine_factory(
@@ -1033,10 +1041,10 @@ def test_furosemide_and_adenosine_advisories_and_central_model_ceiling(engine_fa
     assert fb_mh is not None and not fb_mh.blocked and fb_mh.code == "ccb_in_mh"
     assert "ccb_in_mh" in SAFETY_REVIEW
 
-    dant = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=95))
+    dant = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=95), start=True)
     dant.give_drug_bolus("dantrolene", 175.0)
-    fb_dant = check_drug_administration(dant, "nicardipine", amount=0.5)
-    assert fb_dant is not None and not fb_dant.blocked and fb_dant.code == "ccb_in_mh"
+    assert check_drug_administration(dant, "nicardipine", amount=0.5) is None
+    assert check_drug_administration(dant, "clevidipine", rate_per_s=2.0 / 3600.0) is None
 
 
 def test_remimazolam_ysite_txa_renal_and_clevidipine_extracorporeal_advisories(
@@ -1164,23 +1172,37 @@ def test_declarative_bidirectional_overlap_rules_and_expanded_clinical_guardrail
     fb_fona = check_fona(pr)
     assert fb_fona is not None and fb_fona.blocked and fb_fona.code == "prone_airway_blocked"
     assert check_sga_placement(pr) is None
-    assert check_position_change(pr, "prone") is not None and check_position_change(pr, "prone").code == "prone_unsecured_airway"
+    fb_pos = check_position_change(pr, "prone")
+    assert fb_pos is not None and fb_pos.code == "prone_unsecured_airway"
 
-    # 3. Sitting CPR blocked; supine CPR on perfusing patient warns.
+    # 3. Sitting CPR blocked symmetrically in both directions; supine CPR on perfusing patient warns.
     sit = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=101), start=True, position="sitting")
     fb_sit = check_compressions(sit, True)
     assert fb_sit is not None and fb_sit.blocked and fb_sit.code == "sitting_cpr_blocked"
     sup = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=102), start=True)
     fb_perf = check_compressions(sup, True)
     assert fb_perf is not None and not fb_perf.blocked and fb_perf.code == "cpr_on_perfusing_patient"
+    sess_cpr = WebSession({"mode": "awake", "position": "sitting"})
+    command(sess_cpr, "position", position="supine")
+    sess_cpr.engine.set_rhythm("ASYSTOLE")
+    command(sess_cpr, "compressions", active=True)
+    assert sess_cpr.engine.hemo.compressions is True
+    fb_sit_pos = check_position_change(sess_cpr.engine, "sitting")
+    assert fb_sit_pos is not None and fb_sit_pos.blocked and fb_sit_pos.code == "sitting_cpr_blocked"
+    res_sit_pos = command(sess_cpr, "position", position="sitting")
+    assert res_sit_pos["feedback"]["code"] == "sitting_cpr_blocked"
+    assert res_sit_pos["feedback"]["level"] == "blocked"
+    assert sess_cpr.engine.hemo.position == "supine"
 
-    # 4. Opioid rigidity blocks SGA placement.
+    # 4. Opioid rigidity blocks SGA placement; protamine without circulating heparin warns (non-blocking).
     rig = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=103), start=True)
     rig.pk["roc"].reset()
     rig.tof_pd.ce = 0.0
     rig.opioid_toxicity.glottic_obstruction = 0.8
     fb_sga_rig = check_sga_placement(rig)
     assert fb_sga_rig is not None and fb_sga_rig.blocked and fb_sga_rig.code == "opioid_rigidity_blocked"
+    fb_prot = check_drug_administration(sup, "protamine", amount=50.0)
+    assert fb_prot is not None and not fb_prot.blocked and fb_prot.code == "protamine_without_heparin"
 
     # 5. Neuraxial hemodynamics (tamponade & severe AS), vasodilator in AS, phenylephrine/N2O in PH, labetalol/COPD.
     as_ph = engine_factory(
@@ -1188,38 +1210,146 @@ def test_declarative_bidirectional_overlap_rules_and_expanded_clinical_guardrail
         start=True, aortic_stenosis=True, pulmonary_hypertension=True, copd_severity=0.7,
     )
     as_ph.start_tamponade(initial_volume_ml=300.0)
-    nx_codes = {i.code for i in check_neuraxial_hemodynamics(as_ph).all_items()}
+    fb_nx = check_neuraxial_hemodynamics(as_ph)
+    assert fb_nx is not None
+    nx_codes = {i.code for i in fb_nx.all_items()}
     assert {"neuraxial_in_tamponade", "neuraxial_in_severe_as"} <= nx_codes
-    assert check_drug_administration(as_ph, "phenyl", amount=100.0).code == "phenylephrine_in_phtn"
-    assert "vasodilator_in_severe_as" in {
-        i.code for i in check_drug_administration(as_ph, "nitroglycerin", amount=100.0).all_items()
-    }
-    assert check_drug_administration(as_ph, "labetalol", amount=20.0).code == "labetalol_in_bronchospasm"
-    assert check_fgf_n2o(as_ph, 3.0).code == "n2o_in_phtn"
+    fb_phe = check_drug_administration(as_ph, "phenyl", amount=100.0)
+    assert fb_phe is not None and fb_phe.code == "phenylephrine_in_phtn"
+    fb_ntg = check_drug_administration(as_ph, "nitroglycerin", amount=100.0)
+    assert fb_ntg is not None and "vasodilator_in_severe_as" in {i.code for i in fb_ntg.all_items()}
+    fb_lab = check_drug_administration(as_ph, "labetalol", amount=20.0)
+    assert fb_lab is not None and fb_lab.code == "labetalol_in_bronchospasm"
+    fb_n2o_ph = check_fgf_n2o(as_ph, 3.0)
+    assert fb_n2o_ph is not None and fb_n2o_ph.code == "n2o_in_phtn"
 
     # 6. N2O in PTX/VAE & PE thrombolysis with hemorrhage/epidural.
     th = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=105), start=True)
     th.start_pneumothorax(severity=0.8, initial_volume_l=0.4)
     th.start_venous_air_embolism(rate_ml_min=40.0, initial_bolus_ml=20.0)
-    n2o_codes = {i.code for i in check_fgf_n2o(th, 2.0).all_items()}
+    fb_n2o_th = check_fgf_n2o(th, 2.0)
+    assert fb_n2o_th is not None
+    n2o_codes = {i.code for i in fb_n2o_th.all_items()}
     assert {"n2o_in_pneumothorax", "n2o_in_vae"} <= n2o_codes
     th.start_hemorrhage(300.0)
     th.place_epidural(True)
-    th_codes = {i.code for i in check_pe_thrombolysis(th).all_items()}
+    fb_th = check_pe_thrombolysis(th)
+    assert fb_th is not None
+    th_codes = {i.code for i in fb_th.all_items()}
     assert {"thrombolysis_in_hemorrhage", "thrombolysis_with_epidural"} <= th_codes
 
     # 7. Shock non-shockable arrest, pacing hazards, dextrose in hyperglycemia, unexposed sugammadex & neostigmine.
     aw = engine_factory(
         config=SimulationConfig(mode="awake", dt=0.5, rng_seed=106), start=True, baseline_glucose=280.0,
     )
-    assert check_sugammadex_dose(aw, 2.0).code == "sugammadex_unnecessary"
-    neo_codes = {i.code for i in check_drug_administration(aw, "neostigmine", amount=2.5).all_items()}
-    assert {"neostigmine_unnecessary", "neostigmine_unopposed"} <= neo_codes
+    fb_sug = check_sugammadex_dose(aw, 2.0)
+    assert fb_sug is not None and fb_sug.code == "sugammadex_unnecessary"
+    fb_neo = check_drug_administration(aw, "neostigmine", amount=2.5)
+    assert fb_neo is not None
+    neo_codes = {i.code for i in fb_neo.all_items()}
+    assert neo_codes == {"neostigmine_unnecessary"}
     from anasim.core.clinical_actions import check_fluid_administration
-    assert check_fluid_administration(aw, "d50w", volume_ml=50.0).code == "dextrose_in_hyperglycemia"
-    pace_codes = {i.code for i in check_pacing(aw, mode="voo", route="transcutaneous", output_ma=80.0).all_items()}
+    fb_d50 = check_fluid_administration(aw, "d50w", volume_ml=50.0)
+    assert fb_d50 is not None and fb_d50.code == "dextrose_in_hyperglycemia"
+    fb_pace = check_pacing(aw, mode="voo", route="transcutaneous", output_ma=80.0)
+    assert fb_pace is not None
+    pace_codes = {i.code for i in fb_pace.all_items()}
     assert {"awake_transcutaneous_pacing", "async_pacing_competing"} <= pace_codes
     aw.set_rhythm("VFIB")
-    assert check_pacing(aw, mode="vvi", route="transcutaneous", output_ma=80.0).code == "pacing_in_vfib"
+    fb_pace_vf = check_pacing(aw, mode="vvi", route="transcutaneous", output_ma=80.0)
+    assert fb_pace_vf is not None and fb_pace_vf.code == "pacing_in_vfib"
     aw.set_rhythm("ASYSTOLE")
-    assert check_shock(aw, synchronized=False).code == "shock_nonshockable_rhythm"
+    fb_shock = check_shock(aw, synchronized=False)
+    assert fb_shock is not None and fb_shock.code == "shock_nonshockable_rhythm"
+
+
+@pytest.mark.clinical
+def test_neostigmine_asa_2023_depth_categories_and_deferred_antimuscarinic_check(
+    engine_factory, advance_time,
+):
+    """ASA 2023 (Thilen 2023) quantitative depth checks distinguish deep (TOF count 0),
+    moderate/shallow (TOF count 1-3 or TOF ratio <40%), minimal (TOF ratio 40-89%),
+    and recovered (>=90%), while neostigmine_unopposed evaluates after time advances so
+    same-timestamp paired glycopyrrolate never emits a spurious safety penalty."""
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=107), start=True)
+    eng.give_drug_bolus("roc", 50.0)
+    advance_time(eng, 120.0, dt=1.0, monitors=False)
+
+    from anasim.core.clinical_actions import _rocuronium_block_status
+    from anasim.core.projection import sync_neuromuscular_state
+
+    # Deep block (TOF count 0): neostigmine_deep_block.
+    assert _rocuronium_block_status(eng)[3] == 0
+    fb_deep = check_drug_administration(eng, "neostigmine", amount=2.5)
+    assert fb_deep is not None and fb_deep.code == "neostigmine_deep_block"
+
+    # Moderate block (TOF count 2): neostigmine_moderate_block (ASA 2023 prefers sugammadex).
+    eng.tof_pd.ce = 1.4
+    eng.pk["roc"].state.ce = 1.4
+    eng.state.roc_ce = 1.4
+    sync_neuromuscular_state(eng)
+    assert 1 <= _rocuronium_block_status(eng)[3] <= 3
+    fb_mod = check_drug_administration(eng, "neostigmine", amount=2.5)
+    assert fb_mod is not None and fb_mod.code == "neostigmine_moderate_block"
+
+    # Shallow block (TOF count 4, TOF ratio <40%): neostigmine_moderate_block.
+    eng.tof_pd.ce = 1.0
+    eng.pk["roc"].state.ce = 1.0
+    eng.state.roc_ce = 1.0
+    sync_neuromuscular_state(eng)
+    _, _, roc_tof_shal, count_shal, _ = _rocuronium_block_status(eng)
+    assert count_shal == 4 and roc_tof_shal < 40.0
+    fb_shal = check_drug_administration(eng, "neostigmine", amount=2.5)
+    assert fb_shal is not None and fb_shal.code == "neostigmine_moderate_block"
+
+    # Minimal block (TOF count 4, TOF ratio 40-89%): acceptable for neostigmine (no depth warning).
+    eng.tof_pd.ce = 0.85
+    eng.pk["roc"].state.ce = 0.85
+    eng.state.roc_ce = 0.85
+    sync_neuromuscular_state(eng)
+    _, _, roc_tof_min, count_min, _ = _rocuronium_block_status(eng)
+    assert count_min == 4 and 40.0 <= roc_tof_min < 90.0
+    assert check_drug_administration(eng, "neostigmine", amount=2.5) is None
+
+    # Same-timestamp paused neostigmine followed by glycopyrrolate produces zero safety penalty.
+    paired = WebSession({"scenario_id": "anaphylaxis_response", "practice_mode": "independent"})
+    paired.engine.tof_pd.ce = 0.85
+    paired.engine.pk["roc"].state.ce = 0.85
+    paired.engine.state.roc_ce = 0.85
+    sync_neuromuscular_state(paired.engine)
+    command(paired, "drug_bolus", key="neostigmine", amount=2.5)
+    command(paired, "drug_bolus", key="glyco", amount=0.5)
+    paired.engine.start()
+    advance_time(paired.engine, 25.0, dt=1.0, monitors=False)
+    paired._drain_auto_feedback()
+    assert paired.case_run is not None
+    assert not any(ev["code"] == "neostigmine_unopposed" for ev in paired.case_run.safety)
+
+    # Leaving neostigmine unopposed past the pairing window records neostigmine_unopposed at t=15 s.
+    unopp = WebSession({"scenario_id": "anaphylaxis_response", "practice_mode": "independent"})
+    unopp.engine.tof_pd.ce = 0.85
+    unopp.engine.pk["roc"].state.ce = 0.85
+    unopp.engine.state.roc_ce = 0.85
+    sync_neuromuscular_state(unopp.engine)
+    command(unopp, "drug_bolus", key="neostigmine", amount=2.5)
+    assert unopp.case_run is not None
+    assert not any(ev["code"] == "neostigmine_unopposed" for ev in unopp.case_run.safety)
+    unopp.engine.start()
+    advance_time(unopp.engine, 15.0, dt=1.0, monitors=False)
+    unopp._drain_auto_feedback()
+    assert any(ev["code"] == "neostigmine_unopposed" for ev in unopp.case_run.safety)
+
+    # Sub-therapeutic glycopyrrolate (0.001 mg) produces identical scoring regardless of order.
+    for order in (("neostigmine", "glyco"), ("glyco", "neostigmine")):
+        sub = WebSession({"scenario_id": "anaphylaxis_response", "practice_mode": "independent"})
+        sub.engine.tof_pd.ce = 0.85
+        sub.engine.pk["roc"].state.ce = 0.85
+        sub.engine.state.roc_ce = 0.85
+        sync_neuromuscular_state(sub.engine)
+        for drug in order:
+            command(sub, "drug_bolus", key=drug, amount=2.5 if drug == "neostigmine" else 0.001)
+        sub.engine.start()
+        advance_time(sub.engine, 15.0, dt=1.0, monitors=False)
+        sub._drain_auto_feedback()
+        assert sub.case_run is not None
+        assert any(ev["code"] == "neostigmine_unopposed" for ev in sub.case_run.safety)

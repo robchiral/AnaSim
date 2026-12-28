@@ -1280,15 +1280,16 @@ def test_paused_sync_lifecycle_reset_tamponade_light_parity_and_csv_telemetry(
     assert eng.auto_laryngospasm_enabled is True
     assert eng.defibrillator.status(eng.state.time) == "idle"
 
-    # 4. stop_last_crisis clears residual cardiac congestion/baroreflex and epidural depots.
+    # 4. stop_last_crisis clears epidural depots immediately and lets congestion resolve dynamically.
     lc = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=93), start=True)
     lc.give_epidural_bolus("bupivacaine", 15.0, 0.5)
     lc.trigger_last_crisis("bupivacaine", 120.0)
     advance_time(lc, 10.0, dt=0.5, monitors=False)
     lc.hemo._pulmonary_congestion_ml = 180.0
     lc.stop_last_crisis()
-    assert lc.hemo._pulmonary_congestion_ml == 0.0
     assert lc._pk_bupivacaine.epidural_depot_mg == 0.0
+    advance_time(lc, 90.0, dt=1.0, monitors=False)
+    assert lc.hemo._pulmonary_congestion_ml < 2.0
 
     # 5. step_light matches full step_monitors on tamponade + VA-ECMO native_share modulation,
     #    and partial native_share scales PPx linearly (not squared).
@@ -1340,3 +1341,130 @@ def test_paused_sync_lifecycle_reset_tamponade_light_parity_and_csv_telemetry(
     src.set_esophageal_intubation(True)
     advance_time(src, 2.0, dt=0.5, monitors=False)
     assert src.resp_mech._ventilator_managed is False and src.resp_mech._mandatory_ventilating is False
+
+
+@pytest.mark.invariant
+def test_reinitialization_rotates_recorder_resets_devices_and_exports_full_telemetry(
+    engine_factory, advance_time, tmp_path,
+):
+    """initialize_state() matches a fresh engine (clearing tof_pd, pacemaker, nmb, vaporizer),
+    rotates active recordings so rows resume immediately at t=0, and DataRecorder exports
+    device/crisis columns plus companion timestamped actions."""
+    import csv
+    import json
+    from pathlib import Path
+
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=97), start=True)
+    eng.start_recording(output_dir=str(tmp_path), sample_interval_sec=1.0)
+    first_csv = eng.recorder.file_path
+
+    # Exercise device/drug state and mutable config setters that previously leaked across reinit.
+    eng.give_drug_bolus("roc", 50.0)
+    eng.set_pacing(mode="vvi", route="transcutaneous", rate_bpm=80.0, output_ma=75.0)
+    eng.set_defibrillator_energy(150.0)
+    eng.set_vaporizer(2.0)
+    eng.set_arterial_transducer_level("brain")
+    eng.start_disturbance("stim_sustained_surgery")
+    eng.stop_disturbance()
+    eng.start_tamponade(initial_volume_ml=200.0)
+    eng.pericardiocentesis()
+    for _ in range(90):
+        eng.step(1.0)
+    assert eng.state.tof < 50.0
+    assert eng.pacemaker.mode == "vvi" and eng.pacemaker.output_ma == 75.0
+
+    # Reinitialize at t=90 s: active recording rotates and immediately logs rows for the next 10 s.
+    eng.initialize_state()
+    second_csv = eng.recorder.file_path
+    assert second_csv != first_csv
+    assert eng.state.time == 0.0
+    assert eng.state.tof == pytest.approx(100.0, abs=0.5)
+    assert eng.state.twitch == pytest.approx(100.0, abs=0.5)
+    assert eng.pacemaker.mode == "off" and eng.pacemaker.output_ma == 0.0
+    assert eng.vaporizer.state.setting == 0.0
+    assert eng.config.arterial_transducer_level == "heart"
+    assert eng.config.disturbance_profile is None and not eng.disturbance_active
+    assert not eng.tamponade.active and not eng.tamponade.drained
+
+    for _ in range(10):
+        eng.step(1.0)
+    eng.stop_recording()
+
+    with open(first_csv, encoding="utf-8") as fh:
+        first_rows = list(csv.DictReader(fh))
+    assert len(first_rows) >= 80
+    last_first = first_rows[-1]
+    assert last_first["pacing_route"] == "transcutaneous"
+    assert float(last_first["pacing_rate"]) == pytest.approx(80.0)
+    assert float(last_first["pacing_output_ma"]) == pytest.approx(75.0)
+    assert float(last_first["shock_energy_j"]) == pytest.approx(150.0)
+    assert last_first["tamponade_drained"] == "True"
+    for col in (
+        "cpb_cardioplegia_active", "ecmo_outlet_temp_c", "ecmo_venous_suction_alarm",
+        "ecmo_rewarm_gradient_alarm", "pneumothorax_decompressed", "blocker_malposition",
+        "o2_supply_source", "acetate", "gluconate", "nibp_interval_sec",
+    ):
+        assert col in last_first
+
+    actions_path = Path(first_csv).with_name(f"{Path(first_csv).stem}_actions.jsonl")
+    assert actions_path.exists()
+    action_records = [json.loads(line) for line in actions_path.read_text(encoding="utf-8").splitlines()]
+    assert any(r["action"] == "pacing" for r in action_records)
+    assert any(r["action"] == "pericardiocentesis" for r in action_records)
+
+    # Repeated recording with no new actions writes no stale actions from earlier runs.
+    second_actions_path = Path(second_csv).with_name(f"{Path(second_csv).stem}_actions.jsonl")
+    assert not second_actions_path.exists()
+    eng.give_drug_bolus("phenyl", 50.0)
+    eng.start_recording(output_dir=str(tmp_path), sample_interval_sec=1.0)
+    third_csv = eng.recorder.file_path
+    eng.give_drug_bolus("epi", 10.0)
+    eng.step(1.0)
+    eng.stop_recording()
+    third_actions_path = Path(third_csv).with_name(f"{Path(third_csv).stem}_actions.jsonl")
+    third_actions = [json.loads(line) for line in third_actions_path.read_text(encoding="utf-8").splitlines()]
+    assert [r["label"] for r in third_actions] == ["epi"]
+
+    with open(second_csv, encoding="utf-8") as fh:
+        second_rows = list(csv.DictReader(fh))
+    assert len(second_rows) == 10
+    assert [float(r["time"]) for r in second_rows] == pytest.approx([float(i) for i in range(1, 11)])
+
+
+@pytest.mark.invariant
+def test_stop_last_crisis_preserves_preexisting_hfref_congestion_and_baroreflex(
+    engine_factory, advance_time,
+):
+    """Stopping LAST leaves pulmonary congestion and baroreflex to recover via hemodynamic
+    kinetics, preserving both pre-existing and newly acquired concurrent HFrEF congestion."""
+    hf_ctrl = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=98),
+        start=True,
+        heart_failure="hfref",
+    )
+    hf_last = copy.deepcopy(hf_ctrl)
+
+    # Volume-loaded HFrEF developing congestion over 60 s during concurrent non-arresting LAST.
+    hf_ctrl.fluid_infusion_rate_ml_min = 1200.0
+    hf_last.fluid_infusion_rate_ml_min = 1200.0
+    hf_ctrl.give_fluid(1200.0)
+    hf_last.give_fluid(1200.0)
+    hf_last.trigger_last_crisis("bupivacaine", 60.0)
+    advance_time(hf_ctrl, 60.0, dt=1.0, monitors=False)
+    advance_time(hf_last, 60.0, dt=1.0, monitors=False)
+    cong_ctrl = hf_ctrl.hemo._pulmonary_congestion_ml
+    cong_with_last = hf_last.hemo._pulmonary_congestion_ml
+    assert cong_ctrl > 20.0 and cong_with_last > 20.0
+
+    baro_hr_before = hf_last.hemo.smoothed_baro_hr
+    baro_vasc_before = hf_last.hemo.smoothed_baro_vasc
+    hf_last.stop_last_crisis()
+    # Stopping LAST does not wipe concurrent HFrEF congestion or baroreflex state.
+    assert hf_last.hemo._pulmonary_congestion_ml == pytest.approx(cong_with_last, abs=1e-6)
+    assert hf_last.hemo.smoothed_baro_hr == pytest.approx(baro_hr_before, abs=1e-6)
+    assert hf_last.hemo.smoothed_baro_vasc == pytest.approx(baro_vasc_before, abs=1e-6)
+
+    # Dynamic hemodynamic recovery converges back toward the no-LAST HFrEF trajectory.
+    advance_time(hf_ctrl, 60.0, dt=1.0, monitors=False)
+    advance_time(hf_last, 60.0, dt=1.0, monitors=False)
+    assert abs(hf_last.hemo._pulmonary_congestion_ml - hf_ctrl.hemo._pulmonary_congestion_ml) < 10.0

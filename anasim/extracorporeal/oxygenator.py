@@ -229,8 +229,6 @@ class MembraneOxygenator:
             raise ValueError("area_m2 must be a number, not bool")
         self.area_m2 = clamp_finite(float(area_m2), 0.2, 10.0, 1.8)
         self._last_out_pco2 = 35.0
-        self._last_out_ph = 7.42
-        self._last_out_po2 = 400.0
         self._stage_warm: list[tuple[float, float, float, float, float]] = [
             (35.0, 7.42, 400.0, 0.98, 0.0) for _ in range(self.STAGES)
         ]
@@ -461,34 +459,17 @@ class MembraneOxygenator:
         co2_in_mmol_l: float, o2_in_l_l: float, base_in_meq_l: float, hb_g_dl: float, temp_c: float,
         methb_fraction: float, area_m2: float | None, *, o2_default: float = 0.15,
     ) -> tuple[float, float, float, float, float, float, float, float, float, float, float, float]:
-        if math.isfinite(
-            blood_flow_l_min + sweep_gas_l_min + sweep_fio2 + sweep_fco2 + co2_in_mmol_l
-            + o2_in_l_l + base_in_meq_l + methb_fraction + hb_g_dl + temp_c
-        ):
-            qb = clamp(float(blood_flow_l_min), 0.0, 100.0)
-            qs = clamp(float(sweep_gas_l_min), 0.0, 100.0)
-            fio2 = clamp(float(sweep_fio2), 0.0, 1.0)
-            fco2 = clamp(float(sweep_fco2), 0.0, 0.2)
-            co2_in = clamp(float(co2_in_mmol_l), 0.01, 500.0)
-            o2_in = clamp(float(o2_in_l_l), 0.0, 2.0)
-            base_in = clamp(float(base_in_meq_l), -200.0, 500.0)
-            methb = clamp(float(methb_fraction), 0.0, 0.85)
-            frac_scale = 1.0 - methb
-            hb_o2 = clamp(float(hb_g_dl), 0.0, 30.0) * frac_scale
-            temp = clamp(float(temp_c), 10.0, 45.0)
-        else:
-            qb = clamp_finite(blood_flow_l_min, 0.0, 100.0, 0.0)
-            qs = clamp_finite(sweep_gas_l_min, 0.0, 100.0, 0.0)
-            fio2 = clamp_finite(sweep_fio2, 0.0, 1.0, 0.21)
-            fco2 = clamp_finite(sweep_fco2, 0.0, 0.2, 0.0)
-            co2_in = clamp_finite(co2_in_mmol_l, 0.01, 500.0, 22.0)
-            methb = clamp_finite(methb_fraction, 0.0, 0.85, 0.0)
-            frac_scale = 1.0 - methb
-            hb_o2 = clamp_finite(hb_g_dl, 0.0, 30.0, 0.0) * frac_scale
-            o2_fallback = 0.0 if hb_o2 <= 0.0 else o2_default
-            o2_in = clamp_finite(o2_in_l_l, 0.0, 2.0, o2_fallback)
-            base_in = clamp_finite(base_in_meq_l, -200.0, 500.0, 48.0)
-            temp = clamp_finite(temp_c, 10.0, 45.0, 37.0)
+        qb = clamp_finite(blood_flow_l_min, 0.0, 100.0, 0.0)
+        qs = clamp_finite(sweep_gas_l_min, 0.0, 100.0, 0.0)
+        fio2 = clamp_finite(sweep_fio2, 0.0, 1.0, 0.21)
+        fco2 = clamp_finite(sweep_fco2, 0.0, 0.2, 0.0)
+        co2_in = clamp_finite(co2_in_mmol_l, 0.01, 500.0, 22.0)
+        methb = clamp_finite(methb_fraction, 0.0, 0.85, 0.0)
+        frac_scale = 1.0 - methb
+        hb_o2 = clamp_finite(hb_g_dl, 0.0, 30.0, 0.0) * frac_scale
+        o2_in = clamp_finite(o2_in_l_l, 0.0, 2.0, 0.0 if hb_o2 <= 0.0 else o2_default)
+        base_in = clamp_finite(base_in_meq_l, -200.0, 500.0, 48.0)
+        temp = clamp_finite(temp_c, 10.0, 45.0, 37.0)
         area = (
             self.area_m2
             if area_m2 is None or math.isnan(area_m2)
@@ -535,8 +516,6 @@ class MembraneOxygenator:
             methb_fraction=methb,
         )
         self._last_out_pco2 = pco2_out_37
-        self._last_out_ph = ph_out_37
-        self._last_out_po2 = po2_out
         return OxygenatorPassResult(
             co2_out_mmol_l=co2_out,
             o2_out_l_l=o2_out,

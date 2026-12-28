@@ -31,6 +31,7 @@ from .base import (
     drug_given_since_event,
     effective_sao2,
     equilibrate_maintenance_fio2,
+    equilibrate_routine_fio2,
     format_unmet_int,
     full_cpb_bypass,
     has_arterial_ecmo_support,
@@ -39,11 +40,11 @@ from .base import (
     monitor_value,
     patient_stable,
     preroll_scenario,
-    require_ecmo_monitored_map,
-    require_ecmo_upper_oxygenation,
     require_map_at_least,
     require_oxygen_flow,
     require_oxygenation,
+    require_perfused_map,
+    require_perfused_oxygenation,
 )
 
 
@@ -90,11 +91,6 @@ def _setup_n2o_balanced(engine) -> None:
         )
 
 
-def _setup_embolism_fio2(engine) -> None:
-    """Equilibrate maintenance air/O2 at ~45% FiO2 so embolism hypoxemia is visible on SpO2."""
-    equilibrate_maintenance_fio2(engine, target_fio2=0.45, min_air_l_min=1.2, air_vo2_factor=4.5)
-
-
 def _check_embolism_stable(
     engine,
     *,
@@ -116,17 +112,14 @@ def _check_embolism_stable(
         airway_ok, airway_msg = _ventilated_airway(engine)
         if not airway_ok:
             missing.append(airway_msg)
-    map_ok, map_msg = _require_monitored_map_ecmo(engine, 65.0)
+    map_ok, map_msg = require_perfused_map(engine, 65.0)
     if not map_ok:
         missing.append(map_msg)
-    if arterial_support and not engine.state.spo2_signal_valid:
-        abg_ok, abg_msg = require_ecmo_upper_oxygenation(engine, 92.0, event_name=event_name)
-        if not abg_ok:
-            missing.append(abg_msg)
-    else:
-        spo2_ok, spo2_msg = require_oxygenation(92.0)(engine)
-        if not spo2_ok:
-            missing.append(spo2_msg)
+    oxy_ok, oxy_msg = require_perfused_oxygenation(
+        engine, 92.0, event_name=event_name, arterial_support=arterial_support,
+    )
+    if not oxy_ok:
+        missing.append(oxy_msg)
     if not arterial_support:
         if not engine.state.etco2_signal_valid:
             missing.append("Awaiting exhaled CO₂")
@@ -153,12 +146,6 @@ def _ventilated_airway(engine) -> tuple[bool, str]:
     if not assisted_positive_pressure(engine):
         return False, "Maintain ventilation"
     return True, ""
-
-
-def _require_monitored_map_ecmo(engine, threshold: float = 65.0) -> tuple[bool, str]:
-    if not has_arterial_ecmo_support(engine):
-        return require_map_at_least(threshold)(engine)
-    return require_ecmo_monitored_map(engine, threshold)
 
 
 def _ptx_decompressed(engine) -> bool:
@@ -335,7 +322,7 @@ def create_venous_air_embolism() -> Scenario:
         phase.reset()
         if engine.hemo.position != "sitting":
             engine.set_position("sitting")
-        _setup_embolism_fio2(engine)
+        equilibrate_routine_fio2(engine)
 
     def start_vae(engine) -> None:
         phase.mark_started()
@@ -562,7 +549,7 @@ def create_pulmonary_embolism() -> Scenario:
 
     def prepare(engine) -> None:
         phase.reset()
-        _setup_embolism_fio2(engine)
+        equilibrate_routine_fio2(engine)
 
     def start_pe(engine) -> None:
         phase.mark_started()
@@ -816,6 +803,8 @@ def create_olv_hypoxemia() -> Scenario:
         airway_ok, airway_msg = _ventilated_airway(engine)
         if not airway_ok:
             missing.append(airway_msg)
+        if engine.one_lung.is_blocker_malpositioned:
+            missing.append("Withdraw the migrated ETT to resolve bronchial blocker malposition")
         if engine.one_lung.surgical_exposure_impaired or engine.one_lung.delivered_nondep_cpap_cmh2o > 8.0:
             missing.append("Keep non-dependent CPAP ≤ 8 cmH₂O to preserve surgical exposure")
         for check in (require_oxygenation(94.0), require_map_at_least(65.0)):

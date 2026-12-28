@@ -222,6 +222,7 @@ class TOFModel:
         self.nicardipine_ce = 0.0
         self.arterial_ph = 7.4
         self._temp_c = self.patient.baseline_temp
+        self._peripheral_temp_c: float | None = None
         self.nmj_mac_sevo = 0.0
         self.nmj_mac_n2o = 0.0
         self._pot_cache_key: tuple[float, float, float, float, float, float, float] | None = None
@@ -268,30 +269,10 @@ class TOFModel:
     ) -> None:
         safe_temp = clamp_finite(float(temp_c), 18.0, 45.0, 37.0)
         self._temp_c = safe_temp
-        sug, cplx = self.sugammadex, self.complex
-        s_s, c_s = sug.state, cplx.state
-        if not (s_s.c1 or s_s.ce or s_s.c2 or s_s.c3 or c_s.c1 or c_s.ce or c_s.c2 or c_s.c3):
-            pending = sug._pending_hemo
-            if (
-                pending is not None
-                and pending[0] == v_ratio
-                and pending[1] == co_ratio
-                and pending[2] == renal_perfusion
-                and pending[3] == blood_volume_l
-                and pending[4] == safe_temp
-                and pending[5] is None
-                and pending[6] is None
-            ):
-                cplx._pending_hemo = pending
-            else:
-                new_pending = (v_ratio, co_ratio, renal_perfusion, blood_volume_l, safe_temp, None, None)
-                sug._pending_hemo = new_pending
-                cplx._pending_hemo = new_pending
-            return
-        sug.update_hemodynamics(
+        self.sugammadex.update_hemodynamics(
             v_ratio, co_ratio, renal_perfusion, blood_volume_l=blood_volume_l, temp_c=safe_temp,
         )
-        cplx.update_hemodynamics(
+        self.complex.update_hemodynamics(
             v_ratio, co_ratio, renal_perfusion, blood_volume_l=blood_volume_l, temp_c=safe_temp,
         )
 
@@ -546,13 +527,23 @@ class TOFModel:
         eff_neo = self.neostigmine_ce if neostigmine_ce is None else neostigmine_ce
         nic_ce = self.nicardipine_ce
         ph_val = self.arterial_ph
-        cache_key = (mac_sevo, mac_n2o, t, eff_mg, eff_neo, nic_ce, ph_val)
+        periph = self._peripheral_temp_c
+        t_muscle = t
+        if periph is not None and math.isfinite(periph) and periph < 31.4:
+            # Equilibrium peripheral shell sits ~1.2 °C below core at 32.5 °C (periph ~31.3 °C),
+            # so mild non-CPB hypothermia (core >= 32.5 °C, Caldwell 2000) stays at C50 = 1.0
+            # while cold post-CPB peripheral muscle (periph ~29-30.5 °C after core rewarming;
+            # Smeulers 1995) retains lowered adductor pollicis EC50 until the periphery rewarms.
+            t_muscle = min(t, max(27.0, 32.5 - 2.5 * (31.4 - periph)))
+        cache_key = (mac_sevo, mac_n2o, t_muscle, eff_mg, eff_neo, nic_ce, ph_val)
         if cache_key == self._pot_cache_key:
             return self._pot_cache_vals[1] if twitch else self._pot_cache_vals[0]
         # Extrapolated from vecuronium (Caldwell 2000, 34.0-38.0 °C): C50 is unchanged
         # in mild hypothermia (prolongation comes from slower clearance and ke0).
-        # Below 32.5 °C, calibrated from 25-28 °C hypothermic CPB data (Smeulers 1995).
-        temp_ec50 = 1.0 - 0.35 * clamp01((32.5 - t) / 5.5) if t < 32.5 else 1.0
+        # Below 32.5 °C, calibrated from 25-28 °C hypothermic CPB data (Smeulers 1995:
+        # C5% halved from 1489 to 751 ng/mL during cooling and remained 782 ng/mL after
+        # core rewarming while peripheral muscle remained cool).
+        temp_ec50 = 1.0 - 0.50 * clamp01((32.5 - t_muscle) / 5.0) if t_muscle < 32.5 else 1.0
         if not math.isfinite(mac_sevo):
             sevo_eff = (1.0 + 0.55 / 0.35) if mac_sevo > 0.0 else 0.0
         elif mac_sevo <= 0.0:
@@ -609,9 +600,6 @@ class TOFModel:
         self._pot_cache_vals = (val_tof, val_t1)
         return val_t1 if twitch else val_tof
 
-    def _ec50(self, mac_sevo: float, mac_n2o: float, *, neostigmine_ce: float | None = None) -> float:
-        return ROCURONIUM_TOF_EC50 * self.potentiation_factor(mac_sevo, mac_n2o, neostigmine_ce=neostigmine_ce)
-
     def _t1_ec50(self, mac_sevo: float, mac_n2o: float, *, neostigmine_ce: float | None = None) -> float:
         return ROCURONIUM_T1_EC50 * self.potentiation_factor(
             mac_sevo, mac_n2o, neostigmine_ce=neostigmine_ce, twitch=True,
@@ -632,6 +620,45 @@ class TOFModel:
         ratio = ce / max(1e-9, self._base_ec50(mac_sevo, mac_n2o, twitch=twitch))
         return _hill_survive(ratio, 0.35, 4.0)
 
+    def _roc_survival_fraction(
+        self,
+        ce: float,
+        mac_sevo: float,
+        mac_n2o: float,
+        *,
+        neostigmine_ce: float | None,
+        sux_ce: float,
+        twitch: bool,
+    ) -> float:
+        sevo = mac_sevo if (math.isfinite(mac_sevo) or mac_sevo > 0.0) else 0.0
+        n2o = mac_n2o if (math.isfinite(mac_n2o) or mac_n2o > 0.0) else 0.0
+        sux = sux_ce if (math.isfinite(sux_ce) or sux_ce > 0.0) else 0.0
+        neo_arg = None if neostigmine_ce is None else saturate_nonneg(float(neostigmine_ce), 1e6)
+        neo_occ = self._neostigmine_occupancy(neo_arg)
+        if not math.isfinite(ce):
+            surv = 0.0 if ce > 0.0 else 1.0
+            eff_ce = 0.0
+        elif ce <= 1e-9:
+            surv = 1.0
+            eff_ce = 0.0
+        else:
+            eff_ce = ce
+            base_pot = self.potentiation_factor(sevo, n2o, neostigmine_ce=0.0, twitch=twitch)
+            base_ec50 = ROCURONIUM_T1_EC50 if twitch else ROCURONIUM_TOF_EC50
+            hill = ROCURONIUM_T1_HILL if twitch else ROCURONIUM_TOF_HILL
+            ec50 = base_ec50 * (
+                base_pot * (1.0 + NEOSTIGMINE_EC50_MAX_SHIFT * neo_occ) if neo_occ > 0.0 else base_pot
+            )
+            surv = _hill_survive(ce, ec50, hill)
+        if neo_occ > 0.0 and surv > 0.0:
+            # Excess ACh without residual competitive NMBA occupancy produces mild
+            # desensitizing weakness (Herbstreit 2010; Eikermann 2003); smoothly attenuate
+            # while active Phase I succinylcholine occupies the junction.
+            sux_mask = self._unopposed_sux_mask(sux)
+            unopposed = self._unopposed_fraction(eff_ce, sevo, n2o, twitch=twitch) * sux_mask
+            surv *= 1.0 - (0.04 if twitch else 0.06) * neo_occ * unopposed
+        return surv
+
     def compute_tof_from_ce(
         self,
         ce: float,
@@ -642,32 +669,9 @@ class TOFModel:
         sux_ce: float = 0.0,
     ) -> float:
         """TOF ratio (%) at the adductor pollicis."""
-        sevo = mac_sevo if (math.isfinite(mac_sevo) or mac_sevo > 0.0) else 0.0
-        n2o = mac_n2o if (math.isfinite(mac_n2o) or mac_n2o > 0.0) else 0.0
-        sux = sux_ce if (math.isfinite(sux_ce) or sux_ce > 0.0) else 0.0
-        neo_arg = None if neostigmine_ce is None else saturate_nonneg(float(neostigmine_ce), 1e6)
-        neo_occ = self._neostigmine_occupancy(neo_arg)
-        if not math.isfinite(ce):
-            roc_tof = 0.0 if ce > 0.0 else 1.0
-            eff_ce = 0.0
-        elif ce <= 1e-9:
-            roc_tof = 1.0
-            eff_ce = 0.0
-        else:
-            eff_ce = ce
-            base_pot = self.potentiation_factor(sevo, n2o, neostigmine_ce=0.0)
-            ec50 = ROCURONIUM_TOF_EC50 * (
-                base_pot * (1.0 + NEOSTIGMINE_EC50_MAX_SHIFT * neo_occ) if neo_occ > 0.0 else base_pot
-            )
-            roc_tof = _hill_survive(ce, ec50, ROCURONIUM_TOF_HILL)
-        if neo_occ > 0.0 and roc_tof > 0.0:
-            # Excess ACh without residual competitive NMBA occupancy produces mild
-            # desensitizing weakness (Herbstreit 2010; Eikermann 2003); smoothly attenuate
-            # while active Phase I succinylcholine occupies the junction.
-            sux_mask = self._unopposed_sux_mask(sux)
-            unopposed = self._unopposed_fraction(eff_ce, sevo, n2o) * sux_mask
-            roc_tof *= 1.0 - 0.06 * neo_occ * unopposed
-        return 100.0 * roc_tof
+        return 100.0 * self._roc_survival_fraction(
+            ce, mac_sevo, mac_n2o, neostigmine_ce=neostigmine_ce, sux_ce=sux_ce, twitch=False,
+        )
 
     def twitch_block(
         self,
@@ -679,29 +683,20 @@ class TOFModel:
         sux_ce: float = 0.0,
     ) -> float:
         """Fractional T1 depression at the adductor pollicis."""
-        sevo = mac_sevo if (math.isfinite(mac_sevo) or mac_sevo > 0.0) else 0.0
-        n2o = mac_n2o if (math.isfinite(mac_n2o) or mac_n2o > 0.0) else 0.0
-        sux = sux_ce if (math.isfinite(sux_ce) or sux_ce > 0.0) else 0.0
-        neo_arg = None if neostigmine_ce is None else saturate_nonneg(float(neostigmine_ce), 1e6)
-        neo_occ = self._neostigmine_occupancy(neo_arg)
+        return 1.0 - self._roc_survival_fraction(
+            ce, mac_sevo, mac_n2o, neostigmine_ce=neostigmine_ce, sux_ce=sux_ce, twitch=True,
+        )
+
+    def _competitive_tof_fraction(
+        self, ce: float, mac_sevo: float, mac_n2o: float,
+    ) -> float:
+        """Competitive rocuronium TOF survival fraction (0-1) including neostigmine EC50 shift."""
         if not math.isfinite(ce):
-            roc_t1 = 0.0 if ce > 0.0 else 1.0
-            eff_ce = 0.0
-        elif ce <= 1e-9:
-            roc_t1 = 1.0
-            eff_ce = 0.0
-        else:
-            eff_ce = ce
-            base_pot = self.potentiation_factor(sevo, n2o, neostigmine_ce=0.0, twitch=True)
-            ec50 = ROCURONIUM_T1_EC50 * (
-                base_pot * (1.0 + NEOSTIGMINE_EC50_MAX_SHIFT * neo_occ) if neo_occ > 0.0 else base_pot
-            )
-            roc_t1 = _hill_survive(ce, ec50, ROCURONIUM_T1_HILL)
-        if neo_occ > 0.0 and roc_t1 > 0.0:
-            sux_mask = self._unopposed_sux_mask(sux)
-            unopposed = self._unopposed_fraction(eff_ce, sevo, n2o, twitch=True) * sux_mask
-            roc_t1 *= 1.0 - 0.04 * neo_occ * unopposed
-        return 1.0 - roc_t1
+            return 0.0 if ce > 0.0 else 1.0
+        if ce <= 1e-9:
+            return 1.0
+        ec50 = ROCURONIUM_TOF_EC50 * self.potentiation_factor(mac_sevo, mac_n2o, twitch=False)
+        return _hill_survive(ce, ec50, ROCURONIUM_TOF_HILL)
 
     def pharyngeal_tone_fraction(
         self, mac_sevo: float = 0.0, mac_n2o: float = 0.0, *, sux_ce: float = 0.0,
@@ -711,9 +706,11 @@ class TOFModel:
         Reserve loss was 54%, 37%, and 16% at normalized TOF 0.48, 0.79,
         and 0.98. Interpolation to baseline at TOF 1 and coupling to hypnotic
         collapse are calibrations. Separate recovery kinetics are unmodeled.
-        Unopposed neostigmine after full recovery further reduces upper-airway
-        dilator reserve (Herbstreit 2010), and hypermagnesemia above 3.8 mmol/L
-        caps pharyngeal tone via `magnesium_muscle_strength`.
+        Unopposed neostigmine after spontaneous recovery impairs high-frequency
+        upper-airway dilator function (Herbstreit 2010: Pcrit +27% vs TOF-unity
+        recovery, +38% vs baseline after 0.03 mg/kg neostigmine), and
+        hypermagnesemia above 3.8 mmol/L caps pharyngeal tone via
+        `magnesium_muscle_strength`.
         """
         if (
             self._ce <= 1e-9
@@ -725,7 +722,7 @@ class TOFModel:
         n2o = max(0.0, float(mac_n2o)) if (math.isfinite(mac_n2o) or mac_n2o > 0.0) else 0.0
         sux = max(0.0, float(sux_ce)) if (math.isfinite(sux_ce) or sux_ce > 0.0) else 0.0
         eff_ce = max(0.0, float(self.ce)) if (math.isfinite(self.ce) or self.ce > 0.0) else 0.0
-        tof = self.compute_tof_from_ce(eff_ce, sevo, n2o, sux_ce=sux) / 100.0
+        tof = self._competitive_tof_fraction(eff_ce, sevo, n2o)
         if tof >= 0.98:
             reduction = 0.16 * (1.0 - tof) / 0.02
         elif tof >= 0.79:
@@ -733,11 +730,14 @@ class TOFModel:
         else:
             reduction = 0.37 + 0.17 * clamp01((0.79 - tof) / 0.31)
         tone = 1.0 - reduction
-        neo_occ = self._neostigmine_occupancy()
-        if neo_occ > 0.0:
+        if self.neostigmine_ce > 1e-9:
             sux_mask = self._unopposed_sux_mask(sux)
-            unopposed = self._unopposed_fraction(eff_ce, sevo, n2o) * sux_mask
-            tone *= 1.0 - 0.20 * neo_occ * unopposed
+            base_ec50 = max(1e-9, self._base_ec50(sevo, n2o, twitch=False))
+            excess_avail = (
+                1.0 if eff_ce <= 1e-9 else _hill_survive(eff_ce / base_ec50, 0.72, 6.0)
+            ) * sux_mask
+            neo_pharynx = hill_function(self.neostigmine_ce, 15.0, 1.6)
+            tone *= 1.0 - 0.62 * neo_pharynx * excess_avail
         mg_strength = magnesium_muscle_strength(self.effective_magnesium_mmol_l)
         if mg_strength < 1.0:
             tone = min(tone, 0.46 + 0.54 * mg_strength)

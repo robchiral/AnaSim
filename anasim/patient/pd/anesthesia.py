@@ -522,17 +522,22 @@ class BISModel:
         self._dex_relax = 1.0
         self.initialize(self.baseline)
 
+    def _plateau_bis(self, conc: float, c50: float, gamma: float, plateau: float) -> float:
+        if conc <= 0.0 or c50 <= 0.0:
+            return self.baseline
+        ratio = conc / c50
+        if ratio > CONCENTRATION_RATIO_SATURATION * 1e6:
+            return plateau
+        return plateau + (self.baseline - plateau) / (1.0 + ratio**gamma)
+
     def _etomidate_bis(self, ce_etomidate: float) -> float:
         """Etomidate BIS with Kaneda 2011 sigmoid-Emax floor and late supratherapeutic burst suppression."""
         eto = _nonneg_drug_value(ce_etomidate)
         if eto <= 0.0 or self._etomidate_c50 <= 0.0:
             return self.baseline
-        ratio = eto / self._etomidate_c50
-        if ratio > CONCENTRATION_RATIO_SATURATION * 1e6:
+        if eto / self._etomidate_c50 > CONCENTRATION_RATIO_SATURATION * 1e6:
             return 0.0
-        osc_bis = ETOMIDATE_BIS_PLATEAU + (self.baseline - ETOMIDATE_BIS_PLATEAU) / (
-            1.0 + ratio**ETOMIDATE_BIS_GAMMA
-        )
+        osc_bis = self._plateau_bis(eto, self._etomidate_c50, ETOMIDATE_BIS_GAMMA, ETOMIDATE_BIS_PLATEAU)
         bs_ratio = eto / self._etomidate_bs_c50
         bs_keep = (
             0.0
@@ -543,29 +548,20 @@ class BISModel:
 
     def _midazolam_bis(self, ce_midazolam: float) -> float:
         """Midazolam BIS with Glass 1997 / Morse 2002 ceiling above burst suppression."""
-        midaz = _nonneg_drug_value(ce_midazolam)
-        if midaz <= 0.0 or self._midazolam_bis_c50 <= 0.0:
-            return self.baseline
-        ratio = midaz / self._midazolam_bis_c50
-        if ratio > CONCENTRATION_RATIO_SATURATION * 1e6:
-            return MIDAZOLAM_BIS_PLATEAU
-        return MIDAZOLAM_BIS_PLATEAU + (self.baseline - MIDAZOLAM_BIS_PLATEAU) / (
-            1.0 + ratio**MIDAZOLAM_BIS_GAMMA
+        return self._plateau_bis(
+            _nonneg_drug_value(ce_midazolam), self._midazolam_bis_c50, MIDAZOLAM_BIS_GAMMA, MIDAZOLAM_BIS_PLATEAU,
         )
 
     def _remimazolam_bis(self, ce_remimazolam: float, ce_opioid: float = 0.0) -> float:
         """Remimazolam BIS with Eleveld 2025 age-dependent Ce50 and benzodiazepine plateau."""
         rmz = _nonneg_drug_value(ce_remimazolam)
-        if rmz <= 0.0 or self._remimazolam_bis_c50 <= 0.0:
+        if rmz <= 0.0:
             return self.baseline
         op = _nonneg_drug_value(ce_opioid)
         # Vellinga 2025: modest additive opioid BIS deepening (remifentanil C50 = 7.96 ng/mL).
         op_mult = 1.0 + min(0.8, op / REMIMAZOLAM_BIS_OP_C50) if op > 0.0 else 1.0
-        ratio = (rmz * op_mult) / self._remimazolam_bis_c50
-        if ratio > CONCENTRATION_RATIO_SATURATION * 1e6:
-            return REMIMAZOLAM_BIS_PLATEAU
-        return REMIMAZOLAM_BIS_PLATEAU + (self.baseline - REMIMAZOLAM_BIS_PLATEAU) / (
-            1.0 + ratio**REMIMAZOLAM_BIS_GAMMA
+        return self._plateau_bis(
+            rmz * op_mult, self._remimazolam_bis_c50, REMIMAZOLAM_BIS_GAMMA, REMIMAZOLAM_BIS_PLATEAU,
         )
 
     def _dexmedetomidine_bis(
@@ -580,12 +576,7 @@ class BISModel:
         op = _nonneg_drug_value(ce_opioid)
         # Weerink 2019: remifentanil deepens solo dexmedetomidine EEG (gamma 2.3).
         op_mult = 1.0 + 1.5 * hill_function(op, 2.2, 2.3) if op > 0.0 else 1.0
-        ratio = (dex * op_mult) / c50
-        if ratio > CONCENTRATION_RATIO_SATURATION * 1e6:
-            return DEX_BIS_PLATEAU
-        return DEX_BIS_PLATEAU + (self.baseline - DEX_BIS_PLATEAU) / (
-            1.0 + ratio**DEX_BIS_GAMMA
-        )
+        return self._plateau_bis(dex * op_mult, c50, DEX_BIS_GAMMA, DEX_BIS_PLATEAU)
 
     def _effective_hypnotic_ce(
         self,
@@ -623,39 +614,34 @@ class BISModel:
             iv_share = min(base_iv / self.c50, 1.0) if self.c50 > 0.0 else 0.0
             sevo_share = sevo / (sevo + MIDAZOLAM_SEVO_SYNERGY_MAC50) if sevo > 0.0 else 0.0
             gaba_share = 1.0 - (1.0 - iv_share) * (1.0 - sevo_share)
-            if midaz > 0.0 and remim > 0.0:
-                u_m = midaz / self._midazolam_bis_c50 if self._midazolam_bis_c50 > 0.0 else 0.0
+            u_m = midaz / self._midazolam_bis_c50 if (midaz > 0.0 and self._midazolam_bis_c50 > 0.0) else 0.0
+            if remim > 0.0 and self._remimazolam_bis_c50 > 0.0:
                 op = _nonneg_drug_value(ce_opioid)
                 op_mult = 1.0 + min(0.8, op / REMIMAZOLAM_BIS_OP_C50) if op > 0.0 else 1.0
-                u_r = (remim * op_mult) / self._remimazolam_bis_c50 if self._remimazolam_bis_c50 > 0.0 else 0.0
-                u_tot = u_m + u_r
-                w_r = u_r / u_tot if u_tot > 0.0 else 0.0
+                u_r = (remim * op_mult) / self._remimazolam_bis_c50
+            else:
+                u_r = 0.0
+            u_tot = u_m + u_r
+            if u_tot > 0.0:
+                w_r = u_r / u_tot
                 plat = (1.0 - w_r) * MIDAZOLAM_BIS_PLATEAU + w_r * REMIMAZOLAM_BIS_PLATEAU
                 gam = (1.0 - w_r) * MIDAZOLAM_BIS_GAMMA + w_r * REMIMAZOLAM_BIS_GAMMA
-                bdz_bis = (
-                    plat
-                    if u_tot > CONCENTRATION_RATIO_SATURATION * 1e6
-                    else plat + (self.baseline - plat) / (1.0 + u_tot**gam)
-                )
-                solo_m_bis = self._midazolam_bis(midaz)
-                solo_r_bis = self._remimazolam_bis(remim, ce_opioid=ce_opioid)
-                bdz_bis = min(bdz_bis, solo_m_bis, solo_r_bis)
+                bdz_bis = self._plateau_bis(u_tot, 1.0, gam, plat)
                 bdz_syn = (
                     (1.0 - w_r) * MIDAZOLAM_PROPOFOL_BIS_SYNERGY
                     + w_r * REMIMAZOLAM_PROPOFOL_BIS_SYNERGY
                 )
-                bdz_peq = max(
-                    self._propofol_ce_for_bis(bdz_bis) * (1.0 + bdz_syn * gaba_share),
-                    self._propofol_ce_for_bis(solo_m_bis) * (1.0 + MIDAZOLAM_PROPOFOL_BIS_SYNERGY * gaba_share),
-                    self._propofol_ce_for_bis(solo_r_bis) * (1.0 + REMIMAZOLAM_PROPOFOL_BIS_SYNERGY * gaba_share),
-                )
+                bdz_peq = self._propofol_ce_for_bis(bdz_bis) * (1.0 + bdz_syn * gaba_share)
+                if u_m > 0.0 and u_r > 0.0:
+                    solo_m_bis = self._midazolam_bis(midaz)
+                    solo_r_bis = self._remimazolam_bis(remim, ce_opioid=ce_opioid)
+                    bdz_bis = min(bdz_bis, solo_m_bis, solo_r_bis)
+                    bdz_peq = max(
+                        self._propofol_ce_for_bis(bdz_bis) * (1.0 + bdz_syn * gaba_share),
+                        self._propofol_ce_for_bis(solo_m_bis) * (1.0 + MIDAZOLAM_PROPOFOL_BIS_SYNERGY * gaba_share),
+                        self._propofol_ce_for_bis(solo_r_bis) * (1.0 + REMIMAZOLAM_PROPOFOL_BIS_SYNERGY * gaba_share),
+                    )
                 base_iv += bdz_peq
-            elif midaz > 0.0:
-                midaz_peq = self._propofol_ce_for_bis(self._midazolam_bis(midaz))
-                base_iv += midaz_peq * (1.0 + MIDAZOLAM_PROPOFOL_BIS_SYNERGY * gaba_share)
-            else:
-                remim_peq = self._propofol_ce_for_bis(self._remimazolam_bis(remim, ce_opioid=ce_opioid))
-                base_iv += remim_peq * (1.0 + REMIMAZOLAM_PROPOFOL_BIS_SYNERGY * gaba_share)
         if dex > 0.0:
             # Combine dexmedetomidine symmetrically across IV hypnotics and sevoflurane
             # (Ohtani 2008: ~27-30% BIS-45 sparing for both; Le Guen 2014: -29% propofol
@@ -730,9 +716,10 @@ class BISModel:
         init_base = self.compute_bis(eff_hyp, sevo, ket, opioid, temp_c=safe_temp)
         safe_arousal = clamp_finite(float(disturbance_bis), -100.0, 100.0, 0.0)
         # Shared queue for all signals delayed by monitor_delay:
-        # (clock, ce_adjunct, ce_etomidate, ce_midazolam, mac_sevo, ce_ketamine, ce_opioid, temp_c, arousal, init_offset, ce_dex, dex_relax, ce_remimazolam).
-        self._monitor_history: deque[tuple[float, float, float, float, float, float, float, float, float, float, float, float, float]] = deque(
-            [(0.0, adj, eto, midaz, sevo, ket, opioid, safe_temp, safe_arousal, safe_bis - init_base, dex, relax, remim)]
+        # (clock, (adj, eto, midaz, sevo, ket, opioid, temp_c, arousal, dex, relax, remim), init_offset).
+        payload = (adj, eto, midaz, sevo, ket, opioid, safe_temp, safe_arousal, dex, relax, remim)
+        self._monitor_history: deque[tuple[float, tuple[float, ...], float]] = deque(
+            [(0.0, payload, safe_bis - init_base)]
         )
         cortical = clamp01(cortical_function)
         self._cortical_history: deque[tuple[float, float]] = deque([(0.0, cortical)])
@@ -758,12 +745,9 @@ class BISModel:
         """Sevoflurane BIS with Olofsen and Dahan 1999 plateau, age shift, and deep burst suppression."""
         if mac_sevo <= 0.0 or self._sevo_mac50 <= 0.0:
             return self.baseline
-        ratio = mac_sevo / self._sevo_mac50
-        if ratio > CONCENTRATION_RATIO_SATURATION * 1e6:
+        if mac_sevo / self._sevo_mac50 > CONCENTRATION_RATIO_SATURATION * 1e6:
             return 0.0
-        osc_bis = self._sevo_plateau + (self.baseline - self._sevo_plateau) / (
-            1.0 + ratio**SEVO_BIS_GAMMA
-        )
+        osc_bis = self._plateau_bis(mac_sevo, self._sevo_mac50, SEVO_BIS_GAMMA, self._sevo_plateau)
         bs_ratio = mac_sevo / self._sevo_bs_c50
         bs_keep = (
             0.0
@@ -914,45 +898,31 @@ class BISModel:
         weight = (target - t0) / (t1 - t0) if t1 > t0 else 0.0
         return y0 + (y1 - y0) * weight
 
-    def _read_monitor_history(
-        self, target: float,
-    ) -> tuple[float, float, float, float, float, float, float, float, float, float, float, float]:
+    def _read_monitor_history(self, target: float) -> tuple[tuple[float, ...], float]:
         hist = self._monitor_history
-        r0 = hist[0]
-        if target <= r0[0] or len(hist) == 1:
-            return r0[1], r0[2], r0[3], r0[4], r0[5], r0[6], r0[7], r0[8], r0[9], r0[10], r0[11], r0[12]
-        r1 = hist[1]
-        if (
-            r0[1] == r1[1]
-            and r0[2] == r1[2]
-            and r0[3] == r1[3]
-            and r0[4] == r1[4]
-            and r0[5] == r1[5]
-            and r0[6] == r1[6]
-            and r0[7] == r1[7]
-            and r0[8] == r1[8]
-            and r0[9] == r1[9]
-            and r0[10] == r1[10]
-            and r0[11] == r1[11]
-            and r0[12] == r1[12]
-        ):
-            return r0[1], r0[2], r0[3], r0[4], r0[5], r0[6], r0[7], r0[8], r0[9], r0[10], r0[11], r0[12]
-        t0, t1 = r0[0], r1[0]
+        t0, p0, o0 = hist[0]
+        if target <= t0 or len(hist) == 1:
+            return p0, o0
+        t1, p1, o1 = hist[1]
+        if p0 == p1 and o0 == o1:
+            return p0, o0
         w = (target - t0) / (t1 - t0) if t1 > t0 else 0.0
         return (
-            r0[1] + (r1[1] - r0[1]) * w,
-            r0[2] + (r1[2] - r0[2]) * w,
-            r0[3] + (r1[3] - r0[3]) * w,
-            r0[4] + (r1[4] - r0[4]) * w,
-            r0[5] + (r1[5] - r0[5]) * w,
-            r0[6] + (r1[6] - r0[6]) * w,
-            r0[7] + (r1[7] - r0[7]) * w,
-            r0[8] + (r1[8] - r0[8]) * w,
-            r0[9] + (r1[9] - r0[9]) * w,
-            r0[10] + (r1[10] - r0[10]) * w,
-            r0[11] + (r1[11] - r0[11]) * w,
-            r0[12] + (r1[12] - r0[12]) * w,
+            tuple(a + (b - a) * w for a, b in zip(p0, p1, strict=True)),
+            o0 + (o1 - o0) * w,
         )
+
+    def _eval_delayed_bis(self, d_prop: float, mon_target: float) -> float:
+        payload, d_init_offset = self._read_monitor_history(mon_target)
+        d_adjunct, d_eto, d_midaz, d_sevo, d_ket, d_opioid, d_temp, d_arousal, d_dex, d_relax, d_remim = payload
+        eff_hyp = self._effective_hypnotic_ce(
+            d_prop, d_adjunct, d_eto, d_midaz, d_sevo,
+            ce_dex=d_dex, ce_opioid=d_opioid, dex_relax=d_relax,
+            ce_remimazolam=d_remim,
+        )
+        bis = self.compute_bis(eff_hyp, d_sevo, d_ket, d_opioid, temp_c=d_temp) + d_init_offset
+        arousal = d_arousal * self._hypothermia_eeg_keep(d_temp) if d_arousal > 0.0 else d_arousal
+        return max(0.0, min(100.0, (bis + arousal) * self.cortical_function))
 
     def step(
         self, dt: float, ce_prop: float, mac_sevo: float = 0.0, cortical_function: float = 1.0,
@@ -980,17 +950,7 @@ class BISModel:
                 p1 = p_hist[1]
                 pw = (p_target - p0[0]) / (p1[0] - p0[0]) if p1[0] > p0[0] else 0.0
                 d_prop = p0[1] + (p1[1] - p0[1]) * pw
-            d_adjunct, d_eto, d_midaz, d_sevo, d_ket, d_opioid, d_temp, d_arousal, d_init_offset, d_dex, d_relax, d_remim = (
-                self._read_monitor_history(self._clock - self.monitor_delay)
-            )
-            eff_hyp = self._effective_hypnotic_ce(
-                d_prop, d_adjunct, d_eto, d_midaz, d_sevo,
-                ce_dex=d_dex, ce_opioid=d_opioid, dex_relax=d_relax,
-                ce_remimazolam=d_remim,
-            )
-            bis = self.compute_bis(eff_hyp, d_sevo, d_ket, d_opioid, temp_c=d_temp) + d_init_offset
-            arousal = d_arousal * self._hypothermia_eeg_keep(d_temp) if d_arousal > 0.0 else d_arousal
-            return max(0.0, min(100.0, (bis + arousal) * self.cortical_function))
+            return self._eval_delayed_bis(d_prop, self._clock - self.monitor_delay)
         if dt > 0.0:
             self._prev_clock = self._clock
         clock = self._clock + dt
@@ -1047,82 +1007,41 @@ class BISModel:
                 arousal_reset = clamp01(dist_in / 8.0) * (1.0 - ga_suppress)
                 if arousal_reset > 0.0:
                     self._dex_relax = min(self._dex_relax, 1.0 - arousal_reset)
-        relax_in = self._dex_relax
+        payload = (adj_in, eto_in, midaz_in, self._sevo_eeg_mac, ket_in, opioid_in, temp_in, dist_in, dex_in, self._dex_relax, remim_in)
         hist = self._monitor_history
-        sevo_eeg = self._sevo_eeg_mac
         if hist and hist[-1][0] == clock:
-            last = hist[-1]
-            entry = (clock, adj_in, eto_in, midaz_in, sevo_eeg, ket_in, opioid_in, temp_in, dist_in, last[9], dex_in, relax_in, remim_in)
-            if (
-                len(hist) >= 2
-                and hist[-2][0] < prev_clock < clock
-                and (
-                    last[1] != adj_in
-                    or last[2] != eto_in
-                    or last[3] != midaz_in
-                    or last[4] != sevo_eeg
-                    or last[5] != ket_in
-                    or last[6] != opioid_in
-                    or last[7] != temp_in
-                    or last[8] != dist_in
-                    or last[10] != dex_in
-                    or last[11] != relax_in
-                    or last[12] != remim_in
-                )
-            ):
-                hist[-1] = (prev_clock, *last[1:])
+            _, last_p, last_o = hist[-1]
+            entry = (clock, payload, last_o)
+            if len(hist) >= 2 and hist[-2][0] < prev_clock < clock and last_p != payload:
+                hist[-1] = (prev_clock, last_p, last_o)
                 hist.append(entry)
             else:
                 hist[-1] = entry
         else:
-            entry = (clock, adj_in, eto_in, midaz_in, sevo_eeg, ket_in, opioid_in, temp_in, dist_in, 0.0, dex_in, relax_in, remim_in)
-            if len(hist) >= 2:
-                last = hist[-1]
-                prev = hist[-2]
-                if (
-                    last[9] == 0.0
-                    and prev[9] == 0.0
-                    and last[1] == adj_in == prev[1]
-                    and last[2] == eto_in == prev[2]
-                    and last[3] == midaz_in == prev[3]
-                    and last[4] == sevo_eeg == prev[4]
-                    and last[5] == ket_in == prev[5]
-                    and last[6] == opioid_in == prev[6]
-                    and last[7] == temp_in == prev[7]
-                    and last[8] == dist_in == prev[8]
-                    and last[10] == dex_in == prev[10]
-                    and last[11] == relax_in == prev[11]
-                    and last[12] == remim_in == prev[12]
-                ):
-                    hist[-1] = entry
-                else:
-                    hist.append(entry)
+            entry = (clock, payload, 0.0)
+            if (
+                len(hist) >= 2
+                and hist[-1][2] == 0.0
+                and hist[-2][2] == 0.0
+                and hist[-1][1] == payload == hist[-2][1]
+            ):
+                hist[-1] = entry
             else:
                 hist.append(entry)
         target = clock - self.monitor_delay
         while len(hist) > 1 and hist[1][0] <= target:
             hist.popleft()
-        d_adjunct, d_eto, d_midaz, d_sevo, d_ket, d_opioid, d_temp, d_arousal, d_init_offset, d_dex, d_relax, d_remim = (
-            self._read_monitor_history(target)
-        )
-        eff_hyp = self._effective_hypnotic_ce(
-            d_prop, d_adjunct, d_eto, d_midaz, d_sevo,
-            ce_dex=d_dex, ce_opioid=d_opioid, dex_relax=d_relax,
-            ce_remimazolam=d_remim,
-        )
-        bis = self.compute_bis(eff_hyp, d_sevo, d_ket, d_opioid, temp_c=d_temp) + d_init_offset
         self.cortical_function = self._advance_delay_queue(
             self._cortical_history, clock, cort_in, self.ischemia_delay, prev_clock,
         )
-        arousal = d_arousal * self._hypothermia_eeg_keep(d_temp) if d_arousal > 0.0 else d_arousal
-        return max(0.0, min(100.0, (bis + arousal) * self.cortical_function))
+        return self._eval_delayed_bis(d_prop, target)
 
     def clear_disturbance_history(self) -> None:
         """Zero buffered arousal disturbance offsets across the monitor delay queue."""
         self._dex_relax = 1.0
         self._monitor_history = deque(
-            (row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], 0.0, row[9], row[10], 1.0, row[12])
-            for row in self._monitor_history
+            (t, (*p[:7], 0.0, p[8], 1.0, p[10]), off)
+            for t, p, off in self._monitor_history
         )
 
     def sync_cortical_function(self, cortical_function: float) -> None:

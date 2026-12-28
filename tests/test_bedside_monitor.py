@@ -428,11 +428,11 @@ def test_spo2_and_arterial_nonfinite_guards_and_light_pulse_rate():
         ArterialWaveformConfig(compliance_pressure_ref_mmhg=0.0)
 
     spo2_l = SpO2Monitor()
-    spo2_l.step_light(1.0, True, 2, 0.25, 0.5, 1.0, 98.0, 0.8, 1.0)
+    spo2_l.step_light(1.0, True, 0.25, 0.5, 1.0, 98.0, 0.8, 1.0, beat_events=[(0.25, 0.5, 1.0), (0.75, 0.5, 1.0)])
     assert spo2_l.pulse_rate == pytest.approx(120.0, abs=1.0)
-    spo2_l.step_light(1.0, True, 2, 0.25, 0.5, 1.0, math.nan, 0.8, 1.0)
+    spo2_l.step_light(1.0, True, 0.25, 0.5, 1.0, math.nan, 0.8, 1.0, beat_events=[(0.25, 0.5, 1.0), (0.75, 0.5, 1.0)])
     assert spo2_l.display_saturation is None or math.isfinite(spo2_l.display_saturation)
-    assert math.isfinite(spo2_l.step_light(1.0, True, 1, 0.5, 0.5, 1.0, 98.0, 1.5, 1.0))
+    assert math.isfinite(spo2_l.step_light(1.0, True, 0.5, 0.5, 1.0, 98.0, 1.5, 1.0, beat_events=[(0.5, 0.5, 1.0)]))
     spo2_r = SpO2Monitor()
     spo2_r.step_raw(0.01, True, True, 0.0, 0.8, 1.0, 98.0, 0.06, 1.0)
     assert len(spo2_r._pulse_times) == 0
@@ -501,13 +501,13 @@ def test_spo2_step_light_matches_step_delay_scale_fallback_and_rejects_bool_dt()
     )
     for _ in range(10):
         full.step(1.0, cyc, 98.0, 1.0)
-        light.step_light(1.0, True, 1, 0.0, 0.8, 1.0, 98.0, 1.0, 1.0)
+        light.step_light(1.0, True, 0.0, 0.8, 1.0, 98.0, 1.0, 1.0, beat_events=[(0.0, 0.8, 1.0)])
     for _ in range(15):
         full.step(1.0, cyc, 80.0, 1.0, delay_scale=0.0)
-        light.step_light(1.0, True, 1, 0.0, 0.8, 1.0, 80.0, 1.0, 0.0)
+        light.step_light(1.0, True, 0.0, 0.8, 1.0, 80.0, 1.0, 0.0, beat_events=[(0.0, 0.8, 1.0)])
     assert light.display_saturation == pytest.approx(full.display_saturation, abs=0.25)
     with pytest.raises(ValueError):
-        light.step_light(True, True, 1, 0.0, 0.8, 1.0, 98.0, 1.0, 1.0)
+        light.step_light(True, True, 0.0, 0.8, 1.0, 98.0, 1.0, 1.0)
 
 
 @pytest.mark.invariant

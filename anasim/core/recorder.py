@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import csv
 import json
 import math
@@ -17,6 +19,9 @@ from .state import SimulationState
 if TYPE_CHECKING:
     from _csv import Writer
 
+    from .action_log import ActionLog
+    from .engine import SimulationEngine
+
 STATE_FIELD_NAMES = tuple(field.name for field in fields(SimulationState))
 _STATE_ROW_GETTER = operator.attrgetter(*STATE_FIELD_NAMES)
 _DEFAULT_STATE = SimulationState()
@@ -30,8 +35,109 @@ _DICT_COLUMN_INDICES = tuple(
 )
 del _DEFAULT_STATE
 
+# Device, crisis, and intervention telemetry read selectively from engine subsystems
+# during recording so SimulationState stays lean on the 20 ms simulation hot path.
+EXTRA_ENGINE_FIELD_NAMES: tuple[str, ...] = (
+    "shock_energy_j",
+    "pacing_route",
+    "pacing_rate",
+    "pacing_output_ma",
+    "pacing_threshold_ma",
+    "acetate",
+    "gluconate",
+    "nibp_interval_sec",
+    "air_cylinder_l",
+    "n2o_cylinder_l",
+    "o2_supply_source",
+    "cpb_cardioplegia_protocol",
+    "cpb_cardioplegia_route",
+    "cpb_cardioplegia_active",
+    "cpb_cardioplegia_redose_due_s",
+    "ecmo_outlet_temp_c",
+    "ecmo_venous_suction_alarm",
+    "ecmo_rewarm_gradient_alarm",
+    "pneumothorax_decompressed",
+    "blocker_malposition",
+    "tamponade_active",
+    "tamponade_drained",
+    "neuraxial_mode",
+    "neuraxial_motor_label",
+)
+_EXTRA_ENGINE_DEFAULTS: tuple = (
+    200.0,
+    "transcutaneous",
+    70.0,
+    0.0,
+    55.0,
+    0.0,
+    0.0,
+    300.0,
+    625.0,
+    1590.0,
+    "pipeline",
+    "buckberg",
+    "antegrade",
+    False,
+    0.0,
+    37.0,
+    False,
+    False,
+    False,
+    0.0,
+    False,
+    False,
+    "none",
+    "None",
+)
+RECORDED_FIELD_NAMES: tuple[str, ...] = STATE_FIELD_NAMES + EXTRA_ENGINE_FIELD_NAMES
 
-def _format_row(state: SimulationState) -> list:
+
+def _extra_engine_values(state: SimulationState, engine: SimulationEngine | None) -> tuple:
+    if engine is None:
+        return _EXTRA_ENGINE_DEFAULTS
+    pacer = engine.pacemaker
+    fluids = engine.hemo.fluids
+    gs = engine.circuit.gas_supply
+    ec = engine.extracorporeal
+    ec_st = ec.state
+    is_cpb = ec.is_cpb
+    ec_active = ec.is_active
+    outlet_temp = (
+        ec_st.arterial_outlet_temp_c
+        if (ec_active and ec_st.heater_cooler_on)
+        else state.temp_c
+    )
+    tamp = engine.tamponade
+    nx = engine.neuraxial
+    return (
+        float(engine.defibrillator.energy_j),
+        str(pacer.route),
+        float(pacer.rate_bpm),
+        float(pacer.output_ma),
+        float(pacer.status.threshold_ma),
+        float(fluids.plasma_acetate),
+        float(fluids.plasma_gluconate),
+        float(engine.nibp.interval),
+        float(gs.air.cylinder_volume_l),
+        float(gs.n2o.cylinder_volume_l),
+        str(gs.o2.active_source),
+        str(ec_st.cardioplegia_protocol),
+        str(ec_st.cardioplegia_route),
+        bool(ec_st.cardioplegia_active_infusion if (ec_active and is_cpb) else False),
+        float(ec_st.cardioplegia_redose_due_s if (ec_active and is_cpb) else 0.0),
+        float(outlet_temp),
+        bool(ec_st.venous_suction_alarm if ec_active else False),
+        bool(ec_st.rewarming_gradient_alarm if ec_active else False),
+        bool(engine.pneumothorax.decompressed),
+        float(engine.one_lung.blocker_malposition),
+        bool(tamp.active),
+        bool(tamp.drained),
+        str(nx.last_mode),
+        str(nx.motor_label),
+    )
+
+
+def _format_row(state: SimulationState, engine: SimulationEngine | None = None) -> list:
     row = list(_STATE_ROW_GETTER(state))
     for idx in _ENUM_COLUMN_INDICES:
         value = row[idx]
@@ -41,6 +147,7 @@ def _format_row(state: SimulationState) -> list:
         value = row[idx]
         if isinstance(value, dict):
             row[idx] = "{}" if not value else json.dumps(value, separators=(",", ":"))
+    row.extend(_extra_engine_values(state, engine))
     return row
 
 
@@ -59,12 +166,14 @@ class DataRecorder:
         self.output_dir = output_dir_str
         self.filename = f"anasim_log_{time.time_ns()}.csv"
         self.file_path = str(Path(output_dir_str) / self.filename)
+        self.actions_file_path: str | None = None
         self.file: TextIO | None = None
         self.writer: Writer | None = None
         self.is_recording = False
         self.sample_interval_sec = interval
         self._next_sample_time: float | None = None
         self._last_logged_time: float | None = None
+        self._actions_start_index: int = 0
 
     def __deepcopy__(self, memo):
         clone = DataRecorder(
@@ -74,31 +183,37 @@ class DataRecorder:
         memo[id(self)] = clone
         return clone
 
+    @staticmethod
+    def _path_occupied(path: Path) -> bool:
+        return path.exists() or path.with_name(f"{path.stem}_actions.jsonl").exists()
+
     def _allocate_path(self) -> None:
         base_ns = time.time_ns()
         candidate = f"anasim_log_{base_ns}.csv"
         path = Path(self.output_dir) / candidate
         suffix = 1
-        while path.exists():
+        while self._path_occupied(path):
             candidate = f"anasim_log_{base_ns}_{suffix}.csv"
             path = Path(self.output_dir) / candidate
             suffix += 1
         self.filename = candidate
         self.file_path = str(path)
 
-    def start(self):
+    def start(self, *, actions_start_index: int = 0):
         if self.is_recording:
             return
         try:
             os.makedirs(self.output_dir, exist_ok=True)
-            if Path(self.file_path).exists():
+            if self._path_occupied(Path(self.file_path)):
                 self._allocate_path()
             self.file = file = open(self.file_path, 'x', newline='', encoding='utf-8')
             self.writer = writer = csv.writer(file)
-            writer.writerow(STATE_FIELD_NAMES)
+            writer.writerow(RECORDED_FIELD_NAMES)
             file.flush()
+            self.actions_file_path = None
             self._next_sample_time = None
             self._last_logged_time = None
+            self._actions_start_index = max(0, int(actions_start_index))
             self.is_recording = True
         except (OSError, csv.Error, ValueError) as error:
             self._fail("start", error)
@@ -111,7 +226,13 @@ class DataRecorder:
             message += f". Cleanup also failed: {cleanup_error}"
         raise RecordingError(message) from error
 
-    def log(self, state: SimulationState, *, force: bool = False):
+    def log(
+        self,
+        state: SimulationState,
+        *,
+        engine: SimulationEngine | None = None,
+        force: bool = False,
+    ):
         if not self.is_recording or self.writer is None or self.file is None:
             return
 
@@ -131,7 +252,7 @@ class DataRecorder:
             return
 
         try:
-            self.writer.writerow(_format_row(state))
+            self.writer.writerow(_format_row(state, engine))
         except (OSError, csv.Error, ValueError) as error:
             self._fail("write", error)
         try:
@@ -152,12 +273,15 @@ class DataRecorder:
                 if intervals > 0:
                     self._next_sample_time += intervals * self.sample_interval_sec
 
-    def stop(self):
+    def stop(self, *, actions: ActionLog | None = None):
         file = self.file
+        start_idx = self._actions_start_index
         self.file = None
         self.writer = None
         self.is_recording = False
+        self._next_sample_time = None
         self._last_logged_time = None
+        self._actions_start_index = 0
         if file is None:
             return
         errors = []
@@ -174,3 +298,27 @@ class DataRecorder:
             raise RecordingError(
                 f"Could not finish recording '{self.file_path}' ({details})"
             ) from errors[0][1]
+        scoped_records = actions.records_from(start_idx) if actions is not None else []
+        if scoped_records:
+            csv_p = Path(self.file_path)
+            actions_path = csv_p.with_name(f"{csv_p.stem}_actions.jsonl")
+            try:
+                lines = [
+                    json.dumps(
+                        {
+                            "time": rec.time,
+                            "action": rec.action,
+                            "label": rec.label,
+                            "amount": rec.amount,
+                        },
+                        separators=(",", ":"),
+                    )
+                    for rec in scoped_records
+                ]
+                with open(actions_path, "w", encoding="utf-8") as afh:
+                    afh.write("\n".join(lines) + "\n")
+                self.actions_file_path = str(actions_path)
+            except (OSError, ValueError) as error:
+                raise RecordingError(
+                    f"Could not write action log '{actions_path}': {error}"
+                ) from error

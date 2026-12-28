@@ -293,3 +293,33 @@ def advance_case(advance_time):
                 session.engine.stop()
 
     return _advance_case
+
+
+@pytest.fixture
+def measure_decay():
+    """Step a detached PK copy until active Ce falls to `target_fraction`, returning minutes."""
+    from anasim.patient.pk_models import AdenosinePK
+
+    def _active_ce(model) -> float:
+        return float(model.state.ce) + float(getattr(model, "m6g_excess_ce", 0.0))
+
+    def _measure(
+        model, target_fraction: float = 0.5, max_seconds: int = 3600, *, step_s: float | None = None,
+    ) -> float:
+        ce_target = _active_ce(model) * target_fraction
+        if ce_target <= 0.0 or max_seconds <= 0:
+            return 0.0
+        is_adenosine = isinstance(model, AdenosinePK)
+        if not is_adenosine and getattr(model, "circulation", 1.0) == 0.0:
+            return max_seconds / 60.0
+        clone = copy.deepcopy(model)
+        dt = (0.25 if is_adenosine else 1.0) if step_s is None else float(step_s)
+        horizon = min(max_seconds, 120) if is_adenosine else max_seconds
+        n_steps = round(horizon / dt)
+        for idx in range(1, n_steps + 1):
+            clone.step(dt, 0.0)
+            if _active_ce(clone) <= ce_target:
+                return (idx * dt) / 60.0
+        return horizon / 60.0
+
+    return _measure

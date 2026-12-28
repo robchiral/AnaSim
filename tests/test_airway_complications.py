@@ -1609,7 +1609,7 @@ def test_anaphylaxis_laryngeal_edema_olv_cpap_washout_and_direct_esophageal_rese
     engine_factory, advance_time,
 ):
     """NAP6 (Harper 2018) / Ma 2025 epinephrine-responsive supraglottic/laryngeal edema in severe
-    anaphylaxis (bypassed by ETT), OLV O2-CPAP N2/N2O washout & coaxial blocker carina impingement,
+    anaphylaxis (bypassed by ETT), OLV O2-CPAP N2/N2O washout,
     and direct attempt_intubation esophageal depth reset."""
     # 1. Anaphylaxis laryngeal edema activates only for severe anaphylaxis (>= 0.50), responds to
     #    epinephrine, stays modest (<= 0.34), and is bypassed by a tracheal ETT.
@@ -1685,3 +1685,45 @@ def test_anaphylaxis_laryngeal_edema_olv_cpap_washout_and_direct_esophageal_rese
     eso.attempt_intubation("vl")
     assert not eso.airway_crisis.esophageal_intubation
     assert eso.one_lung.ett_depth_cm == pytest.approx(eso.one_lung.optimal_ett_depth_cm)
+
+
+@pytest.mark.clinical
+def test_right_bronchial_blocker_migration_malposition_and_withdrawal(engine_factory, advance_time):
+    """Cephalad carina migration (Trendelenburg + pneumoperitoneum) past an initially tracheal ETT
+    with an inflated right bronchial blocker causes explicit blocker malposition: impaired
+    ventilation (higher airway resistance), degraded lung isolation, exam visibility, blocked
+    further advancement, and resolution on incremental or full ETT withdrawal."""
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=45), start=True)
+    eng.set_lung_isolation("blocker_right", isolated_lung="right")
+    eng.set_ett_depth(round(eng.one_lung.carina_neutral_cm - 0.2, 1))
+    assert eng.one_lung.blocker_malposition == 0.0
+    r_pre, k2i_pre, _ = eng.one_lung.rohrer_overrides(4.0, 4.0)
+
+    eng.set_position("trendelenburg")
+    eng.start_pneumoperitoneum(15.0)
+    advance_time(eng, 120.0, dt=1.0, monitors=False)
+
+    assert eng.one_lung.ett_tip_to_carina_cm < -0.8
+    assert eng.one_lung.blocker_malposition > 0.5
+    assert eng.one_lung.is_blocker_malpositioned is True
+    assert eng.one_lung.isolation_strength < 0.75
+    assert eng.one_lung.surgical_exposure_impaired is False
+    r_mal, k2i_mal, _ = eng.one_lung.rohrer_overrides(4.0, 4.0)
+    assert r_mal > r_pre + 4.0 and k2i_mal > k2i_pre * 1.25
+
+    chest_exam = eng.perform_exam("chest")
+    assert chest_exam.status in ("caution", "critical")
+    assert "malpositioned" in chest_exam.summary.lower()
+
+    # Advancing deeper into the right mainstem remains blocked, while incremental withdrawal works.
+    migrated_depth = eng.one_lung.ett_depth_cm
+    with pytest.raises(ValueError, match="Cannot advance"):
+        eng.set_ett_depth(migrated_depth + 0.5)
+    eng.set_ett_depth(migrated_depth - 0.4)
+    assert eng.one_lung.blocker_malposition < 0.7
+
+    # Full corrective withdrawal clears malposition and restores clean right-lung isolation.
+    eng.reposition_ett()
+    assert eng.one_lung.ett_tip_to_carina_cm > 2.0
+    assert eng.one_lung.blocker_malposition == 0.0
+    assert eng.one_lung.isolation_strength == 1.0

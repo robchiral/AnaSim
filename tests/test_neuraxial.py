@@ -284,7 +284,7 @@ def test_stop_neuraxial_clears_epidural_absorption_depots(engine_factory, advanc
 
 
 @pytest.mark.invariant
-def test_epidural_concentration_caps_and_csht(engine_factory, advance_time):
+def test_epidural_concentration_caps_and_csht(engine_factory, advance_time, measure_decay):
     """Clinical 0.5%/0.75%/2.0% epidural concentration caps are enforced and CSHT includes epidural depot absorption."""
     eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=5), start=True)
     eng.place_epidural(True)
@@ -306,7 +306,7 @@ def test_epidural_concentration_caps_and_csht(engine_factory, advance_time):
     eng.give_epidural_bolus(drug="ropivacaine", volume_ml=10.0, concentration_pct=0.75)
     eng.give_epidural_bolus(drug="bupivacaine", volume_ml=10.0, concentration_pct=0.5)
     advance_time(eng, 120.0, dt=2.0, monitors=False)
-    assert eng.pk["bupivacaine"].simulate_decay(max_seconds=7200) > 5.0
+    assert measure_decay(eng.pk["bupivacaine"], max_seconds=7200) > 5.0
 
 
 def test_epidural_repeat_bolus_concentration_potency_scaling():
@@ -1060,3 +1060,25 @@ def test_neuraxial_epidural_plateau_epi_prolongation_sitting_spinal_and_cross_dr
     if eng.neuraxial.sensory_level >= 24.0 or eng.neuraxial._spinal_depot >= 26.0:
         assert eng.neuraxial.last_mode == "high_spinal"
         assert any(r.action == ACTION_EVENT_START and r.label == "high_spinal" for r in eng.actions.records)
+
+
+@pytest.mark.clinical
+def test_neuraxial_vagal_bradycardia_stronger_in_younger_adults(engine_factory):
+    """Prospective spinal cohorts (Kinsella and Tuckey 2001, N=2,700; Campagna and Carter 2003):
+    vagal bradycardia under matched sympathetic block and preload depletion is stronger in
+    younger adults with higher vagal tone than in elderly patients."""
+    effects = {}
+    for age in (25, 75):
+        eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True, age=age)
+        eng.hemo.add_volume(-0.18 * eng.hemo.blood_volume_0)
+        for _ in range(30):
+            eng.hemo.step(
+                1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0,
+                neuraxial_svr_factor=0.72,
+                neuraxial_venous_pool_frac=0.08,
+                neuraxial_symp_vasc_block=0.80,
+                neuraxial_cardioaccel_block=0.60,
+                neuraxial_vasomotor_frac=0.80,
+            )
+        effects[age] = eng.hemo._neuraxial_hr_effect
+    assert effects[25] < effects[75] - 8.0

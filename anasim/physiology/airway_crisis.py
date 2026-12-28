@@ -49,6 +49,39 @@ TRAUMA_MAX = 0.85
 _TRAUMA_STEPS = (0.08, 0.12, 0.18, 0.22)
 
 
+# Per-technique failure thresholds and views under the anterior_dl difficult-airway profile:
+# (threshold, include_anaphylaxis_edema, fail_view, fail_msg, ok_view, ok_msg).
+_ANTERIOR_DL_SPECS: dict[str, tuple[float, bool, str, str, str, str]] = {
+    "vl": (
+        0.35,
+        True,
+        "Grade IIb (anterior + edema)",
+        "Video laryngoscopy: Grade IIb anterior view with airway edema; "
+        "tube could not pass anteriorly. Use VL + bougie, SGA, or fiberoptic.",
+        "Grade IIa",
+        "Video laryngoscopy: Grade IIa view; tracheal tube placed.",
+    ),
+    "vl_bougie": (
+        0.65,
+        False,
+        "Grade III (severe trauma)",
+        "VL + bougie: severe airway edema/bleeding from repeated attempts; "
+        "rescue with SGA or emergency cricothyrotomy (eFONA).",
+        "Grade IIa",
+        "VL + bougie: Grade IIa anterior view; bougie guided tracheal tube placement.",
+    ),
+    "fiberoptic": (
+        0.55,
+        False,
+        "Soiled view (FOI)",
+        "Flexible bronchoscopy: bleeding and edema from prior attempts obscure view; "
+        "rescue with SGA or eFONA.",
+        "Glottis visualized (FOI)",
+        "Flexible bronchoscopy: vocal cords and tracheal rings confirmed; tube placed.",
+    ),
+}
+
+
 @dataclass(frozen=True, slots=True)
 class IntubationAttemptResult:
     placed: bool
@@ -212,71 +245,24 @@ class AirwayCrisisModel:
                         "flexible bronchoscopy, or SGA."
                     ),
                 )
-            if tech == "vl":
-                if self.trauma_obstruction + self.anaphylaxis_edema >= 0.35:
-                    self._add_attempt_trauma()
-                    view = "Grade IIb (anterior + edema)"
-                    self.last_view = view
-                    return IntubationAttemptResult(
-                        placed=False,
-                        esophageal=False,
-                        code="failed_laryngoscopy",
-                        message=(
-                            "Video laryngoscopy: Grade IIb anterior view with airway edema; "
-                            "tube could not pass anteriorly. Use VL + bougie, SGA, or fiberoptic."
-                        ),
-                    )
-                self.clear_esophageal()
-                self.esophageal_armed = False
-                self.last_view = "Grade IIa"
-                return IntubationAttemptResult(
-                    placed=True,
-                    esophageal=False,
-                    message="Video laryngoscopy: Grade IIa view; tracheal tube placed.",
-                )
-            if tech == "vl_bougie":
-                if self.trauma_obstruction >= 0.65:
-                    self._add_attempt_trauma()
-                    view = "Grade III (severe trauma)"
-                    self.last_view = view
-                    return IntubationAttemptResult(
-                        placed=False,
-                        esophageal=False,
-                        code="failed_laryngoscopy",
-                        message=(
-                            "VL + bougie: severe airway edema/bleeding from repeated attempts; "
-                            "rescue with SGA or emergency cricothyrotomy (eFONA)."
-                        ),
-                    )
-                self.clear_esophageal()
-                self.esophageal_armed = False
-                self.last_view = "Grade IIa"
-                return IntubationAttemptResult(
-                    placed=True,
-                    esophageal=False,
-                    message="VL + bougie: Grade IIa anterior view; bougie guided tracheal tube placement.",
-                )
-            # fiberoptic
-            if self.trauma_obstruction >= 0.55:
+            thresh, use_edema, fail_view, fail_msg, ok_view, ok_msg = _ANTERIOR_DL_SPECS[tech]
+            obstruction = self.trauma_obstruction + (self.anaphylaxis_edema if use_edema else 0.0)
+            if obstruction >= thresh:
                 self._add_attempt_trauma()
-                view = "Soiled view (FOI)"
-                self.last_view = view
+                self.last_view = fail_view
                 return IntubationAttemptResult(
                     placed=False,
                     esophageal=False,
                     code="failed_laryngoscopy",
-                    message=(
-                        "Flexible bronchoscopy: bleeding and edema from prior attempts obscure view; "
-                        "rescue with SGA or eFONA."
-                    ),
+                    message=fail_msg,
                 )
             self.clear_esophageal()
             self.esophageal_armed = False
-            self.last_view = "Glottis visualized (FOI)"
+            self.last_view = ok_view
             return IntubationAttemptResult(
                 placed=True,
                 esophageal=False,
-                message="Flexible bronchoscopy: vocal cords and tracheal rings confirmed; tube placed.",
+                message=ok_msg,
             )
 
         # Normal airway ("none")
@@ -341,6 +327,12 @@ class AirwayCrisisModel:
         )
 
     def clear_esophageal(self) -> None:
+        if (
+            not self.esophageal_intubation
+            and self.esophageal_co2_mmhg == 0.0
+            and self.esophageal_breaths_delivered == 0
+        ):
+            return
         self.esophageal_intubation = False
         self.esophageal_co2_mmhg = 0.0
         self.esophageal_breaths_delivered = 0

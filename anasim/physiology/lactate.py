@@ -104,15 +104,7 @@ class LactateModel:
             and self._resting_conc > 0.0
         ):
             raise ValueError("LactateModel resting lactate pool must be finite and positive")
-        self._arterial_conc = self._resting_conc
-        self._circulation = 1.0
-        self._resting_pool_mmol = self.resting_mmol
-        self.endogenous_mmol = self.resting_mmol
-        self.infused_mmol = 0.0
-        self.cleared_infused_mmol = 0.0
-        self.last_cleared_infused_mmol = 0.0
-        self._delivered_mmol = 0.0
-        self._base_removed_mmol = 0.0
+        self.reset()
 
     @property
     def concentration(self) -> float:
@@ -125,14 +117,10 @@ class LactateModel:
         return self._arterial_conc
 
     @property
-    def excess_endogenous_mmol_l(self) -> float:
-        """Endogenous lactate concentration above resting baseline, mmol/L."""
-        return max(0.0, (self.endogenous_mmol - self._resting_pool_mmol) / max(1e-6, self.volume_l))
-
-    @property
     def total_organic_lactate_meq_l(self) -> float:
         """Excess endogenous plus un-metabolized infused L-lactate concentration, mEq/L."""
-        return self.excess_endogenous_mmol_l + max(0.0, self.infused_mmol) / max(1e-6, self.volume_l)
+        vol = max(1e-6, self.volume_l)
+        return max(0.0, (self.endogenous_mmol - self._resting_pool_mmol) / vol) + max(0.0, self.infused_mmol) / vol
 
     def reset(self, *, delivered_mmol: float = 0.0) -> None:
         """Reset lactate pools and cumulative acid load back to resting baseline."""
@@ -149,40 +137,7 @@ class LactateModel:
         self._arterial_conc = self._resting_conc
         self._circulation = 1.0
 
-    def sync_circulation(
-        self,
-        circulation: float,
-        *,
-        volume_l: float | None = None,
-        lost_plasma_l: float = 0.0,
-        infused_lactate_mmol: float | None = None,
-    ) -> None:
-        """Commit pending fluid volume/infusion deltas under prior circulation, then update circulation."""
-        if volume_l is not None:
-            if infused_lactate_mmol is not None:
-                self.sync_volume_and_infusion(volume_l, lost_plasma_l, infused_lactate_mmol)
-            else:
-                self.update_fluid_volume(volume_l, lost_plasma_l)
-        elif infused_lactate_mmol is not None and math.isfinite(infused_lactate_mmol):
-            inf_in = float(infused_lactate_mmol)
-            infused = max(0.0, inf_in - self._delivered_mmol)
-            self._delivered_mmol = max(self._delivered_mmol, inf_in)
-            if infused > 0.0:
-                c_before = self.concentration
-                self.infused_mmol += infused
-                self._arterial_conc = max(
-                    0.0,
-                    commit_arterial_step(self._arterial_conc, c_before, self.concentration, self._circulation),
-                )
-        if math.isnan(circulation):
-            return
-        self._circulation = clamp_finite(circulation, 0.0, 1.0, self._circulation)
-
-    def sync_volume_and_infusion(
-        self, volume_l: float, lost_plasma_l: float, infused_lactate_mmol: float,
-    ) -> None:
-        """Synchronize immediate distribution-volume and infused L-lactate changes while paused."""
-        self.update_fluid_volume(volume_l, lost_plasma_l)
+    def _commit_infused_lactate(self, infused_lactate_mmol: float) -> None:
         if not math.isfinite(infused_lactate_mmol):
             return
         inf_in = float(infused_lactate_mmol)
@@ -196,6 +151,30 @@ class LactateModel:
                 commit_arterial_step(self._arterial_conc, c_before, self.concentration, self._circulation),
             )
 
+    def sync_circulation(
+        self,
+        circulation: float,
+        *,
+        volume_l: float | None = None,
+        lost_plasma_l: float = 0.0,
+        infused_lactate_mmol: float | None = None,
+    ) -> None:
+        """Commit pending fluid volume/infusion deltas under prior circulation, then update circulation."""
+        if volume_l is not None:
+            self.update_fluid_volume(volume_l, lost_plasma_l)
+        if infused_lactate_mmol is not None:
+            self._commit_infused_lactate(infused_lactate_mmol)
+        if math.isnan(circulation):
+            return
+        self._circulation = clamp_finite(circulation, 0.0, 1.0, self._circulation)
+
+    def sync_volume_and_infusion(
+        self, volume_l: float, lost_plasma_l: float, infused_lactate_mmol: float,
+    ) -> None:
+        """Synchronize immediate distribution-volume and infused L-lactate changes while paused."""
+        self.update_fluid_volume(volume_l, lost_plasma_l)
+        self._commit_infused_lactate(infused_lactate_mmol)
+
     def update_fluid_volume(self, volume_l: float, lost_plasma_l: float) -> None:
         if not math.isfinite(volume_l) or not math.isfinite(lost_plasma_l) or volume_l <= 0.0:
             return
@@ -208,14 +187,10 @@ class LactateModel:
         self.volume_l = volume_l
         self.km_mmol = CLEARANCE_KM_MMOL_L * volume_l
         self.resting_mmol = self._resting_conc * volume_l
-        c_after = self.concentration
-        if self._circulation >= 1.0 and self._arterial_conc == c_before and math.isfinite(c_after):
-            self._arterial_conc = c_after if c_after > 0.0 else 0.0
-        else:
-            self._arterial_conc = max(
-                0.0,
-                commit_arterial_step(self._arterial_conc, c_before, c_after, self._circulation),
-            )
+        self._arterial_conc = max(
+            0.0,
+            commit_arterial_step(self._arterial_conc, c_before, self.concentration, self._circulation),
+        )
 
     @property
     def base_removed_mmol(self) -> float:
@@ -347,12 +322,8 @@ class LactateModel:
         excess_after = max(0.0, self.endogenous_mmol - self._resting_pool_mmol)
         removed = (excess_after - excess_before) - cleared_infused
         self._base_removed_mmol += removed
-        c_after = self.concentration
-        if circ >= 1.0 and self._arterial_conc == c_before and math.isfinite(c_after):
-            self._arterial_conc = c_after if c_after > 0.0 else 0.0
-        else:
-            self._arterial_conc = max(
-                0.0,
-                advance_arterial_lag(self._arterial_conc, c_before, c_after, dt, circ, 20.0),
-            )
+        self._arterial_conc = max(
+            0.0,
+            advance_arterial_lag(self._arterial_conc, c_before, self.concentration, dt, circ, 20.0),
+        )
         return removed

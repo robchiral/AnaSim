@@ -316,6 +316,37 @@ class LungAeration:
             return min(0.95, base_shunt + (1.0 - base_shunt) * extra)
         return base_shunt
 
+    @classmethod
+    def _step_absorption_shunt(
+        cls,
+        cur: float,
+        target: float,
+        fraction: float,
+        tau_on: float,
+        tau_off_fast: float,
+        tau_off_slow: float,
+        slow_weight: float,
+        pulm_circ: float,
+        elapsed: float,
+        zero_floor: float = 0.0,
+    ) -> float:
+        rec_raw = (fraction - 0.20) / 0.15
+        recruit_rate = cls.OPENING_RATE * fraction * ((rec_raw if rec_raw < 1.0 else 1.0) if rec_raw > 0.0 else 0.0)
+        if target == cur and recruit_rate <= 0.0:
+            return cur
+        if target > cur:
+            drive_rate = (pulm_circ / tau_on) if pulm_circ > 0.0 else 0.0
+        elif target < cur:
+            drive_rate = 1.0 / (tau_off_fast + (tau_off_slow - tau_off_fast) * slow_weight)
+        else:
+            drive_rate = 0.0
+        tot_rate = drive_rate + recruit_rate
+        if tot_rate <= 0.0:
+            return cur
+        eq_shunt = (drive_rate * target) / tot_rate
+        nxt = eq_shunt + (cur - eq_shunt) * math.exp(-elapsed * tot_rate)
+        return nxt if nxt > zero_floor else 0.0
+
     def advance(
         self,
         dt: float,
@@ -546,31 +577,14 @@ class LungAeration:
         if c_cur != self.closure_absorption_shunt:
             self.closure_absorption_shunt = c_cur
         if active_closure_vq > 0.0 or c_cur > 0.0:
-            sig_arg = (inert_f - self.CLOSURE_SHUNT_FN2_MID) / self.CLOSURE_SHUNT_FN2_WIDTH
-            if sig_arg > 700.0:
-                sig_arg = 700.0
-            elif sig_arg < -700.0:
-                sig_arg = -700.0
+            sig_arg = clamp((inert_f - self.CLOSURE_SHUNT_FN2_MID) / self.CLOSURE_SHUNT_FN2_WIDTH, -700.0, 700.0)
             sig = 1.0 / (1.0 + exp_fn(sig_arg))
             closure_target = active_closure_vq * self.CLOSURE_SHUNT_MAX_FRAC * (sig / self._CLOSURE_SIG0)
-            rec_raw = (fraction - 0.20) / 0.15
-            recruit_rate = self.OPENING_RATE * fraction * ((rec_raw if rec_raw < 1.0 else 1.0) if rec_raw > 0.0 else 0.0)
-            if closure_target != c_cur or recruit_rate > 0.0:
-                if closure_target > c_cur:
-                    drive_rate = (pulm_circ / self.CLOSURE_SHUNT_TAU_ON) if pulm_circ > 0.0 else 0.0
-                elif closure_target < c_cur:
-                    passive_tau = (
-                        self.CLOSURE_SHUNT_TAU_OPEN
-                        + (self.CLOSURE_SHUNT_TAU_OFF - self.CLOSURE_SHUNT_TAU_OPEN) * closure_frac
-                    )
-                    drive_rate = 1.0 / passive_tau
-                else:
-                    drive_rate = 0.0
-                tot_rate = drive_rate + recruit_rate
-                if tot_rate > 0.0:
-                    eq_shunt = (drive_rate * closure_target) / tot_rate
-                    c_next = eq_shunt + (c_cur - eq_shunt) * exp_fn(-elapsed * tot_rate)
-                    self.closure_absorption_shunt = c_next if c_next > 1e-12 else 0.0
+            self.closure_absorption_shunt = self._step_absorption_shunt(
+                c_cur, closure_target, fraction,
+                self.CLOSURE_SHUNT_TAU_ON, self.CLOSURE_SHUNT_TAU_OPEN, self.CLOSURE_SHUNT_TAU_OFF,
+                closure_frac, pulm_circ, elapsed, zero_floor=1e-12,
+            )
         if self.bronchospasm > 0.25 or self.bronch_absorption_shunt > 0.0:
             if self.bronchospasm > 0.25:
                 sev_raw = (self.bronchospasm - 0.25) / 0.75
@@ -579,24 +593,11 @@ class LungAeration:
             else:
                 sev = 0.0
                 bronch_shunt_target = 0.0
-            rec_raw = (fraction - 0.20) / 0.15
-            recruit_rate = self.OPENING_RATE * fraction * ((rec_raw if rec_raw < 1.0 else 1.0) if rec_raw > 0.0 else 0.0)
-            b_cur = self.bronch_absorption_shunt
-            if bronch_shunt_target != b_cur or recruit_rate > 0.0:
-                if bronch_shunt_target > b_cur:
-                    drive_rate = (pulm_circ / self.BRONCH_SHUNT_TAU_ON) if pulm_circ > 0.0 else 0.0
-                elif bronch_shunt_target < b_cur:
-                    passive_tau = (
-                        self.BRONCH_SHUNT_TAU_OFF
-                        + (self.BRONCH_SHUNT_PERSIST_TAU_OFF - self.BRONCH_SHUNT_TAU_OFF) * sev
-                    )
-                    drive_rate = 1.0 / passive_tau
-                else:
-                    drive_rate = 0.0
-                tot_rate = drive_rate + recruit_rate
-                if tot_rate > 0.0:
-                    eq_shunt = (drive_rate * bronch_shunt_target) / tot_rate
-                    self.bronch_absorption_shunt = eq_shunt + (b_cur - eq_shunt) * exp_fn(-elapsed * tot_rate)
+            self.bronch_absorption_shunt = self._step_absorption_shunt(
+                self.bronch_absorption_shunt, bronch_shunt_target, fraction,
+                self.BRONCH_SHUNT_TAU_ON, self.BRONCH_SHUNT_TAU_OFF, self.BRONCH_SHUNT_PERSIST_TAU_OFF,
+                sev, pulm_circ, elapsed,
+            )
         self.elapsed = self.pressure_area = self._eep_area = 0.0
         return True
 

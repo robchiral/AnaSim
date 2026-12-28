@@ -16,7 +16,7 @@ from anasim.monitors.arterial import MIN_PULSE_PRESSURE_MMHG, ArterialPressureSa
 from anasim.monitors.capno import step_capno_batch
 from anasim.monitors.cardiac_cycle import CardiacCycleSample
 from anasim.monitors.cvp import cvp_pressure
-from anasim.monitors.ecg import JUNCTIONAL_FAILURE
+from anasim.monitors.ecg import JUNCTIONAL_FAILURE, atrial_standstill_factor
 from anasim.monitors.nibp import NIBPReading
 from anasim.patient.pd.nmba import (
     TOF_FADE_EXPONENT,
@@ -255,6 +255,51 @@ def _commit_capno_readout(engine: SimulationEngine, esophageal: bool) -> None:
     )
 
 
+def _advance_capno_samples(
+    engine: SimulationEngine,
+    samples,
+    *,
+    dt: float,
+    substeps: int,
+    params: tuple[float, float, float, float | None],
+    et_gases: tuple[float, float, float, float] | None,
+    cpr_oscillating: bool,
+    esophageal: bool,
+    coalesce: bool,
+    emit_waves: bool,
+) -> list[float]:
+    end_tidal, obstruction, eff_port_share, expected_period_s = params
+    capno = engine.capno
+    readout = engine.etco2_readout
+    if len(samples) <= 1:
+        if not samples:
+            duration, vol_change = dt, 0.0
+        else:
+            duration, raw_change = samples[0][0], samples[0][1]
+            vol_change = raw_change * eff_port_share
+        if duration > 0.0 or emit_waves:
+            value = capno.step(
+                duration, vol_change, end_tidal,
+                obstruction=obstruction, cpr_oscillating=cpr_oscillating,
+            )
+            readout.update(
+                duration, capno.exhaling, value,
+                inhaled_l=capno._inhaled, dead_space_l=capno.dead_space,
+                breath_index=capno.breath_index, et_gases=et_gases,
+                expected_period_s=expected_period_s,
+                cpr_oscillating=cpr_oscillating, accept_decaying=esophageal,
+            )
+        return [capno.co2] * substeps if emit_waves else []
+    return step_capno_batch(
+        capno, readout, samples,
+        dt=dt, substeps=substeps, port_share=eff_port_share,
+        end_tidal=end_tidal, obstruction=obstruction, et_gases=et_gases,
+        expected_period_s=expected_period_s,
+        cpr_oscillating=cpr_oscillating, accept_decaying=esophageal,
+        coalesce=coalesce, emit_waves=emit_waves,
+    )
+
+
 def compute_capno_value(
     engine: SimulationEngine,
     resp_state,
@@ -269,51 +314,11 @@ def compute_capno_value(
     if params is None:
         waves = [0.0] * substeps
     else:
-        end_tidal, obstruction, eff_port_share, expected_period_s = params
-        capno = engine.capno
-        readout = engine.etco2_readout
-        samples = engine.vent.samples
-        if len(samples) <= 1:
-            if not samples:
-                duration, vol_change = dt, 0.0
-            else:
-                duration, raw_change, _, _, _ = samples[0]
-                vol_change = raw_change * eff_port_share
-            value = capno.step(
-                duration,
-                vol_change,
-                end_tidal,
-                obstruction=obstruction,
-                cpr_oscillating=cpr_oscillating,
-            )
-            readout.update(
-                duration,
-                capno.exhaling,
-                value,
-                inhaled_l=capno._inhaled,
-                dead_space_l=capno.dead_space,
-                breath_index=capno.breath_index,
-                et_gases=et_gases,
-                expected_period_s=expected_period_s,
-                cpr_oscillating=cpr_oscillating,
-                accept_decaying=esophageal,
-            )
-            waves = [capno.co2] * substeps
-        else:
-            waves = step_capno_batch(
-                capno,
-                readout,
-                samples,
-                dt=dt,
-                substeps=substeps,
-                port_share=eff_port_share,
-                end_tidal=end_tidal,
-                obstruction=obstruction,
-                et_gases=et_gases,
-                expected_period_s=expected_period_s,
-                cpr_oscillating=cpr_oscillating,
-                accept_decaying=esophageal,
-            )
+        waves = _advance_capno_samples(
+            engine, engine.vent.samples, dt=dt, substeps=substeps, params=params,
+            et_gases=et_gases, cpr_oscillating=cpr_oscillating, esophageal=esophageal,
+            coalesce=True, emit_waves=True,
+        )
     _commit_capno_readout(engine, esophageal)
     return waves
 
@@ -331,50 +336,12 @@ def compute_capno_light(
     if params is None:
         co2_val = 0.0
     else:
-        end_tidal, obstruction, eff_port_share, expected_period_s = params
-        capno = engine.capno
-        readout = engine.etco2_readout
-        deltas: list[tuple[float, float]] | tuple[tuple[float, float], ...] = engine.vent.flow_deltas or ((dt, 0.0),)
-        if len(deltas) == 1:
-            duration, raw_change = deltas[0]
-            if duration > 0.0:
-                value = capno.step(
-                    duration,
-                    raw_change * eff_port_share,
-                    end_tidal,
-                    obstruction=obstruction,
-                    cpr_oscillating=cpr_oscillating,
-                )
-                readout.update(
-                    duration,
-                    capno.exhaling,
-                    value,
-                    inhaled_l=capno._inhaled,
-                    dead_space_l=capno.dead_space,
-                    breath_index=capno.breath_index,
-                    et_gases=et_gases,
-                    expected_period_s=expected_period_s,
-                    cpr_oscillating=cpr_oscillating,
-                    accept_decaying=esophageal,
-                )
-        else:
-            step_capno_batch(
-                capno,
-                readout,
-                deltas,
-                dt=dt,
-                substeps=1,
-                port_share=eff_port_share,
-                end_tidal=end_tidal,
-                obstruction=obstruction,
-                et_gases=et_gases,
-                expected_period_s=expected_period_s,
-                cpr_oscillating=cpr_oscillating,
-                accept_decaying=esophageal,
-                coalesce=False,
-                emit_waves=False,
-            )
-        co2_val = float(capno.co2)
+        _advance_capno_samples(
+            engine, engine.vent.flow_deltas or ((dt, 0.0),), dt=dt, substeps=1, params=params,
+            et_gases=et_gases, cpr_oscillating=cpr_oscillating, esophageal=esophageal,
+            coalesce=False, emit_waves=False,
+        )
+        co2_val = float(engine.capno.co2)
     engine.state.capno_co2 = co2_val
     _commit_capno_readout(engine, esophageal)
     return co2_val
@@ -514,6 +481,104 @@ def adenosine_pause_atrial_pacing(
     return (pacemaker.rate_bpm if aai_capture else intrinsic_atrial), aai_capture
 
 
+def _cardiac_step_params(
+    engine: SimulationEngine,
+    hemo_state,
+    base_co: float,
+    base_svr: float,
+    temp_factor: float,
+    cold_delay_factor: float,
+    conduction_failure: float,
+    atrial_standstill_keep: float,
+):
+    """Derive beat-synchronous cardiac monitor parameters from hemo_state."""
+    pacemaker = engine.pacemaker
+    tamp = engine.tamponade
+    rhythm = hemo_state.rhythm_type
+    hemo_hr = hemo_state.hr
+    hemo_map = hemo_state.map
+    hemo_sv = hemo_state.sv
+    hemo_pp_factor = hemo_state.pulse_pressure_factor
+    hemo_paced_capture = hemo_state.paced_capture
+    physical_compressions = bool(hemo_state.compressions)
+    comp_press = physical_compression_pressures(engine, hemo_state)
+    if comp_press is not None:
+        compression_sbp, compression_dbp, cvp_comp_span, art_compressions = comp_press
+        compression_mean = compression_mean_pressure(compression_sbp, compression_dbp)
+    else:
+        compression_sbp = compression_dbp = compression_mean = cvp_comp_span = 0.0
+        art_compressions = False
+        engine.compression_clock.stop()
+    perfusion, spo2_delay_scale = _peripheral_perfusion(
+        hemo_state, base_co, base_svr, temp_factor, cold_delay_factor=cold_delay_factor,
+    )
+    paced_wide = hemo_paced_capture and pacemaker.status.wide_qrs
+    pacing_spikes = pacemaker.spike_offsets_s() if hemo_paced_capture else ()
+    check_unpaced_spike = (
+        pacemaker.status.delivering_spikes
+        and not pacemaker.status.captured
+        and pacemaker.rate_bpm > 0.0
+    )
+    if not check_unpaced_spike:
+        pacemaker._spike_elapsed_s = 0.0
+    co_gate = clamp01((hemo_state.intrinsic_co - 0.05) / 0.35)
+    perfusion_co = 0.0 if (physical_compressions or co_gate <= 0.0) else perfusion * co_gate
+    arterial_static = arterial_static_pressure(hemo_state)
+    if (
+        tamp.is_present
+        and not physical_compressions
+        and hemo_sv > 0.0
+        and hemo_state.intrinsic_co > 0.0
+        and (tamp.arterial_stroke_scale != 1.0 or tamp.arterial_sbp_delta_mmhg != 0.0)
+    ):
+        hemo_map = max(arterial_static, hemo_map + 0.65 * tamp.arterial_sbp_delta_mmhg)
+        hemo_sv = max(1.0, hemo_sv * tamp.arterial_stroke_scale)
+    venous_mean = float(hemo_state.venous_pressure) if math.isfinite(hemo_state.venous_pressure) else 0.0
+    cvp_mech_scale = co_gate if (hemo_state.sv > 0.0 and rhythm not in PULSELESS_RHYTHMS) else 0.0
+    # Atrial contraction (the CVP a wave) needs sinus conduction or atrial pacing and
+    # fades with hyperkalemic/hypermagnesemic atrial standstill (matching ECG P-wave loss).
+    if (hemo_paced_capture and pacemaker.atrial_capture) or (
+        rhythm in _ATRIAL_RHYTHMS and not paced_wide and conduction_failure < JUNCTIONAL_FAILURE
+    ):
+        atrial_cvp_scale = atrial_standstill_keep
+        atrial_cvp = atrial_cvp_scale > 0.0
+    else:
+        atrial_cvp = False
+        atrial_cvp_scale = 0.0
+    adeno_av_block = engine.hemo.adenosine_av_block
+    atrial_hr, aai_atrial_capture = adenosine_pause_atrial_pacing(engine, rhythm)
+    if atrial_hr is None and paced_wide and not pacemaker.atrial_capture and rhythm in _ATRIAL_RHYTHMS:
+        atrial_hr = engine.hemo.atrial_rhythm_hr()
+    return (
+        rhythm, hemo_hr, hemo_map, hemo_sv, hemo_pp_factor, hemo_paced_capture,
+        physical_compressions, compression_sbp, compression_dbp, compression_mean,
+        cvp_comp_span, art_compressions, spo2_delay_scale, paced_wide, pacing_spikes,
+        check_unpaced_spike, perfusion_co, arterial_static, venous_mean,
+        cvp_mech_scale, atrial_cvp, atrial_cvp_scale, adeno_av_block, atrial_hr,
+        aai_atrial_capture,
+    )
+
+
+def _commit_cardiac_monitor_state(
+    engine: SimulationEngine,
+    dt: float,
+    arterial_sample: ArterialPressureSample,
+    art_zero: float,
+    venous_mean: float,
+    last_wave: tuple[float, float, float, float],
+    spo2_val: float,
+) -> None:
+    state = engine.state
+    spo2_mon = engine.spo2_mon
+    state.spo2_signal_valid = spo2_mon.signal_valid
+    state.ecg_voltage, state.pleth_voltage, _, _ = last_wave
+    _project_pulse_oximetry(state, spo2_mon)
+    state.arterial_transducer_level = engine.config.arterial_transducer_level
+    project_arterial(state, arterial_sample, engine.art_line.reading, transducer_offset_mmhg=art_zero)
+    average_cvp(state, venous_mean, dt)
+    state.spo2 = float(spo2_val) if state.spo2_signal_valid else 0.0
+
+
 def step_cardiac_monitors(
     engine: SimulationEngine,
     dt: float,
@@ -529,26 +594,13 @@ def step_cardiac_monitors(
     substeps = waveform_substeps(dt)
     substep_dt = dt / substeps
     waves: list[tuple[float, float, float, float]] = []
-    rhythm = hemo_state.rhythm_type
     base_co = engine.hemo.base_co_l_min
     base_svr = max(1.0, engine.hemo.base_tpr * 1000.0)
     temp_factor = clamp(1.0 - 0.14 * max(0.0, 36.0 - engine.state.temp_c), 0.12, 1.0)
     cold_delay_factor = _cold_delay_factor(engine.state.temp_c)
-    perfusion, spo2_delay_scale = _peripheral_perfusion(
-        hemo_state, base_co, base_svr, temp_factor, cold_delay_factor=cold_delay_factor,
-    )
     st_depression = engine.hemo.coronary.st_depression_mv
     conduction_failure = engine.hemo.coronary.energy_failure
-    physical_compressions = bool(hemo_state.compressions)
-    comp_press = physical_compression_pressures(engine, hemo_state)
     cpr_rate = engine.hemo.cpr_rate
-    compression_sbp = compression_dbp = compression_mean = cvp_comp_span = 0.0
-    art_compressions = False
-    if comp_press is not None:
-        compression_sbp, compression_dbp, cvp_comp_span, art_compressions = comp_press
-        compression_mean = compression_mean_pressure(compression_sbp, compression_dbp)
-    else:
-        engine.compression_clock.stop()
 
     cardiac_cycle = engine.cardiac_cycle
     art_waveform = engine.arterial_waveform
@@ -561,74 +613,30 @@ def step_cardiac_monitors(
     potassium = engine.hemo.effective_potassium
     hyperk_block = engine.hemo.hyperkalemia_block
     magnesium_block = engine.hemo.magnesium_block
-    adeno_av_block = engine.hemo.adenosine_av_block
-    atrial_hr, aai_atrial_capture = adenosine_pause_atrial_pacing(engine, rhythm)
     if ionized_calcium is None:
         _, ionized_calcium = arterial_ph_and_ica(engine, "coronary")
     start_time = engine.state.time
-    paced_wide = hemo_state.paced_capture and pacemaker.status.wide_qrs
-    if atrial_hr is None and paced_wide and not pacemaker.atrial_capture and rhythm in _ATRIAL_RHYTHMS:
-        atrial_hr = engine.hemo.atrial_rhythm_hr()
-    pacing_spikes = pacemaker.spike_offsets_s() if hemo_state.paced_capture else ()
-    check_unpaced_spike = (
-        pacemaker.status.delivering_spikes
-        and not pacemaker.status.captured
-        and pacemaker.rate_bpm > 0.0
+    central_line = engine.config.central_line_enabled
+    atrial_standstill_keep = atrial_standstill_factor(hyperk_block, magnesium_block)
+    tamp = engine.tamponade
+    tamp_x_scale = tamp.cvp_x_descent_scale if tamp.is_present else 1.0
+    tamp_y_scale = tamp.cvp_y_descent_scale if tamp.is_present else 1.0
+
+    (
+        rhythm, hemo_hr, hemo_map, hemo_sv, hemo_pp_factor, hemo_paced_capture,
+        physical_compressions, compression_sbp, compression_dbp, compression_mean,
+        cvp_comp_span, art_compressions, spo2_delay_scale, paced_wide, pacing_spikes,
+        check_unpaced_spike, perfusion_co, arterial_static, venous_mean,
+        cvp_mech_scale, atrial_cvp, atrial_cvp_scale, adeno_av_block, atrial_hr,
+        aai_atrial_capture,
+    ) = _cardiac_step_params(
+        engine, hemo_state, base_co, base_svr, temp_factor, cold_delay_factor,
+        conduction_failure, atrial_standstill_keep,
     )
-    if not check_unpaced_spike:
-        pacemaker._spike_elapsed_s = 0.0
-    co_gate = clamp01((hemo_state.intrinsic_co - 0.05) / 0.35)
-    perfusion_co = 0.0 if (physical_compressions or co_gate <= 0.0) else perfusion * co_gate
-    arterial_static = arterial_static_pressure(hemo_state)
     last_sbp = math.nan
     last_dbp = math.nan
     spo2_perfusion = 0.0
-    venous_mean = float(hemo_state.venous_pressure) if math.isfinite(hemo_state.venous_pressure) else 0.0
-    central_line = engine.config.central_line_enabled
-    cvp_mech_scale = (
-        co_gate
-        if (hemo_state.sv > 0.0 and rhythm not in PULSELESS_RHYTHMS)
-        else 0.0
-    )
-    # Atrial contraction (the CVP a wave) needs sinus conduction or atrial pacing and
-    # fades with hyperkalemic/hypermagnesemic atrial standstill (matching ECG P-wave loss).
-    atrial_standstill_keep = (
-        (1.0 - clamp01(hyperk_block / 0.4))
-        * (1.0 - clamp01((magnesium_block - 0.55) / 0.40))
-    )
-    if hemo_state.paced_capture and pacemaker.atrial_capture:
-        atrial_cvp_scale = atrial_standstill_keep
-        atrial_cvp = atrial_cvp_scale > 0.0
-    elif rhythm in _ATRIAL_RHYTHMS and not paced_wide and conduction_failure < JUNCTIONAL_FAILURE:
-        atrial_cvp_scale = atrial_standstill_keep
-        atrial_cvp = atrial_cvp_scale > 0.0
-    else:
-        atrial_cvp = False
-        atrial_cvp_scale = 0.0
-
     waves_append = waves.append
-    hemo_hr = hemo_state.hr
-    hemo_map = hemo_state.map
-    hemo_sv = hemo_state.sv
-    hemo_pp_factor = hemo_state.pulse_pressure_factor
-    hemo_paced_capture = hemo_state.paced_capture
-    tamp = engine.tamponade
-    if tamp.is_present:
-        tamp_stroke = tamp.arterial_stroke_scale
-        tamp_sbp_delta = tamp.arterial_sbp_delta_mmhg
-        tamp_x_scale = tamp.cvp_x_descent_scale
-        tamp_y_scale = tamp.cvp_y_descent_scale
-        if (
-            (tamp_stroke != 1.0 or tamp_sbp_delta != 0.0)
-            and not physical_compressions
-            and hemo_sv > 0.0
-            and hemo_state.intrinsic_co > 0.0
-        ):
-            hemo_map = max(arterial_static, hemo_map + 0.65 * tamp_sbp_delta)
-            hemo_sv = max(1.0, hemo_sv * tamp_stroke)
-    else:
-        tamp_x_scale = 1.0
-        tamp_y_scale = 1.0
 
     if (
         substeps >= 1
@@ -738,14 +746,7 @@ def step_cardiac_monitors(
                 phases_out.append((cc_elapsed / cc_rr, cc_rr) if (cc_org and cc_rr > 1e-6) else (-1.0, 0.0))
         cardiac_sample = cardiac_cycle._sample(beat_started=beat_started)
         arterial_sample = ArterialPressureSample(art_p, art_sbp, art_dbp, art_mean)
-        state = engine.state
-        state.spo2_signal_valid = spo2_mon.signal_valid
-        state.ecg_voltage, state.pleth_voltage, _, _ = waves[-1]
-        _project_pulse_oximetry(state, spo2_mon)
-        state.arterial_transducer_level = engine.config.arterial_transducer_level
-        project_arterial(state, arterial_sample, art_line.reading, transducer_offset_mmhg=art_zero)
-        average_cvp(state, venous_mean, dt)
-        state.spo2 = float(spo2_val) if state.spo2_signal_valid else 0.0
+        _commit_cardiac_monitor_state(engine, dt, arterial_sample, art_zero, venous_mean, waves[-1], spo2_val)
         return cardiac_sample, waves
 
     art_zero = arterial_transducer_offset_mmhg(engine)
@@ -766,65 +767,23 @@ def step_cardiac_monitors(
             # A shock can change the rhythm partway through a step; physiology follows on the next step.
             hemo_state = engine.hemo.state
             project_hemodynamics(engine, hemo_state)
-            hemo_hr = hemo_state.hr
-            hemo_map = hemo_state.map
-            hemo_sv = hemo_state.sv
-            hemo_pp_factor = hemo_state.pulse_pressure_factor
-            hemo_paced_capture = hemo_state.paced_capture
-            new_rhythm = hemo_state.rhythm_type
-            physical_compressions = bool(hemo_state.compressions)
-            comp_press = physical_compression_pressures(engine, hemo_state)
-            if comp_press is not None:
-                compression_sbp, compression_dbp, cvp_comp_span, art_compressions = comp_press
-                compression_mean = compression_mean_pressure(compression_sbp, compression_dbp)
-            else:
-                compression_sbp = compression_dbp = compression_mean = cvp_comp_span = 0.0
-                art_compressions = False
-                engine.compression_clock.stop()
-            perfusion, spo2_delay_scale = _peripheral_perfusion(
-                hemo_state, base_co, base_svr, temp_factor, cold_delay_factor=cold_delay_factor,
+            (
+                new_rhythm, hemo_hr, hemo_map, hemo_sv, hemo_pp_factor, hemo_paced_capture,
+                physical_compressions, compression_sbp, compression_dbp, compression_mean,
+                cvp_comp_span, art_compressions, spo2_delay_scale, paced_wide, pacing_spikes,
+                check_unpaced_spike, perfusion_co, arterial_static, venous_mean,
+                cvp_mech_scale, atrial_cvp, atrial_cvp_scale, adeno_av_block, atrial_hr,
+                aai_atrial_capture,
+            ) = _cardiac_step_params(
+                engine, hemo_state, base_co, base_svr, temp_factor, cold_delay_factor,
+                conduction_failure, atrial_standstill_keep,
             )
-            paced_wide = hemo_paced_capture and pacemaker.status.wide_qrs
-            pacing_spikes = pacemaker.spike_offsets_s() if hemo_paced_capture else ()
-            check_unpaced_spike = (
-                pacemaker.status.delivering_spikes
-                and not pacemaker.status.captured
-                and pacemaker.rate_bpm > 0.0
-            )
-            if not check_unpaced_spike:
-                pacemaker._spike_elapsed_s = 0.0
-            co_gate = clamp01((hemo_state.intrinsic_co - 0.05) / 0.35)
-            perfusion_co = 0.0 if (physical_compressions or co_gate <= 0.0) else perfusion * co_gate
-            arterial_static = arterial_static_pressure(hemo_state)
-            if tamp.is_present and not physical_compressions and hemo_sv > 0.0 and hemo_state.intrinsic_co > 0.0:
-                if tamp.arterial_stroke_scale != 1.0 or tamp.arterial_sbp_delta_mmhg != 0.0:
-                    hemo_map = max(arterial_static, hemo_map + 0.65 * tamp.arterial_sbp_delta_mmhg)
-                    hemo_sv = max(1.0, hemo_sv * tamp.arterial_stroke_scale)
-            venous_mean = float(hemo_state.venous_pressure) if math.isfinite(hemo_state.venous_pressure) else 0.0
-            cvp_mech_scale = (
-                co_gate
-                if (hemo_state.sv > 0.0 and new_rhythm not in PULSELESS_RHYTHMS)
-                else 0.0
-            )
-            if hemo_paced_capture and pacemaker.atrial_capture:
-                atrial_cvp_scale = atrial_standstill_keep
-                atrial_cvp = atrial_cvp_scale > 0.0
-            elif new_rhythm in _ATRIAL_RHYTHMS and not paced_wide and conduction_failure < JUNCTIONAL_FAILURE:
-                atrial_cvp_scale = atrial_standstill_keep
-                atrial_cvp = atrial_cvp_scale > 0.0
-            else:
-                atrial_cvp = False
-                atrial_cvp_scale = 0.0
             last_sbp = math.nan
             if new_rhythm != rhythm:
                 rhythm = new_rhythm
                 cardiac_sample = cardiac_cycle.seed(
                     hemo_hr, rhythm, paced_capture=hemo_paced_capture,
                 )
-            adeno_av_block = engine.hemo.adenosine_av_block
-            atrial_hr, aai_atrial_capture = adenosine_pause_atrial_pacing(engine, rhythm)
-            if atrial_hr is None and paced_wide and not pacemaker.atrial_capture and rhythm in _ATRIAL_RHYTHMS:
-                atrial_hr = engine.hemo.atrial_rhythm_hr()
         # Compressions, when running, envelope any weaker intrinsic beat rather than adding onto MAP.
         comp_pulse = 0.0
         comp_sample = (
@@ -953,14 +912,7 @@ def step_cardiac_monitors(
                 else (-1.0, 0.0)
             )
 
-    state = engine.state
-    state.spo2_signal_valid = spo2_mon.signal_valid
-    state.ecg_voltage, state.pleth_voltage, _, _ = waves[-1]
-    _project_pulse_oximetry(state, spo2_mon)
-    state.arterial_transducer_level = engine.config.arterial_transducer_level
-    project_arterial(state, arterial_sample, art_line.reading, transducer_offset_mmhg=art_zero)
-    average_cvp(state, venous_mean, dt)
-    state.spo2 = float(spo2_val) if state.spo2_signal_valid else 0.0
+    _commit_cardiac_monitor_state(engine, dt, arterial_sample, art_zero, venous_mean, waves[-1], spo2_val)
     return cardiac_sample, waves
 
 

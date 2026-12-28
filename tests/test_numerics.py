@@ -44,6 +44,87 @@ def test_anasim_runtime_has_no_scipy_imports():
 
 
 @pytest.mark.invariant
+def test_type_checking_annotations_are_py312_safe():
+    """Enforce cross-version Python 3.12/3.13 typing and mypy safety across tracked code.
+
+    1. Modules importing under TYPE_CHECKING without future annotations must not use
+       unquoted TYPE_CHECKING-only symbols in annotations (Python 3.14 PEP 649 hides
+       the NameError that fails on Python 3.12/3.13).
+    2. Untyped conditional assignments must not join two distinct overloaded library
+       attributes (e.g., `fn = np.mean if ... else np.median`), which newer mypy and
+       numpy stub versions degrade to an uncallable unknown type.
+    """
+    repo = Path(__file__).resolve().parents[1]
+    tc_offenders: list[str] = []
+    callable_union_offenders: list[str] = []
+    for folder in ("anasim", "tests", "validation", "scripts"):
+        base = repo / folder
+        if not base.exists():
+            continue
+        for path in sorted(base.rglob("*.py")):
+            rel = path.relative_to(repo)
+            if any(part.startswith(".") or part == "__pycache__" for part in rel.parts):
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Assign) and isinstance(node.value, ast.IfExp):
+                    b, o = node.value.body, node.value.orelse
+                    if (
+                        isinstance(b, ast.Attribute)
+                        and isinstance(o, ast.Attribute)
+                        and b.attr != o.attr
+                        and isinstance(b.value, ast.Name)
+                        and isinstance(o.value, ast.Name)
+                        and b.value.id in ("np", "numpy", "scipy")
+                        and o.value.id in ("np", "numpy", "scipy")
+                    ):
+                        callable_union_offenders.append(f"{rel}:{node.lineno}:{b.attr}/{o.attr}")
+            has_future = any(
+                isinstance(n, ast.ImportFrom)
+                and n.module == "__future__"
+                and any(a.name == "annotations" for a in n.names)
+                for n in tree.body
+            )
+            if has_future:
+                continue
+            tc_names: set[str] = set()
+            for n in tree.body:
+                if isinstance(n, ast.If) and (
+                    (isinstance(n.test, ast.Name) and n.test.id == "TYPE_CHECKING")
+                    or (isinstance(n.test, ast.Attribute) and n.test.attr == "TYPE_CHECKING")
+                ):
+                    for sub in ast.walk(n):
+                        if isinstance(sub, ast.ImportFrom):
+                            tc_names.update(a.asname or a.name for a in sub.names)
+                        elif isinstance(sub, ast.Import):
+                            tc_names.update(a.asname or a.name.split(".")[0] for a in sub.names)
+            if not tc_names:
+                continue
+            for node in ast.walk(tree):
+                anns: list[ast.expr] = []
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    if node.returns is not None:
+                        anns.append(node.returns)
+                    for arg in (
+                        *node.args.posonlyargs,
+                        *node.args.args,
+                        *node.args.kwonlyargs,
+                        *([node.args.vararg] if node.args.vararg else []),
+                        *([node.args.kwarg] if node.args.kwarg else []),
+                    ):
+                        if arg.annotation is not None:
+                            anns.append(arg.annotation)
+                elif isinstance(node, ast.AnnAssign) and node.annotation is not None:
+                    anns.append(node.annotation)
+                for ann in anns:
+                    for sub in ast.walk(ann):
+                        if isinstance(sub, ast.Name) and sub.id in tc_names:
+                            tc_offenders.append(f"{rel}:{sub.lineno}:{sub.id}")
+    assert tc_offenders == []
+    assert callable_union_offenders == []
+
+
+@pytest.mark.invariant
 def test_expm_matches_scipy_across_scales_and_pk_matrices():
     """Pure-NumPy Pade [13/13] expm matches scipy.linalg.expm across norms, stiffness, and PK systems."""
     assert expm(np.empty((0, 0))).shape == (0, 0)

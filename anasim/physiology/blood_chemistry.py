@@ -10,7 +10,14 @@ from typing import NamedTuple
 
 from anasim.patient.domain import bounded_number, finite_number
 
-from .plasma_buffers import PlasmaBuffers, buffer_bases, get_hermite_table
+from .plasma_buffers import (
+    _TABLE_INV_H,
+    _TABLE_MAX_PH,
+    _TABLE_MIN_PH,
+    PlasmaBuffers,
+    buffer_bases,
+    get_hermite_table,
+)
 
 _MMHG_PER_KPA = 7.5006168270417
 MOLAR_GAS_VOLUME_STPD_L_MMOL = 0.022414
@@ -387,15 +394,15 @@ class BloodChemistry:
             rbc_ratio = exp_fn(-600.0 if r_arg < -600.0 else (600.0 if r_arg > 600.0 else r_arg))
         bicarbonate_plasma = co2_plasma * plasma_ratio
         bicarbonate_rbc = co2_rbc * rbc_ratio
-        if self._pb_fast and 5.0 <= ph < 10.0:
-            scaled = (ph - 5.0) * 250.0
+        if self._pb_fast and _TABLE_MIN_PH <= ph < _TABLE_MAX_PH:
+            scaled = (ph - _TABLE_MIN_PH) * _TABLE_INV_H
             idx = int(scaled)
             t = scaled - idx
             a0, a1, a2, a3, p0, p1, p2, p3 = _HERMITE_TABLE[idx]
             alb = ((a3 * t + a2) * t + a1) * t + a0
-            alb_ph = ((3.0 * a3 * t + 2.0 * a2) * t + a1) * 250.0
+            alb_ph = ((3.0 * a3 * t + 2.0 * a2) * t + a1) * _TABLE_INV_H
             pi = ((p3 * t + p2) * t + p1) * t + p0
-            pi_ph = ((3.0 * p3 * t + 2.0 * p2) * t + p1) * 250.0
+            pi_ph = ((3.0 * p3 * t + 2.0 * p2) * t + p1) * _TABLE_INV_H
             pb_alb = self._pb_alb
             pb_phos = self._pb_phos
             weak_base = pb_alb * alb + pb_phos * pi
@@ -484,14 +491,11 @@ class BloodChemistry:
         total_co2, buffer_base, base_ph, base_co2, content_ph, content_co2, bicarbonate_plasma = (
             self._evaluate_newton(ph, pco2, saturation)
         )
-        # Fig. 1, Eq. 24r: desaturation shifts the plasma/red-cell pH relation.
         rbc_ph = 7.19 + 0.77 * (ph - 7.4) + 0.031 * (1.0 - saturation)
-        if -200.0 <= ph <= 200.0:
-            rbc_ratio = _EXP(_LN_10 * (rbc_ph - 6.1))
-        else:
-            r_arg = _LN_10 * (rbc_ph - 6.1)
-            rbc_ratio = _EXP(-600.0 if r_arg < -600.0 else (600.0 if r_arg > 600.0 else r_arg))
-        bicarbonate_rbc = _RBC_CO2_SOLUBILITY * pco2 * rbc_ratio
+        r_arg = _LN_10 * (rbc_ph - 6.1)
+        bicarbonate_rbc = _RBC_CO2_SOLUBILITY * pco2 * _EXP(
+            -600.0 if r_arg < -600.0 else (600.0 if r_arg > 600.0 else r_arg)
+        )
         if self.plasma_buffers is not None:
             weak_base, _ = self.plasma_buffers.contents(ph)
         else:

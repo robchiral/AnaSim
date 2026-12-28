@@ -79,7 +79,6 @@ BENCHMARKS = {
     'engine': ('awake', 'steady_state', 'conditions', 'tci', 'app'),
     'tci': ('propofol', 'remifentanil'),
     'monitor': ('sinus', 'afib'),
-    'prediction': ('propofol',),
     'stimulus': ('intubation',),
 }
 
@@ -119,11 +118,6 @@ def build_step(name):
     if case not in BENCHMARKS[group]:
         raise ValueError(f'Unknown benchmark: {name}')
     patient = Patient()
-
-    if group == 'prediction':
-        model = PropofolPKEleveld(patient)
-        model.step(600.0, 0.12)
-        return lambda i: model.simulate_decay(max_seconds=7200)
 
     if group == 'stimulus':
         stimulus = Disturbances('stim_intubation_pulse')

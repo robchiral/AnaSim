@@ -70,9 +70,10 @@ SAFETY_REVIEW = {
     "epinephrine_after_rosc": "After circulation returns, reassess rhythm and perfusion and switch to post-arrest care.",
     "succinylcholine_in_mh": "Avoid succinylcholine in malignant hyperthermia.",
     "volatile_in_mh": "Stop volatile anesthetics immediately in malignant hyperthermia and switch to non-triggering TIVA.",
-    "ccb_in_mh": "Avoid calcium channel blockers (including nicardipine and clevidipine) during an active malignant hyperthermia crisis or dantrolene therapy; treat hypermetabolism with dantrolene and use esmolol, amiodarone, or magnesium for persistent tachyarrhythmias.",
+    "ccb_in_mh": "Avoid calcium channel blockers during an active malignant hyperthermia crisis; treat hypermetabolism with dantrolene and manage persistent hypertension or tachyarrhythmias with esmolol or amiodarone.",
     "succinylcholine_in_hyperkalemia": "Avoid succinylcholine when serum potassium is elevated.",
     "protamine_on_bypass": "Avoid administering protamine while cardiopulmonary bypass or ECMO is actively running.",
+    "protamine_without_heparin": "Avoid administering protamine without residual circulating heparin; excess free protamine paradoxically prolongs ACT, impairs platelets, and increases bleeding.",
     "lipid_on_extracorporeal": "When administering 20% lipid emulsion during ECMO or CPB, limit cumulative doses (>10 mL/kg increases circuit-fouling risk), prefer a separate IV line, and monitor circuit pressures, ACT, and triglycerides.",
     "cpb_low_act": "Verify therapeutic heparin anticoagulation (ACT ≥ 400–480 s) before initiating cardiopulmonary bypass.",
     "cpb_stop_while_clamped": "Release the aortic cross-clamp and confirm organized native cardiac recovery before stopping cardiopulmonary bypass.",
@@ -121,7 +122,7 @@ SAFETY_REVIEW = {
     "prone_airway_blocked": "Turn the patient supine before tracheal intubation or emergency front-of-neck access (eFONA); use an SGA only as a temporary prone bridge.",
     "prone_extubation_warning": "Return the patient supine before removing a tracheal tube or SGA so airway rescue remains immediately accessible.",
     "prone_unsecured_airway": "Secure the airway supine before turning the patient prone.",
-    "sitting_cpr_blocked": "Lay a sitting patient supine immediately before initiating chest compressions.",
+    "sitting_cpr_blocked": "Keep the patient supine during chest compressions; effective CPR cannot be performed in the sitting position.",
     "cpr_on_perfusing_patient": "Confirm pulselessness before starting chest compressions on a patient with perfusing circulation.",
     "neuraxial_in_tamponade": "Avoid neuraxial sympathectomy during cardiac tamponade; loss of venous tone and SVR can precipitate obstructive arrest.",
     "neuraxial_in_severe_as": "Avoid abrupt neuraxial sympathectomy in severe aortic stenosis because SVR collapse impairs coronary perfusion across a fixed outflow obstruction.",
@@ -138,7 +139,8 @@ SAFETY_REVIEW = {
     "async_pacing_competing": "Prefer demand pacing (VVI/DDD) over asynchronous pacing (VOO/DOO) in organized perfusing rhythms to avoid R-on-T ventricular fibrillation.",
     "pacing_in_vfib": "Defibrillate ventricular fibrillation immediately rather than attempting temporary cardiac pacing.",
     "dextrose_in_hyperglycemia": "Avoid concentrated IV dextrose boluses during severe hyperglycemia (glucose ≥ 250 mg/dL).",
-    "neostigmine_deep_block": "Wait for TOF count ≥ 2 before administering neostigmine reversal, or use sugammadex for deep rocuronium block.",
+    "neostigmine_deep_block": "Use sugammadex for deep rocuronium block (TOF count 0), or wait for recovery to minimal block (TOF ratio ≥ 40%) before giving neostigmine.",
+    "neostigmine_moderate_block": "ASA 2023 guidelines recommend sugammadex over neostigmine for moderate or shallow rocuronium block (TOF count 1–3 or TOF ratio < 40%); if using neostigmine, wait for minimal block (TOF ratio ≥ 40%) and confirm TOF ratio ≥ 90% quantitatively.",
     "neostigmine_unnecessary": "Confirm residual non-depolarizing neuromuscular block (TOF < 90%) before giving neostigmine to avoid paradoxical weakness.",
     "neostigmine_unopposed": "Co-administer glycopyrrolate or atropine with neostigmine to prevent severe muscarinic bradycardia and bronchospasm.",
 }
@@ -390,6 +392,21 @@ class CaseRun:
         return sorted(timeline, key=lambda item: item["time"])
 
 
+_FLUID_LABELS = {
+    "crystalloid": "lactated Ringer's",
+    "plasmalyte": "Plasma-Lyte",
+    "saline": "0.9% saline",
+    "colloid": "5% albumin",
+    "albumin": "5% albumin",
+    "blood": "PRBC",
+    "ffp": "FFP",
+    "platelets": "platelets",
+    "cryoprecipitate": "cryoprecipitate",
+    "lipid": "20% lipid emulsion",
+    "d5w": "D5W",
+}
+
+
 def _describe(record: ActionRecord) -> str | None:
     """Return timeline text for a learner control action."""
     action, label, amount = record.action, record.label, record.amount
@@ -418,18 +435,7 @@ def _describe(record: ActionRecord) -> str | None:
             return f"{amount:g} mL D50W ({amount * 0.5:g} g) started"
         if label == "d10w":
             return f"{amount:g} mL D10W ({amount * 0.1:g} g) started"
-        fluid = {
-            "crystalloid": "lactated Ringer's",
-            "plasmalyte": "Plasma-Lyte",
-            "saline": "0.9% saline",
-            "colloid": "5% albumin",
-            "blood": "PRBC",
-            "ffp": "FFP",
-            "platelets": "platelets",
-            "cryoprecipitate": "cryoprecipitate",
-            "lipid": "20% lipid emulsion",
-            "d5w": "D5W",
-        }.get(label, label)
+        fluid = _FLUID_LABELS.get(label, label)
         return f"{amount:g} mL {fluid} started"
     if action == ACTION_LIPID_INFUSION:
         return f"20% lipid emulsion infusion {amount:g} mL/min" if amount > 0 else "Lipid emulsion infusion stopped"
@@ -508,14 +514,7 @@ def _describe(record: ActionRecord) -> str | None:
             return f"Cardioplegia started ({desc}, {amount:g} mL)" if amount > 0 else f"Cardioplegia ({desc})"
         if label.startswith("reservoir_"):
             kind = label.removeprefix("reservoir_")
-            reservoir_fluid = {
-                "crystalloid": "lactated Ringer's",
-                "plasmalyte": "Plasma-Lyte",
-                "saline": "0.9% saline",
-                "colloid": "5% albumin",
-                "albumin": "5% albumin",
-                "blood": "PRBC",
-            }.get(kind, kind)
+            reservoir_fluid = _FLUID_LABELS.get(kind, kind)
             return f"Added {amount:g} mL {reservoir_fluid} to CPB reservoir"
         return f"Extracorporeal: {label}"
     if action == ACTION_VAPORIZER:

@@ -64,8 +64,6 @@ class ScenarioStep:
     instruction: Instruction
     check_requirements: Requirement
     target_tab: ControlTab | None = None
-    # Runs once, the first time the requirements are met.
-    on_met: Callable[["SimulationEngine"], None] | None = None
     # Steps with dosing guidance can provide a variant for sessions allowing TCI.
     tci_instruction: str | None = None
 
@@ -690,6 +688,11 @@ def equilibrate_maintenance_fio2(
     sync_state_from_models(engine)
 
 
+def equilibrate_routine_fio2(engine) -> None:
+    """Equilibrate routine intraoperative maintenance air/O2 at ~45% FiO2."""
+    equilibrate_maintenance_fio2(engine, target_fio2=0.45, min_air_l_min=1.2, air_vo2_factor=4.5)
+
+
 def _preroll_trend_point(
     engine,
     rel_time: float,
@@ -791,8 +794,6 @@ def preroll_scenario(
     for key in engine.tci:
         engine._recompute_tci(key, 0.0)
     engine._tci_accumulators.clear()
-    engine._tci_delivered_total.clear()
-    engine._tci_last_delivery_time.clear()
     engine._tci_delivery_spans.clear()
     engine._pending_auto_feedback.clear()
     engine._circulation_lost_logged = False
@@ -888,24 +889,6 @@ def create_observe_step(
     )
 
 
-def create_reassess_step(
-    event_name: str,
-    fail_crisis_msg: str,
-    controlled_text: str,
-    extra_text: str,
-) -> ScenarioStep:
-    return ScenarioStep(
-        id="REASSESS",
-        title="Reassess hemodynamics",
-        instruction=(
-            f"Confirm {controlled_text.lower()} and <b>MAP ≥ 65 mmHg</b>. "
-            "Reassess HR, oxygenation, and ventilation as treatment takes effect.<br><br>"
-            f"{extra_text}"
-        ),
-        check_requirements=require_crisis_resolved_with_map(event_name, fail_crisis=fail_crisis_msg),
-    )
-
-
 def full_cpb_bypass(engine) -> bool:
     """Whether full CPB is perfusing systemically with negligible pulmonary blood flow."""
     ec = engine.extracorporeal
@@ -974,6 +957,33 @@ def ordered_action_samples[T](
     return [(-1, sample) for sample in sample_list]
 
 
+def latest_blood_gas(
+    engine,
+    *,
+    since: float = -1.0,
+    since_action_index: int | None = None,
+    sites: tuple[str, ...] | None = None,
+    ready_only: bool = False,
+):
+    """Return the most recent drawn blood gas matching optional start time/order and site filter."""
+    paired = ordered_action_samples(engine, ACTION_BLOOD_GAS, engine.blood_gases)
+    for idx, sample in reversed(paired):
+        if since_action_index is not None:
+            if idx >= 0:
+                if idx <= since_action_index:
+                    continue
+            elif sample.drawn_at < since - 1e-6:
+                continue
+        elif sample.drawn_at < since - 1e-6:
+            continue
+        if sites is not None and sample.site not in sites:
+            continue
+        if ready_only and sample.ready_at > engine.state.time + 1e-6:
+            continue
+        return sample
+    return None
+
+
 def drug_given_since_event(
     engine,
     event_name: str,
@@ -1039,6 +1049,27 @@ def require_ecmo_monitored_map(engine, threshold: float = 65.0) -> tuple[bool, s
     return True, ""
 
 
+def require_perfused_map(
+    engine,
+    threshold: float = 65.0,
+    *,
+    require_min_ecmo_flow: bool = True,
+) -> tuple[bool, str]:
+    """Require MAP >= threshold using ECMO nonpulsatile rules when arterial mechanical support is active."""
+    use_ecmo = (
+        has_arterial_ecmo_support(engine)
+        if require_min_ecmo_flow
+        else (
+            not engine.state.cardiac_arrest
+            and not engine.hemo.compressions
+            and projection_core.is_arterial_mechanical_perfusing(engine)
+        )
+    )
+    if use_ecmo:
+        return require_ecmo_monitored_map(engine, threshold)
+    return require_map_at_least(threshold)(engine)
+
+
 def require_ecmo_upper_oxygenation(
     engine,
     min_sao2: float,
@@ -1046,7 +1077,7 @@ def require_ecmo_upper_oxygenation(
     event_name: str | None = None,
 ) -> tuple[bool, str]:
     """Require upper-body oxygenation >= min_sao2 via arterial/right-radial ABG when nonpulsatile."""
-    since_idx = -1
+    since_idx: int | None = None
     since = 0.0
     if event_name is not None:
         records = engine.actions.records
@@ -1057,19 +1088,33 @@ def require_ecmo_upper_oxygenation(
                 since_idx = idx
                 since = rec.time
                 break
-    paired = ordered_action_samples(engine, ACTION_BLOOD_GAS, engine.blood_gases)
-    ready_abgs = [
-        g for idx, g in paired
-        if g.site in ("arterial", "right_radial")
-        and ((idx > since_idx) if (idx >= 0 and since_idx >= 0) else (g.drawn_at >= since - 1e-6))
-        and g.ready_at <= engine.state.time + 1e-6
-    ]
-    if not ready_abgs:
+    latest = latest_blood_gas(
+        engine,
+        since=since,
+        since_action_index=since_idx,
+        sites=("arterial", "right_radial"),
+        ready_only=True,
+    )
+    if latest is None:
         return False, "Confirm upper-body oxygenation with an arterial / right-radial ABG"
-    sao2_val = ready_abgs[-1].sao2
+    sao2_val = latest.sao2
     if not math.isfinite(sao2_val) or sao2_val < min_sao2:
         return False, f"ABG SaO₂: {format_unmet_int(sao2_val, low=min_sao2)}/{min_sao2:.0f}%+"
     return True, ""
+
+
+def require_perfused_oxygenation(
+    engine,
+    min_sao2: float,
+    *,
+    event_name: str | None = None,
+    arterial_support: bool | None = None,
+) -> tuple[bool, str]:
+    """Require SpO2 >= min_sao2, or upper-body ABG SaO2 when arterial ECMO/CPB flattens pleth."""
+    has_ecmo = has_arterial_ecmo_support(engine) if arterial_support is None else arterial_support
+    if has_ecmo and not engine.state.spo2_signal_valid:
+        return require_ecmo_upper_oxygenation(engine, min_sao2, event_name=event_name)
+    return require_oxygenation(min_sao2)(engine)
 
 
 def effective_sao2(engine) -> float:

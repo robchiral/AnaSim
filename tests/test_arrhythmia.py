@@ -410,7 +410,9 @@ def test_hypokalemia_and_severe_hypocalcemia_raise_vt_vf_risk_modulated_by_mg():
 
 @pytest.mark.clinical
 @pytest.mark.invariant
-def test_adenosine_av_pause_route_potency_arrhythmia_selectivity_and_bronchospasm(engine_factory, advance_time):
+def test_adenosine_av_pause_route_potency_arrhythmia_selectivity_and_bronchospasm(
+    engine_factory, advance_time, measure_decay,
+):
     """Rapid IV adenosine produces a single dt-invariant AV pause without flagging arrest, with
     faster, stronger central-line block (McIntosh-Yellin 1993), dose-dependent SVT conversion
     sparing VT and leaving AFib unconverted with visible f-waves (DiMarco 1990; Rankin 1989),
@@ -638,7 +640,7 @@ def test_adenosine_av_pause_route_potency_arrhythmia_selectivity_and_bronchospas
     advance_time(pk_ad, 6.0, dt=0.25, monitors=False)
     assert pk_ad.state.adenosine_ce > 0.0
     pk_ad._pk_adenosine.circulation = 0.0
-    assert pk_ad._pk_adenosine.simulate_decay(0.5) < 0.25
+    assert measure_decay(pk_ad._pk_adenosine, 0.5) < 0.25
     pk_ad._pk_adenosine.circulation = 1.0
     advance_time(pk_ad, 120.0, dt=0.5, monitors=False)
     assert not pk_ad._pk_adenosine.has_mass()

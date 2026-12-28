@@ -92,25 +92,29 @@ class GasSource:
             return self.cylinder_full_psig * (vol / self.liquid_exhaustion_l)
         return self.cylinder_full_psig * (vol / max(1e-6, self.cylinder_capacity_l))
 
+    def _manifold_state(self) -> tuple[str, float, float]:
+        """Return (active_source, manifold_psig, pipe_psig) for the current supply state."""
+        pipe_p = self.pipeline_pressure_psig if (self.pipeline_connected and self.pipeline_pressure_psig > 0.0) else 0.0
+        cyl_p = (
+            min(self.regulator_psig, self.cylinder_pressure_psig)
+            if (self.cylinder_valve_open and self.cylinder_volume_l > 0.0)
+            else 0.0
+        )
+        if pipe_p >= cyl_p and pipe_p > 1e-6:
+            return "pipeline", pipe_p, pipe_p
+        if cyl_p > 1e-6:
+            return "cylinder", cyl_p, pipe_p
+        return "none", 0.0, pipe_p
+
     @property
     def supply_pressure_psig(self) -> float:
         """Manifold pressure feeding flowmeters and pneumatic subsystems (psig)."""
-        pipe_p = self.pipeline_pressure_psig if (self.pipeline_connected and self.pipeline_pressure_psig > 0.0) else 0.0
-        if not self.cylinder_valve_open or self.cylinder_volume_l <= 0.0:
-            return pipe_p
-        cyl_p = min(self.regulator_psig, self.cylinder_pressure_psig)
-        return pipe_p if pipe_p >= cyl_p else cyl_p
+        return self._manifold_state()[1]
 
     @property
     def active_source(self) -> str:
         """Currently supplying source: 'pipeline', 'cylinder', or 'none'."""
-        pipe_p = self.pipeline_pressure_psig if (self.pipeline_connected and self.pipeline_pressure_psig > 0.0) else 0.0
-        cyl_p = min(self.regulator_psig, self.cylinder_pressure_psig) if (self.cylinder_valve_open and self.cylinder_volume_l > 0.0) else 0.0
-        if pipe_p >= cyl_p and pipe_p > 1e-6:
-            return "pipeline"
-        if cyl_p > 1e-6:
-            return "cylinder"
-        return "none"
+        return self._manifold_state()[0]
 
     @property
     def available(self) -> bool:
@@ -192,19 +196,8 @@ class GasSource:
         flow = saturate_nonneg(float(flow_l_min), 1e4)
         drive = saturate_nonneg(float(drive_l_min), 1e4)
         total = flow + drive
-        pipe_p = self.pipeline_pressure_psig if (self.pipeline_connected and self.pipeline_pressure_psig > 0.0) else 0.0
-        cyl_p = (
-            min(self.regulator_psig, self.cylinder_pressure_psig)
-            if (self.cylinder_valve_open and self.cylinder_volume_l > 0.0)
-            else 0.0
-        )
-        if pipe_p >= cyl_p and pipe_p > 1e-6:
-            source = "pipeline"
-            p = pipe_p
-        elif cyl_p > 1e-6:
-            source = "cylinder"
-            p = cyl_p
-        else:
+        source, p, pipe_p = self._manifold_state()
+        if source == "none":
             self.last_flow_l_min = 0.0
             self.last_drive_flow_l_min = 0.0
             self.last_available_fraction = 0.0
@@ -458,34 +451,27 @@ class GasSupplySystem:
         o2_avail_before = self.o2.available
         o2_total_flow_req = req_o2_fgf + req_o2_flush + req_aux_o2
 
-        if drive_src == "air":
-            deliv_air_fgf, deliv_air_drive = self.air.consume(dt, req_air_fgf, drive_req)
-            if (
-                drive_req > 0.0
-                and self.drive_gas_mode == "air"
-                and self.air.last_available_fraction < 1.0 - 1e-9
-                and self.o2.available
-            ):
-                deliv_o2_total, deliv_o2_drive = self._consume_with_failover(
-                    self.o2, dt, o2_total_flow_req, 1.0 - self.air.last_available_fraction, drive_req,
-                )
-            else:
-                deliv_o2_total, deliv_o2_drive = self.o2.consume(dt, o2_total_flow_req, 0.0)
+        primary_name = "air" if drive_src == "air" else "o2"
+        backup_name = "o2" if primary_name == "air" else "air"
+        flow_reqs = {"o2": o2_total_flow_req, "air": req_air_fgf}
+        primary = self._sources[primary_name]
+        backup = self._sources[backup_name]
+        primary_drive_req = drive_req if drive_src == primary_name else 0.0
+        primary_deliv = primary.consume(dt, flow_reqs[primary_name], primary_drive_req)
+        if (
+            primary_drive_req > 0.0
+            and self.drive_gas_mode == primary_name
+            and primary.last_available_fraction < 1.0 - 1e-9
+            and backup.available
+        ):
+            backup_deliv = self._consume_with_failover(
+                backup, dt, flow_reqs[backup_name], 1.0 - primary.last_available_fraction, drive_req,
+            )
         else:
-            o2_drive_req = drive_req if drive_src == "o2" else 0.0
-            deliv_o2_total, deliv_o2_drive = self.o2.consume(dt, o2_total_flow_req, o2_drive_req)
-            if (
-                drive_req > 0.0
-                and drive_src == "o2"
-                and self.drive_gas_mode == "o2"
-                and self.o2.last_available_fraction < 1.0 - 1e-9
-                and self.air.available
-            ):
-                deliv_air_fgf, deliv_air_drive = self._consume_with_failover(
-                    self.air, dt, req_air_fgf, 1.0 - self.o2.last_available_fraction, drive_req,
-                )
-            else:
-                deliv_air_fgf, deliv_air_drive = self.air.consume(dt, req_air_fgf, 0.0)
+            backup_deliv = backup.consume(dt, flow_reqs[backup_name], 0.0)
+        delivered = {primary_name: primary_deliv, backup_name: backup_deliv}
+        deliv_o2_total, deliv_o2_drive = delivered["o2"]
+        deliv_air_fgf, deliv_air_drive = delivered["air"]
 
         if o2_total_flow_req > 1e-12:
             o2_ratio = deliv_o2_total / o2_total_flow_req

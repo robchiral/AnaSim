@@ -79,34 +79,20 @@ def _pk_signature(pk_model) -> tuple[float, ...]:
     flush = getattr(pk_model, "_flush_hemodynamics", None)
     if flush is not None and getattr(pk_model, "_pending_hemo", None) is not None:
         flush()
-    if hasattr(pk_model, "_v1"):
-        circ = pk_model.circulation
-        elim = pk_model._cl1 * pk_model.cl1_scale * (1.0 if pk_model.intravascular_clearance else circ)
-        return (
-            pk_model._v1,
-            pk_model.v2,
-            pk_model.v3,
-            elim,
-            pk_model._cl2,
-            pk_model._cl3,
-            pk_model.ke0,
-            pk_model.basal_input_rate,
-            circ,
-            pk_model.effect_input_fraction,
-            pk_model._temp_dist_scale,
-        )
+    circ = pk_model.circulation
+    elim = pk_model._cl1 * pk_model.cl1_scale * (1.0 if pk_model.intravascular_clearance else circ)
     return (
-        float(pk_model.v1),
-        float(pk_model.v2),
-        float(pk_model.v3),
-        float(pk_model.elimination_clearance),
-        float(pk_model.cl2),
-        float(pk_model.cl3),
-        float(pk_model.ke0),
-        float(pk_model.basal_input_rate),
-        float(pk_model.circulation),
-        float(pk_model.effect_input_fraction),
-        float(pk_model.temp_dist_scale),
+        pk_model._v1,
+        pk_model.v2,
+        pk_model.v3,
+        elim,
+        pk_model._cl2,
+        pk_model._cl3,
+        pk_model.ke0,
+        pk_model.basal_input_rate,
+        circ,
+        pk_model.effect_input_fraction,
+        pk_model._temp_dist_scale,
     )
 
 

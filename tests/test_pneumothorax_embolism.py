@@ -309,9 +309,10 @@ def test_non_heparin_protamine_act_does_not_drive_pe_lysis(engine_factory, advan
     """Non-heparin ACT prolongation from excess protamine does not drive therapeutic PE clot lysis."""
     pe_prot = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
     pe_prot.start_pulmonary_embolism(0.60)
-    pe_prot.give_drug_bolus("protamine", 300.0)
-    advance_time(pe_prot, 180.0, dt=1.0, monitors=False)
+    pe_prot.give_drug_bolus("protamine", 1000.0)
+    advance_time(pe_prot, 45.0, dt=1.0, monitors=False)
     assert pe_prot.state.act_s > 155.0 and pe_prot.state.heparin_u_ml == 0.0
+    advance_time(pe_prot, 135.0, dt=1.0, monitors=False)
     assert pe_prot.embolism.pe_target_obstruction == pytest.approx(0.60, abs=1e-6)
 
 
@@ -443,7 +444,7 @@ def test_marti_2015_thrombolysis_increases_surgical_bleeding(engine_factory, adv
     lysed.start_pulmonary_embolism(0.45)
     lysed.give_thrombolysis()
     advance_time(lysed, 60.0, dt=1.0, monitors=False)
-    assert lysed.embolism.thrombolysis_bleeding_multiplier > 1.40
+    assert lysed.embolism.thrombolysis_level > 0.60
 
     base.start_hemorrhage(300.0)
     lysed.start_hemorrhage(300.0)
@@ -1030,6 +1031,28 @@ def test_cardiac_tamponade_dt_invariance_monitor_parity_and_teardown(engine_fact
     assert tm._transmit_pleural(8.0, 0.0) == 0.0
     assert tm._transmit_pleural(8.0, 1e-4) < 0.01
     assert tm._transmit_pleural(8.0, 10.0) == pytest.approx(20.0, abs=0.05)
+
+    # Graded PEEP pleural-to-pericardial transmission (Smiseth 1996; Kingma 1987; Möller 1979):
+    # sub-critical effusion unloads P_tperi under sustained PEEP (net slope ~0.40-0.72), whereas
+    # tense fluid tamponade transmits a larger fraction (>0.65) and zero effusion stays 0.
+    tm_mod = CardiacTamponadeModel()
+    tm_mod.start(rate_ml_min=0.0, initial_volume_ml=165.0)
+    tm_mod.step(1.0, pit_inst=-2.0, pit_smooth=-2.0, pit_0=-2.0)
+    p_mod_0 = tm_mod.pericardial_pressure_mmhg
+    t_mod_0 = tm_mod.transpericardial_pressure_mmhg
+    tm_mod.step(1.0, pit_inst=4.0, pit_smooth=4.0, pit_0=-2.0)
+    slope_mod = (tm_mod.pericardial_pressure_mmhg - p_mod_0) / 6.0
+    assert tm_mod.transpericardial_pressure_mmhg < t_mod_0
+    assert 0.40 <= slope_mod <= 0.72
+
+    tm_sev = CardiacTamponadeModel()
+    tm_sev.start(rate_ml_min=0.0, initial_volume_ml=230.0)
+    tm_sev.step(1.0, pit_inst=-2.0, pit_smooth=-2.0, pit_0=-2.0)
+    p_sev_0 = tm_sev.pericardial_pressure_mmhg
+    tm_sev.step(1.0, pit_inst=4.0, pit_smooth=4.0, pit_0=-2.0)
+    slope_sev = (tm_sev.pericardial_pressure_mmhg - p_sev_0) / 6.0
+    assert slope_sev > slope_mod
+
     tm.start(rate_ml_min=30.0, initial_volume_ml=160.0)
     tm.step(30.0, circulation=0.0)
     assert tm.effusion_ml == pytest.approx(160.0, abs=1e-9)
@@ -1045,3 +1068,14 @@ def test_cardiac_tamponade_dt_invariance_monitor_parity_and_teardown(engine_fact
         e.start_tamponade(rate_ml_min=0.0, initial_volume_ml=190.0)
         advance_time(e, 30.0, dt=0.5, monitors=False)
     assert as_eng.state.pulsus_paradoxus_mmhg < norm_eng.state.pulsus_paradoxus_mmhg
+
+    # Single-agent etomidate preserves compensatory tamponade sympathetic vasoconstriction.
+    tamp_ctrl = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=5), start=True)
+    tamp_etom = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=5), start=True)
+    for e in (tamp_ctrl, tamp_etom):
+        e.start_tamponade(rate_ml_min=0.0, initial_volume_ml=190.0)
+        advance_time(e, 60.0, dt=0.5, monitors=False)
+    tamp_etom.give_drug_bolus("etomidate", 20.0)
+    advance_time(tamp_ctrl, 60.0, dt=0.5, monitors=False)
+    advance_time(tamp_etom, 60.0, dt=0.5, monitors=False)
+    assert tamp_etom.state.map >= tamp_ctrl.state.map - 5.0

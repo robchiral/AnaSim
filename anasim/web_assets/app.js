@@ -195,46 +195,34 @@ function onMessage({ data }) {
 
 // --- Setup ------------------------------------------------------------
 
+const BASE_PRESET = {
+  age: 40, sex: "male", weight: 70, height: 170, baseline_hb: 13.5,
+  renal_function: "1.0", hepatic_function: "1.0",
+  coronary_flow_reserve: "5", heart_failure: "none",
+  aortic_stenosis: false, pulmonary_hypertension: false,
+  chronic_acei_arb: false, chronic_beta_blocker: false,
+  copd_severity: "0",
+  type2_diabetes: false,
+  surgical_site: "other", pregnant: false, gestational_age_weeks: 28, position: "supine",
+};
+
 const PATIENT_PRESETS = {
-  healthy: {
-    age: 40, sex: "male", weight: 70, height: 170, baseline_hb: 13.5,
-    renal_function: "1.0", hepatic_function: "1.0",
-    coronary_flow_reserve: "5", heart_failure: "none",
-    aortic_stenosis: false, pulmonary_hypertension: false,
-    chronic_acei_arb: false, chronic_beta_blocker: false,
-    copd_severity: "0",
-    type2_diabetes: false,
-    surgical_site: "other", pregnant: false, gestational_age_weeks: 28, position: "supine",
-  },
+  healthy: { ...BASE_PRESET },
   elderly_cad: {
-    age: 76, sex: "male", weight: 74, height: 172, baseline_hb: 11.8,
-    renal_function: "0.8", hepatic_function: "1.0",
-    coronary_flow_reserve: "2", heart_failure: "hfpef",
-    aortic_stenosis: false, pulmonary_hypertension: false,
-    chronic_acei_arb: false, chronic_beta_blocker: false,
-    copd_severity: "0",
-    type2_diabetes: false,
-    surgical_site: "upper_abdominal", pregnant: false, gestational_age_weeks: 28, position: "supine",
+    ...BASE_PRESET,
+    age: 76, weight: 74, height: 172, baseline_hb: 11.8,
+    renal_function: "0.8", coronary_flow_reserve: "2", heart_failure: "hfpef",
+    surgical_site: "upper_abdominal",
   },
   obese_copd: {
-    age: 64, sex: "male", weight: 128, height: 174, baseline_hb: 14.8,
-    renal_function: "1.0", hepatic_function: "1.0",
-    coronary_flow_reserve: "5", heart_failure: "none",
-    aortic_stenosis: false, pulmonary_hypertension: false,
-    chronic_acei_arb: false, chronic_beta_blocker: false,
-    copd_severity: "0.65",
-    type2_diabetes: false,
-    surgical_site: "lower_abdominal", pregnant: false, gestational_age_weeks: 28, position: "supine",
+    ...BASE_PRESET,
+    age: 64, weight: 128, height: 174, baseline_hb: 14.8,
+    copd_severity: "0.65", surgical_site: "lower_abdominal",
   },
   obstetric: {
+    ...BASE_PRESET,
     age: 31, sex: "female", weight: 64, height: 165, baseline_hb: 11.2,
-    renal_function: "1.0", hepatic_function: "1.0",
-    coronary_flow_reserve: "5", heart_failure: "none",
-    aortic_stenosis: false, pulmonary_hypertension: false,
-    chronic_acei_arb: false, chronic_beta_blocker: false,
-    copd_severity: "0",
-    type2_diabetes: false,
-    surgical_site: "lower_abdominal", pregnant: true, gestational_age_weeks: 38, position: "supine",
+    surgical_site: "lower_abdominal", pregnant: true, gestational_age_weeks: 38,
   },
 };
 
@@ -571,7 +559,7 @@ function onTick(snap) {
     casePanel.freezeControls();
     limits?.setDisabled(true);
   }
-  if (snap.download) download(snap.download.filename, snap.download.bytes ?? snap.download.csv);
+  if (snap.download) downloadRecording(snap.download);
   if (snap.notice) alertDialog("Recording failed", snap.notice);
   if (snap.ended && !endShown && !snap.scenario?.debrief) {
     if (snap.end_reason === "cardiac_arrest" && snap.arrest_reason) {
@@ -704,7 +692,7 @@ $("record").onclick = async () => {
   audioOptions.open = false;
   if (!last) return;
   const result = await command("record", { active: !last.recording });
-  if (result && (result.bytes || result.csv)) download(result.filename, result.bytes ?? result.csv);
+  if (result && (result.chunks || result.bytes || result.csv)) downloadRecording(result);
 };
 $("new-session").onclick = () => {
   audioOptions.open = false;
@@ -789,20 +777,28 @@ document.addEventListener("keydown", (event) => {
 async function newSession() {
   if (last?.recording) {
     const result = await command("record", { active: false });
-    if (result && (result.bytes || result.csv)) download(result.filename, result.bytes ?? result.csv);
+    if (result && (result.chunks || result.bytes || result.csv)) downloadRecording(result);
   }
   // The old session may already have stopped; the next one replaces it either way.
   await send("run", { running: false }).catch(() => {});
   show("setup");
 }
 
-function download(filename, data) {
-  const url = URL.createObjectURL(new Blob([data], { type: "text/csv;charset=utf-8" }));
+function download(filename, data, type = "text/csv;charset=utf-8") {
+  const parts = Array.isArray(data) ? data : [data];
+  const url = URL.createObjectURL(new Blob(parts, { type }));
   const link = Object.assign(document.createElement("a"), { href: url, download: filename });
   document.body.append(link);
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function downloadRecording(payload) {
+  download(payload.filename, payload.chunks ?? payload.bytes ?? payload.csv);
+  if (payload.actions_filename && payload.actions_jsonl) {
+    download(payload.actions_filename, payload.actions_jsonl, "application/x-ndjson;charset=utf-8");
+  }
 }
 
 // --- Dialogs ------------------------------------------------------------

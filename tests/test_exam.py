@@ -58,7 +58,7 @@ def test_neuro_exam_tracks_depth_paralysis_metabolic_and_hypothermia_states(engi
 
     # 84-89% TOF fade flags residual NMB, whereas hypermagnesemia is labeled distinctly.
     roc = copy.deepcopy(awake_base)
-    roc.tof_pd._ce = roc.tof_pd._ec50(0.0, 0.0) * 0.76
+    roc.tof_pd._ce = roc.tof_pd._base_ec50(0.0, 0.0) * 0.76
     assert 80.0 < roc.tof_pd.compute_tof_from_ce(roc.tof_pd.ce) < 90.0
     assert "residual nmb" in roc.perform_exam("neuro").summary.lower()
 

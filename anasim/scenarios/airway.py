@@ -29,7 +29,7 @@ from .base import (
     ScenarioStep,
     anesthetics_stopped,
     create_observe_step,
-    equilibrate_maintenance_fio2,
+    equilibrate_routine_fio2,
     is_circulating,
     monitor_value,
     neuromuscular_response,
@@ -479,7 +479,7 @@ def create_right_mainstem_intubation() -> Scenario:
     def prepare(engine) -> None:
         nonlocal baseline_ppeak, initial_depth
         phase.reset()
-        equilibrate_maintenance_fio2(engine, target_fio2=0.45, min_air_l_min=1.2, air_vo2_factor=4.5)
+        equilibrate_routine_fio2(engine)
         # Seed a borderline-deep ETT (~0.1 cm above neutral carina) with normal bilateral
         # pre-insufflation ventilation so CO2 pneumoperitoneum + Trendelenburg migrates it
         # into the right mainstem bronchus (Lobato 1998; Kim 2007b).

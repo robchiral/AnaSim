@@ -422,6 +422,22 @@ def test_pregnancy_changes_resting_gases_and_circulation_and_responds_to_positio
     assert pregnant.state.co > 1.1 * before
     assert pregnant.state.co == pytest.approx(lateral.state.co, rel=0.04)
 
+    # Posture-specific aortocaval compression (Milsom and Forssman 1984; Higuchi 2015; Saravanakumar 2016):
+    # right_lateral retains intermediate compression (~62% of supine), reverse_trendelenburg retains most
+    # compression (~85%), and sitting relieves gravid IVC compression without stacking supine penalty.
+    cos = {}
+    for pos in ("left_lateral", "right_lateral", "supine", "reverse_trendelenburg", "sitting"):
+        eng = engine_factory(
+            config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1),
+            start=True, sex="female", gestational_age_weeks=38, position=pos,
+        )
+        advance_time(eng, 45, dt=5.0, monitors=False)
+        cos[pos] = eng.state.co
+    assert cos["supine"] < cos["right_lateral"] < cos["left_lateral"]
+    assert cos["reverse_trendelenburg"] < cos["supine"]
+    # Sitting has orthostatic pooling (~-12% CO) without stacked supine aortocaval penalty (~-25%).
+    assert cos["sitting"] > cos["left_lateral"] * 0.82
+
 
 def test_severe_obesity_reduces_respiratory_reserve_at_the_same_height(engine_factory, advance_time):
     normal, obese = (

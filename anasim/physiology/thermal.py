@@ -101,6 +101,10 @@ class ThermalModel:
         self._base_ref_temp = max(patient.baseline_temp, 37.0)
         self._age_vc_shift = age_vasoconstriction_shift(patient.age)
         self._age_shiver_shift = age_shivering_shift(patient.age)
+        self.reset()
+
+    def reset(self) -> None:
+        """Reset transient thermal redistribution, shivering, fluid/EC heat, and shell state."""
         self.redistributed_heat_j = 0.0  # Core heat moved to the periphery
         self.depth_index = 0.0
         self.shiver_level = 0.0
@@ -111,19 +115,6 @@ class ThermalModel:
         # Two-compartment peripheral tissue temperature tracked continuously so
         # extracorporeal cooling/rewarming and post-CPB afterdrop (Rajek 1998;
         # Rajek 2000) engage and disengage with zero enthalpy discontinuity.
-        self.peripheral_temp_c = self._equilibrium_peripheral_temp(patient.baseline_temp, 0.0)
-        self._extracorporeal_thermal_engaged = False
-        self._thermal_2cpt_weight = 0.0
-
-    def reset(self) -> None:
-        """Reset transient thermal redistribution, shivering, fluid/EC heat, and shell state."""
-        self.redistributed_heat_j = 0.0
-        self.depth_index = 0.0
-        self.shiver_level = 0.0
-        self.metabolic_factor = 1.0
-        self.extra_heat_w = 0.0
-        self._pending_fluid_heat_j = 0.0
-        self._pending_ec_heat_j = 0.0
         self.peripheral_temp_c = self._equilibrium_peripheral_temp(self.baseline_temp, 0.0)
         self._extracorporeal_thermal_engaged = False
         self._thermal_2cpt_weight = 0.0
@@ -299,7 +290,7 @@ class ThermalModel:
 
     def depth_and_metabolism(
         self, temp_c: float, prop_ce: float, mac: float, shiver_level: float = 0.0,
-        *, ce_dex: float = 0.0,
+        *, ce_dex: float = 0.0, met_prop_ce: float | None = None,
     ) -> tuple[float, float]:
         """Return the anesthetic depth index and metabolic rate relative to baseline."""
         tuning = self.tuning
@@ -311,9 +302,10 @@ class ThermalModel:
             safe_temp = clamp_finite(temp_c, 10.0, 45.0, 37.0)
             safe_prop = clamp_finite(prop_ce, 0.0, 1e6, 0.0)
             safe_mac = clamp_finite(mac, 0.0, 1e6, 0.0)
+        safe_met_prop = safe_prop if met_prop_ce is None else clamp_finite(met_prop_ce, 0.0, 1e6, 0.0)
         safe_shiver = clamp01(shiver_level)
         depth_index = safe_mac + safe_prop / tuning.depth_propofol_scale
-        met_depth = safe_mac + safe_prop / tuning.metabolic_propofol_scale
+        met_depth = safe_mac + safe_met_prop / tuning.metabolic_propofol_scale
         metabolic_factor = TEMP_METABOLIC_COEFFICIENT ** (37.0 - safe_temp) if safe_temp != 37.0 else 1.0
         metabolic_factor *= 1.0 - tuning.metabolic_reduction_max * clamp01(met_depth)
         dex_safe = clamp_finite(ce_dex, 0.0, 1e6, 0.0)
@@ -328,9 +320,17 @@ class ThermalModel:
         metabolic_factor = max(0.12, metabolic_factor) * (1.0 + SHIVER_MAX_MULTIPLIER * safe_shiver)
         return depth_index, metabolic_factor
 
-    def update_depth(self, temp_c: float, prop_ce: float, mac: float, *, ce_dex: float = 0.0) -> None:
+    def update_depth(
+        self,
+        temp_c: float,
+        prop_ce: float,
+        mac: float,
+        *,
+        ce_dex: float = 0.0,
+        met_prop_ce: float | None = None,
+    ) -> None:
         self.depth_index, self.metabolic_factor = self.depth_and_metabolism(
-            temp_c, prop_ce, mac, self.shiver_level, ce_dex=ce_dex,
+            temp_c, prop_ce, mac, self.shiver_level, ce_dex=ce_dex, met_prop_ce=met_prop_ce,
         )
 
     def redistribution_target_j(self, depth_index: float) -> float:
@@ -380,6 +380,55 @@ class ThermalModel:
             if target == 0.0 and self.shiver_level < 1e-4:
                 self.shiver_level = 0.0
         return self.shiver_level
+
+    def _warmer_w(self, ref_temp_c: float, warmer_target_c: float) -> float:
+        if warmer_target_c <= 0.0:
+            return 0.0
+        w_dt = warmer_target_c - ref_temp_c
+        sat_dt = self.tuning.bair_hugger_sat_delta_c
+        eff_dt = w_dt / (1.0 + abs(w_dt) / sat_dt) if sat_dt > 0.0 else w_dt
+        return self.tuning.bair_hugger_gain_w_per_c * self._bsa_scale * eff_dt
+
+    def _cooling_w(self, ref_temp_c: float, surface_cooling: bool) -> float:
+        if not surface_cooling:
+            return 0.0
+        return self.tuning.surface_cooling_w_per_c * self._bsa_scale * max(0.0, ref_temp_c - self.tuning.temp_min_c)
+
+    @staticmethod
+    def _flush_pending_heat(pending_j: float, flush: float, circ: float) -> tuple[float, float]:
+        if pending_j == 0.0:
+            return 0.0, 0.0
+        released = pending_j * flush
+        rem = pending_j - released
+        if abs(rem) < 1.0 and circ >= 0.01:
+            released += rem
+            rem = 0.0
+        return released, rem
+
+    def _step_peripheral_temp(
+        self,
+        t_core_ref: float,
+        t_periph: float,
+        *,
+        k_cp: float,
+        periph_cond: float,
+        warmer_target_c: float,
+        surface_cooling: bool,
+        periph_fluid_w: float,
+        periph_cool_frac: float,
+        c_periph: float,
+        sub_dt: float,
+    ) -> float:
+        q_cp = k_cp * (t_core_ref - t_periph)
+        periph_env_loss = periph_cond * (t_periph - self.tuning.ambient_temp_c)
+        periph_w = (
+            q_cp
+            + self._warmer_w(t_periph, warmer_target_c)
+            + periph_fluid_w
+            - periph_env_loss
+            - periph_cool_frac * self._cooling_w(t_periph, surface_cooling)
+        )
+        return clamp(t_periph + (periph_w * sub_dt) / c_periph, 15.0, self.tuning.temp_max_c)
 
     def step_temperature(self, dt: float, temp_c: float, warmer_target_c: float,
                          surface_cooling: bool = False, *,
@@ -470,23 +519,21 @@ class ThermalModel:
         # saturating convective heat (Hynson and Sessler 1992; Just 1993; Giesbrecht 1994).
         warmer_active = warmer_target_c > 0.0
         exposed_fraction = 0.40 if warmer_active else 1.0
-        heat_loss = conductance * exposed_fraction * (temp_c - tuning.ambient_temp_c)
 
         # Active sweating and cutaneous vasodilation limit fever above the sweating
         # threshold (setpoint raised by sepsis; threshold raised by GA, Sessler 2000,
         # and slightly by neuraxial block, Ozaki 1994). Requires intact hypothalamic control.
-        sweating_w = 0.0
-        if thermo_scale > 0.0:
-            febrile_setpoint = self._base_ref_temp + 1.8 * sepsis_severity
-            sweat_threshold = febrile_setpoint + 0.25 + 1.2 * ga_depth + neuraxial_sweat_shift_c
-            if temp_c > sweat_threshold:
-                sweating_w = (
-                    140.0
-                    * self._bsa_scale
-                    * (1.0 - 0.45 * ga_depth)
-                    * (temp_c - sweat_threshold)
-                    * thermo_scale
-                )
+        sweat_slope = (
+            140.0 * self._bsa_scale * (1.0 - 0.45 * ga_depth) * thermo_scale
+            if thermo_scale > 0.0
+            else 0.0
+        )
+        sweat_threshold = (
+            self._base_ref_temp + 1.8 * sepsis_severity + 0.25 + 1.2 * ga_depth + neuraxial_sweat_shift_c
+            if thermo_scale > 0.0
+            else 0.0
+        )
+        sweating_w = sweat_slope * (temp_c - sweat_threshold) if (sweat_slope > 0.0 and temp_c > sweat_threshold) else 0.0
 
         # Anesthetic vasodilation moves core heat to the periphery over the first
         # hour (Matsukawa 1995a; epidural redistribution in Matsukawa 1995b).
@@ -513,40 +560,14 @@ class ThermalModel:
         else:
             redistribution_w = 0.0
 
-        if warmer_active:
-            warmer_dt = warmer_target_c - temp_c
-            sat_dt = tuning.bair_hugger_sat_delta_c
-            eff_warmer_dt = (
-                warmer_dt / (1.0 + abs(warmer_dt) / sat_dt) if sat_dt > 0.0 else warmer_dt
-            )
-            warming = tuning.bair_hugger_gain_w_per_c * self._bsa_scale * eff_warmer_dt
-        else:
-            warming = 0.0
-        cooling = (
-            tuning.surface_cooling_w_per_c * self._bsa_scale * max(0.0, temp_c - tuning.temp_min_c)
-            if surface_cooling
-            else 0.0
-        )
         iv_heat_j = 0.0
         ec_heat_j = 0.0
         if circ > 0.0 and (self._pending_fluid_heat_j != 0.0 or self._pending_ec_heat_j != 0.0):
             # Continuous circulation-scaled thermal wash-in (tau ~15 s at normal CO,
             # ~45-60 s during CPR informed by canine Emerman 1988) avoids single-step ROSC cliffs.
             flush = -math.expm1(-dt * circ / 15.0)
-            if self._pending_fluid_heat_j != 0.0:
-                iv_heat = self._pending_fluid_heat_j * flush
-                self._pending_fluid_heat_j -= iv_heat
-                if abs(self._pending_fluid_heat_j) < 1.0 and circ >= 0.01:
-                    iv_heat += self._pending_fluid_heat_j
-                    self._pending_fluid_heat_j = 0.0
-                iv_heat_j += iv_heat
-            if self._pending_ec_heat_j != 0.0:
-                ec_heat = self._pending_ec_heat_j * flush
-                self._pending_ec_heat_j -= ec_heat
-                if abs(self._pending_ec_heat_j) < 1.0 and circ >= 0.01:
-                    ec_heat += self._pending_ec_heat_j
-                    self._pending_ec_heat_j = 0.0
-                ec_heat_j += ec_heat
+            iv_heat_j, self._pending_fluid_heat_j = self._flush_pending_heat(self._pending_fluid_heat_j, flush, circ)
+            ec_heat_j, self._pending_ec_heat_j = self._flush_pending_heat(self._pending_ec_heat_j, flush, circ)
 
         # Reference core-to-periphery conductance fixes skin-to-air conductance so
         # vasoconstriction or arrest lowers series environmental heat loss.
@@ -627,99 +648,55 @@ class ThermalModel:
         periph_fluid_w = (0.44 * iv_heat_j) / dt
         core_cool_frac = 0.10 + 0.20 * circ
         periph_cool_frac = 1.0 - core_cool_frac
-        sat_dt = tuning.bair_hugger_sat_delta_c
         if w_2cpt < 1.0:
             # Cutaneous-to-core forced-air warming and surface cooling rely on convective
             # blood return; at zero flow only weak conductive coupling (~10%) reaches the core.
             skin_core_gain = 0.10 + 0.90 * circ
             min_temp_1cpt = 18.0 if (extracorporeal_heat_w < 0.0 or temp_c < tuning.temp_min_c) else tuning.temp_min_c
-            if n_sub == 1:
-                net_heat_w = (
+            iv_sub_j = iv_heat_j / n_sub
+            ec_sub_j = ec_heat_j / n_sub
+            base_cond = self.awake_conductance + (self._anesthetized_conductance - self.awake_conductance) * redist_depth
+            t_cur = float(temp_c)
+            for _ in range(n_sub):
+                cond_cur = base_cond
+                if thermo_scale > 0.0 and t_cur < vasoconst_threshold:
+                    vc_cur = (
+                        clamp01(vasoconst_threshold - t_cur)
+                        * cold_vasoparesis(t_cur)
+                        * viability
+                        * perf_w
+                        * (1.0 - nx_vc_block)
+                    )
+                    cond_cur += (self._plateau_conductance - cond_cur) * vc_cur
+                cond_eff_cur = self._plateau_conductance + circ * (cond_cur - self._plateau_conductance)
+                hl_cur = cond_eff_cur * exposed_fraction * (t_cur - tuning.ambient_temp_c)
+                sw_cur = sweat_slope * (t_cur - sweat_threshold) if (sweat_slope > 0.0 and t_cur > sweat_threshold) else 0.0
+                net_cur = (
                     production
                     + extracorporeal_heat_w
-                    + warming * skin_core_gain
-                    - heat_loss
-                    - sweating_w
+                    + self._warmer_w(t_cur, warmer_target_c) * skin_core_gain
+                    - hl_cur
+                    - sw_cur
                     - redistribution_w
-                    - cooling * skin_core_gain
+                    - self._cooling_w(t_cur, surface_cooling) * skin_core_gain
                 )
-                t_1cpt = clamp(
-                    temp_c + (net_heat_w * dt + iv_heat_j + ec_heat_j) * self._inv_heat_capacity,
+                t_cur = clamp(
+                    t_cur + (net_cur * sub_dt + iv_sub_j + ec_sub_j) * self._inv_heat_capacity,
                     min_temp_1cpt,
                     tuning.temp_max_c,
                 )
-            else:
-                iv_sub_j = iv_heat_j / n_sub
-                ec_sub_j = ec_heat_j / n_sub
-                sweat_slope = 140.0 * self._bsa_scale * (1.0 - 0.45 * ga_depth) * thermo_scale if thermo_scale > 0.0 else 0.0
-                sweat_thresh = (
-                    self._base_ref_temp + 1.8 * sepsis_severity + 0.25 + 1.2 * ga_depth
-                    + clamp_finite(neuraxial_sweat_shift_c, 0.0, 5.0, 0.0)
-                    if thermo_scale > 0.0
-                    else 0.0
-                )
-                t_cur = float(temp_c)
-                for _ in range(n_sub):
-                    cond_cur = self.awake_conductance + (self._anesthetized_conductance - self.awake_conductance) * redist_depth
-                    if thermo_scale > 0.0 and t_cur < vasoconst_threshold:
-                        vc_cur = (
-                            clamp01(vasoconst_threshold - t_cur)
-                            * cold_vasoparesis(t_cur)
-                            * viability
-                            * perf_w
-                            * (1.0 - nx_vc_block)
-                        )
-                        cond_cur += (self._plateau_conductance - cond_cur) * vc_cur
-                    cond_eff_cur = self._plateau_conductance + circ * (cond_cur - self._plateau_conductance)
-                    hl_cur = cond_eff_cur * exposed_fraction * (t_cur - tuning.ambient_temp_c)
-                    sw_cur = sweat_slope * (t_cur - sweat_thresh) if (sweat_slope > 0.0 and t_cur > sweat_thresh) else 0.0
-                    if warmer_active:
-                        w_dt = warmer_target_c - t_cur
-                        eff_w_dt = w_dt / (1.0 + abs(w_dt) / sat_dt) if sat_dt > 0.0 else w_dt
-                        warm_cur = tuning.bair_hugger_gain_w_per_c * self._bsa_scale * eff_w_dt
-                    else:
-                        warm_cur = 0.0
-                    cool_cur = (
-                        tuning.surface_cooling_w_per_c * self._bsa_scale * max(0.0, t_cur - tuning.temp_min_c)
-                        if surface_cooling
-                        else 0.0
-                    )
-                    net_cur = (
-                        production
-                        + extracorporeal_heat_w
-                        + warm_cur * skin_core_gain
-                        - hl_cur
-                        - sw_cur
-                        - redistribution_w
-                        - cool_cur * skin_core_gain
-                    )
-                    t_cur = clamp(
-                        t_cur + (net_cur * sub_dt + iv_sub_j + ec_sub_j) * self._inv_heat_capacity,
-                        min_temp_1cpt,
-                        tuning.temp_max_c,
-                    )
-                t_1cpt = t_cur
+            t_1cpt = t_cur
             # Advance peripheral temperature continuously under the same physical shell
             # balance so engaging extracorporeal support never teleports thermal energy.
             t_periph = float(self.peripheral_temp_c)
             for _ in range(n_sub):
-                q_cp = k_cp * (t_1cpt - t_periph)
-                periph_env_loss = periph_cond * (t_periph - tuning.ambient_temp_c)
-                if warmer_active:
-                    p_dt = warmer_target_c - t_periph
-                    eff_p_dt = p_dt / (1.0 + abs(p_dt) / sat_dt) if sat_dt > 0.0 else p_dt
-                    periph_warming = tuning.bair_hugger_gain_w_per_c * self._bsa_scale * eff_p_dt
-                else:
-                    periph_warming = 0.0
-                periph_cooling = (
-                    tuning.surface_cooling_w_per_c * self._bsa_scale * max(0.0, t_periph - tuning.temp_min_c)
-                    if surface_cooling
-                    else 0.0
+                t_periph = self._step_peripheral_temp(
+                    t_1cpt, t_periph,
+                    k_cp=k_cp, periph_cond=periph_cond,
+                    warmer_target_c=warmer_target_c, surface_cooling=surface_cooling,
+                    periph_fluid_w=periph_fluid_w, periph_cool_frac=periph_cool_frac,
+                    c_periph=c_periph, sub_dt=sub_dt,
                 )
-                periph_w = (
-                    q_cp + periph_warming + periph_fluid_w - periph_env_loss - periph_cool_frac * periph_cooling
-                )
-                t_periph = clamp(t_periph + (periph_w * sub_dt) / c_periph, 15.0, tuning.temp_max_c)
             p_1cpt = t_periph
             if w_2cpt <= 0.0:
                 self.peripheral_temp_c = p_1cpt
@@ -728,32 +705,12 @@ class ThermalModel:
         # Two-compartment core (56%) and peripheral (44%) thermal balance during and after
         # extracorporeal heat exchange (model split informed by Rajek 1998 and Rajek 2000).
         c_core = 0.56 * self.heat_capacity
-        min_temp = 18.0
         t_core = float(temp_c)
         t_periph = float(self.peripheral_temp_c)
         core_fluid_w = (0.56 * iv_heat_j + ec_heat_j) / dt
         for _ in range(n_sub):
             q_cp = k_cp * (t_core - t_periph)
             core_env_loss = 0.20 * conductance * exposed_fraction * (t_core - tuning.ambient_temp_c)
-            periph_env_loss = periph_cond * (t_periph - tuning.ambient_temp_c)
-            # Forced-air warming heats peripheral tissues directly with the same saturating
-            # skin gradient as 1-cpt and reduces post-CPB afterdrop (Hynson and Sessler 1992; Rajek 2000).
-            if warmer_active:
-                p_dt = warmer_target_c - t_periph
-                eff_p_dt = p_dt / (1.0 + abs(p_dt) / sat_dt) if sat_dt > 0.0 else p_dt
-                periph_warming = tuning.bair_hugger_gain_w_per_c * self._bsa_scale * eff_p_dt
-            else:
-                periph_warming = 0.0
-            core_cooling = (
-                tuning.surface_cooling_w_per_c * self._bsa_scale * max(0.0, t_core - tuning.temp_min_c)
-                if surface_cooling
-                else 0.0
-            )
-            periph_cooling = (
-                tuning.surface_cooling_w_per_c * self._bsa_scale * max(0.0, t_periph - tuning.temp_min_c)
-                if surface_cooling
-                else 0.0
-            )
             core_w = (
                 production
                 + extracorporeal_heat_w
@@ -761,13 +718,17 @@ class ThermalModel:
                 - core_env_loss
                 - sweating_w
                 - q_cp
-                - core_cool_frac * core_cooling
+                - core_cool_frac * self._cooling_w(t_core, surface_cooling)
             )
-            periph_w = (
-                q_cp + periph_warming + periph_fluid_w - periph_env_loss - periph_cool_frac * periph_cooling
+            t_periph_next = self._step_peripheral_temp(
+                t_core, t_periph,
+                k_cp=k_cp, periph_cond=periph_cond,
+                warmer_target_c=warmer_target_c, surface_cooling=surface_cooling,
+                periph_fluid_w=periph_fluid_w, periph_cool_frac=periph_cool_frac,
+                c_periph=c_periph, sub_dt=sub_dt,
             )
-            t_core = clamp(t_core + (core_w * sub_dt) / c_core, min_temp, tuning.temp_max_c)
-            t_periph = clamp(t_periph + (periph_w * sub_dt) / c_periph, 15.0, tuning.temp_max_c)
+            t_core = clamp(t_core + (core_w * sub_dt) / c_core, 18.0, tuning.temp_max_c)
+            t_periph = t_periph_next
         if w_2cpt < 1.0:
             self.peripheral_temp_c = (1.0 - w_2cpt) * p_1cpt + w_2cpt * t_periph
             return (1.0 - w_2cpt) * t_1cpt + w_2cpt * t_core

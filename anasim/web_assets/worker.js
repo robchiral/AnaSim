@@ -139,19 +139,68 @@ function closeSession() {
   }
 }
 
-function takeDownloadBytes() {
+const DOWNLOAD_CHUNK_BYTES = 4 * 1024 * 1024;
+
+function readStagedDownloadFile(path) {
+  const stat = pyodide.FS.stat(path);
+  const fd = pyodide.FS.open(path, "r");
+  const chunks = [];
+  let offset = 0;
+  try {
+    while (offset < stat.size) {
+      const len = Math.min(DOWNLOAD_CHUNK_BYTES, stat.size - offset);
+      const buf = new Uint8Array(len);
+      const n = pyodide.FS.read(fd, buf, 0, len, offset);
+      if (n <= 0) break;
+      chunks.push(n === len ? buf : buf.slice(0, n));
+      offset += n;
+    }
+  } finally {
+    pyodide.FS.close(fd);
+  }
+  try {
+    pyodide.FS.unlink(path);
+  } catch {
+    // Cleanup failure must not drop already-read CSV bytes.
+  }
+  return chunks;
+}
+
+function takeDownloadPayload(meta) {
+  const path = typeof session.take_download_path === "function" ? session.take_download_path() : null;
+  if (path) {
+    let chunks;
+    try {
+      chunks = readStagedDownloadFile(path);
+    } catch {
+      return null;
+    }
+    const dl = { filename: meta.filename, chunks };
+    if (meta.actions_filename && meta.actions_jsonl) {
+      dl.actions_filename = meta.actions_filename;
+      dl.actions_jsonl = meta.actions_jsonl;
+    }
+    return { dl, transfer: chunks.map((chunk) => chunk.buffer) };
+  }
   const proxy = session.take_download_buffer();
   if (!proxy) return null;
+  let bytes;
   try {
     const view = proxy.getBuffer("u8");
     try {
-      return new Uint8Array(view.data);
+      bytes = new Uint8Array(view.data);
     } finally {
       view.release();
     }
   } finally {
     proxy.destroy();
   }
+  const dl = { filename: meta.filename, bytes };
+  if (meta.actions_filename && meta.actions_jsonl) {
+    dl.actions_filename = meta.actions_filename;
+    dl.actions_jsonl = meta.actions_jsonl;
+  }
+  return { dl, transfer: [bytes.buffer] };
 }
 
 // Post a snapshot; only running sessions need another timer tick.
@@ -160,10 +209,10 @@ function snapshot(realDt) {
     const snap = JSON.parse(session.advance_packed(realDt));
     const transfer = [];
     if (snap.download?.binary) {
-      const bytes = takeDownloadBytes();
-      if (bytes) {
-        snap.download = { filename: snap.download.filename, bytes };
-        transfer.push(bytes.buffer);
+      const staged = takeDownloadPayload(snap.download);
+      if (staged) {
+        snap.download = staged.dl;
+        transfer.push(...staged.transfer);
       } else {
         snap.download = null;
       }
@@ -248,10 +297,9 @@ async function handleMessage(data) {
     try {
       let value = JSON.parse(session.command_packed(data.name, JSON.stringify(data.args || {})));
       if (value?.binary) {
-        const bytes = takeDownloadBytes();
-        if (bytes) {
-          value = { filename: value.filename, bytes };
-          post({ type: "result", id: data.id, value }, [bytes.buffer]);
+        const staged = takeDownloadPayload(value);
+        if (staged) {
+          post({ type: "result", id: data.id, value: staged.dl }, staged.transfer);
         } else {
           post({ type: "result", id: data.id, value: null });
         }

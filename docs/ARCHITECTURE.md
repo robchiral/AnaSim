@@ -18,12 +18,12 @@ configuration, units, and scripted runs.
 | [`runtime.py`](../anasim/core/runtime.py) | Runs the per-step model sequence |
 | [`projection.py`](../anasim/core/projection.py) and [`state.py`](../anasim/core/state.py) | Copy model outputs into `SimulationState` and define its fields |
 | [`initialization.py`](../anasim/core/initialization.py) | Initializes awake and steady-state maintenance sessions |
-| [`patient/`](../anasim/patient/) and [`drug_registry.py`](../anasim/core/drug_registry.py) | Define patient parameters, drug models, units, pump limits, and UI metadata |
+| [`patient/`](../anasim/patient/) and [`drug_registry.py`](../anasim/core/drug_registry.py) | Define patient parameters, drug models, units, pump and UI display rate limits, and metadata |
 | [`physiology/`](../anasim/physiology/) | Models circulation, resuscitation, pacing, fluids, glucose and insulin, anticoagulation and dilutional hemostasis, neuraxial anesthesia, respiration, gas exchange, clinical crises, and temperature |
 | [`extracorporeal/`](../anasim/extracorporeal/) | Models VV ECMO, VA ECMO, cardiopulmonary bypass circuits, and cardioplegia delivery |
 | [`machine/`](../anasim/machine/) | Models medical gas supply (pipelines and backup cylinders), breathing circuit, vaporizer, and ventilator |
-| [`monitors/`](../anasim/monitors/) and [`core/monitors.py`](../anasim/core/monitors.py) | Produce measurements, waveforms, and alarms |
-| [`scenarios/`](../anasim/scenarios/) | Defines cases, events, pre-case setup, guided steps, and debrief outcomes |
+| [`monitors/`](../anasim/monitors/) and [`core/monitors.py`](../anasim/core/monitors.py) | Produce measurements, waveforms, arterial and circuit blood gases (`blood_gas.py`), and alarms |
+| [`scenarios/`](../anasim/scenarios/) | Defines cases, derived lazy registry exports, events, pre-case setup, guided steps, and debrief outcomes |
 | [`web.py`](../anasim/web.py), [`web_catalog.py`](../anasim/web_catalog.py), and [`web_assets/`](../anasim/web_assets/) | Connect the engine, setup catalog, and cases to the browser interface |
 | [`cli.py`](../anasim/cli.py) and [`local.py`](../anasim/local.py) | Run headless simulations and the local web server |
 
@@ -152,10 +152,12 @@ immediately while NumPy, `anasim.web`, and the lazy-loaded session UI modules in
 `app.js` finish loading in the background before session creation.
 
 During playback, the worker calls `advance_packed()`, `command_packed()`,
-`take_wave_buffer()`, and `take_download_buffer()` to transfer the seven
-waveform channels as a contiguous `float32` `ArrayBuffer` and CSV exports as
-transferable UTF-8 `Uint8Array` buffers instead of JSON strings. `monitor.js`
-renders waveform sweeps incrementally on the canvas on the main UI thread.
+`take_wave_buffer()`, and `take_download_path()` to transfer the seven waveform
+channels as a contiguous `float32` `ArrayBuffer` and stream CSV and action-log
+exports directly from the Pyodide filesystem in 4 MiB transferable `Uint8Array`
+chunks instead of JSON strings (retaining `take_download_buffer()` for
+compatibility). `monitor.js` renders waveform sweeps incrementally on the canvas
+on the main UI thread.
 [`build_web.py`](../scripts/build_web.py) assembles the hosted bundle, and
 [pages.yml](../.github/workflows/pages.yml) publishes it.
 

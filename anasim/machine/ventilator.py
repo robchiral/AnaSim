@@ -551,17 +551,22 @@ class AnesthesiaVentilator:
 
     # --- Stepping ------------------------------------------------------------
 
+    def _invalidate_caches(self, *, clear_cpr: bool = False, clear_sample: bool = False) -> None:
+        self._has_current = False
+        self._valve = None
+        self._expiration = None
+        self._driven_rohrer = None
+        if clear_cpr:
+            self._cpr_lin = None
+        if clear_sample:
+            self._sample_cached = False
+
     def _shift_breath_reference(self, shift: float) -> None:
         self._bag_ref_volume += shift
         if self._breath is not None:
             self._breath.v_start += shift
             self._breath.v_max += shift
-        self._has_current = False
-        self._valve = None
-        self._expiration = None
-        self._driven_rohrer = None
-        self._cpr_lin = None
-        self._sample_cached = False
+        self._invalidate_caches(clear_cpr=True, clear_sample=True)
 
     def absorb_lung_gas(self, volume_l: float, lung: RespiratoryMechanics) -> None:
         """Adjust lung and breath coordinates when gas is absorbed behind an obstructed airway."""
@@ -611,9 +616,7 @@ class AnesthesiaVentilator:
         )
         if device_sig != self._last_device_sig:
             self._last_device_sig = device_sig
-            self._has_current = False
-            self._valve = self._expiration = None
-            self._driven_rohrer = None
+            self._invalidate_caches()
         new_cpr = bool(cpr_active)
         if new_cpr or self._cpr_active:
             new_cpr_rate = clamp_finite(cpr_rate, 0.0, 300.0, COMPRESSION_RATE)
@@ -632,18 +635,13 @@ class AnesthesiaVentilator:
                 self._cpr_rate = new_cpr_rate
                 self._cpr_depth_cm = new_cpr_depth
                 self._cpr_recoil = new_cpr_recoil
-                self._has_current = False
-                self._valve = self._expiration = None
-                self._driven_rohrer = None
-                self._cpr_lin = None
+                self._invalidate_caches(clear_cpr=True)
         bag_rr = clamp_finite(bag[0], 0.0, 120.0, 0.0)
         bag_vt = clamp_finite(bag[1], 0.0, 3.0, 0.0)
         self._bag = (bag_rr, bag_vt)
         prev_bag_p_max = self._bag_p_max
         if source in ("bag", "spontaneous") and bag_p_max != prev_bag_p_max:
-            self._has_current = False
-            self._valve = self._expiration = None
-            self._driven_rohrer = None
+            self._invalidate_caches()
             if (
                 source == "bag"
                 and prev_bag_p_max < MIN_DELIVERABLE_PRESSURE_CMH2O
@@ -711,9 +709,7 @@ class AnesthesiaVentilator:
             or self._peep() != old_peep
             or self._inspiratory_resistance(lung) != old_r_insp
         ):
-            self._has_current = False
-            self._valve = self._expiration = None
-            self._driven_rohrer = None
+            self._invalidate_caches()
         if source != self._source:
             self._switch(source, lung)
         elif source is None and not self.is_on:
@@ -819,10 +815,8 @@ class AnesthesiaVentilator:
             self.monitors.paw_mean_recent = peep_cfg
         self.pressure_limited = False
         self._since_breath = prev_since_breath if preserve_psv_backup else 0.0
-        self._since_exhalation, self._valve = 0.0, None
-        self._expiration = None
-        self._driven_rohrer = None
-        self._cpr_lin = None
+        self._since_exhalation = 0.0
+        self._invalidate_caches(clear_cpr=True, clear_sample=True)
         lung._exp_trough_vol = None
         self._rebase(lung, peep_cfg)
         self.paw = peep_cfg if source is not None else 0.0
@@ -887,14 +881,17 @@ class AnesthesiaVentilator:
             share = mand_rr / (mand_rr + max(1e-6, lung.effort.rr)) if mand_rr > 0.0 else 0.0
             lung._time_triggered_fraction = clamp01(share / 0.35)
 
-    def _rebase(self, lung: RespiratoryMechanics, peep: float) -> None:
-        """Keep absolute lung volume continuous when the set PEEP changes."""
+    @staticmethod
+    def _effective_peep(lung: RespiratoryMechanics, peep: float) -> float:
         aeration = lung.aeration
         if aeration is None or peep == 0.0:
-            eff_peep = peep
-        else:
-            pt = aeration.pressure_transmission
-            eff_peep = peep * (0.0 if pt <= 0.0 else (1.0 if pt >= 1.0 else pt))
+            return peep
+        pt = aeration.pressure_transmission
+        return peep * (0.0 if pt <= 0.0 else (1.0 if pt >= 1.0 else pt))
+
+    def _rebase(self, lung: RespiratoryMechanics, peep: float) -> None:
+        """Keep absolute lung volume continuous when the set PEEP changes."""
+        eff_peep = self._effective_peep(lung, peep)
         prev_lung = self._lung
         if peep == self._baseline and eff_peep == self._eff_baseline and prev_lung is lung:
             if lung.peep != eff_peep:
@@ -913,12 +910,7 @@ class AnesthesiaVentilator:
             if lung._exp_trough_vol is not None:
                 lung._exp_trough_vol += shift
             lung.effort.shift_peep_reference(shift)
-            self._has_current = False
-            self._valve = None
-            self._expiration = None
-            self._driven_rohrer = None
-            self._cpr_lin = None
-            self._sample_cached = False
+            self._invalidate_caches(clear_cpr=True, clear_sample=True)
         elif prev_eff is None:
             if lung.aeration is not None:
                 lung.volume -= lung.compliance * eff_peep
@@ -939,12 +931,7 @@ class AnesthesiaVentilator:
 
     def _sync_expiratory_baseline(self, lung: RespiratoryMechanics) -> None:
         peep = self._configured_peep()
-        aeration = lung.aeration
-        if aeration is None or peep == 0.0:
-            eff_peep = peep
-        else:
-            pt = aeration.pressure_transmission
-            eff_peep = peep * (0.0 if pt <= 0.0 else (1.0 if pt >= 1.0 else pt))
+        eff_peep = self._effective_peep(lung, peep)
         if peep != self._baseline or eff_peep != self._eff_baseline or self._lung is not lung:
             self._rebase(lung, peep)
         elif lung.peep != eff_peep:
@@ -1040,6 +1027,21 @@ class AnesthesiaVentilator:
             else:
                 self._since_mandatory = 0.0
 
+    def _latch_paw_peak(self, peak: float, *, mandatory: bool) -> float:
+        """Update mandatory peak hold so interposed spontaneous breaths cannot drop recent mandatory Ppeak."""
+        if mandatory:
+            self._mandatory_paw_peak = peak
+            self._mandatory_peak_age_s = 0.0
+            return peak
+        period = self.mandatory_period_s
+        if (
+            period is not None
+            and math.isfinite(period)
+            and self._mandatory_peak_age_s <= max(APNEA_S, 1.25 * period)
+        ):
+            return max(peak, self._mandatory_paw_peak)
+        return peak
+
     def _finish(
         self,
         lung,
@@ -1060,20 +1062,7 @@ class AnesthesiaVentilator:
         if b.kind == "MANUAL" or (not b.cpr_oscillating and b.inspired < MIN_EXPIRATION_L):
             vte = min(vte, b.inspired)
         period = self.mandatory_period_s
-        if b.mandatory:
-            self._mandatory_paw_peak = b.paw_peak
-            self._mandatory_peak_age_s = 0.0
-            m.paw_peak = b.paw_peak
-        elif (
-            period is not None
-            and math.isfinite(period)
-            and self._mandatory_peak_age_s <= max(APNEA_S, 1.25 * period)
-        ):
-            # Interposed spontaneous breaths must not overwrite a recent mandatory
-            # peak below the latched plateau pressure or drop active Ppeak alarms.
-            m.paw_peak = max(b.paw_peak, self._mandatory_paw_peak)
-        else:
-            m.paw_peak = b.paw_peak
+        m.paw_peak = self._latch_paw_peak(b.paw_peak, mandatory=b.mandatory)
         m.paw_mean = b.area / b.t
         m.paw_peak = max(m.paw_peak, m.paw_mean)
         peep_end = max(0.0, self._peep() if b.cpr_oscillating else self._paw_end)
@@ -1317,208 +1306,109 @@ class AnesthesiaVentilator:
         self._cpr_lin = (cpr_tick, inspiring_positive, lung.compliance, e_tan, p_el_off, r_close_cached)
         return (cpr_p, cpr_slope), e_tan, p_el_off, r_close, p_el, (cpr_tick, cpr_hk)
 
-    def _cpr_segment(
+    def _cpr_expiratory_segment(
         self,
         lung: RespiratoryMechanics,
         pmus,
-        *,
-        avail_vol: float | None = None,
-        bag_exhausted: bool | None = None,
+        rs: float,
+        starvation: float,
+        exhausted: bool,
     ):
-        """Build an exact respiratory segment coupled to active chest compressions."""
+        """Build an exact expiratory/spontaneous segment coupled to active chest compressions."""
         b = self._breath
-        rs = self._series_resistance()
-        exhausted = self._bag_exhausted(lung) if bag_exhausted is None else bag_exhausted
-        r_insp = self._inspiratory_resistance(lung, avail_vol=avail_vol, bag_exhausted=exhausted)
-        starvation = r_insp - rs
-        exp_base_r = (
-            max(lung.reference_resistance, lung.resistance - 0.85 * lung.collapse_resistance)
-            + lung.glottic_exp_resistance
+        cpr_p, e_tan, p_el_off, r_close, p_el, (cpr_tick, cpr_hk) = self._cpr_terms(
+            lung, inspiring_positive=False, pmus_stent=max(0.0, pmus[0]),
         )
-        if b is None or not b.inspiring or b.kind == "SPONT":
-            cpr_p, e_tan, p_el_off, r_close, p_el, (cpr_tick, cpr_hk) = self._cpr_terms(
-                lung, inspiring_positive=False, pmus_stent=max(0.0, pmus[0]),
-            )
-            recoil = p_el + lung.p2
-            r_probe = lung.resistance + r_close
-            free_flow = (pmus[0] - cpr_p[0] - recoil) / (r_probe + rs)
-            free_slope = pmus[1] - cpr_p[1] + lung.p2 / max(1e-6, lung.viscoelastic_tau)
-            eps_flow = max(1e-9, 2e-9 * abs(free_slope) / max(1.0, r_probe + rs))
-            is_out = free_flow < -eps_flow or (abs(free_flow) <= eps_flow and free_slope < 0.0)
-            if self._source is None:
-                rs_eff = 0.0
-            else:
-                if self._source == "vent":
-                    target_rs = COMPRESSION_VALVE_EXP_OUT_R if is_out else COMPRESSION_VALVE_EXP_IN_R
-                else:
-                    target_rs = COMPRESSION_BAG_OUT_R if is_out else COMPRESSION_BAG_IN_R
-                rs_eff = max(rs, target_rs)
-                if (
-                    (b is not None and b.inspiring and b.kind == "SPONT")
-                    or (self._measured is not None and self._measured.kind == "SPONT" and self._measured.inspiring)
-                    or (
-                        exhausted
-                        and (pmus[0] > recoil + 1e-9 or (pmus[0] >= recoil - 1e-9 and pmus[1] > 0.0))
-                    )
-                ):
-                    rs_eff += starvation
-            r_tube = self._driven_rohrer_resistance(
-                lung, (0.0, 0.0), pmus, rs_eff,
-                cpr_pressure=cpr_p, extra_resistance=r_close,
-                static_recoil=p_el, elastance=e_tan,
-                cpr_knot=(cpr_tick, cpr_hk, is_out),
-            )
-            if lung.expiratory_obstruction > 0.0:
-                parameters = lung.expiration_parameters(
-                    (0.0, 0.0), pmus, rs_eff,
-                    extra_resistance=r_close, tube_resistance=r_tube,
-                    cpr_pressure=cpr_p[0], static_recoil=p_el,
-                )
-                return ExpiratorySegment(
-                    lung, (0.0, 0.0), pmus, rs_eff, parameters,
-                    elastance=e_tan, recoil_offset=p_el_off,
-                    cpr_pressure=cpr_p,
-                )
-            r_aw = (exp_base_r if is_out else lung.resistance) + r_close + r_tube
-            return lung.pressure_segment(
-                (0.0, 0.0), pmus, rs_eff,
-                elastance=e_tan, airway_resistance=r_aw,
-                recoil_offset=p_el_off, cpr_pressure=cpr_p,
-            )
-
-        cpr_p, e_tan, p_el_off, _, p_el, (cpr_tick, cpr_hk) = self._cpr_terms(lung, inspiring_positive=True)
         recoil = p_el + lung.p2
-
-        def _cpr_driven(pressure, base_rs: float = 0.0, manual: bool = False):
-            free_flow = (pressure[0] + pmus[0] - cpr_p[0] - recoil) / lung.resistance
-            free_slope = pressure[1] + pmus[1] - cpr_p[1] + lung.p2 / max(1e-6, lung.viscoelastic_tau)
-            eps_flow = max(1e-9, 2e-9 * abs(free_slope) / max(1.0, lung.resistance))
-            is_out = free_flow < -eps_flow or (abs(free_flow) <= eps_flow and free_slope < 0.0)
-            cpr_valve_r = (
-                (COMPRESSION_BAG_OUT_R if manual else COMPRESSION_VALVE_INSP_REV_R)
-                if is_out
-                else 0.0
-            )
-            tot_rs = base_rs + cpr_valve_r
-            r_tube = self._driven_rohrer_resistance(
-                lung, pressure, pmus, tot_rs,
-                cpr_pressure=cpr_p, static_recoil=p_el, elastance=e_tan,
-                cpr_knot=(cpr_tick, cpr_hk, is_out),
-            )
-            if lung.expiratory_obstruction > 0.0:
-                parameters = lung.expiration_parameters(
-                    pressure, pmus, tot_rs,
-                    tube_resistance=r_tube, cpr_pressure=cpr_p[0], static_recoil=p_el,
-                )
-                return ExpiratorySegment(
-                    lung, pressure, pmus, tot_rs, parameters,
-                    elastance=e_tan, recoil_offset=p_el_off,
-                    cpr_pressure=cpr_p,
-                )
-            r_aw = (exp_base_r if is_out else lung.resistance) + r_tube
-            return lung.pressure_segment(
-                pressure, pmus, tot_rs,
-                elastance=e_tan, airway_resistance=r_aw,
-                recoil_offset=p_el_off, cpr_pressure=cpr_p,
-            )
-
-        if b.kind == "MANUAL":
-            cap = self._pressure_cap(b.peep)
-            q_sine = (
-                0.0
-                if (b.depleted or b.delivered or b.target <= 1e-9 or b.ti <= 1e-12)
-                else 0.5 * b.target * (math.pi / b.ti) * math.sin(math.pi * b.t / b.ti)
-            )
-            if not b.depleted and not b.limited:
-                spont_margin = pmus[0] - recoil - cpr_p[0] - (lung.inspiratory_drop(q_sine) + r_insp * q_sine)
-                if spont_margin > 1e-9 or (q_sine <= 1e-9 and spont_margin >= -1e-9 and pmus[1] > cpr_p[1]):
-                    return _cpr_driven((0.0, 0.0), r_insp, manual=True)
-            if b.depleted or b.delivered or b.target <= 1e-9 or b.ti <= 1e-12:
-                paw_cpr = recoil + cpr_p[0] - pmus[0]
-                dpaw_cpr = cpr_p[1] - lung.p2 / lung.viscoelastic_tau - pmus[1]
-                if paw_cpr > cap + 1e-9 or (paw_cpr >= cap - 1e-9 and dpaw_cpr > 0.0):
-                    return _cpr_driven((cap, 0.0), manual=True)
-                b.limited = False
-                return lung.flow_segment(0.0, pmus, elastance=e_tan, recoil_offset=p_el_off, cpr_pressure=cpr_p)
-            if b.limited:
-                if lung.inspiratory_drop(q_sine) + recoil + cpr_p[0] - pmus[0] < cap - 1e-3:
-                    b.limited = False
-                else:
-                    return _cpr_driven((cap, 0.0), manual=True)
-            return lung.sine_segment(
-                b.target, b.ti, b.t, pmus, elastance=e_tan, recoil_offset=p_el_off, cpr_pressure=cpr_p,
-            )
-        if b.kind == "VC":
-            cap = self._pressure_cap(b.peep)
-            q_flush = self._active_vent_flush()
-            if q_flush > 0.0:
-                b.o2_flush_active = True
-                q_vc = 0.0 if (b.depleted or b.delivered or b.t >= b.flow_end - 1e-12) else (
-                    b.target / b.flow_end if b.flow_end > 1e-12 else 0.0
-                )
-                q_tot = q_vc + q_flush
-                if b.limited:
-                    if lung.inspiratory_drop(q_tot) + recoil + cpr_p[0] - pmus[0] < cap - 1e-3:
-                        b.limited = False
-                    else:
-                        return _cpr_driven((cap, 0.0))
-                return lung.flow_segment(
-                    q_tot, pmus, elastance=e_tan, recoil_offset=p_el_off, cpr_pressure=cpr_p,
-                )
-            if not b.delivered and lung.volume >= b.v_start + b.target - 1e-9:
-                b.delivered = True
-            if b.depleted or b.delivered or b.t >= b.flow_end - 1e-12:
-                paw_cpr = recoil + cpr_p[0] - pmus[0]
-                dpaw_cpr = cpr_p[1] - lung.p2 / lung.viscoelastic_tau - pmus[1]
-                if paw_cpr > cap + 1e-9 or (paw_cpr >= cap - 1e-9 and dpaw_cpr > 0.0):
-                    return _cpr_driven((cap, 0.0))
-                b.limited = False
-                return lung.flow_segment(0.0, pmus, elastance=e_tan, recoil_offset=p_el_off, cpr_pressure=cpr_p)
-            q_set = b.target / b.flow_end if b.flow_end > 1e-12 else 0.0
-            if b.limited:
-                # Resume constant VCV flow once decompression drops Paw below Pmax
-                # rather than over-inflating above the set flow rate.
-                if lung.inspiratory_drop(q_set) + recoil + cpr_p[0] - pmus[0] < cap - 1e-3:
-                    b.limited = False
-                else:
-                    return _cpr_driven((cap, 0.0))
-            return lung.flow_segment(
-                q_set, pmus, elastance=e_tan, recoil_offset=p_el_off, cpr_pressure=cpr_p,
-            )
-        q_flush = self._active_vent_flush()
-        if q_flush > 0.0:
-            b.o2_flush_active = True
-            cap = self._pressure_cap(b.peep)
-            if b.limited:
-                if lung.inspiratory_drop(q_flush) + recoil + cpr_p[0] - pmus[0] < cap - 1e-3:
-                    b.limited = False
-                else:
-                    return _cpr_driven((cap, 0.0))
-            if b.depleted and b.kind in ("PC", "VG"):
-                return lung.flow_segment(
-                    q_flush, pmus, elastance=e_tan, recoil_offset=p_el_off, cpr_pressure=cpr_p,
-                )
-            if b.t < RISE_TIME - 1e-12:
-                slope = (b.target - b.p_start) / RISE_TIME
-                seg = _cpr_driven((b.p_start + slope * b.t, slope), starvation)
+        r_probe = lung.resistance + r_close
+        free_flow = (pmus[0] - cpr_p[0] - recoil) / (r_probe + rs)
+        free_slope = pmus[1] - cpr_p[1] + lung.p2 / max(1e-6, lung.viscoelastic_tau)
+        eps_flow = max(1e-9, 2e-9 * abs(free_slope) / max(1.0, r_probe + rs))
+        is_out = free_flow < -eps_flow or (abs(free_flow) <= eps_flow and free_slope < 0.0)
+        if self._source is None:
+            rs_eff = 0.0
+        else:
+            if self._source == "vent":
+                target_rs = COMPRESSION_VALVE_EXP_OUT_R if is_out else COMPRESSION_VALVE_EXP_IN_R
             else:
-                seg = _cpr_driven((b.target, 0.0), starvation)
-            if seg.flow(0.0) <= q_flush + 1e-6:
-                return lung.flow_segment(
-                    q_flush, pmus, elastance=e_tan, recoil_offset=p_el_off, cpr_pressure=cpr_p,
+                target_rs = COMPRESSION_BAG_OUT_R if is_out else COMPRESSION_BAG_IN_R
+            rs_eff = max(rs, target_rs)
+            if (
+                (b is not None and b.inspiring and b.kind == "SPONT")
+                or (self._measured is not None and self._measured.kind == "SPONT" and self._measured.inspiring)
+                or (
+                    exhausted
+                    and (pmus[0] > recoil + 1e-9 or (pmus[0] >= recoil - 1e-9 and pmus[1] > 0.0))
                 )
-            return seg
-        if b.depleted and b.kind in ("PC", "VG"):
-            paw_cpr = recoil + cpr_p[0] - pmus[0]
-            dpaw_cpr = cpr_p[1] - lung.p2 / lung.viscoelastic_tau - pmus[1]
-            if paw_cpr > b.target + 1e-9 or (paw_cpr >= b.target - 1e-9 and dpaw_cpr > 0.0):
-                return _cpr_driven((b.target, 0.0))
-            b.limited = False
-            return lung.flow_segment(0.0, pmus, elastance=e_tan, recoil_offset=p_el_off, cpr_pressure=cpr_p)
-        if b.t < RISE_TIME - 1e-12:
-            slope = (b.target - b.p_start) / RISE_TIME
-            return _cpr_driven((b.p_start + slope * b.t, slope), starvation)
-        return _cpr_driven((b.target, 0.0), starvation)
+            ):
+                rs_eff += starvation
+        r_tube = self._driven_rohrer_resistance(
+            lung, (0.0, 0.0), pmus, rs_eff,
+            cpr_pressure=cpr_p, extra_resistance=r_close,
+            static_recoil=p_el, elastance=e_tan,
+            cpr_knot=(cpr_tick, cpr_hk, is_out),
+        )
+        if lung.expiratory_obstruction > 0.0:
+            parameters = lung.expiration_parameters(
+                (0.0, 0.0), pmus, rs_eff,
+                extra_resistance=r_close, tube_resistance=r_tube,
+                cpr_pressure=cpr_p[0], static_recoil=p_el,
+            )
+            return ExpiratorySegment(
+                lung, (0.0, 0.0), pmus, rs_eff, parameters,
+                elastance=e_tan, recoil_offset=p_el_off,
+                cpr_pressure=cpr_p,
+            )
+        r_aw = (lung.expiratory_base_resistance if is_out else lung.resistance) + r_close + r_tube
+        return lung.pressure_segment(
+            (0.0, 0.0), pmus, rs_eff,
+            elastance=e_tan, airway_resistance=r_aw,
+            recoil_offset=p_el_off, cpr_pressure=cpr_p,
+        )
+
+    def _cpr_driven_segment(
+        self,
+        lung: RespiratoryMechanics,
+        pressure,
+        pmus,
+        base_rs: float,
+        *,
+        manual: bool,
+        cpr_p: tuple[float, float],
+        e_tan: float,
+        p_el_off: float,
+        p_el: float,
+        recoil: float,
+        cpr_tick: int,
+        cpr_hk: float,
+    ):
+        free_flow = (pressure[0] + pmus[0] - cpr_p[0] - recoil) / lung.resistance
+        free_slope = pressure[1] + pmus[1] - cpr_p[1] + lung.p2 / max(1e-6, lung.viscoelastic_tau)
+        eps_flow = max(1e-9, 2e-9 * abs(free_slope) / max(1.0, lung.resistance))
+        is_out = free_flow < -eps_flow or (abs(free_flow) <= eps_flow and free_slope < 0.0)
+        cpr_valve_r = (COMPRESSION_BAG_OUT_R if manual else COMPRESSION_VALVE_INSP_REV_R) if is_out else 0.0
+        tot_rs = base_rs + cpr_valve_r
+        r_tube = self._driven_rohrer_resistance(
+            lung, pressure, pmus, tot_rs,
+            cpr_pressure=cpr_p, static_recoil=p_el, elastance=e_tan,
+            cpr_knot=(cpr_tick, cpr_hk, is_out),
+        )
+        if lung.expiratory_obstruction > 0.0:
+            parameters = lung.expiration_parameters(
+                pressure, pmus, tot_rs,
+                tube_resistance=r_tube, cpr_pressure=cpr_p[0], static_recoil=p_el,
+            )
+            return ExpiratorySegment(
+                lung, pressure, pmus, tot_rs, parameters,
+                elastance=e_tan, recoil_offset=p_el_off,
+                cpr_pressure=cpr_p,
+            )
+        r_aw = (lung.expiratory_base_resistance if is_out else lung.resistance) + r_tube
+        return lung.pressure_segment(
+            pressure, pmus, tot_rs,
+            elastance=e_tan, airway_resistance=r_aw,
+            recoil_offset=p_el_off, cpr_pressure=cpr_p,
+        )
 
     _KNOT_HORIZON_S = 60.0
 
@@ -1566,55 +1456,84 @@ class AnesthesiaVentilator:
         avail_vol: float | None = None,
         bag_exhausted: bool | None = None,
     ):
-        if self._cpr_active:
-            return self._cpr_segment(lung, pmus, avail_vol=avail_vol, bag_exhausted=bag_exhausted)
         b = self._breath
         rs = self._series_resistance()
         exhausted = self._bag_exhausted(lung) if bag_exhausted is None else bag_exhausted
         r_insp = self._inspiratory_resistance(lung, avail_vol=avail_vol, bag_exhausted=exhausted)
         starvation = r_insp - rs
-        recoil = lung.elastic_pressure + lung.p2
-        if b is None or not b.inspiring:
-            if self._measured is not None and self._measured.kind == "SPONT" and self._measured.inspiring:
-                # An effort below the support trigger still draws gas through
-                # the inspiratory limb, then exhales through the PEEP valve.
-                return self._driven_segment(lung, (0.0, 0.0), pmus, r_insp)
-            if exhausted and (
-                pmus[0] > recoil + 1e-9 or (pmus[0] >= recoil - 1e-9 and pmus[1] > 0.0)
-            ):
-                return self._driven_segment(lung, (0.0, 0.0), pmus, r_insp)
-            if lung.expiratory_obstruction > 0.0:
-                knot, _ = self._expiratory_knot(self._expiratory_clock(lung), lung.EXPIRATORY_INTERVAL)
-                if knot >= 0 and self._expiration is not None and self._expiration[0] == knot:
-                    _, offset, valve, parameters = self._expiration
-                else:
-                    self._valve = None
-                    exp_core = lung._expiratory_core()
-                    offset, valve, r_tube = self._expiratory_nonlinear_terms(
-                        lung, pmus[0], exp_core=exp_core,
-                    )
-                    parameters = lung.expiration_parameters(
-                        (offset, 0.0), pmus, rs + valve, tube_resistance=r_tube, _core=exp_core,
-                    )
-                    self._expiration = (knot, offset, valve, parameters) if knot >= 0 else None
-                return ExpiratorySegment(lung, (offset, 0.0), pmus, rs + valve, parameters)
-            offset, valve, r_tube = self._expiratory_nonlinear_terms(lung, pmus[0])
-            r_aw_exp: float | None = None
-            if r_tube > 0.0 or lung.collapse_resistance > 0.0 or lung.glottic_exp_resistance > 0.0:
-                exp_base = (
-                    max(lung.reference_resistance, lung.resistance - 0.85 * lung.collapse_resistance)
-                    + lung.glottic_exp_resistance
+        cpr = self._cpr_active
+        if cpr:
+            if b is None or not b.inspiring or b.kind == "SPONT":
+                return self._cpr_expiratory_segment(lung, pmus, rs, starvation, exhausted)
+            cpr_p, e_tan, p_el_off, _, p_el, (cpr_tick, cpr_hk) = self._cpr_terms(lung, inspiring_positive=True)
+            recoil = p_el + lung.p2
+            cpr0, cpr1 = cpr_p
+
+            def _driven(pressure, base_rs: float = 0.0, manual: bool = False):
+                return self._cpr_driven_segment(
+                    lung, pressure, pmus, base_rs, manual=manual,
+                    cpr_p=cpr_p, e_tan=e_tan, p_el_off=p_el_off, p_el=p_el,
+                    recoil=recoil, cpr_tick=cpr_tick, cpr_hk=cpr_hk,
                 )
-                r_aw_exp = (exp_base if pmus[0] < recoil else lung.resistance) + r_tube
-            return lung.pressure_segment((offset, 0.0), pmus, rs + valve, airway_resistance=r_aw_exp)
-        if b.kind == "SPONT":
-            return self._driven_segment(lung, (0.0, 0.0), pmus, r_insp)
+
+            def _flow(q: float):
+                return lung.flow_segment(q, pmus, elastance=e_tan, recoil_offset=p_el_off, cpr_pressure=cpr_p)
+
+            def _sine():
+                return lung.sine_segment(
+                    b.target, b.ti, b.t, pmus, elastance=e_tan, recoil_offset=p_el_off, cpr_pressure=cpr_p,
+                )
+        else:
+            recoil = lung.elastic_pressure + lung.p2
+            if b is None or not b.inspiring:
+                if self._measured is not None and self._measured.kind == "SPONT" and self._measured.inspiring:
+                    # An effort below the support trigger still draws gas through
+                    # the inspiratory limb, then exhales through the PEEP valve.
+                    return self._driven_segment(lung, (0.0, 0.0), pmus, r_insp)
+                if exhausted and (
+                    pmus[0] > recoil + 1e-9 or (pmus[0] >= recoil - 1e-9 and pmus[1] > 0.0)
+                ):
+                    return self._driven_segment(lung, (0.0, 0.0), pmus, r_insp)
+                if lung.expiratory_obstruction > 0.0:
+                    knot, _ = self._expiratory_knot(self._expiratory_clock(lung), lung.EXPIRATORY_INTERVAL)
+                    if knot >= 0 and self._expiration is not None and self._expiration[0] == knot:
+                        _, offset, valve, parameters = self._expiration
+                    else:
+                        self._valve = None
+                        exp_core = lung._expiratory_core()
+                        offset, valve, r_tube = self._expiratory_nonlinear_terms(
+                            lung, pmus[0], exp_core=exp_core,
+                        )
+                        parameters = lung.expiration_parameters(
+                            (offset, 0.0), pmus, rs + valve, tube_resistance=r_tube, _core=exp_core,
+                        )
+                        self._expiration = (knot, offset, valve, parameters) if knot >= 0 else None
+                    return ExpiratorySegment(lung, (offset, 0.0), pmus, rs + valve, parameters)
+                offset, valve, r_tube = self._expiratory_nonlinear_terms(lung, pmus[0])
+                r_aw_exp: float | None = None
+                if r_tube > 0.0 or lung.collapse_resistance > 0.0 or lung.glottic_exp_resistance > 0.0:
+                    r_aw_exp = (lung.expiratory_base_resistance if pmus[0] < recoil else lung.resistance) + r_tube
+                return lung.pressure_segment((offset, 0.0), pmus, rs + valve, airway_resistance=r_aw_exp)
+            if b.kind == "SPONT":
+                return self._driven_segment(lung, (0.0, 0.0), pmus, r_insp)
+            cpr0 = cpr1 = 0.0
+
+            def _driven(pressure, base_rs: float = 0.0, manual: bool = False):
+                del manual
+                return self._driven_segment(lung, pressure, pmus, base_rs)
+
+            def _flow(q: float):
+                return lung.flow_segment(q, pmus)
+
+            def _sine():
+                return lung.sine_segment(b.target, b.ti, b.t, pmus)
+
         if b.kind == "MANUAL":
             cap = self._pressure_cap(b.peep)
-            if b.depleted and self._mask_leak_gap > 1e-6 and (
+            if not cpr and b.depleted and self._mask_leak_gap > 1e-6 and (
                 pmus[0] > recoil + 1e-9 or (pmus[0] >= recoil - 1e-9 and pmus[1] > 0.0)
             ):
-                return self._driven_segment(lung, (0.0, 0.0), pmus, r_insp)
+                return _driven((0.0, 0.0), r_insp, manual=True)
             q_sine = (
                 0.0
                 if (b.depleted or b.delivered or b.target <= 1e-9 or b.ti <= 1e-12)
@@ -1623,88 +1542,100 @@ class AnesthesiaVentilator:
             if not b.depleted and not b.limited:
                 # A compliant reservoir bag cannot pull vacuum against a spontaneous patient;
                 # let spontaneous demand draw freely at circuit baseline pressure whenever it exceeds the squeeze.
-                spont_margin = pmus[0] - recoil - (lung.inspiratory_drop(q_sine) + r_insp * q_sine)
-                if spont_margin > 1e-9 or (q_sine <= 1e-9 and spont_margin >= -1e-9 and pmus[1] > 0.0):
-                    return self._driven_segment(lung, (0.0, 0.0), pmus, r_insp)
-            if not b.delivered and b.target > 1e-9 and lung.volume >= b.v_start + b.target - 1e-9:
+                spont_margin = pmus[0] - recoil - cpr0 - (lung.inspiratory_drop(q_sine) + r_insp * q_sine)
+                if spont_margin > 1e-9 or (q_sine <= 1e-9 and spont_margin >= -1e-9 and pmus[1] > cpr1):
+                    return _driven((0.0, 0.0), r_insp, manual=True)
+            if not cpr and not b.delivered and b.target > 1e-9 and lung.volume >= b.v_start + b.target - 1e-9:
                 b.delivered = True
             if b.depleted or b.delivered or b.target <= 1e-9 or b.ti <= 1e-12:
-                paw_hold = recoil - pmus[0]
-                dpaw_hold = -lung.p2 / lung.viscoelastic_tau - pmus[1]
-                if b.limited and (paw_hold > cap + 1e-9 or (paw_hold >= cap - 1e-9 and dpaw_hold > 0.0)):
-                    return self._driven_segment(lung, (cap, 0.0), pmus)
+                paw_hold = recoil + cpr0 - pmus[0]
+                dpaw_hold = cpr1 - lung.p2 / lung.viscoelastic_tau - pmus[1]
+                if (cpr or b.limited) and (paw_hold > cap + 1e-9 or (paw_hold >= cap - 1e-9 and dpaw_hold > 0.0)):
+                    return _driven((cap, 0.0), manual=True)
                 b.limited = False
-                return lung.flow_segment(0.0, pmus)
+                return _flow(0.0)
             if b.limited:
-                if lung.inspiratory_drop(q_sine) + recoil - pmus[0] < cap - 1e-3:
+                if lung.inspiratory_drop(q_sine) + recoil + cpr0 - pmus[0] < cap - 1e-3:
                     b.limited = False
                 else:
-                    return self._driven_segment(lung, (cap, 0.0), pmus)
-            return lung.sine_segment(b.target, b.ti, b.t, pmus)
+                    return _driven((cap, 0.0), manual=True)
+            return _sine()
         if b.kind == "VC":
             cap = self._pressure_cap(b.peep)
             q_flush = self._active_vent_flush()
             if q_flush > 0.0:
                 b.o2_flush_active = True
-                q_vc = 0.0 if (b.depleted or b.delivered or b.t >= b.flow_end - 1e-12) else b.target / b.flow_end
+                q_vc = (
+                    0.0
+                    if (b.depleted or b.delivered or b.t >= b.flow_end - 1e-12)
+                    else (b.target / b.flow_end if b.flow_end > 1e-12 else 0.0)
+                )
                 q_tot = q_vc + q_flush
                 if b.limited:
-                    if lung.inspiratory_drop(q_tot) + recoil - pmus[0] < cap - 1e-3:
+                    if lung.inspiratory_drop(q_tot) + recoil + cpr0 - pmus[0] < cap - 1e-3:
                         b.limited = False
                     else:
-                        return self._driven_segment(lung, (cap, 0.0), pmus)
-                return lung.flow_segment(q_tot, pmus)
-            if b.depleted and self._mask_leak_gap > 1e-6 and (
+                        return _driven((cap, 0.0))
+                return _flow(q_tot)
+            if not cpr and b.depleted and self._mask_leak_gap > 1e-6 and (
                 pmus[0] > recoil + 1e-9 or (pmus[0] >= recoil - 1e-9 and pmus[1] > 0.0)
             ):
-                return self._driven_segment(lung, (0.0, 0.0), pmus, r_insp)
+                return _driven((0.0, 0.0), r_insp)
             if not b.delivered and lung.volume >= b.v_start + b.target - 1e-9:
                 b.delivered = True
             if b.depleted or b.delivered or b.t >= b.flow_end - 1e-12:
-                paw_hold = recoil - pmus[0]
-                dpaw_hold = -lung.p2 / lung.viscoelastic_tau - pmus[1]
-                if b.limited and (paw_hold > cap + 1e-9 or (paw_hold >= cap - 1e-9 and dpaw_hold > 0.0)):
-                    return self._driven_segment(lung, (cap, 0.0), pmus)
+                paw_hold = recoil + cpr0 - pmus[0]
+                dpaw_hold = cpr1 - lung.p2 / lung.viscoelastic_tau - pmus[1]
+                if (cpr or b.limited) and (paw_hold > cap + 1e-9 or (paw_hold >= cap - 1e-9 and dpaw_hold > 0.0)):
+                    return _driven((cap, 0.0))
                 b.limited = False
-                return lung.flow_segment(0.0, pmus)
-            q_set = b.target / b.flow_end
+                return _flow(0.0)
+            q_set = b.target / b.flow_end if b.flow_end > 1e-12 else 0.0
             if b.limited:
-                if lung.inspiratory_drop(q_set) + recoil - pmus[0] < cap - 1e-3:
+                # Resume constant VCV flow once decompression drops Paw below Pmax
+                # rather than over-inflating above the set flow rate.
+                if lung.inspiratory_drop(q_set) + recoil + cpr0 - pmus[0] < cap - 1e-3:
                     b.limited = False
                 else:
-                    return self._driven_segment(lung, (cap, 0.0), pmus)
-            return lung.flow_segment(q_set, pmus)
+                    return _driven((cap, 0.0))
+            return _flow(q_set)
         q_flush = self._active_vent_flush()
         if q_flush > 0.0:
             b.o2_flush_active = True
             cap = self._pressure_cap(b.peep)
             if b.limited:
-                if lung.inspiratory_drop(q_flush) + recoil - pmus[0] < cap - 1e-3:
+                if lung.inspiratory_drop(q_flush) + recoil + cpr0 - pmus[0] < cap - 1e-3:
                     b.limited = False
                 else:
-                    return self._driven_segment(lung, (cap, 0.0), pmus)
+                    return _driven((cap, 0.0))
             if b.depleted and b.kind in ("PC", "VG"):
-                return lung.flow_segment(q_flush, pmus)
+                return _flow(q_flush)
             if b.t < RISE_TIME - 1e-12:
                 slope = (b.target - b.p_start) / RISE_TIME
-                seg = self._driven_segment(lung, (b.p_start + slope * b.t, slope), pmus, starvation)
+                seg = _driven((b.p_start + slope * b.t, slope), starvation)
             else:
-                seg = self._driven_segment(lung, (b.target, 0.0), pmus, starvation)
+                seg = _driven((b.target, 0.0), starvation)
             if seg.flow(0.0) <= q_flush + 1e-6:
-                return lung.flow_segment(q_flush, pmus)
+                return _flow(q_flush)
             return seg
         if b.depleted and b.kind in ("PC", "VG"):
-            if self._mask_leak_gap > 1e-6 and (
+            if not cpr and self._mask_leak_gap > 1e-6 and (
                 pmus[0] > recoil + 1e-9 or (pmus[0] >= recoil - 1e-9 and pmus[1] > 0.0)
             ):
-                return self._driven_segment(lung, (0.0, 0.0), pmus, r_insp)
-            if recoil - pmus[0] > b.target:
-                return self._driven_segment(lung, (b.target, 0.0), pmus)
-            return lung.flow_segment(0.0, pmus)
+                return _driven((0.0, 0.0), r_insp)
+            paw_hold = recoil + cpr0 - pmus[0]
+            if cpr:
+                dpaw_hold = cpr1 - lung.p2 / lung.viscoelastic_tau - pmus[1]
+                if paw_hold > b.target + 1e-9 or (paw_hold >= b.target - 1e-9 and dpaw_hold > 0.0):
+                    return _driven((b.target, 0.0))
+                b.limited = False
+            elif paw_hold > b.target:
+                return _driven((b.target, 0.0))
+            return _flow(0.0)
         if b.t < RISE_TIME - 1e-12:
             slope = (b.target - b.p_start) / RISE_TIME
-            return self._driven_segment(lung, (b.p_start + slope * b.t, slope), pmus, starvation)
-        return self._driven_segment(lung, (b.target, 0.0), pmus, starvation)
+            return _driven((b.p_start + slope * b.t, slope), starvation)
+        return _driven((b.target, 0.0), starvation)
 
     @classmethod
     def _driven_rohrer_knot(cls, clock: float) -> tuple[int, float, float]:
@@ -1756,12 +1687,7 @@ class AnesthesiaVentilator:
             if k2 <= 0.0:
                 r_tube = 0.0
             else:
-                base_r = (
-                    max(lung.reference_resistance, lung.resistance - 0.85 * lung.collapse_resistance)
-                    + lung.glottic_exp_resistance
-                    if is_exp
-                    else lung.resistance
-                )
+                base_r = lung.expiratory_base_resistance if is_exp else lung.resistance
                 r_tot = base_r + extra_resistance + series_resistance
                 q0 = 2.0 * dp_mag / (r_tot + math.sqrt(r_tot * r_tot + 4.0 * k2 * dp_mag))
                 lam = e_eff / max(0.5, r_tot + k2 * q0)
@@ -1782,8 +1708,7 @@ class AnesthesiaVentilator:
                 return lung.pressure_segment(pressure, pmus, series_resistance)
             recoil = lung.elastic_pressure + lung.p2
             base_r = (
-                max(lung.reference_resistance, lung.resistance - 0.85 * lung.collapse_resistance)
-                + lung.glottic_exp_resistance
+                lung.expiratory_base_resistance
                 if (
                     (lung.collapse_resistance > 0.0 or lung.glottic_exp_resistance > 0.0)
                     and pressure[0] + pmus[0] < recoil
@@ -1853,11 +1778,7 @@ class AnesthesiaVentilator:
                         / ceiling_resistance,
                     )
             else:
-                r = (
-                    max(lung.reference_resistance, lung.resistance - 0.85 * lung.collapse_resistance)
-                    + lung.glottic_exp_resistance
-                    + rs
-                )
+                r = lung.expiratory_base_resistance + rs
             q = 2.0 * recoil / (r + math.sqrt(r * r + 4.0 * k_tot * recoil)) if recoil > 0.0 else 0.0
             q = min(q, ceiling)
             if k_t > 0.0 and q > 0.0:
@@ -2794,6 +2715,20 @@ class AnesthesiaVentilator:
         )
         self._start(lung, "PS" if supported else "SPONT", False)
 
+    def _vg_step_up(
+        self, base_p: float, goal: float, vg_delivered: float, vg_volume: float, ceiling: float,
+    ) -> float:
+        if vg_delivered > 0.0:
+            eff_vol = (
+                max(vg_delivered, vg_volume / 1.45)
+                if self._volume_delivery < 1.0 - 1e-6
+                else vg_delivered
+            )
+            step_up = clamp(base_p * (goal / eff_vol - 1.0), -VG_STEP, VG_STEP)
+        else:
+            step_up = VG_STEP
+        return min(max(base_p + step_up, VG_MIN), ceiling)
+
     def _end_inspiration(self, segment, t) -> None:
         b = self._active_breath
         b.inspiring = False
@@ -2803,24 +2738,11 @@ class AnesthesiaVentilator:
             if b.kind != "SPONT":
                 self._measured.net_insp_end = self._measured.net_volume
             if self._source is not None and math.isfinite(self._measured.paw_peak):
-                meas_peak = self._measured.paw_peak
-                if b.mandatory:
-                    self._mandatory_paw_peak = meas_peak
-                    self._mandatory_peak_age_s = 0.0
-                    self.monitors.paw_peak = meas_peak
-                else:
-                    period = self.mandatory_period_s
-                    if (
-                        period is not None
-                        and math.isfinite(period)
-                        and self._mandatory_peak_age_s <= max(APNEA_S, 1.25 * period)
-                    ):
-                        self.monitors.paw_peak = max(meas_peak, self._mandatory_paw_peak)
-                    else:
-                        self.monitors.paw_peak = meas_peak
-        self._since_exhalation, self._valve = 0.0, None
-        self._expiration = None
-        self._driven_rohrer = None
+                self.monitors.paw_peak = self._latch_paw_peak(
+                    self._measured.paw_peak, mandatory=b.mandatory,
+                )
+        self._since_exhalation = 0.0
+        self._valve = self._expiration = self._driven_rohrer = None
         segment.lung._exp_trough_vol = segment.lung.volume
         end_paw = b.peep + segment.paw(t)
         volume = (
@@ -2839,47 +2761,34 @@ class AnesthesiaVentilator:
                 self.pressure_limited = (b.clipped and (not b.delivered or b.flush_limited)) or short_cpr
             else:
                 self.pressure_limited = False
-            if b.vg_test:
-                if b.o2_flush_active or b.flush_limited or self._active_vent_flush() > 0.0:
-                    pass
-                else:
-                    goal = self.settings.tv / 1000.0
-                    ceiling = self._vg_ceiling(b.peep)
-                    vg_volume = volume + b.retained
-                    vg_delivered = vg_volume * self._volume_delivery
-                    cpr_end_p = (
-                        compression_pressure_drive(
-                            self._cpr_clock, rate=self._cpr_rate, depth_cm=self._cpr_depth_cm, recoil=self._cpr_recoil,
-                        )[0]
+            if b.vg_test and not (b.o2_flush_active or b.flush_limited or self._active_vent_flush() > 0.0):
+                goal = self.settings.tv / 1000.0
+                ceiling = self._vg_ceiling(b.peep)
+                vg_volume = volume + b.retained
+                vg_delivered = vg_volume * self._volume_delivery
+                cpr_end_p = (
+                    compression_pressure_drive(
+                        self._cpr_clock, rate=self._cpr_rate, depth_cm=self._cpr_depth_cm, recoil=self._cpr_recoil,
+                    )[0]
+                    if self._cpr_active
+                    else 0.0
+                )
+                peep_step_offset = max(0.0, -b.v_start / max(1e-6, segment.lung.compliance))
+                est_dp = max(0.0, (end_paw - cpr_end_p - b.peep) + peep_step_offset)
+                if not b.depleted and vg_delivered >= 0.9 * goal:
+                    self._vg_pressure = min(max(est_dp, VG_MIN), ceiling)
+                elif not b.depleted and (b.limited or b.clipped):
+                    self._vg_pressure = (
+                        self._vg_step_up(max(est_dp, VG_MIN), goal, vg_delivered, vg_volume, ceiling)
                         if self._cpr_active
-                        else 0.0
+                        else ceiling
                     )
-                    peep_step_offset = max(0.0, -b.v_start / max(1e-6, segment.lung.compliance))
-                    est_dp = max(0.0, (end_paw - cpr_end_p - b.peep) + peep_step_offset)
-                    if not b.depleted and vg_delivered >= 0.9 * goal:
-                        self._vg_pressure = min(max(est_dp, VG_MIN), ceiling)
-                    elif not b.depleted and (b.limited or b.clipped):
-                        if self._cpr_active:
-                            base_p = max(est_dp, VG_MIN)
-                            if vg_delivered > 0.0:
-                                eff_vol = (
-                                    max(vg_delivered, vg_volume / 1.45)
-                                    if self._volume_delivery < 1.0 - 1e-6
-                                    else vg_delivered
-                                )
-                                step_up = clamp(base_p * (goal / eff_vol - 1.0), -VG_STEP, VG_STEP)
-                            else:
-                                step_up = VG_STEP
-                            self._vg_pressure = min(max(base_p + step_up, VG_MIN), ceiling)
-                        else:
-                            self._vg_pressure = ceiling
-                    elif not b.depleted and self._volume_delivery < 1.0 - 1e-6 and vg_delivered > 0.0:
-                        eff_vol = max(vg_delivered, vg_volume / 1.45)
-                        base_p = max(est_dp, VG_MIN)
-                        step_up = clamp(base_p * (goal / eff_vol - 1.0), -VG_STEP, VG_STEP)
-                        self._vg_pressure = min(max(base_p + step_up, VG_MIN), ceiling)
-                    elif self._vg_pressure is None:
-                        self._vg_pressure = min(max(self.settings.p_insp, VG_MIN), ceiling)
+                elif not b.depleted and self._volume_delivery < 1.0 - 1e-6 and vg_delivered > 0.0:
+                    self._vg_pressure = self._vg_step_up(
+                        max(est_dp, VG_MIN), goal, vg_delivered, vg_volume, ceiling,
+                    )
+                elif self._vg_pressure is None:
+                    self._vg_pressure = min(max(self.settings.p_insp, VG_MIN), ceiling)
         elif b.kind == "MANUAL":
             short_cpr = self._cpr_active and b.clipped and b.target > 1e-9 and volume < 0.95 * b.target
             self.pressure_limited = (b.clipped and not b.delivered) or short_cpr
@@ -3113,84 +3022,13 @@ class AnesthesiaVentilator:
             self.volume = lung.volume + lung.compliance * (self._eff_baseline or 0.0) + lung.volume_offset
             return
         pmus = lung.effort.pmus()
-        b = self._breath
-        fast = False
-        f0 = 0.0
-        paw0 = 0.0
-        if not self._cpr_active and lung.expiratory_obstruction <= 0.0:
-            rs = self._series_resistance()
-            recoil = lung.elastic_pressure + lung.p2
-            if b is None or not b.inspiring:
-                exhausted = self._bag_exhausted(lung)
-                if not (
-                    (self._measured is not None and self._measured.kind == "SPONT" and self._measured.inspiring)
-                    or (
-                        exhausted
-                        and (pmus[0] > recoil + 1e-9 or (pmus[0] >= recoil - 1e-9 and pmus[1] > 0.0))
-                    )
-                ):
-                    offset, valve, r_tube = self._expiratory_nonlinear_terms(lung, pmus[0])
-                    if r_tube > 0.0 or lung.collapse_resistance > 0.0 or lung.glottic_exp_resistance > 0.0:
-                        exp_base = (
-                            max(lung.reference_resistance, lung.resistance - 0.85 * lung.collapse_resistance)
-                            + lung.glottic_exp_resistance
-                        )
-                        r_aw = (exp_base if pmus[0] < recoil else lung.resistance) + r_tube
-                    else:
-                        r_aw = lung.resistance
-                    r_ser = rs + valve
-                    f0 = (offset + pmus[0] - recoil) / (r_aw + r_ser)
-                    paw0 = offset - r_ser * f0
-                    fast = True
-            elif b.kind == "VC" and self._active_vent_flush() <= 0.0 and not (b.depleted and self._mask_leak_gap > 1e-6):
-                cap = self._pressure_cap(b.peep)
-                if not b.delivered and lung.volume >= b.v_start + b.target - 1e-9:
-                    b.delivered = True
-                if b.depleted or b.delivered or b.t >= b.flow_end - 1e-12:
-                    paw_hold = recoil - pmus[0]
-                    dpaw_hold = -lung.p2 / lung.viscoelastic_tau - pmus[1]
-                    if not (b.limited and (paw_hold > cap + 1e-9 or (paw_hold >= cap - 1e-9 and dpaw_hold > 0.0))):
-                        b.limited = False
-                        f0 = 0.0
-                        paw0 = recoil - pmus[0]
-                        fast = True
-                else:
-                    q_set = b.target / b.flow_end
-                    if not b.limited or lung.inspiratory_drop(q_set) + recoil - pmus[0] < cap - 1e-3:
-                        b.limited = False
-                        f0 = q_set
-                        paw0 = lung.inspiratory_drop(q_set) + recoil - pmus[0]
-                        fast = True
-            elif b.kind in ("PC", "VG", "PS") and self._active_vent_flush() <= 0.0 and not (b.depleted and b.kind in ("PC", "VG")):
-                r_insp = self._inspiratory_resistance(lung)
-                starvation = r_insp - rs
-                if b.t < RISE_TIME - 1e-12:
-                    slope = (b.target - b.p_start) / RISE_TIME
-                    pressure = (b.p_start + slope * b.t, slope)
-                else:
-                    pressure = (b.target, 0.0)
-                r_tube = self._driven_rohrer_resistance(lung, pressure, pmus, starvation)
-                base_r = (
-                    max(lung.reference_resistance, lung.resistance - 0.85 * lung.collapse_resistance)
-                    + lung.glottic_exp_resistance
-                    if (
-                        (lung.collapse_resistance > 0.0 or lung.glottic_exp_resistance > 0.0)
-                        and pressure[0] + pmus[0] < recoil
-                    )
-                    else lung.resistance
-                )
-                r_aw = base_r + max(0.0, r_tube)
-                f0 = (pressure[0] + pmus[0] - recoil) / (r_aw + starvation)
-                paw0 = pressure[0] - starvation * f0
-                fast = True
-        if not fast:
-            segment = self._segment(lung, pmus)
-            if isinstance(segment, PressureSegment):
-                f0 = segment.start[2]
-                paw0 = segment.p0 - segment.rs * f0
-            else:
-                f0 = segment.q if type(segment) is FlowSegment else segment.flow(0.0)
-                paw0 = segment.paw(0.0)
+        segment = self._segment(lung, pmus)
+        if isinstance(segment, PressureSegment):
+            f0 = segment.start[2]
+            paw0 = segment.p0 - segment.rs * f0
+        else:
+            f0 = segment.q if type(segment) is FlowSegment else segment.flow(0.0)
+            paw0 = segment.paw(0.0)
         paw = self._peep() + paw0
         self.paw = max(MIN_CIRCUIT_PAW, paw) if self._source is not None else paw
         self.flow = f0 * 60.0

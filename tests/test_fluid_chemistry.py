@@ -1146,7 +1146,11 @@ def test_plasmalyte_cpb_prime_acetate_gluconate_davies_2011(engine_factory, adva
     advance_time(cpb, 60.0, dt=1.0, monitors=False)
     cpb.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=2000.0, prime_label="plasmalyte")
     advance_time(cpb, 120.0, dt=1.0, monitors=False)
-    ac_2m, gl_2m, ica_2m = cpb.state.acetate, cpb.state.gluconate, cpb.state.ionized_calcium
+    ac_2m, gl_2m, ica_2m = (
+        cpb.hemo.fluids.plasma_acetate,
+        cpb.hemo.fluids.plasma_gluconate,
+        cpb.state.ionized_calcium,
+    )
     assert 2.5 <= ac_2m <= 6.5
     assert 3.5 <= gl_2m <= 9.5
     assert ica_2m < ica0 - 0.06
@@ -1165,8 +1169,8 @@ def test_plasmalyte_cpb_prime_acetate_gluconate_davies_2011(engine_factory, adva
         )
     cpb.resp.sync_fluid_balance_now(cpb.hemo.hb_conc, cpb.hemo.get_hematocrit(), cpb.hemo.blood_volume)
     advance_time(cpb, 10.0, dt=5.0, monitors=False)
-    assert cpb.state.acetate < 0.35
-    assert 1.0 <= cpb.state.gluconate < gl_2m * 0.70
+    assert cpb.hemo.fluids.plasma_acetate < 0.35
+    assert 1.0 <= cpb.hemo.fluids.plasma_gluconate < gl_2m * 0.70
     assert cpb.state.ionized_calcium > ica_2m + 0.02
 
 
@@ -1219,9 +1223,9 @@ def test_extrahepatic_acetate_clearance_in_cirrhosis_weinberg_2015(engine_factor
     )
     cirr.give_plasmalyte(1500.0)
     advance_time(cirr, 120.0, dt=2.0, monitors=False)
-    assert cirr.state.acetate > 0.7
+    assert cirr.hemo.fluids.plasma_acetate > 0.7
     advance_time(cirr, 1680.0, dt=10.0, monitors=False)
-    assert cirr.state.acetate < 0.4
+    assert cirr.hemo.fluids.plasma_acetate < 0.4
 
     # Severe hypoperfusion slows acetate conversion to bicarbonate (canine exogenous acetate in Kveim and Nesbakken 1979).
     norm_fb = FluidBalance(70.0, 5000.0, 2050.0)
@@ -1243,7 +1247,7 @@ def test_extrahepatic_acetate_clearance_in_cirrhosis_weinberg_2015(engine_factor
 def test_stewart_strong_ion_charge_conservation_across_mgso4_and_fluids():
     """Exact Stewart strong-ion conservation across MgSO4, saline dilution, Plasma-Lyte, and hemorrhage."""
     def _charge_residual(fb: FluidBalance) -> float:
-        mg_net = fb.amounts["magnesium"] + fb.magnesium_peripheral_mmol - fb._mgso4_ecf_mmol - fb._mgso4_peri_mmol
+        mg_net = fb.amounts["magnesium"] - fb._mgso4_ecf_mmol
         return (
             fb.amounts["sodium"] + fb.amounts["potassium"]
             + 2.0 * fb.amounts["calcium"] + 2.0 * mg_net
@@ -1272,10 +1276,10 @@ def test_stewart_strong_ion_charge_conservation_across_mgso4_and_fluids():
             renal_function=0.0, renal_perfusion=0.0, hepatic_function=1.0,
             oxygen_supply=1.0, epinephrine=0.0,
         )
-    peri_so4 = fb_bleed._mgso4_peri_mmol
+    peri_so4 = fb_bleed.magnesium_peripheral_mmol
     assert peri_so4 > 3.0
     fb_bleed.bleed(1500.0, 0.40)
-    assert fb_bleed._mgso4_peri_mmol == pytest.approx(peri_so4)
+    assert fb_bleed.magnesium_peripheral_mmol == pytest.approx(peri_so4)
     cl_before = fb_bleed.amounts["chloride"]
     for _ in range(48):
         fb_bleed.step(

@@ -161,7 +161,6 @@ class OneLungModel:
         self.isolated_lung: str = "none"
         self.dlt_size_fr: int = self.default_dlt_size_fr
         self.nondep_cpap_cmh2o: float = 0.0
-        self.nondep_cpap_fio2: float = 1.0
         self.migration_sensitivity: float = 1.0
         self._ett_in_trachea: bool = False
         self._last_o2_available: bool = True
@@ -171,7 +170,7 @@ class OneLungModel:
         self.carina_shift_cm: float = 0.0
         self.isolation_strength: float = 0.0
         self.rul_occlusion: float = 0.0
-        self.blocker_impingement: float = 0.0
+        self.blocker_malposition: float = 0.0
         self.active_nonvent_lung: str = "none"
         self.ventilated_lung: str = "both"
 
@@ -197,73 +196,25 @@ class OneLungModel:
     def nondep_gas_fraction(self) -> float:
         return self._active_side_state().gas_fraction
 
-    @nondep_gas_fraction.setter
-    def nondep_gas_fraction(self, value: float) -> None:
-        self._active_side_state().gas_fraction = float(value)
-
     @property
     def nondep_open_fraction(self) -> float:
         return self._active_side_state().open_fraction
-
-    @nondep_open_fraction.setter
-    def nondep_open_fraction(self, value: float) -> None:
-        self._active_side_state().open_fraction = float(value)
 
     @property
     def nondep_pao2_mmhg(self) -> float:
         return self._active_side_state().pao2_mmhg
 
-    @nondep_pao2_mmhg.setter
-    def nondep_pao2_mmhg(self, value: float) -> None:
-        self._active_side_state().pao2_mmhg = float(value)
-
-    @property
-    def _nondep_fn2(self) -> float:
-        return self._active_side_state().fn2
-
-    @_nondep_fn2.setter
-    def _nondep_fn2(self, value: float) -> None:
-        self._active_side_state().fn2 = float(value)
-
     @property
     def _nondep_fn2o(self) -> float:
         return self._active_side_state().fn2o
-
-    @_nondep_fn2o.setter
-    def _nondep_fn2o(self, value: float) -> None:
-        self._active_side_state().fn2o = float(value)
 
     @property
     def _reinflate_boost_s(self) -> float:
         return self._active_side_state().reinflate_boost_s
 
-    @_reinflate_boost_s.setter
-    def _reinflate_boost_s(self, value: float) -> None:
-        self._active_side_state().reinflate_boost_s = float(value)
-
     @property
     def _hpv_h1(self) -> float:
         return self._active_side_state().hpv_h1
-
-    @_hpv_h1.setter
-    def _hpv_h1(self, value: float) -> None:
-        self._active_side_state().hpv_h1 = float(value)
-
-    @property
-    def _hpv_h2(self) -> float:
-        return self._active_side_state().hpv_h2
-
-    @_hpv_h2.setter
-    def _hpv_h2(self, value: float) -> None:
-        self._active_side_state().hpv_h2 = float(value)
-
-    @property
-    def _hpv_exposure_s(self) -> float:
-        return self._active_side_state().hpv_exposure_s
-
-    @_hpv_exposure_s.setter
-    def _hpv_exposure_s(self, value: float) -> None:
-        self._active_side_state().hpv_exposure_s = float(value)
 
     @property
     def has_residual_state(self) -> bool:
@@ -333,6 +284,11 @@ class OneLungModel:
         return clamp(1.0 - (1.0 - single_frac) * self.isolation_strength, 0.35, 1.0)
 
     @property
+    def is_blocker_malpositioned(self) -> bool:
+        """Whether carinal migration pushed the single-lumen ETT against an inflated coaxial blocker."""
+        return self._ett_in_trachea and self.blocker_malposition >= 0.20
+
+    @property
     def surgical_exposure_impaired(self) -> bool:
         """Non-dependent CPAP >= 8 cmH2O interferes with thoracic surgical exposure (Kim 2012b)."""
         return (
@@ -373,9 +329,12 @@ class OneLungModel:
             return k1_tlv, k2i_tlv, k2e_tlv
         if mode in ("blocker_left", "blocker_right"):
             # Coaxial bronchial blocker narrows single-lumen ETT modestly; OLV halves parallel bronchi.
-            # Cephalad carina shift past an inflated right blocker causes coaxial tube impingement.
-            r_add = 1.1 + 3.2 * iso + 4.5 * self.rul_occlusion + 8.0 * self.blocker_impingement
-            return r_add, base_k2_insp * 1.35, base_k2_exp * 1.35
+            # Cephalad carina shift past an inflated right blocker causes coaxial cuff impingement
+            # and partial proximal tracheal/contralateral airway obstruction.
+            malpos = self.blocker_malposition
+            r_add = 1.1 + 3.2 * iso + 4.5 * self.rul_occlusion + 10.0 * malpos
+            k2_mult = 1.35 * (1.0 + 0.60 * malpos)
+            return r_add, base_k2_insp * k2_mult, base_k2_exp * k2_mult
         if iso > 1e-4:
             # Unintentional right mainstem intubation: standard ETT K2 with single-lung bronchial
             # conducting resistance increase (Szegedi 1997 resistive drop 4.9 -> 9.2 cmH2O).
@@ -404,6 +363,7 @@ class OneLungModel:
             and self.lung_isolation_mode == "blocker_right"
             and self.isolated_lung == "right"
             and (self.carina_effective_cm - val) < -1e-6
+            and (self.ett_tip_to_carina_cm >= -1e-6 or val > self.ett_depth_cm + 1e-6)
         ):
             raise ValueError(
                 "Cannot advance a single-lumen ETT into the right mainstem while a right bronchial blocker is inflated"
@@ -536,7 +496,7 @@ class OneLungModel:
     def _clear_isolation_outputs(self) -> None:
         self.isolation_strength = 0.0
         self.rul_occlusion = 0.0
-        self.blocker_impingement = 0.0
+        self.blocker_malposition = 0.0
         self.active_nonvent_lung = "none"
         self.ventilated_lung = "both"
         for side in self._sides.values():
@@ -553,7 +513,6 @@ class OneLungModel:
         self.isolated_lung = "none"
         self.dlt_size_fr = self.default_dlt_size_fr
         self.nondep_cpap_cmh2o = 0.0
-        self.nondep_cpap_fio2 = 1.0
         self.migration_sensitivity = 1.0
         self.carina_shift_cm = 0.0
         self._last_o2_available = True
@@ -566,14 +525,14 @@ class OneLungModel:
         if not self._ett_in_trachea:
             self.isolation_strength = 0.0
             self.rul_occlusion = 0.0
-            self.blocker_impingement = 0.0
+            self.blocker_malposition = 0.0
             self.active_nonvent_lung = "none"
             self.ventilated_lung = "both"
             return
         mode = self.lung_isolation_mode
         if mode in ("dlt_left", "dlt_right"):
             self.rul_occlusion = 0.0
-            self.blocker_impingement = 0.0
+            self.blocker_malposition = 0.0
             if self.isolated_lung in ("left", "right"):
                 self.isolation_strength = 1.0
                 self.active_nonvent_lung = self.isolated_lung
@@ -588,10 +547,10 @@ class OneLungModel:
             penetration = max(0.0, -self.ett_tip_to_carina_cm)
             self.rul_occlusion = clamp01((penetration - 2.5) / 2.0) if self.isolated_lung == "left" else 0.0
             if mode == "blocker_right" and self.isolated_lung == "right" and penetration > 1e-6:
-                self.blocker_impingement = clamp01(penetration / 1.5)
-                self.isolation_strength = clamp(1.0 - 0.55 * self.blocker_impingement, 0.35, 1.0)
+                self.blocker_malposition = clamp01(penetration / 1.5)
+                self.isolation_strength = clamp(1.0 - 0.55 * self.blocker_malposition, 0.35, 1.0)
             else:
-                self.blocker_impingement = 0.0
+                self.blocker_malposition = 0.0
                 self.isolation_strength = 1.0
             self.active_nonvent_lung = self.isolated_lung
             self._last_nonvent_side = self.isolated_lung
@@ -599,7 +558,7 @@ class OneLungModel:
             return
         # Single-lumen ETT (with no isolation device or with a deflated coaxial blocker):
         # ETT tip-to-carina depth determines accidental right mainstem endobronchial entry.
-        self.blocker_impingement = 0.0
+        self.blocker_malposition = 0.0
         penetration = max(0.0, -self.ett_tip_to_carina_cm)
         if penetration <= 1e-6:
             self.isolation_strength = 0.0
@@ -730,8 +689,7 @@ class OneLungModel:
         reservoir_eff = clamp01((side.pao2_mmhg - 55.0) / 160.0) * clamp01(side.gas_fraction / 0.45) * ptx_keep
         if cpap_eff > 0.0:
             cpap_p_eff = 1.0 - math.exp(-cpap_eff / 3.5)
-            o2_frac_eff = clamp01((self.nondep_cpap_fio2 - 0.21) / 0.79)
-            apneic_o2_eff = 0.68 * side.open_fraction * cpap_p_eff * o2_frac_eff
+            apneic_o2_eff = 0.68 * side.open_fraction * cpap_p_eff
         else:
             apneic_o2_eff = 0.0
 
@@ -745,6 +703,29 @@ class OneLungModel:
         lat_weight = 1.0 if position in ("left_lateral", "right_lateral") else 0.45
         dep_zeep_shunt = (1.0 - q_nv) * 0.11 * lat_weight * (low_peep_def ** 1.25) * iso
         self.olv_shunt_fraction = clamp(q_nv * (1.0 - oxygenated_share) + dep_zeep_shunt, 0.0, 0.80)
+
+    def _update_position_and_o2_scale(
+        self,
+        iap_mmhg: float,
+        trendelenburg_level: float,
+        reverse_trend_level: float,
+        o2_supply_available: bool,
+        o2_delivery_scale: float | None,
+    ) -> None:
+        iap = clamp_finite(iap_mmhg, 0.0, 40.0, 0.0)
+        trend = clamp_finite(trendelenburg_level, 0.0, 1.0, 0.0)
+        rev_t = clamp_finite(reverse_trend_level, 0.0, 1.0, 0.0)
+        self.carina_shift_cm = (
+            -1.15 * clamp01(iap / 15.0) * self.migration_sensitivity
+            - 0.30 * trend
+            + 0.15 * rev_t
+        )
+        self._update_geometry_outputs()
+        self._last_o2_delivery_scale = (
+            clamp01(o2_delivery_scale)
+            if (o2_delivery_scale is not None and math.isfinite(o2_delivery_scale))
+            else (1.0 if o2_supply_available else 0.0)
+        )
 
     def sync_instant(
         self,
@@ -769,19 +750,8 @@ class OneLungModel:
         ipsilateral_ptx_collapse: float = 0.0,
     ) -> None:
         """Recompute instantaneous geometry, PVR, and shunt without advancing ODEs."""
-        iap = clamp_finite(iap_mmhg, 0.0, 40.0, 0.0)
-        trend = clamp_finite(trendelenburg_level, 0.0, 1.0, 0.0)
-        rev_t = clamp_finite(reverse_trend_level, 0.0, 1.0, 0.0)
-        self.carina_shift_cm = (
-            -1.15 * clamp01(iap / 15.0) * self.migration_sensitivity
-            - 0.30 * trend
-            + 0.15 * rev_t
-        )
-        self._update_geometry_outputs()
-        self._last_o2_delivery_scale = (
-            clamp01(o2_delivery_scale)
-            if (o2_delivery_scale is not None and math.isfinite(o2_delivery_scale))
-            else (1.0 if o2_supply_available else 0.0)
+        self._update_position_and_o2_scale(
+            iap_mmhg, trendelenburg_level, reverse_trend_level, o2_supply_available, o2_delivery_scale,
         )
         if p_alv_o2_mmhg is not None:
             self.seed_ventilated_gases(
@@ -832,19 +802,8 @@ class OneLungModel:
         if not math.isfinite(dt) or dt < 0.0:
             return
         dt = min(dt, 3600.0)
-        iap = clamp_finite(iap_mmhg, 0.0, 40.0, 0.0)
-        trend = clamp_finite(trendelenburg_level, 0.0, 1.0, 0.0)
-        rev_t = clamp_finite(reverse_trend_level, 0.0, 1.0, 0.0)
-        self.carina_shift_cm = (
-            -1.15 * clamp01(iap / 15.0) * self.migration_sensitivity
-            - 0.30 * trend
-            + 0.15 * rev_t
-        )
-        self._update_geometry_outputs()
-        self._last_o2_delivery_scale = (
-            clamp01(o2_delivery_scale)
-            if (o2_delivery_scale is not None and math.isfinite(o2_delivery_scale))
-            else (1.0 if o2_supply_available else 0.0)
+        self._update_position_and_o2_scale(
+            iap_mmhg, trendelenburg_level, reverse_trend_level, o2_supply_available, o2_delivery_scale,
         )
 
         # Fast-path zero overhead when standard two-lung ventilation is active and settled.
@@ -931,13 +890,12 @@ class OneLungModel:
                 open_c = open0 + (open_target - open0) * (-math.expm1(-sub_dt / open_tau))
                 gas_target = max(open_c, 0.25)
                 gas_c = gas0 + (gas_target - gas0) * (-math.expm1(-sub_dt / 30.0))
-                # Static CPAP oxygenates patent alveoli without clearing deep HPV completely (canine Alfery 1981),
-                # while continuous O2 CPAP flow washes resident N2 and N2O out of the isolated lung.
-                p_o2_target = pvo2 + 28.0 * open_c * clamp01(self.nondep_cpap_fio2)
+                # Static O2 CPAP oxygenates patent alveoli without clearing deep HPV completely
+                # (canine Alfery 1981), while continuous O2 CPAP flow washes resident N2 and N2O out.
+                p_o2_target = pvo2 + 28.0 * open_c
                 pao2_c = pao20 + (p_o2_target - pao20) * (-math.expm1(-sub_dt / 45.0))
                 cpap_wash = -math.expm1(-sub_dt * cpap_gate / 45.0)
-                cpap_fn2_target = clamp01(1.0 - self.nondep_cpap_fio2)
-                side.fn2 += (cpap_fn2_target - side.fn2) * cpap_wash
+                side.fn2 *= 1.0 - cpap_wash
                 side.fn2o *= 1.0 - cpap_wash
 
             gas_p, open_p, pao2_p = gas0, open0, pao20

@@ -34,6 +34,15 @@ VAE_ASPIRATE_FRACTION = 0.45  # Multiorifice right-atrial catheter range 30-60% 
 # Calibrated partial RVOT air-lock relief for traditional Durant positioning
 # (Mirski 2007 notes mixed/negative hemodynamic evidence in canine studies).
 VAE_DURANT_RELIEF_MULT = 0.78
+# Hydrostatic surgical-site-to-RA head pressure (mmHg) and entrainment ceiling by patient position
+# (sitting places cranial sinuses ~25-30 cm above RA; Black 1988; Mirski 2007).
+_POSITION_HEAD_PARAMS: dict[str, tuple[float, float]] = {
+    "trendelenburg": (8.5, 1.25),
+    "left_lateral": (11.0, 1.25),
+    "reverse_trendelenburg": (15.5, 1.45),
+    "sitting": (24.0, 1.85),
+}
+_DEFAULT_HEAD_PARAMS: tuple[float, float] = (13.0, 1.25)
 
 
 class PulmonaryEmbolismModel:
@@ -71,10 +80,14 @@ class PulmonaryEmbolismModel:
         """Circulating systemic thrombolytic activity (0-1), driving fibrinogenolysis and bleeding."""
         return clamp01(self._thrombolysis_bleed_level)
 
-    @property
-    def thrombolysis_bleeding_multiplier(self) -> float:
-        """Surgical hemorrhage amplification from systemic thrombolysis (calibrated from Marti 2015 OR 2.91)."""
-        return 1.0 + THROMBOLYSIS_BLEED_MULTIPLIER * clamp01(self._thrombolysis_bleed_level)
+    def _pe_est_threshold(self) -> float:
+        return max(0.01, min(0.04, 0.5 * self.pe_target_obstruction)) if self.pe_active else 0.0
+
+    def _clear_pending_thrombolysis(self, *, clear_delivery: bool = True) -> None:
+        self._pending_thrombolysis = False
+        self._thrombolysis_deferred_immature = False
+        if clear_delivery:
+            self._thrombolysis_delivery = 0.0
 
     @property
     def vae_effective_ml(self) -> float:
@@ -140,9 +153,7 @@ class PulmonaryEmbolismModel:
         obs = clamp(finite_number("PE obstruction", obstruction), 0.15, 0.85)
         self.pe_active = True
         self.thrombolysis_active = False
-        self._pending_thrombolysis = False
-        self._thrombolysis_deferred_immature = False
-        self._thrombolysis_delivery = 0.0
+        self._clear_pending_thrombolysis()
         self._pe_reducing_to_target = obs < self.pe_obstruction
         self.pe_target_obstruction = obs
 
@@ -150,9 +161,7 @@ class PulmonaryEmbolismModel:
         """Clear PE event and resolve clot."""
         self.pe_active = False
         self.thrombolysis_active = False
-        self._pending_thrombolysis = False
-        self._thrombolysis_deferred_immature = False
-        self._thrombolysis_delivery = 0.0
+        self._clear_pending_thrombolysis()
         self._pe_reducing_to_target = False
         self._thrombolysis_bleed_level = 0.0
         self._pending_thrombolysis_bleed = 0.0
@@ -171,12 +180,11 @@ class PulmonaryEmbolismModel:
         else:
             self._pending_thrombolysis_bleed = 1.0
         if self.pe_obstruction > 0.0 or self.pe_active:
-            est_thresh = max(0.01, min(0.04, 0.5 * self.pe_target_obstruction)) if self.pe_active else 0.0
+            est_thresh = self._pe_est_threshold()
             self._thrombolysis_delivery = max(self._thrombolysis_delivery, pulm_circ)
             if pulm_circ >= 0.05 and self.pe_obstruction >= est_thresh:
                 self.thrombolysis_active = True
-                self._pending_thrombolysis = False
-                self._thrombolysis_deferred_immature = False
+                self._clear_pending_thrombolysis(clear_delivery=False)
                 self.pe_target_obstruction = min(0.5 * self.pe_obstruction, PE_RESIDUAL_AFTER_LYSIS)
             else:
                 # Defer clot-target reduction until pulmonary flow delivers thrombolytic and clot establishes.
@@ -289,24 +297,7 @@ class PulmonaryEmbolismModel:
             eff_venous = clamp_finite(float(cvp_mmhg), -4.0, 30.0, 5.0)
         else:
             eff_venous = 5.0 + 0.40 * clamp_finite(peep_cmh2o, 0.0, 30.0, 0.0)
-        if self._last_position == "trendelenburg":
-            # Head-down tilt reduces the surgical-site-to-RA hydrostatic air entrainment gradient.
-            pos_head_mmhg = 8.5
-            max_scale = 1.25
-        elif self._last_position == "left_lateral":
-            pos_head_mmhg = 11.0
-            max_scale = 1.25
-        elif self._last_position == "reverse_trendelenburg":
-            pos_head_mmhg = 15.5
-            max_scale = 1.45
-        elif self._last_position == "sitting":
-            # Sitting / beach-chair places cranial venous sinuses ~25-30 cm above RA,
-            # creating subatmospheric venous pressure and high VAE entrainment (Black 1988; Mirski 2007).
-            pos_head_mmhg = 24.0
-            max_scale = 1.85
-        else:
-            pos_head_mmhg = 13.0
-            max_scale = 1.25
+        pos_head_mmhg, max_scale = _POSITION_HEAD_PARAMS.get(self._last_position, _DEFAULT_HEAD_PARAMS)
         iap_safe = clamp_finite(pneumoperitoneum_iap_mmhg, 0.0, 35.0, 0.0)
         if iap_safe > 0.0:
             # Pressurized CO2 pneumoperitoneum adds cavity driving pressure directly at open
@@ -357,7 +348,7 @@ class PulmonaryEmbolismModel:
         t_del = 0.0
         if self._thrombolysis_delivery < 0.05:
             t_del = -(15.0 / pulm_circ) * math.log(0.95 / max(1e-12, 1.0 - self._thrombolysis_delivery))
-        est_thresh = max(0.01, min(0.04, 0.5 * self.pe_target_obstruction)) if self.pe_active else 0.0
+        est_thresh = self._pe_est_threshold()
         t_obs = 0.0
         if self.pe_obstruction < est_thresh:
             if self.pe_active and self.pe_target_obstruction > est_thresh:
@@ -372,15 +363,12 @@ class PulmonaryEmbolismModel:
     def _activate_pending_thrombolysis(self, est_thresh: float) -> None:
         sys_avail = clamp01(self._thrombolysis_bleed_level + self._pending_thrombolysis_bleed)
         if sys_avail < 0.05:
-            self._pending_thrombolysis = False
-            self._thrombolysis_deferred_immature = False
-            self._thrombolysis_delivery = 0.0
+            self._clear_pending_thrombolysis()
             return
         if self._thrombolysis_delivery >= 0.05 and self.pe_obstruction >= est_thresh:
             self.thrombolysis_active = True
-            self._pending_thrombolysis = False
             ref_obs = est_thresh if self._thrombolysis_deferred_immature else self.pe_obstruction
-            self._thrombolysis_deferred_immature = False
+            self._clear_pending_thrombolysis(clear_delivery=False)
             full_target = min(0.5 * ref_obs, PE_RESIDUAL_AFTER_LYSIS)
             self.pe_target_obstruction = max(
                 full_target,
@@ -415,13 +403,10 @@ class PulmonaryEmbolismModel:
 
         # Pulmonary thromboembolism kinetics require pulmonary perfusion to deliver drug and lyse clot;
         # systemic clearance during zero pulmonary flow (e.g. beating-heart CPB) expires undelivered drug.
-        est_thresh = max(0.01, min(0.04, 0.5 * self.pe_target_obstruction)) if self.pe_active else 0.0
         if self._pending_thrombolysis:
             sys_avail = clamp01(self._thrombolysis_bleed_level + self._pending_thrombolysis_bleed)
             if sys_avail < 0.05:
-                self._pending_thrombolysis = False
-                self._thrombolysis_deferred_immature = False
-                self._thrombolysis_delivery = 0.0
+                self._clear_pending_thrombolysis()
             elif pulm_circ > 0.0:
                 self._thrombolysis_delivery = clamp01(
                     self._thrombolysis_delivery
@@ -439,9 +424,7 @@ class PulmonaryEmbolismModel:
                     if target <= PE_RESIDUAL_AFTER_LYSIS + 1e-6:
                         self.pe_active = False
                     self.thrombolysis_active = False
-                    self._pending_thrombolysis = False
-                    self._thrombolysis_deferred_immature = False
-                    self._thrombolysis_delivery = 0.0
+                    self._clear_pending_thrombolysis()
         elif self.pe_active:
             anticoag_eff = clamp01((heparin_safe - 0.10) / 0.20)
             if anticoag_eff > 0.0 and pulm_circ > 0.0 and self.pe_target_obstruction > PE_RESIDUAL_AFTER_LYSIS:
@@ -455,21 +438,19 @@ class PulmonaryEmbolismModel:
                 self.pe_obstruction += (
                     (self.pe_target_obstruction - self.pe_obstruction) * -math.expm1(-dt * pulm_circ / PE_ONSET_TAU_S)
                 )
-            elif self.pe_obstruction > self.pe_target_obstruction and pulm_circ > 0.0:
-                if self._pe_reducing_to_target:
-                    self.pe_obstruction += (
-                        (self.pe_target_obstruction - self.pe_obstruction)
-                        * -math.expm1(-dt * pulm_circ / PE_ONSET_TAU_S)
-                    )
-                    if self.pe_obstruction <= self.pe_target_obstruction + 1e-4:
-                        self._pe_reducing_to_target = False
-                elif anticoag_eff > 0.0:
-                    # Single-order decay: pe_target_obstruction already decays at PE_HEPARIN_LYSIS_TAU_S,
-                    # so pe_obstruction tracks it directly without a cascaded second-order lag.
-                    self.pe_obstruction += (
-                        (self.pe_target_obstruction - self.pe_obstruction)
-                        * -math.expm1(-dt * pulm_circ / PE_ONSET_TAU_S)
-                    )
+            elif (
+                self.pe_obstruction > self.pe_target_obstruction
+                and pulm_circ > 0.0
+                and (self._pe_reducing_to_target or anticoag_eff > 0.0)
+            ):
+                # Single-order decay: pe_target_obstruction already decays at PE_HEPARIN_LYSIS_TAU_S,
+                # so pe_obstruction tracks it directly without a cascaded second-order lag.
+                self.pe_obstruction += (
+                    (self.pe_target_obstruction - self.pe_obstruction)
+                    * -math.expm1(-dt * pulm_circ / PE_ONSET_TAU_S)
+                )
+                if self._pe_reducing_to_target and self.pe_obstruction <= self.pe_target_obstruction + 1e-4:
+                    self._pe_reducing_to_target = False
         elif self.pe_obstruction > self.pe_target_obstruction and pulm_circ > 0.0:
             target_post = clamp(self.pe_target_obstruction, 0.0, 1.0)
             tau_post = PE_THROMBOLYSIS_TAU_S if target_post > 0.0 else 600.0
@@ -479,12 +460,9 @@ class PulmonaryEmbolismModel:
             if self.pe_obstruction < target_post + 1e-4:
                 self.pe_obstruction = target_post
                 if target_post <= 0.0:
-                    self._pending_thrombolysis = False
-                    self._thrombolysis_deferred_immature = False
-                    self._thrombolysis_delivery = 0.0
+                    self._clear_pending_thrombolysis()
         if self._pending_thrombolysis and pulm_circ > 0.0:
-            est_thresh = max(0.01, min(0.04, 0.5 * self.pe_target_obstruction)) if self.pe_active else 0.0
-            self._activate_pending_thrombolysis(est_thresh)
+            self._activate_pending_thrombolysis(self._pe_est_threshold())
 
         # Venous air embolism kinetics (Munson and Merrick 1966; Mirski 2007).
         if self._pending_vae_bolus_ml > 0.0 and pulm_circ > 0.0:

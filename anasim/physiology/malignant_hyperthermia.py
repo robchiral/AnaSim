@@ -70,6 +70,13 @@ class MalignantHyperthermia:
     def susceptible(self) -> bool:
         return self._susceptible
 
+    def _recover_anoxic_reserve(self, dt: float, oxy: float) -> None:
+        if oxy > 0.15 and self._anoxic_reserve < 1.0:
+            recover_frac = clamp01((oxy - 0.15) / 0.15)
+            self._anoxic_reserve += (1.0 - self._anoxic_reserve) * -math.expm1(-dt * recover_frac / 120.0)
+            if self._anoxic_reserve > 1.0 - 1e-4:
+                self._anoxic_reserve = 1.0
+
     def step(self, dt: float, *, sevo_mac: float, succinylcholine_cp: float,
              dantrolene_ce: float, oxygen_supply: float = 1.0,
              muscle_sevo_mac: float | None = None) -> None:
@@ -78,12 +85,7 @@ class MalignantHyperthermia:
         if not self._active and not self._susceptible and self.severity == 0.0:
             self._controlled = False
             if self._anoxic_reserve < 1.0:
-                oxy = clamp01(oxygen_supply)
-                if oxy > 0.15:
-                    recover_frac = clamp01((oxy - 0.15) / 0.15)
-                    self._anoxic_reserve += (1.0 - self._anoxic_reserve) * -math.expm1(-dt * recover_frac / 120.0)
-                    if self._anoxic_reserve > 1.0 - 1e-4:
-                        self._anoxic_reserve = 1.0
+                self._recover_anoxic_reserve(dt, clamp01(oxygen_supply))
             return
         sevo_mac = clamp_finite(sevo_mac, 0.0, 1e6, 0.0)
         mus_mac = sevo_mac if muscle_sevo_mac is None else clamp_finite(muscle_sevo_mac, 0.0, 1e6, 0.0)
@@ -101,11 +103,8 @@ class MalignantHyperthermia:
             self._anoxic_reserve *= math.exp(-dt * max(0.2, self.severity) * anoxic_frac / 180.0)
             if self._anoxic_reserve < 1e-4:
                 self._anoxic_reserve = 0.0
-        elif oxy > 0.15 and self._anoxic_reserve < 1.0:
-            recover_frac = clamp01((oxy - 0.15) / 0.15)
-            self._anoxic_reserve += (1.0 - self._anoxic_reserve) * -math.expm1(-dt * recover_frac / 120.0)
-            if self._anoxic_reserve > 1.0 - 1e-4:
-                self._anoxic_reserve = 1.0
+        else:
+            self._recover_anoxic_reserve(dt, oxy)
         if self._active:
             # Active delivered/alveolar volatile anesthetic (>0.25 MAC) and succinylcholine
             # competitively oppose dantrolene at RyR1 while ongoing trigger delivery continues;

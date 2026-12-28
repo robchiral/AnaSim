@@ -10,11 +10,11 @@ from .base import (
     Scenario,
     ScenarioStep,
     create_observe_step,
-    create_reassess_step,
     crisis_outcomes,
-    equilibrate_maintenance_fio2,
+    equilibrate_routine_fio2,
     format_unmet_int,
     preroll_scenario,
+    require_crisis_resolved_with_map,
     require_crisis_stopped,
     require_hypotension_or_treatment,
     require_vasopressor_if_hypotensive,
@@ -28,7 +28,7 @@ _BLEED_RATE_ML_MIN = 450.0
 
 def _prepare_hemorrhage(engine) -> None:
     """Seed moderate occult surgical blood loss (~14% BV) on ~45% air/O₂ maintenance."""
-    equilibrate_maintenance_fio2(engine, target_fio2=0.45, min_air_l_min=1.2, air_vo2_factor=4.5)
+    equilibrate_routine_fio2(engine)
     rate_ml_min = _OCCULT_LOSS_FRACTION * engine.hemo.blood_volume_0 / (_PREROLL_S / 60.0)
     engine.start_hemorrhage(rate_ml_min)
     preroll_scenario(
@@ -124,12 +124,16 @@ def create_hemorrhage_response() -> Scenario:
             ),
             target_tab="Medications",
         ),
-        create_reassess_step(
-            "hemorrhage",
-            "Request surgical hemostasis",
-            "hemorrhage is controlled",
-            "<i>If tachycardia or hypotension persists, look for ongoing bleeding, inadequate volume replacement, "
-            "or another cause. Follow hemoglobin, coagulation, temperature, calcium, and perfusion.</i>",
+        ScenarioStep(
+            id="REASSESS",
+            title="Reassess hemodynamics",
+            instruction=(
+                "Confirm hemorrhage is controlled and <b>MAP ≥ 65 mmHg</b>. "
+                "Reassess HR, oxygenation, and ventilation as treatment takes effect.<br><br>"
+                "<i>If tachycardia or hypotension persists, look for ongoing bleeding, inadequate volume replacement, "
+                "or another cause. Follow hemoglobin, coagulation, temperature, calcium, and perfusion.</i>"
+            ),
+            check_requirements=require_crisis_resolved_with_map("hemorrhage", fail_crisis="Request surgical hemostasis"),
         ),
     ]
 

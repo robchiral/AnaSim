@@ -4,7 +4,6 @@ import math
 
 from anasim.core.action_log import (
     ACTION_ACT,
-    ACTION_BLOOD_GAS,
     ACTION_DRUG_BOLUS,
     ACTION_EXTRACORPOREAL,
     ACTION_INFUSION_RATE,
@@ -32,56 +31,18 @@ from .base import (
     full_cpb_bypass,
     infusion_running,
     join_messages,
+    latest_blood_gas,
     ordered_action_samples,
     preroll_scenario,
     require_all,
-    require_ecmo_monitored_map,
     require_etco2_above,
     require_map_at_least,
     require_oxygenation,
+    require_perfused_map,
     require_tracheal_ventilation,
     stability_outcome,
     tracheal_ventilation_confirmed,
 )
-
-
-def _latest_blood_gas(
-    engine,
-    *,
-    since: float = -1.0,
-    since_action_index: int | None = None,
-    sites: tuple[str, ...] | None = None,
-    ready_only: bool = False,
-):
-    """Return the most recent drawn blood gas matching optional start time/order and site filter."""
-    paired = ordered_action_samples(engine, ACTION_BLOOD_GAS, engine.blood_gases)
-    for idx, sample in reversed(paired):
-        if since_action_index is not None:
-            if idx >= 0:
-                if idx <= since_action_index:
-                    continue
-            elif sample.drawn_at < since - 1e-6:
-                continue
-        elif sample.drawn_at < since - 1e-6:
-            continue
-        if sites is not None and sample.site not in sites:
-            continue
-        if ready_only and sample.ready_at > engine.state.time + 1e-6:
-            continue
-        return sample
-    return None
-
-
-def _ecmo_perfused_map(engine, threshold: float = 65.0) -> tuple[bool, str]:
-    """Require MAP >= threshold while either native beats or arterial pump flow perfuses."""
-    if (
-        not engine.state.cardiac_arrest
-        and not engine.hemo.compressions
-        and is_arterial_mechanical_perfusing(engine)
-    ):
-        return require_ecmo_monitored_map(engine, threshold)
-    return require_map_at_least(threshold)(engine)
-
 
 # ---------------------------------------------------------------------------
 # 1. VV ECMO for severe refractory ARDS
@@ -200,12 +161,12 @@ def _require_vv_abg_confirmed(engine) -> tuple[bool, str]:
             break
     if start_idx is None:
         return False, "Start VV ECMO and draw an ABG in Exam & labs to verify PaCO₂"
-    latest = _latest_blood_gas(
+    latest = latest_blood_gas(
         engine, since=since, since_action_index=start_idx,
         sites=("arterial", "right_radial", "femoral"), ready_only=True,
     )
     if latest is None:
-        pending = _latest_blood_gas(
+        pending = latest_blood_gas(
             engine, since=since, since_action_index=start_idx,
             sites=("arterial", "right_radial", "femoral"),
         )
@@ -359,8 +320,8 @@ def _prepare_va_ecmo_harlequin(engine) -> None:
 
 
 def _require_differential_abg(engine) -> tuple[bool, str]:
-    upper = _latest_blood_gas(engine, since=0.0, sites=("right_radial", "arterial"))
-    lower = _latest_blood_gas(engine, since=0.0, sites=("femoral",))
+    upper = latest_blood_gas(engine, since=0.0, sites=("right_radial", "arterial"))
+    lower = latest_blood_gas(engine, since=0.0, sites=("femoral",))
     msgs = []
     if upper is None:
         msgs.append("Draw a right-radial blood gas in Exam & labs")
@@ -403,7 +364,7 @@ def _require_upper_oxygenation(engine) -> tuple[bool, str]:
         if nonpulsatile_va:
             # High retrograde VA flow can close the aortic valve and flatten the pleth;
             # confirm upper-body oxygenation via a resulted post-adjustment right-radial ABG.
-            latest_rad = _latest_blood_gas(engine, since=0.0, sites=("right_radial", "arterial"))
+            latest_rad = latest_blood_gas(engine, since=0.0, sites=("right_radial", "arterial"))
             if latest_rad is not None and latest_rad.ready_at <= engine.state.time + 1e-6 and latest_rad.sao2 >= 92.0 and engine.state.upper_sao2 >= 92.0:
                 spo2_ok = True
             elif latest_rad is not None and latest_rad.ready_at > engine.state.time + 1e-6:
@@ -464,7 +425,7 @@ def create_va_ecmo_harlequin() -> Scenario:
                 ),
                 check_requirements=require_all(
                     _require_upper_oxygenation,
-                    lambda engine: _ecmo_perfused_map(engine, 65.0),
+                    lambda engine: require_perfused_map(engine, 65.0, require_min_ecmo_flow=False),
                     _require_harlequin_ventilation,
                 ),
                 target_tab="Machine",

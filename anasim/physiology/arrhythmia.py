@@ -64,12 +64,7 @@ class ArrhythmiaModel:
     def __init__(self, rng: np.random.Generator):
         self.rng = rng
         self._remaining: dict[str, float] = {}
-        self._rhythm: RhythmType | None = None
-        self._post_shock_s = math.inf
-        self._brady_s = 0.0
-        self._post_shock_stress = 0.0
-        self._recovering_brady = False
-        self._post_shock_asystole = False
+        self.reset()
 
     @property
     def post_shock_asystole(self) -> bool:
@@ -78,12 +73,12 @@ class ArrhythmiaModel:
     def reset(self) -> None:
         """Clear transient shock effects when the instructor selects a rhythm."""
         self._remaining.clear()
-        self._rhythm = None
-        self._post_shock_s = math.inf
-        self._brady_s = 0.0
-        self._post_shock_stress = 0.0
-        self._recovering_brady = False
-        self._post_shock_asystole = False
+        self._rhythm: RhythmType | None = None
+        self._post_shock_s: float = math.inf
+        self._brady_s: float = 0.0
+        self._post_shock_stress: float = 0.0
+        self._recovering_brady: bool = False
+        self._post_shock_asystole: bool = False
 
     def after_shock(self, before: RhythmType, after: RhythmType, *,
                     ischemia: float, hypoxia: float, energy_failure: float,
@@ -182,7 +177,6 @@ class ArrhythmiaModel:
         mg_val = clamp_finite(float(magnesium_mmol_l), 0.0, 20.0, 0.85)
         mg_block = clamp01((mg_val - 5.5) / 7.1)
         hyperk_conv_keep = clamp01((0.25 - hyperk) / 0.10)
-        lido, amio = antiarrhythmic_effects(lidocaine, amiodarone, last_block=last_block)
         events: tuple[tuple[str, float, RhythmType], ...]
         recurrence = (
             REFIBRILLATION_RATE * self._post_shock_stress * math.sqrt(stress) * viable
@@ -218,12 +212,15 @@ class ArrhythmiaModel:
                 toxic_substrate,
             )
             # Drugs convert VT proportionally to coronary drug delivery, attenuated as potassium rises.
-            conversion = (
-                max(lido * LIDOCAINE_VT_CONVERSION_RATE, amio * AMIODARONE_VT_CONVERSION_RATE)
-                * hyperk_conv_keep
-                * drug_delivery
-                if drug_delivery > 0.0 and hyperk_conv_keep > 0.0 else 0.0
-            )
+            if drug_delivery > 0.0 and hyperk_conv_keep > 0.0:
+                lido, amio = antiarrhythmic_effects(lidocaine, amiodarone, last_block=last_block)
+                conversion = (
+                    max(lido * LIDOCAINE_VT_CONVERSION_RATE, amio * AMIODARONE_VT_CONVERSION_RATE)
+                    * hyperk_conv_keep
+                    * drug_delivery
+                )
+            else:
+                conversion = 0.0
             events = (("degeneration", degeneration, RhythmType.VFIB),
                       ("conversion", conversion, RhythmType.SINUS))
         else:
@@ -249,6 +246,11 @@ class ArrhythmiaModel:
                 max(ISCHEMIC_ONSET_RATE * substrate * drug_delivery, toxic_onset) * hypomag_mult * mg_stabilize
                 + electrolyte_thermal_onset
                 + hypok_hypoca_onset
+            )
+            amio = (
+                antiarrhythmic_effects(0.0, amiodarone, last_block=last_block)[1]
+                if rhythm in (RhythmType.AFIB, RhythmType.SVT) and drug_delivery > 0.0 and hyperk_conv_keep > 0.0
+                else 0.0
             )
             af_conversion = (
                 amio * AMIODARONE_AF_CONVERSION_RATE * hyperk_conv_keep * drug_delivery

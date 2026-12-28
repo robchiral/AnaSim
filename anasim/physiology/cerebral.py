@@ -132,6 +132,76 @@ class CerebralModel:
         )
         return trend_icp + prone_icp + head_up_icp, icp_floor, hydro_offset
 
+    def _compute_cerebral_perfusion(
+        self,
+        map_mmhg: float,
+        hb: float,
+        saturation: float,
+        pa_co2: float,
+        venous_pressure: float,
+        temp_c: float,
+        anesthetic_depth: float,
+        metabolic_stress: float,
+        volatile_luxury: float,
+        hydro_offset: float,
+        eff_ccp_shift: float,
+    ) -> tuple[float, float, float, float, float, float]:
+        """Return (cbf_actual, supply, cmro2, ischemic_rate, temp_q10, oxygen)."""
+        cranial_venous_p = max(0.0, venous_pressure - hydro_offset)
+        outflow_pressure = max(self.icp_mmhg, cranial_venous_p)
+        cpp = max(0.0, map_mmhg - hydro_offset) - outflow_pressure
+        # Normal supply holds above CPP 40 mmHg (MAP 50 at ICP 10 mmHg), shifted
+        # rightward in chronic hypertension.
+        pressure = clamp01((cpp - eff_ccp_shift) / self._cpp_span)
+        # Upper autoregulatory limit breakthrough (hypertensive encephalopathy / luxury hyperemia).
+        upper_breakthrough = 1.0 + 0.55 * clamp01((cpp - self._upper_cpp) / 40.0)
+        oxygen = max(0.0, hb * saturation) * self._inv_ref_o2
+        # CMRO2 scales with temperature Q10 = 2.3 down to deep hypothermic circulatory arrest
+        # at 15 °C (McCullough 1999: human cerebral Q10 2.3, 95% CI 2.08-2.53; ~16% CMRO2
+        # and ~31 min safe arrest at 15 °C), plus anesthetic suppression and seizure stress.
+        # Normothermic anesthesia preserves ~11 s arrest EEG flattening (de Vries 1998) and
+        # does not shift the cellular ischemic threshold (barbiturate data in Astrup 1981).
+        temp_q10 = 2.3 ** ((temp_c - 37.0) / 10.0) if temp_c != 37.0 else 1.0
+        ischemic_rate = max(0.15, temp_q10 * (1.0 + 0.80 * clamp01(metabolic_stress)))
+        cmro2 = max(0.15, ischemic_rate * (1.0 - 0.35 * clamp01(anesthetic_depth)))
+        # Kaisti 2003: propofol preserves CBF-CMRO2 coupling (constant OEF),
+        # whereas sevoflurane adds modest luxury perfusion (~15-18% higher CBF/CMRO2).
+        # Normocapnic hypoxia dilates up to 1.5x resting CBF (calibration), hypercapnia
+        # augments hypoxic vasodilation up to 2x (Battisti-Charbonney 2011; Willie 2015),
+        # and hypocapnia lowers the flow ceiling until pressure limits perfusion (Brian 1998).
+        # Below the lower limit of autoregulation, arterioles approach maximal myogenic
+        # dilation so hypoxic and hypercapnic vasodilatory reserve tapers away.
+        resting_cbf = min(2.0, cmro2 * (1.0 + 0.18 * clamp01(volatile_luxury)))
+        dilator_reserve = clamp01((pressure - 0.60) / 0.40)
+        effective_paco2 = max(10.0, pa_co2) * 40.0 / self.csf_paco2
+        hypoxic_cbf = min(2.0, resting_cbf * min(1.5, 1.0 + 1.5 * max(0.0, 1.0 - oxygen) * dilator_reserve))
+        base_cbf = max(resting_cbf, hypoxic_cbf)
+        if effective_paco2 >= 40.0:
+            cbf = min(2.0, base_cbf + 0.5 * resting_cbf * clamp01((effective_paco2 - 40.0) / 30.0) * dilator_reserve)
+            supply = pressure * min(resting_cbf, cbf * oxygen)
+            cbf_actual = pressure * cbf * upper_breakthrough
+        else:
+            hypocapnia = clamp01((40.0 - effective_paco2) / 20.0)
+            cbf = base_cbf * (1.0 - 0.38 * hypocapnia)
+            supply = min(pressure * min(resting_cbf, base_cbf * oxygen), cbf * oxygen)
+            cbf_actual = min(pressure * base_cbf, cbf) * upper_breakthrough
+        if temp_c < 36.0:
+            # Murkin 1987: hypothermic CO2 addition (pH-stat chemistry, raising 37 °C PaCO2
+            # above alpha-stat normocapnia) uncouples CBF from CMRO2 (~1.5-2.2x higher CBF)
+            # and makes CBF pressure-passive, driven strictly by actual PaCO2/pH chemistry.
+            hypo_blend = clamp01((36.0 - temp_c) / 6.0)
+            pco2_excess = clamp01((max(10.0, pa_co2) - 46.0) / 14.0)
+            luxury_drive = hypo_blend * pco2_excess
+            if luxury_drive > 0.0:
+                base_supply = supply
+                dilated_cbf = cbf * (1.0 + 1.15 * luxury_drive)
+                passive_pressure = clamp(cpp / 65.0, 0.0, 1.5)
+                eff_pressure = pressure + luxury_drive * (passive_pressure - pressure)
+                cbf_actual = max(cbf_actual, eff_pressure * dilated_cbf)
+                luxury_supply = min(cbf_actual * oxygen, 2.5)
+                supply = base_supply + luxury_drive * (luxury_supply - base_supply)
+        return cbf_actual, supply, cmro2, ischemic_rate, temp_q10, oxygen
+
     def seed_steady_state(
         self,
         map_mmhg: float,
@@ -171,29 +241,10 @@ class CerebralModel:
             venous_pressure, trend_l, rt_l, prone_l, sit_l, head_hydrostatic_offset_mmhg,
         )
         self.icp_mmhg = clamp(10.0 + 14.0 * clamp01(self.cortical_injury) + pos_icp, icp_floor, 45.0)
-        cranial_venous_p = max(0.0, venous_pressure - hydro_offset)
-        outflow_pressure = max(self.icp_mmhg, cranial_venous_p)
-        cpp = max(0.0, map_mmhg - hydro_offset) - outflow_pressure
-        pressure = clamp01((cpp - self._ccp_shift) / self._cpp_span)
-        upper_breakthrough = 1.0 + 0.55 * clamp01((cpp - self._upper_cpp) / 40.0)
-        oxygen = max(0.0, hb * saturation) * self._inv_ref_o2
-        temp_q10 = 2.3 ** ((temp_c - 37.0) / 10.0) if temp_c != 37.0 else 1.0
-        cmro2 = max(0.15, max(0.15, temp_q10) * (1.0 - 0.35 * clamp01(anesthetic_depth)))
-        resting_cbf = min(2.0, cmro2 * (1.0 + 0.18 * clamp01(volatile_luxury)))
-        dilator_reserve = clamp01((pressure - 0.60) / 0.40)
-        hypoxic_cbf = min(2.0, resting_cbf * min(1.5, 1.0 + 1.5 * max(0.0, 1.0 - oxygen) * dilator_reserve))
-        base_cbf = max(resting_cbf, hypoxic_cbf)
-        cbf = min(2.0, base_cbf)
-        cbf_actual = pressure * cbf * upper_breakthrough
-        if temp_c < 36.0:
-            hypo_blend = clamp01((36.0 - temp_c) / 6.0)
-            pco2_excess = clamp01((max(10.0, pa_co2) - 46.0) / 14.0)
-            luxury_drive = hypo_blend * pco2_excess
-            if luxury_drive > 0.0:
-                dilated_cbf = cbf * (1.0 + 1.15 * luxury_drive)
-                passive_pressure = clamp(cpp / 65.0, 0.0, 1.5)
-                eff_pressure = pressure + luxury_drive * (passive_pressure - pressure)
-                cbf_actual = max(cbf_actual, eff_pressure * dilated_cbf)
+        cbf_actual, _, _, _, _, _ = self._compute_cerebral_perfusion(
+            map_mmhg, hb, saturation, pa_co2, venous_pressure, temp_c,
+            anesthetic_depth, 0.0, volatile_luxury, hydro_offset, self._ccp_shift,
+        )
         self.last_cbf_ratio = cbf_actual
         self.co2_narcosis, self.co2_respiratory_depression = self._co2_narcosis_targets(pa_co2, ph, temp_c)
         self.hypoglycemic_dysfunction = clamp01((42.0 - glucose_mg_dl) / 22.0) if glucose_mg_dl < 42.0 else 0.0
@@ -304,68 +355,16 @@ class CerebralModel:
         if target_icp != self.icp_mmhg:
             icp_tau = 45.0 if target_icp > self.icp_mmhg else 120.0
             self.icp_mmhg += (target_icp - self.icp_mmhg) * -math.expm1(-dt / icp_tau)
-        cranial_venous_p = max(0.0, venous_pressure - hydro_offset)
-        outflow_pressure = max(self.icp_mmhg, cranial_venous_p)
-        cpp = max(0.0, map_mmhg - hydro_offset) - outflow_pressure
         eff_ccp_shift = self._ccp_shift + 5.0 * self._trend_congestion
-        # Normal supply holds above CPP 40 mmHg (MAP 50 at ICP 10 mmHg), shifted
-        # rightward in chronic hypertension.
-        pressure = clamp01((cpp - eff_ccp_shift) / self._cpp_span)
-        # Upper autoregulatory limit breakthrough (hypertensive encephalopathy / luxury hyperemia).
-        upper_breakthrough = 1.0 + 0.55 * clamp01((cpp - self._upper_cpp) / 40.0)
         cpr_cap = (
             clamp_finite(float(flow_ceiling), 0.0, 2.0, 0.0)
             if (flow_ceiling is not None and not math.isnan(flow_ceiling))
             else None
         )
-        oxygen = max(0.0, hb * saturation) * self._inv_ref_o2
-        # CMRO2 scales with temperature Q10 = 2.3 down to deep hypothermic circulatory arrest
-        # at 15 °C (McCullough 1999: human cerebral Q10 2.3, 95% CI 2.08-2.53; ~16% CMRO2
-        # and ~31 min safe arrest at 15 °C), plus anesthetic suppression and seizure stress.
-        # Normothermic anesthesia preserves ~11 s arrest EEG flattening (de Vries 1998) and
-        # does not shift the cellular ischemic threshold (barbiturate data in Astrup 1981).
-        temp_q10 = 2.3 ** ((temp_c - 37.0) / 10.0) if temp_c != 37.0 else 1.0
-        ischemic_rate = max(0.15, temp_q10 * (1.0 + 0.80 * clamp01(metabolic_stress)))
-        cmro2 = max(
-            0.15,
-            ischemic_rate * (1.0 - 0.35 * clamp01(anesthetic_depth)),
+        cbf_actual, supply, cmro2, ischemic_rate, temp_q10, oxygen = self._compute_cerebral_perfusion(
+            map_mmhg, hb, saturation, pa_co2, venous_pressure, temp_c,
+            anesthetic_depth, metabolic_stress, volatile_luxury, hydro_offset, eff_ccp_shift,
         )
-        # Kaisti 2003: propofol preserves CBF-CMRO2 coupling (constant OEF),
-        # whereas sevoflurane adds modest luxury perfusion (~15-18% higher CBF/CMRO2).
-        # Normocapnic hypoxia dilates up to 1.5x resting CBF (calibration), hypercapnia
-        # augments hypoxic vasodilation up to 2x (Battisti-Charbonney 2011; Willie 2015),
-        # and hypocapnia lowers the flow ceiling until pressure limits perfusion (Brian 1998).
-        # Below the lower limit of autoregulation, arterioles approach maximal myogenic
-        # dilation so hypoxic and hypercapnic vasodilatory reserve tapers away.
-        resting_cbf = min(2.0, cmro2 * (1.0 + 0.18 * clamp01(volatile_luxury)))
-        dilator_reserve = clamp01((pressure - 0.60) / 0.40)
-        effective_paco2 = max(10.0, pa_co2) * 40.0 / self.csf_paco2
-        hypoxic_cbf = min(2.0, resting_cbf * min(1.5, 1.0 + 1.5 * max(0.0, 1.0 - oxygen) * dilator_reserve))
-        base_cbf = max(resting_cbf, hypoxic_cbf)
-        if effective_paco2 >= 40.0:
-            cbf = min(2.0, base_cbf + 0.5 * resting_cbf * clamp01((effective_paco2 - 40.0) / 30.0) * dilator_reserve)
-            supply = pressure * min(resting_cbf, cbf * oxygen)
-            cbf_actual = pressure * cbf * upper_breakthrough
-        else:
-            hypocapnia = clamp01((40.0 - effective_paco2) / 20.0)
-            cbf = base_cbf * (1.0 - 0.38 * hypocapnia)
-            supply = min(pressure * min(resting_cbf, base_cbf * oxygen), cbf * oxygen)
-            cbf_actual = min(pressure * base_cbf, cbf) * upper_breakthrough
-        if temp_c < 36.0:
-            # Murkin 1987: hypothermic CO2 addition (pH-stat chemistry, raising 37 °C PaCO2
-            # above alpha-stat normocapnia) uncouples CBF from CMRO2 (~1.5-2.2x higher CBF)
-            # and makes CBF pressure-passive, driven strictly by actual PaCO2/pH chemistry.
-            hypo_blend = clamp01((36.0 - temp_c) / 6.0)
-            pco2_excess = clamp01((max(10.0, pa_co2) - 46.0) / 14.0)
-            luxury_drive = hypo_blend * pco2_excess
-            if luxury_drive > 0.0:
-                base_supply = supply
-                dilated_cbf = cbf * (1.0 + 1.15 * luxury_drive)
-                passive_pressure = clamp(cpp / 65.0, 0.0, 1.5)
-                eff_pressure = pressure + luxury_drive * (passive_pressure - pressure)
-                cbf_actual = max(cbf_actual, eff_pressure * dilated_cbf)
-                luxury_supply = min(cbf_actual * oxygen, 2.5)
-                supply = base_supply + luxury_drive * (luxury_supply - base_supply)
         self.last_cbf_ratio = cbf_actual
         if cpr_cap is not None:
             # Passive CPR flow ceiling is referenced to normothermic awake resting CBF

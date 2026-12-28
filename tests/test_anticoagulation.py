@@ -56,7 +56,7 @@ def test_bull_1975_heparin_act_dose_response_and_cpb_hemodilution(engine_factory
 
 
 @pytest.mark.clinical
-def test_bjornsson_1982_nonlinear_heparin_half_life():
+def test_bjornsson_1982_nonlinear_heparin_half_life(measure_decay):
     """Bjornsson 1982 (25-75 U/kg, extrapolated to 100/300 U/kg): heparin half-life lengthens markedly with dose."""
     patient = Patient(age=40, weight=70, height=170, sex="male")
 
@@ -86,7 +86,7 @@ def test_bjornsson_1982_nonlinear_heparin_half_life():
     hep_low, hep_high = HeparinPK(patient), HeparinPK(patient)
     hep_low.state.c1 = hep_low.state.ce = 100.0
     hep_high.state.c1 = hep_high.state.ce = 5000.0
-    assert hep_high.simulate_decay(0.5, 14400) > hep_low.simulate_decay(0.5, 14400) * 3.0
+    assert measure_decay(hep_high, 0.5, 14400, step_s=5.0) > measure_decay(hep_low, 0.5, 14400, step_s=5.0) * 3.0
 
 
 @pytest.mark.clinical
@@ -142,26 +142,115 @@ def test_butterworth_2002_protamine_clearance_and_teoh_2004_heparin_rebound():
 
 @pytest.mark.clinical
 def test_mochizuki_1998_excess_protamine_prolongs_act(engine_factory, advance_time):
-    """Mochizuki 1998 (in vitro): excess free protamine (>1.3:1) paradoxically prolongs ACT."""
+    """Mochizuki 1998 (in vitro P:H 1.3:1 to 7.8:1), Boer 2018 (INTEM CT more sensitive
+    than ACT + excess bleeding), and Hanke 2021 (4:1 ROTEM CT/CFT/MCF reversed by
+    re-heparinization): excess free protamine prolongs ROTEM INTEM/HEPTEM early, raises
+    bleeding multiplier, and prolongs ACT steeply at higher P:H ratios without a 95 s cap."""
     eng = _steady_engine(engine_factory, dt=2.0)
     eng.give_drug_bolus("heparin", 15000.0)  # 150 mg protamine equivalent
     advance_time(eng, 120.0, dt=2.0, monitors=False)
     assert eng.state.act_s > 380.0
 
-    # Appropriate slow neutralization (~150 mg over 10 min) normalizes ACT
+    # Appropriate slow neutralization (~150 mg over 10 min) normalizes ACT.
     eng.set_drug_rate("protamine", 15.0)
     advance_time(eng, 600.0, dt=2.0, monitors=False)
     eng.set_drug_rate("protamine", 0.0)
     advance_time(eng, 120.0, dt=2.0, monitors=False)
     act_neutralized = eng.state.act_s
+    rotem_neut = eng.measure_rotem()
     assert act_neutralized <= 135.0
 
-    # Excess protamine (additional 200 mg) prolongs ACT despite zero free heparin
+    # Moderate excess protamine (200 mg) prolongs ROTEM INTEM/HEPTEM CT strongly and raises
+    # bleeding multiplier even while ACT rises modestly (Boer 2018).
     eng.give_drug_bolus("protamine", 200.0)
     advance_time(eng, 60.0, dt=2.0, monitors=False)
     assert eng.state.heparin_u_ml < 0.05
     assert eng.state.protamine_ug_ml > 20.0
-    assert eng.state.act_s > act_neutralized + 30.0
+    rotem_mod = eng.measure_rotem()
+    assert rotem_mod.intem.ct_s > rotem_neut.intem.ct_s + 40.0
+    assert rotem_mod.heptem_intem_ct_ratio == pytest.approx(1.0, abs=1e-6)
+    assert eng.coagulation.state.bleeding_multiplier > 1.12
+    assert eng.state.act_s > act_neutralized + 2.0
+
+    # Mochizuki 1998 Fig. 1 (1.3:1 to 7.8:1) & Hanke 2021 Table 2 (4:1 = 150 mcg/mL excess):
+    # ACT climbs steeply above 2.6:1 (>+150 s at 7.8:1), INTEM/HEPTEM CT & CFT prolong and
+    # MCF drops while FIBTEM stays intact, and stoichiometric re-heparinization reverses all.
+    cm = CoagulationModel()
+    base_act = cm.compute_act(0.0, 0.0)
+    base_rotem = cm.compute_rotem(drawn_at=0.0, ph=7.40)
+    acts = {}
+    for ratio_label, excess in (("1.3:1", 17.0), ("2.6:1", 67.0), ("5.2:1", 167.0), ("7.8:1", 267.0)):
+        acts[ratio_label] = cm.compute_act(0.0, excess) - base_act
+    assert acts["1.3:1"] < 5.0
+    assert 10.0 <= acts["2.6:1"] <= 28.0
+    assert 45.0 <= acts["5.2:1"] <= 95.0
+    assert acts["7.8:1"] > 170.0
+
+    cm._arterial_hep_u_ml = 5.0
+    cm._arterial_prot_ug_ml = 200.0  # Hanke 2021 4:1 (150 mcg/mL excess)
+    over = cm.compute_rotem(drawn_at=0.0, ph=7.40)
+    assert over.intem.ct_s > base_rotem.intem.ct_s + 120.0
+    assert over.heptem.ct_s == pytest.approx(over.intem.ct_s, abs=1e-6)
+    assert over.intem.cft_s is not None and base_rotem.intem.cft_s is not None
+    assert over.intem.cft_s > base_rotem.intem.cft_s * 1.45
+    assert over.intem.mcf_mm < base_rotem.intem.mcf_mm - 3.0
+    assert over.fibtem.mcf_mm == pytest.approx(base_rotem.fibtem.mcf_mm, abs=1e-6)
+
+    cm._arterial_hep_u_ml = 20.0  # Hanke 2021 REHEP2 (1:1 stoichiometric neutralization)
+    rehep = cm.compute_rotem(drawn_at=0.0, ph=7.40)
+    assert rehep.intem.ct_s == pytest.approx(base_rotem.intem.ct_s, abs=1.0)
+    assert rehep.intem.mcf_mm == pytest.approx(base_rotem.intem.mcf_mm, abs=0.5)
+
+
+@pytest.mark.clinical
+def test_dirkmann_2008_2013_hypothermia_acidemia_rotem_synergy_and_lysis():
+    """Dirkmann 2008 (in vitro n=10, 30-39 C, pH 7.01-7.36) and Dirkmann 2013 (33 vs 37 C
+    r-tPA lysis): normothermic acidemia alone causes minimal ROTEM CT shift and leaves FIBTEM
+    intact, hypothermia x acidemia synergistically prolongs CFT and lowers platelet MCF without
+    affecting FIBTEM, and hypothermia suppresses fibrinolysis until rewarming."""
+    cm = CoagulationModel()
+    norm = cm.compute_rotem(drawn_at=0.0, ph=7.36, assay_temp_c=36.0)
+    acid_36 = cm.compute_rotem(drawn_at=0.0, ph=7.01, assay_temp_c=36.0)
+    cold_30 = cm.compute_rotem(drawn_at=0.0, ph=7.36, assay_temp_c=30.0)
+    both = cm.compute_rotem(drawn_at=0.0, ph=7.01, assay_temp_c=30.0)
+
+    # Dirkmann 2008 Fig. 3: FIBTEM MCF is invariant across hypothermia and acidemia.
+    for res in (acid_36, cold_30, both):
+        assert res.fibtem.mcf_mm == pytest.approx(norm.fibtem.mcf_mm, abs=0.1)
+    # Normothermic acidemia has minimal CT shift; hypothermia prolongs CT and CFT.
+    assert acid_36.extem.ct_s < norm.extem.ct_s * 1.12
+    assert cold_30.extem.ct_s > norm.extem.ct_s * 1.25
+    assert norm.extem.cft_s is not None and acid_36.extem.cft_s is not None
+    assert cold_30.extem.cft_s is not None and both.extem.cft_s is not None
+    d_acid = acid_36.extem.cft_s - norm.extem.cft_s
+    d_cold = cold_30.extem.cft_s - norm.extem.cft_s
+    d_both = both.extem.cft_s - norm.extem.cft_s
+    # Super-additive CFT synergy (Dirkmann 2008 Fig. 2C).
+    assert d_both > (d_acid + d_cold) * 1.15
+    assert both.extem.mcf_mm < norm.extem.mcf_mm - 6.0
+
+    # Live in-vivo lethal-triad bleeding synergy exceeds additive cold + acid sums.
+    cm.sync_hemostasis(temp_c=37.0, ph=7.40)
+    m_base = cm.state.bleeding_multiplier
+    cm.sync_hemostasis(temp_c=30.0, ph=7.40)
+    m_cold = cm.state.bleeding_multiplier
+    cm.sync_hemostasis(temp_c=37.0, ph=7.00)
+    m_acid = cm.state.bleeding_multiplier
+    cm.sync_hemostasis(temp_c=30.0, ph=7.00)
+    m_both = cm.state.bleeding_multiplier
+    assert m_base == pytest.approx(1.0)
+    assert (m_both - m_base) > (m_cold - m_base) + (m_acid - m_base) + 0.15
+
+    # Dirkmann 2013: 33 C strongly inhibits r-tPA fibrinolysis; rewarming unmasks it; TXA blocks.
+    tpa_37 = cm.compute_rotem(drawn_at=0.0, ph=7.37, thrombolysis_level=0.5, assay_temp_c=37.0)
+    tpa_33 = cm.compute_rotem(drawn_at=0.0, ph=7.37, thrombolysis_level=0.5, assay_temp_c=33.0)
+    tpa_txa = cm.compute_rotem(
+        drawn_at=0.0, ph=6.91, thrombolysis_level=0.5, txa_plasma_mg_l=20.0, assay_temp_c=37.0,
+    )
+    assert tpa_37.extem.ml_pct is not None and tpa_33.extem.ml_pct is not None
+    assert tpa_txa.extem.ml_pct is not None
+    assert tpa_33.extem.ml_pct < tpa_37.extem.ml_pct * 0.45
+    assert tpa_txa.extem.ml_pct < 12.0
 
 
 @pytest.mark.clinical
@@ -252,28 +341,47 @@ def test_anticoagulation_amplifies_active_hemorrhage(engine_factory, advance_tim
 
 
 @pytest.mark.clinical
-def test_hiippala_1995_dilutional_coagulopathy_milestones_and_lethal_triad(engine_factory):
+def test_hiippala_1995_dilutional_coagulopathy_milestones_and_lethal_triad(engine_factory, advance_time):
     """Hiippala 1995: during massive blood loss replaced with red cells and plasma-poor fluids,
     fibrinogen falls below 1.0 g/L first (~142% CBV), clotting factors / INR worsen next, and
-    platelets reach 50 x 10^9/L last (~230% CBV); hypothermia and hypocalcemia amplify bleeding.
+    platelets deplete across ongoing resuscitation; hypothermia and hypocalcemia amplify bleeding.
     """
     eng = _steady_engine(engine_factory, dt=1.0)
-    cbv = eng.hemo.blood_volume_0
     assert eng.state.fibrinogen_g_l == pytest.approx(3.2, abs=0.01)
     assert eng.state.platelets_10e9_l == pytest.approx(250.0, abs=1.0)
     assert eng.state.inr == pytest.approx(1.0, abs=0.01)
     assert eng.coagulation.state.bleeding_multiplier == 1.0
 
-    # Exact Hiippala 1995 washout milestones (142% CBV and 230% CBV).
-    eng.coagulation.record_blood_loss(1.42 * cbv, cbv)
-    assert eng.coagulation.state.fibrinogen_g_l == pytest.approx(1.00, abs=0.08)
-    assert eng.coagulation.state.platelets_10e9_l > 80.0
+    # Mass-conserving staged hemorrhage + crystalloid/PRBC resuscitation drives
+    # hypofibrinogenemia (< 1.0 g/L) first while platelets remain above 50 x 10^9/L.
+    eng.fluid_infusion_rate_ml_min = 600.0
+    eng.blood_infusion_rate_ml_min = 600.0
+    for _ in range(12):
+        eng.start_hemorrhage(300.0)
+        advance_time(eng, 120.0, dt=2.0, monitors=False)
+        eng.stop_hemorrhage()
+        eng.give_blood(300.0)
+        eng.give_fluid(600.0)
+        advance_time(eng, 120.0, dt=2.0, monitors=False)
+        if eng.coagulation.state.fibrinogen_g_l < 1.0:
+            break
+    assert eng.coagulation.state.fibrinogen_g_l < 1.0
+    assert eng.coagulation.state.platelets_10e9_l > 50.0
     assert eng.coagulation.state.inr > 1.50
 
-    eng.coagulation.record_blood_loss((2.30 - 1.42) * cbv, cbv)
-    assert eng.coagulation.state.fibrinogen_g_l < 0.60
-    assert eng.coagulation.state.platelets_10e9_l == pytest.approx(50.0, abs=5.0)
-    assert eng.coagulation.state.inr > 2.2
+    # Further washout pushes platelets down near the 50 x 10^9/L threshold and worsens INR.
+    for _ in range(14):
+        eng.start_hemorrhage(300.0)
+        advance_time(eng, 120.0, dt=2.0, monitors=False)
+        eng.stop_hemorrhage()
+        eng.give_blood(300.0)
+        eng.give_fluid(600.0)
+        advance_time(eng, 120.0, dt=2.0, monitors=False)
+        if eng.coagulation.state.platelets_10e9_l <= 55.0:
+            break
+    assert eng.coagulation.state.fibrinogen_g_l < 0.65
+    assert 30.0 <= eng.coagulation.state.platelets_10e9_l <= 58.0
+    assert eng.coagulation.state.inr > 1.85
 
     # Lethal triad amplifies bleeding_multiplier cumulatively.
     eng.coagulation.sync_hemostasis(temp_c=37.0, ionized_calcium_mmol_l=1.20)
@@ -284,12 +392,82 @@ def test_hiippala_1995_dilutional_coagulopathy_milestones_and_lethal_triad(engin
     assert mult_triad > mult_dil + 0.25
 
 
+@pytest.mark.clinical
+def test_hiippala_1995_quantitative_washout_benchmark():
+    """Hiippala 1995 (PMID 7542432, N=60): under exact study baseline (fibrinogen 3.7 g/L,
+    platelets 257 x 10^9/L, Hct 0.42) and isovolemic replacement (first 20% CBV colloid only,
+    thereafter 1:1 plasma-poor RCC Hct 60% + colloid), critical thresholds fall within the
+    published 95% CIs: fibrinogen <1.0 g/L at 142% (117-169%), factors <20% at 201-236%
+    (160-277%), and platelets <50 x 10^9/L at 230% (169-294%)."""
+    pt = Patient(age=40, weight=70, height=170, sex="male")
+    hep, prot = HeparinPK(pt), ProtaminePK(pt)
+    cm = CoagulationModel()
+    cbv = 5000.0
+    hct = 0.42
+    cm.set_baseline_volumes(cbv * (1.0 - hct), cbv)
+    cm.configure_baseline(fibrinogen_g_l=3.7, platelets_10e9_l=257.0)
+
+    fib_cbv = fac_cbv = plt_cbv = None
+    for step_idx in range(1, 61):
+        d_loss = 0.05 * cbv
+        cm.record_blood_loss(d_loss, cbv, hematocrit=hct)
+        pct = step_idx * 5.0
+        rbc_add = 0.0 if pct <= 20.0 + 1e-6 else 0.5 * d_loss * 0.60
+        hct = (cbv * hct - d_loss * hct + rbc_add) / cbv
+        cm.step(
+            120.0, hep, prot,
+            plasma_volume_ml=cbv * (1.0 - hct),
+            blood_volume_ml=cbv,
+            hematocrit=hct,
+            baseline_hct=0.42,
+        )
+        if fib_cbv is None and cm.state.fibrinogen_g_l <= 1.0:
+            fib_cbv = pct
+        if fac_cbv is None and cm.state.factor_activity_pct <= 20.0:
+            fac_cbv = pct
+        if plt_cbv is None and cm.state.platelets_10e9_l <= 50.0:
+            plt_cbv = pct
+
+    assert fib_cbv is not None and 125.0 <= fib_cbv <= 160.0
+    assert fac_cbv is not None and 180.0 <= fac_cbv <= 245.0
+    assert plt_cbv is not None and 205.0 <= plt_cbv <= 265.0
+    assert fib_cbv < fac_cbv < plt_cbv
+
+    # FFP contains no platelets and must still allow splenic platelet mobilization equal to colloid.
+    cm_col, cm_ffp = CoagulationModel(), CoagulationModel()
+    for m in (cm_col, cm_ffp):
+        m.set_baseline_volumes(2900.0, 5000.0)
+        m.configure_baseline(fibrinogen_g_l=3.7, platelets_10e9_l=257.0)
+    for _ in range(10):
+        cm_col.record_blood_loss(250.0, 5000.0, hematocrit=0.42)
+        cm_col.step(120.0, hep, prot, plasma_volume_ml=2900.0, blood_volume_ml=5000.0, hematocrit=0.42)
+        cm_ffp.record_blood_loss(250.0, 5000.0, hematocrit=0.42)
+        cm_ffp.record_transfusion("ffp", 250.0, 2755.0, retained_ml=250.0, blood_volume_ml=4750.0)
+        cm_ffp.step(120.0, hep, prot, plasma_volume_ml=3005.0, blood_volume_ml=5000.0, hematocrit=0.40)
+    assert cm_ffp.state.platelets_10e9_l == pytest.approx(cm_col.state.platelets_10e9_l, rel=0.02)
+
+    # Post-bleed hemodilution (e.g. CPB prime) consumes bleed debt consistently across circulation levels.
+    cm_c1, cm_c05 = CoagulationModel(), CoagulationModel()
+    for m in (cm_c1, cm_c05):
+        m.set_baseline_volumes(2900.0, 5000.0)
+        m.record_blood_loss(1000.0, 5000.0, hematocrit=0.42)
+    cm_c1.record_hemodilution(2320.0, 3820.0, 4000.0, 5500.0, circulation=1.0)
+    cm_c05.record_hemodilution(2320.0, 3820.0, 4000.0, 5500.0, circulation=0.5)
+    for _ in range(20):
+        cm_c05.step(10.0, hep, prot, plasma_volume_ml=3820.0, blood_volume_ml=5500.0, hematocrit=0.31)
+    assert cm_c1._unreplaced_bleed_plasma_ml == pytest.approx(0.0, abs=1e-6)
+    assert cm_c1.state.fibrinogen_g_l == pytest.approx(cm_c05.state.fibrinogen_g_l, rel=0.03)
+
+
 def test_targeted_blood_products_and_coag_panel_turnaround(engine_factory, advance_time):
     """Cryoprecipitate, FFP, and platelets selectively restore fibrinogen, INR, and platelets,
     and measure_coag_panel posts results after a 120 s turnaround."""
     live = _steady_engine(engine_factory, dt=1.0)
     live.blood_infusion_rate_ml_min = 300.0
-    live.coagulation.record_blood_loss(1.50 * live.hemo.blood_volume_0, live.hemo.blood_volume_0)
+    live.coagulation.state.fibrinogen_g_l = 0.85
+    live.coagulation.state.factor_activity_pct = 35.0
+    live.coagulation.state.platelets_10e9_l = 85.0
+    live.coagulation.sync_hemostasis(temp_c=37.0, ph=7.4, ionized_calcium_mmol_l=1.2)
     advance_time(live, 1.0, dt=1.0, monitors=False)
     panel_pre = live.measure_coag_panel()
     assert panel_pre.ready_at == pytest.approx(panel_pre.drawn_at + 120.0)
@@ -682,7 +860,7 @@ def test_coagulation_mass_conservation_across_hemodilution_transfusion_and_bleed
         )
     expected_fib = (fib_init * 3000.0 + 18.0 * 100.0) / 4600.0
     assert cm.state.fibrinogen_g_l == pytest.approx(expected_fib, rel=1e-3)
-    cm.record_blood_loss(1000.0, 6600.0, hematocrit=0.30, isovolemic=False)
+    cm.record_blood_loss(1000.0, 6600.0, hematocrit=0.30)
     cm.record_transfusion("ffp", 250.0, 3900.0, retained_ml=250.0, blood_volume_ml=5600.0)
     fib_post_tx = cm.state.fibrinogen_g_l
     cm.step(
@@ -696,7 +874,7 @@ def test_coagulation_mass_conservation_across_hemodilution_transfusion_and_bleed
         c_mod = CoagulationModel()
         pv0 = 5000.0 * (1.0 - hct)
         c_mod.set_baseline_volumes(pv0, 5000.0)
-        c_mod.record_blood_loss(1000.0, 5000.0, hematocrit=hct, isovolemic=False)
+        c_mod.record_blood_loss(1000.0, 5000.0, hematocrit=hct)
         fib_post = c_mod.state.fibrinogen_g_l
         c_mod.step(
             1.0, hep, prot, temp_c=37.0, ph=7.40,

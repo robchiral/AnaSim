@@ -51,6 +51,14 @@ def _stretch(wide: float) -> float:
     return 1.0 + (_MAX_STRETCH - 1.0) * wide
 
 
+def atrial_standstill_factor(hyperkalemia_block: float, magnesium_block: float) -> float:
+    """Fraction (0-1) of atrial electrical/mechanical activity surviving hyperkalemia and hypermagnesemia."""
+    return (
+        (1.0 - clamp01(hyperkalemia_block / 0.4))
+        * (1.0 - clamp01((magnesium_block - 0.55) / 0.40))
+    )
+
+
 def _t_wave(
     preceding_rr_s: float,
     wide: float,
@@ -339,11 +347,7 @@ class ECGMonitor:
             if rhythm_type == RhythmType.VTACH or ica_safe >= 1.10
             else min(0.16, 0.090 * (1.10 - ica_safe))
         )
-        p_scale = (
-            (1.0 - _ramp(conduction_failure, _P_FADE))
-            * (1.0 - clamp01(hyperk / 0.4))
-            * (1.0 - clamp01((mg - 0.55) / 0.40))
-        )
+        p_scale = (1.0 - _ramp(conduction_failure, _P_FADE)) * atrial_standstill_factor(hyperk, mg)
         has_atrial_spike = any(-0.26 <= off <= -0.18 for off in pacing_spikes)
         has_ventricular_spike = any(-0.14 <= off <= -0.05 for off in pacing_spikes)
         if paced_wide_qrs and not has_atrial_spike:
@@ -474,12 +478,6 @@ class ECGMonitor:
         self._tp_gap_end = next_min_t
         self._spike_times = spike_times
 
-    def vulnerable(self, cycle: CardiacCycleSample) -> bool:
-        """Whether an unsynchronized discharge falls around this beat's T peak."""
-        return (cycle.organized and cycle.rhythm_type == self._rhythm
-                and self._vulnerable_window is not None
-                and self._vulnerable_window[0] <= cycle.elapsed_s <= self._vulnerable_window[1])
-
     def invalidate_cached_window(self) -> None:
         """Clear cached waveform-derived T-wave vulnerability window (used on lightweight steps)."""
         self._rhythm = None
@@ -487,6 +485,17 @@ class ECGMonitor:
         self._vulnerable_key = None
         self._adeno_p_elapsed_s = None
         self._dissoc_p_elapsed_s = None
+
+    @staticmethod
+    def _resolve_adeno_p_hr(atrial_hr: float | None, rr_interval_s: float) -> float:
+        if atrial_hr is not None:
+            if not math.isfinite(atrial_hr) or atrial_hr <= 0.0:
+                return 0.0
+            return 20.0 if atrial_hr < 20.0 else (260.0 if atrial_hr > 260.0 else atrial_hr)
+        if rr_interval_s > 0.0 and math.isfinite(rr_interval_s):
+            raw_hr = 60.0 / rr_interval_s
+            return 30.0 if raw_hr < 30.0 else (200.0 if raw_hr > 200.0 else raw_hr)
+        return 60.0
 
     def _adeno_p_wave_mv(
         self,
@@ -497,12 +506,9 @@ class ECGMonitor:
         magnesium_block: float,
     ) -> float:
         """Evaluate non-conducted Gaussian P wave during adenosine complete AV block."""
-        hyperk = clamp01(hyperkalemia_block)
-        mg = clamp01(magnesium_block)
         p_scale = (
             (1.0 - _ramp(conduction_failure, _P_FADE))
-            * (1.0 - clamp01(hyperk / 0.4))
-            * (1.0 - clamp01((mg - 0.55) / 0.40))
+            * atrial_standstill_factor(clamp01(hyperkalemia_block), clamp01(magnesium_block))
         )
         if p_scale <= 0.0:
             return 0.0
@@ -510,6 +516,48 @@ class ECGMonitor:
         if -0.15 < d < 0.15:
             return 0.08 * self._lead_gains[0] * p_scale * _EXP(-0.5 * (d / 0.030) ** 2)
         return 0.0
+
+    def _eval_dissociated_p_wave(
+        self,
+        rhythm_type: RhythmType,
+        paced_wide_qrs: bool,
+        pacing_spikes: tuple[float, ...],
+        sodium_block: float,
+        magnesium_block: float,
+        atrial_hr: float | None,
+        conduction_failure: float,
+        hyperkalemia_block: float,
+        *,
+        dt: float | None,
+    ) -> float:
+        """Evaluate (and when dt is provided, advance) independent sinus P waves during VVI/VOO pacing."""
+        if not (
+            paced_wide_qrs
+            and rhythm_type in (RhythmType.SINUS, RhythmType.SINUS_BRADY)
+            and not any(-0.26 <= off <= -0.18 for off in pacing_spikes)
+            and sodium_block < SILENT_BLOCK
+            and magnesium_block < SILENT_BLOCK
+            and atrial_hr is not None
+            and math.isfinite(atrial_hr)
+            and atrial_hr > 0.0
+        ):
+            if dt is not None:
+                self._dissoc_p_elapsed_s = None
+            return 0.0
+        p_hr = 20.0 if atrial_hr < 20.0 else (260.0 if atrial_hr > 260.0 else atrial_hr)
+        p_period = 60.0 / p_hr
+        if dt is None:
+            if self._dissoc_p_elapsed_s is None:
+                return 0.0
+            phase = self._dissoc_p_elapsed_s % p_period
+        else:
+            phase = (
+                min(0.285, 0.5 * p_period)
+                if self._dissoc_p_elapsed_s is None
+                else (self._dissoc_p_elapsed_s + dt) % p_period
+            )
+            self._dissoc_p_elapsed_s = phase
+        return self._adeno_p_wave_mv(phase, p_period, conduction_failure, hyperkalemia_block, magnesium_block)
 
     def vulnerable_for_state(
         self,
@@ -689,16 +737,7 @@ class ECGMonitor:
                 # Adenosine blocks the AV-node N-zone while preserving atrial depolarization,
                 # so regular non-conducted P waves march through ventricular standstill
                 # (Belardinelli 1989; DiMarco 1983, 1985; Favale 1985; Rankin 1989; Glatter 1999).
-                if atrial_hr is not None:
-                    if not math.isfinite(atrial_hr) or atrial_hr <= 0.0:
-                        p_hr = 0.0
-                    else:
-                        p_hr = 20.0 if atrial_hr < 20.0 else (260.0 if atrial_hr > 260.0 else atrial_hr)
-                elif rr_interval_s > 0.0 and math.isfinite(rr_interval_s):
-                    raw_hr = 60.0 / rr_interval_s
-                    p_hr = 30.0 if raw_hr < 30.0 else (200.0 if raw_hr > 200.0 else raw_hr)
-                else:
-                    p_hr = 60.0
+                p_hr = self._resolve_adeno_p_hr(atrial_hr, rr_interval_s)
                 if p_hr <= 0.0:
                     self._adeno_p_elapsed_s = None
                     if shock_spike is not None:
@@ -815,26 +854,11 @@ class ECGMonitor:
             self._dissoc_p_elapsed_s = None
             f_amplitude = 0.05 * self._lead_gains[0] * (1.0 + 0.4 * self._f_envelope.step(dt, self.rng))
             val += f_amplitude * self._f_wave.step(dt, self.rng)
-        elif (
-            paced_wide_qrs
-            and rhythm_type in (RhythmType.SINUS, RhythmType.SINUS_BRADY)
-            and not any(-0.26 <= off <= -0.18 for off in pacing_spikes)
-            and sodium_block < SILENT_BLOCK
-            and magnesium_block < SILENT_BLOCK
-            and atrial_hr is not None
-            and math.isfinite(atrial_hr)
-            and atrial_hr > 0.0
-        ):
+        elif paced_wide_qrs:
             # Ventricular-only pacing (VVI/VOO) preserves intrinsic sinus P waves marching independently (AV dissociation).
-            p_hr = 20.0 if atrial_hr < 20.0 else (260.0 if atrial_hr > 260.0 else atrial_hr)
-            p_period = 60.0 / p_hr
-            if self._dissoc_p_elapsed_s is None:
-                self._dissoc_p_elapsed_s = min(0.285, 0.5 * p_period)
-            else:
-                self._dissoc_p_elapsed_s = (self._dissoc_p_elapsed_s + dt) % p_period
-            val += self._adeno_p_wave_mv(
-                self._dissoc_p_elapsed_s, p_period,
-                conduction_failure, hyperkalemia_block, magnesium_block,
+            val += self._eval_dissociated_p_wave(
+                rhythm_type, paced_wide_qrs, pacing_spikes, sodium_block, magnesium_block,
+                atrial_hr, conduction_failure, hyperkalemia_block, dt=dt,
             )
         else:
             self._dissoc_p_elapsed_s = None
@@ -869,15 +893,9 @@ class ECGMonitor:
                 and magnesium_block < SILENT_BLOCK
                 and self._adeno_p_elapsed_s is not None
             ):
-                if atrial_hr is not None:
-                    if not math.isfinite(atrial_hr) or atrial_hr <= 0.0:
-                        return 0.0
-                    p_hr = 20.0 if atrial_hr < 20.0 else (260.0 if atrial_hr > 260.0 else atrial_hr)
-                elif cycle.rr_interval_s > 0.0 and math.isfinite(cycle.rr_interval_s):
-                    raw_hr = 60.0 / cycle.rr_interval_s
-                    p_hr = 30.0 if raw_hr < 30.0 else (200.0 if raw_hr > 200.0 else raw_hr)
-                else:
-                    p_hr = 60.0
+                p_hr = self._resolve_adeno_p_hr(atrial_hr, cycle.rr_interval_s)
+                if p_hr <= 0.0:
+                    return 0.0
                 p_period = 60.0 / p_hr
                 return float(self._adeno_p_wave_mv(
                     self._adeno_p_elapsed_s % p_period,
@@ -890,11 +908,12 @@ class ECGMonitor:
         spikes = tuple(pacing_spikes) if pacing_spikes else ()
         self._last_paced_wide = bool(paced_wide_qrs)
         self._last_pacing_spikes = spikes
+        cond_safe = clamp_finite(conduction_failure, 0.0, 1.0, 0.0)
         self._place_beats_raw(
             False,
             cycle.rr_interval_s,
             rhythm_type,
-            clamp_finite(conduction_failure, 0.0, 1.0, 0.0),
+            cond_safe,
             sodium_block,
             potassium,
             hyperkalemia_block,
@@ -924,25 +943,10 @@ class ECGMonitor:
             total_st_mv = safe_st + self._hypok_st_mv
             if total_st_mv > 0.0:
                 val -= total_st_mv * self._st_scale * self._st_profile(elapsed_s)
-        if (
-            paced_wide_qrs
-            and rhythm_type in (RhythmType.SINUS, RhythmType.SINUS_BRADY)
-            and not any(-0.26 <= off <= -0.18 for off in spikes)
-            and sodium_block < SILENT_BLOCK
-            and magnesium_block < SILENT_BLOCK
-            and self._dissoc_p_elapsed_s is not None
-            and atrial_hr is not None
-            and math.isfinite(atrial_hr)
-            and atrial_hr > 0.0
-        ):
-            p_hr = 20.0 if atrial_hr < 20.0 else (260.0 if atrial_hr > 260.0 else atrial_hr)
-            p_period = 60.0 / p_hr
-            val += self._adeno_p_wave_mv(
-                self._dissoc_p_elapsed_s % p_period,
-                p_period,
-                clamp_finite(conduction_failure, 0.0, 1.0, 0.0),
-                hyperkalemia_block,
-                magnesium_block,
+        if paced_wide_qrs:
+            val += self._eval_dissociated_p_wave(
+                rhythm_type, paced_wide_qrs, spikes, sodium_block, magnesium_block,
+                atrial_hr, cond_safe, hyperkalemia_block, dt=None,
             )
         return float(val)
 

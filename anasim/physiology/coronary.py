@@ -11,12 +11,21 @@ from .resuscitation import COMPRESSION_DUTY
 # whereas prolonged arrest-level depletion recovers over about a minute (Weisfeldt and Becker 2002).
 REPERFUSION_FAST_TAU_S = 3.5
 REPERFUSION_SLOW_TAU_S = 60.0
-# Countershocks transiently depress stroke volume by ~10-15%, resolving over a
-# few minutes of coronary perfusion (calibrated from 27-34 J ICD shocks in Tokano 1998).
+# Countershocks transiently depress stroke volume by ~10-15%, developing over
+# seconds and resolving over a few minutes of coronary perfusion (calibrated
+# from 27-34 J ICD shocks in Tokano 1998: 20 +/- 11 s nadir, resolved by 4 min).
 SHOCK_STUN_PER_200J = 0.12
 SHOCK_STUN_MAX = 0.25
+SHOCK_STUN_ON_TAU_S = 3.5
 SHOCK_STUN_BASE_TAU_S = 90.0
 SHOCK_STUN_ISCHEMIC_TAU_S = 300.0
+# Reversible post-ischemic myocardial stunning persists after ST/coronary-flow
+# normalization following brief severe ischemia without infarction (canine 5- and
+# 15-min coronary occlusion in Heyndrickx 1975: ST resolves <1 min, global LVEDP
+# 15-30 min, regional contractility 2-6+ h; intraoperative teaching calibration).
+ISCHEMIC_STUN_MAX = 0.22
+ISCHEMIC_STUN_ON_TAU_S = 240.0
+ISCHEMIC_STUN_OFF_TAU_S = 900.0
 # Session-permanent ischemic injury builds up over about 7 minutes once the
 # energy reserve is exhausted (calibration; reversible post-arrest stunning in Laurent 2002).
 INJURY_TIME_S = 420.0
@@ -80,7 +89,9 @@ class CoronaryModel:
         self._supply_scale = reserve_val / (reference_cpp * self._diastolic_fraction(hr_val) * 13.5)
         self.supply_demand_ratio = reserve_val * (hb_val / 13.5)
         self.ischemia = clamp01(1.0 - self.supply_demand_ratio)
+        self.ischemic_stunning = 0.0
         self.shock_stunning = 0.0
+        self._shock_stun_load = 0.0
         self._shock_stun_tau_s = SHOCK_STUN_BASE_TAU_S
         self.energy_reserve = 1.0
         self.energy_failure = 0.0
@@ -89,24 +100,29 @@ class CoronaryModel:
     def reset_injury_state(self) -> None:
         """Clear transient ischemic and shock-stunning accumulators after hidden settle."""
         self.ischemia = 0.0
+        self.ischemic_stunning = 0.0
         self.shock_stunning = 0.0
+        self._shock_stun_load = 0.0
+        self._shock_stun_tau_s = SHOCK_STUN_BASE_TAU_S
         self.injury = 0.0
         self.energy_reserve = 1.0
         self.energy_failure = 0.0
 
     def apply_shock(self, energy_j: float = 200.0) -> None:
-        """Apply transient contractile stunning from a countershock (Tokano 1998)."""
+        """Queue transient contractile stunning from a countershock (Tokano 1998)."""
         if not math.isfinite(energy_j) or energy_j <= 0.0:
             return
         scale = clamp(energy_j / 200.0, 0.0, 2.0)
         if scale <= 0.0:
             return
         tau = SHOCK_STUN_BASE_TAU_S + (SHOCK_STUN_ISCHEMIC_TAU_S - SHOCK_STUN_BASE_TAU_S) * self.ischemia
-        prev = self.shock_stunning
-        new_stun = min(SHOCK_STUN_MAX, 1.0 - (1.0 - prev) * (1.0 - SHOCK_STUN_PER_200J * scale))
-        if new_stun > 0.0:
-            self._shock_stun_tau_s = (prev * self._shock_stun_tau_s + (new_stun - prev) * tau) / new_stun
-        self.shock_stunning = new_stun
+        prev_eff = min(SHOCK_STUN_MAX, self.shock_stunning + self._shock_stun_load)
+        new_eff = min(SHOCK_STUN_MAX, 1.0 - (1.0 - prev_eff) * (1.0 - SHOCK_STUN_PER_200J * scale))
+        delta_load = max(0.0, new_eff - prev_eff)
+        if delta_load > 0.0:
+            prev_mass = self.shock_stunning + self._shock_stun_load
+            self._shock_stun_tau_s = (prev_mass * self._shock_stun_tau_s + delta_load * tau) / (prev_mass + delta_load)
+            self._shock_stun_load += delta_load
 
     @staticmethod
     def _zero_flow_pressure(sbp_mmhg: float, lap: float, venous_pressure: float = 0.0) -> float:
@@ -228,10 +244,11 @@ class CoronaryModel:
             np_w = clamp_finite(float(nonpulsatile_weight), 0.0, 1.0, 0.0)
         else:
             np_w = 1.0 if nonpulsatile_perfusion else 0.0
+        cpr_w = ecpr_w if ecpr_w is not None else (1.0 if compressions else 0.0)
         if aortic_cross_clamp:
             pressure = 0.0
             diastolic_fraction = 1.0
-        elif ecpr_w is None and compressions:
+        elif cpr_w >= 1.0:
             # Coronary flow occurs between compressions, against right-atrial/LA
             # back-pressure plus myocardial wall closing margin (~12.8 mmHg above resting CVP).
             back_pressure = max(lap, venous_pressure + 12.8, 20.0)
@@ -270,30 +287,26 @@ class CoronaryModel:
                     np_bp = beating_bp + pulseless_blend * max(0.0, pulseless_bp - beating_bp)
                     np_df = native_df
                 np_p = max(0.0, dbp_val - np_bp)
+                non_cpr_df = native_df + np_w * (np_df - native_df)
+                non_cpr_drive = native_p * native_df + np_w * (np_p * np_df - native_p * native_df)
             else:
-                np_df = native_df
-                np_p = native_p
-            if ecpr_w is not None:
+                non_cpr_df = native_df
+                non_cpr_drive = native_p * native_df
+            if cpr_w > 0.0:
                 # Smooth ECPR handoff between chest-compression back-pressure/duty and
                 # blended mechanical/native aortic-root perfusion.
                 cpr_bp = max(lap, venous_pressure + 12.8, 20.0)
                 cpr_df = 1.0 - COMPRESSION_DUTY
                 cpr_p = max(0.0, dbp_val - cpr_bp)
-                if np_w > 0.0:
-                    non_cpr_df = native_df + np_w * (np_df - native_df)
-                    non_cpr_drive = native_p * native_df + np_w * (np_p * np_df - native_p * native_df)
-                else:
-                    non_cpr_df = native_df
-                    non_cpr_drive = native_p * native_df
-                diastolic_fraction = non_cpr_df + ecpr_w * (cpr_df - non_cpr_df)
-                pressure = (non_cpr_drive + ecpr_w * (cpr_p * cpr_df - non_cpr_drive)) / max(1e-6, diastolic_fraction)
+                diastolic_fraction = non_cpr_df + cpr_w * (cpr_df - non_cpr_df)
+                pressure = (non_cpr_drive + cpr_w * (cpr_p * cpr_df - non_cpr_drive)) / max(1e-6, diastolic_fraction)
             elif np_w > 0.0:
-                diastolic_fraction = native_df + np_w * (np_df - native_df)
-                pressure = (native_p * native_df + np_w * (np_p * np_df - native_p * native_df)) / max(1e-6, diastolic_fraction)
+                diastolic_fraction = non_cpr_df
+                pressure = non_cpr_drive / max(1e-6, diastolic_fraction)
             else:
                 diastolic_fraction = native_df
                 pressure = native_p
-        stenosis_weight = 1.0 - ecpr_w if ecpr_w is not None else (0.0 if compressions else 1.0)
+        stenosis_weight = 1.0 - cpr_w
         epi_dil = clamp01(epicardial_dilation) if math.isfinite(epicardial_dilation) else 0.0
         micro_dil = clamp01(microvascular_dilation) if math.isfinite(microvascular_dilation) else 0.0
         adeno_dil = clamp01(adenosine_hyperemia) if math.isfinite(adenosine_hyperemia) else 0.0
@@ -396,10 +409,25 @@ class CoronaryModel:
                     )
                 tau = 15.0 if target > self.ischemia else tau_off
                 self.ischemia += (target - self.ischemia) * -math.expm1(-sub_dt / tau)
-            if self.shock_stunning > 0.0:
+            if self.shock_stunning > 0.0 or self._shock_stun_load > 0.0:
                 reperfusion = clamp01(self.supply_demand_ratio)
-                self.shock_stunning *= math.exp(-sub_dt * reperfusion / self._shock_stun_tau_s)
-                if self.shock_stunning < 1e-4:
+                k_on = 1.0 / SHOCK_STUN_ON_TAU_S
+                k_off = reperfusion / self._shock_stun_tau_s
+                exp_on = math.exp(-k_on * sub_dt)
+                exp_off = math.exp(-k_off * sub_dt)
+                load = self._shock_stun_load
+                if load > 0.0:
+                    if abs(k_on - k_off) < 1e-6:
+                        transfer = k_on * load * sub_dt * exp_on
+                    else:
+                        transfer = load * (k_on / (k_on - k_off)) * (exp_off - exp_on)
+                    self._shock_stun_load = load * exp_on
+                    if self._shock_stun_load < 1e-5:
+                        self._shock_stun_load = 0.0
+                else:
+                    transfer = 0.0
+                self.shock_stunning = min(SHOCK_STUN_MAX, self.shock_stunning * exp_off + transfer)
+                if self.shock_stunning < 1e-4 and self._shock_stun_load <= 0.0:
                     self.shock_stunning = 0.0
                     self._shock_stun_tau_s = SHOCK_STUN_BASE_TAU_S
             # Severe oxygen limitation from either cause first depletes an energy
@@ -449,6 +477,30 @@ class CoronaryModel:
                     self.energy_reserve = clamp01(r_next)
             if dt_exhaust > 0.0:
                 self.injury = min(1.0, self.injury + dt_exhaust * severity * depletion_scale / INJURY_TIME_S)
+            # Post-ischemic stunning builds in viable (non-infarcted) myocardium during
+            # severe ischemia (>0.25) in proportion to metabolic rate and resolves slowly
+            # upon aerobic reperfusion after rapid ST recovery (canine Heyndrickx 1975).
+            # Multiplicative cap keeps (1 - ischemic_stunning) * (1 - injury) monotonic
+            # as reversible stunning converts into permanent infarction.
+            stun_drive = clamp01((self.ischemia - 0.25) / 0.55)
+            stun_cap = (
+                (ISCHEMIC_STUN_MAX - self.injury) / max(1e-6, 1.0 - self.injury)
+                if self.injury < ISCHEMIC_STUN_MAX
+                else 0.0
+            )
+            stun_target = min(stun_cap, ISCHEMIC_STUN_MAX * stun_drive)
+            if stun_target > self.ischemic_stunning:
+                stun_on_tau = ISCHEMIC_STUN_ON_TAU_S / max(0.05, depletion_scale)
+                self.ischemic_stunning += (stun_target - self.ischemic_stunning) * -math.expm1(
+                    -sub_dt / stun_on_tau
+                )
+            elif self.ischemic_stunning > stun_cap:
+                self.ischemic_stunning = stun_cap
+            elif self.ischemic_stunning > 0.0 and self.supply_demand_ratio > 0.80:
+                reperf_gate = clamp01((self.supply_demand_ratio - 0.80) / 0.20)
+                self.ischemic_stunning *= math.exp(-sub_dt * reperf_gate / ISCHEMIC_STUN_OFF_TAU_S)
+                if self.ischemic_stunning < 1e-4:
+                    self.ischemic_stunning = 0.0
             if dt_exhaust > 0.0 and dt_exhaust < sub_dt:
                 dt_pre = sub_dt - dt_exhaust
                 if self.energy_failure != 0.0:

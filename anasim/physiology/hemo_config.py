@@ -131,7 +131,6 @@ class HemodynamicConfig:
     remi_vagal_c50: float = 3.8  # ng/mL remifentanil-equivalent
     slow_opioid_vagal_share: float = 0.45
     opioid_cv_saturation: float = 2.75  # ng/mL remifentanil equivalent
-    gamma_remi_tpr: float = 1.0
     # Direct opioid effects without propofol: no stroke-volume rise and
     # modest non-saturating HR component alongside central vagal bradycardia.
     sl_remi_hr: float = -0.015
@@ -224,10 +223,8 @@ class HemodynamicConfig:
     # Sub-additive L_p overlap when neuraxial sympathetic block and propofol/adjunct
     # central sympatholysis share splanchnic and lower-body venous capacitance.
     neuraxial_venous_overlap_p: float = 1.6
-    # Scales on midazolam's three cardiovascular routes (venous pooling added to propofol's,
-    # resting sympathetic depression, and arterial vascular sympatholysis).
+    # Scales on midazolam's cardiovascular routes (venous pooling and arterial vascular sympatholysis).
     midazolam_venous_scale: float = 1.0
-    midazolam_symp_scale: float = 1.0
     midazolam_vascular_scale: float = 1.0
     # Midazolam cardiovascular PD: flat at low premedication (10-80 ng/mL, Frölich 2011;
     # Samuelson 1981), saturating by 250-600 ng/mL (Sunzel 1988; Lebowitz 1982;
@@ -315,7 +312,6 @@ class HemodynamicConfig:
     # gives ~8% 150-min intraoperative excretion (Ewaldsson and Hahn 2005: 7-11%).
     crystalloid_renal_scale: float = 0.29
     colloid_retention_fraction: float = 0.80
-    blood_retention_fraction: float = 1.0
     donor_mchc_g_dl: float = 100.0 / 3.0  # Normal donor red cells; Hb = Hct / 0.03.
     # Interstitial fluid returns only while blood volume is below its 30% share.
     third_space_refill_tau_hr: float = 6.0
@@ -418,9 +414,13 @@ class HemodynamicConfig:
 
     anaphylaxis_hr_increase: float = 24.0  # bpm; direct H2/endogenous sympathetic drive
     anaphylaxis_svr_drop_wood: float = 10.0
+    # Rapid reversible venous capacitance pooling shifts stressed volume into
+    # unstressed venous beds before peak plasma escape (Nicolas 1984; Fisher 1986;
+    # Dewachter 2009); epinephrine alpha-1 venoconstriction partially recruits it.
+    anaphylaxis_pooling_fraction: float = 0.032
     # Fisher 1986 inferred plasma escape up to ~35% of blood volume within 10-15 min,
     # bounded asymptotically by interstitial pressure and capillary equilibrium.
-    anaphylaxis_leak_fraction_per_min: float = 0.036
+    anaphylaxis_leak_fraction_per_min: float = 0.038
     anaphylaxis_leak_cap_fraction: float = 0.40
     # Full anaphylaxis blunts catecholamine vascular/cardiac efficacy while
     # right-shifting non-epinephrine agonists (1 + 1.7 = 2.7-fold) without

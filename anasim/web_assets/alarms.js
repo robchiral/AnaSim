@@ -80,6 +80,20 @@ function isAlarmSuppressed(
   return false;
 }
 
+function alarmContext(active, controls) {
+  const rhythm = RHYTHM_ALARMS.find(([key]) => active[key]) ?? null;
+  const apnea = Boolean(alarmSide(active.Apnea));
+  const apneaBackup = Boolean(alarmSide(active.ApneaBackup));
+  const o2 = o2SupplyState(controls);
+  return {
+    rhythm,
+    apnea,
+    apneaBackup,
+    o2,
+    ctx: { rhythm: Boolean(rhythm), apnea, apneaBackup, o2Disconnected: o2.disconnected, o2Flowing: o2.flowing },
+  };
+}
+
 const EMPTY_TILES = new Map();
 
 // Active alarm signatures after applying banner suppression rules so hidden child
@@ -91,11 +105,7 @@ export function activeAlarmSignatures(alarms, { controls = null, vitals = null, 
   const o2Disconnected = controls ? controls.o2_connected === false : false;
   if (keys.length === 0 && !o2Disconnected) return new Map();
   const map = new Map();
-  const rhythm = Boolean(RHYTHM_ALARMS.find(([key]) => active[key]));
-  const apnea = Boolean(alarmSide(active.Apnea));
-  const apneaBackup = Boolean(alarmSide(active.ApneaBackup));
-  const o2 = o2SupplyState(controls);
-  const ctx = { rhythm, apnea, apneaBackup, o2Disconnected: o2.disconnected, o2Flowing: o2.flowing };
+  const { o2, ctx } = alarmContext(active, controls);
   for (const key of keys) {
     const side = alarmSide(active[key]);
     if (!side) continue;
@@ -125,14 +135,10 @@ export function describeAlarms(alarms, { controls = null, vitals = null, arteria
   }
   const messages = [];
   const add = (key, text, priority, technical = false, timer = "") => messages.push({ key, text, priority, technical, timer });
-  const rhythm = RHYTHM_ALARMS.find(([key]) => active[key]);
-  const apnea = Boolean(alarmSide(active.Apnea));
-  const apneaBackup = Boolean(alarmSide(active.ApneaBackup));
+  const { rhythm, apnea, o2, ctx } = alarmContext(active, controls);
   const desat = Boolean(active.SpO2Desat);
   const signalLost = vitals?.spo2 === null;
-  const o2 = o2SupplyState(controls);
   const o2Supply = Boolean(alarmSide(active.O2Supply));
-  const ctx = { rhythm: Boolean(rhythm), apnea, apneaBackup, o2Disconnected: o2.disconnected, o2Flowing: o2.flowing };
 
   if (rhythm) add(rhythm[0], rhythm[1], "high");
   if (apnea) add("Apnea", "APNEA", "high", false, minutesSeconds(vitals?.apnea_s ?? NaN));

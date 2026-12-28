@@ -288,6 +288,32 @@ class GasTransport:
         new_ph = 5.0 if ph_cur + ph_ch < 5.0 else (10.0 if ph_cur + ph_ch > 10.0 else ph_cur + ph_ch)
         return total_co2, base_ph, base_co2, content_ph, content_co2, ph_ch, new_ph
 
+    @staticmethod
+    def _advect_tracer_cn(
+        vals: list[float],
+        vp: float,
+        va: float,
+        vv: float,
+        flow: float,
+        pulmonary: float,
+        bypass: float,
+        inv_denom_v: float,
+        inv_denom: float,
+        bv: float,
+        ba: float,
+        venous_gain: float,
+        inv_cp_denom: float,
+    ) -> None:
+        v0, v1, v2 = vals[0], vals[1], vals[2]
+        rhs_a = va * v1 + pulmonary * (v0 - v1) + bypass * (v2 - v1)
+        av = (vv * v2 + flow * (v1 - v2)) * inv_denom_v
+        aa = (rhs_a + bypass * av) * inv_denom
+        vb = av + bv * aa
+        cp = (vp * v0 + pulmonary * (v2 - v0 + vb)) * inv_cp_denom
+        vals[0] = cp
+        vals[1] = aa + ba * cp
+        vals[2] = vb + venous_gain * cp
+
     def prepare(
         self,
         seconds: float,
@@ -386,23 +412,15 @@ class GasTransport:
                 if advect_base or advect_hb:
                     inv_cp_denom = 1.0 / (vp + pulmonary * (1.0 - venous_gain))
                     if advect_base:
-                        rhs_ba = va * ba0 + pulmonary * (bp - ba0) + bypass * (bv0 - ba0)
-                        av_b = (vv * bv0 + flow * (ba0 - bv0)) * inv_denom_v
-                        aa_b = (rhs_ba + bypass * av_b) * inv_denom
-                        vb_b = av_b + bv * aa_b
-                        cp = (vp * bp + pulmonary * (bv0 - bp + vb_b)) * inv_cp_denom
-                        b[0] = cp
-                        b[1] = aa_b + ba * cp
-                        b[2] = vb_b + venous_gain * cp
+                        self._advect_tracer_cn(
+                            b, vp, va, vv, flow, pulmonary, bypass,
+                            inv_denom_v, inv_denom, bv, ba, venous_gain, inv_cp_denom,
+                        )
                     if advect_hb:
-                        rhs_ha = va * ha0 + pulmonary * (hp0 - ha0) + bypass * (hv0 - ha0)
-                        av_h = (vv * hv0 + flow * (ha0 - hv0)) * inv_denom_v
-                        aa_h = (rhs_ha + bypass * av_h) * inv_denom
-                        vb_h = av_h + bv * aa_h
-                        hp = (vp * hp0 + pulmonary * (hv0 - hp0 + vb_h)) * inv_cp_denom
-                        h[0] = hp
-                        h[1] = aa_h + ba * hp
-                        h[2] = vb_h + venous_gain * hp
+                        self._advect_tracer_cn(
+                            h, vp, va, vv, flow, pulmonary, bypass,
+                            inv_denom_v, inv_denom, bv, ba, venous_gain, inv_cp_denom,
+                        )
         return carbon, oxygen, pulmonary
 
     def oxygen_blood(

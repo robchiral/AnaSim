@@ -351,7 +351,7 @@ def test_midazolam_sedates_more_with_age_and_potentiates_propofol(engine_factory
 
 
 @pytest.mark.clinical
-def test_fentanyl_depresses_breathing_and_accumulates(engine_factory, advance_time):
+def test_fentanyl_depresses_breathing_and_accumulates(engine_factory, advance_time, measure_decay):
     """Fentanyl acts as 0.82 times its concentration of remifentanil (isoflurane
     MAC reduction: McEwan 1993; Lang 1996). Hughes 1992: the half-time after an
     infusion depends on its duration.
@@ -370,7 +370,7 @@ def test_fentanyl_depresses_breathing_and_accumulates(engine_factory, advance_ti
     engine.enable_tci("fentanyl", 2.0)
     advance_time(engine, 15 * 60, dt=2.0, monitors=False)
     assert engine.prediction_model("fentanyl").state.ce == pytest.approx(2.0, rel=0.03)
-    short_half_time = engine.prediction_model("fentanyl").simulate_decay(max_seconds=7200)
+    short_half_time = measure_decay(engine.prediction_model("fentanyl"), max_seconds=7200)
 
     # Keep the short pump history in the engine. The three-hour accumulation
     # comparison only needs PK; long full-engine stability has its own test.
@@ -380,7 +380,7 @@ def test_fentanyl_depresses_breathing_and_accumulates(engine_factory, advance_ti
     for _ in range(180 * 60):
         pk.step(1.0, tci.step(2.0))
     assert pk.state.ce == pytest.approx(2.0, rel=0.03)
-    long_half_time = pk.simulate_decay(max_seconds=7200)
+    long_half_time = measure_decay(pk, max_seconds=7200)
     assert long_half_time > 3.0 * short_half_time
     assert long_half_time > 60.0
 
@@ -1129,6 +1129,10 @@ def test_remimazolam_induction_hemodynamics_bis_thermoregulation_and_hepatic_pk(
     assert rmz.state.map > prop.state.map + 2.0
     assert rmz.state.bis > prop.state.bis + 5.0
     assert rmz.thermal.vasoconstriction_threshold() > prop.thermal.vasoconstriction_threshold() + 0.25
+    # Yarimizu 2026 (n=50): surgical remimazolam matches propofol resting VO2/VCO2 suppression
+    # (~17-20% metabolic reduction) despite preserving higher vasoconstriction threshold.
+    assert rmz.thermal.metabolic_factor == pytest.approx(prop.thermal.metabolic_factor, abs=0.04)
+    assert rmz.thermal.metabolic_factor <= 0.85
 
     # 3. Stöhr 2021: hepatic impairment raises remimazolam exposure and slows washout; renal dysfunction does not.
     ces = {}

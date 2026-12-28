@@ -426,6 +426,49 @@ def test_hypothermic_cpb_suppresses_and_rewarming_rebounds_insulin_lehot_1992(en
 
 
 @pytest.mark.clinical
+def test_kuntschen_1985_1986_hypothermic_cpb_egp_insulin_and_clamp_ir():
+    """Kuntschen 1985 and 1986: 28 C hypothermic CPB blocks hyperglycemia-stimulated insulin
+    release and suppresses hepatic EGP (flattening glucose-free BG and accelerating early
+    0.5 g/kg glucose-prime clearance vs normothermia), then rebounds on rewarming; CPB
+    markedly lowers hyperinsulinemic-clamp peripheral disposal (2.6-2.8 vs 4.6-4.8 mg/kg/min)."""
+    from anasim.physiology.glucose import GlucoseModel
+
+    # 1. Hyperinsulinemic euglycemic clamp (~300 mU/L, BG 106 mg/dL): CPB adds peripheral IR.
+    gm_clamp = GlucoseModel(lean_mass_kg=56.0, ecf_l=14.0, age=55.0)
+    gir_pre = gm_clamp._compute_rd_mg_kg_min(
+        106.0, 300.0, epi_met=0.0, sepsis_severity=0.0, surg_stress=0.35, temp_q10=1.0, anesthetic_depth=0.8, cpb_ir=0.0,
+    )
+    gir_cpb = gm_clamp._compute_rd_mg_kg_min(
+        106.0, 300.0, epi_met=0.0, sepsis_severity=0.0, surg_stress=1.0, temp_q10=1.0, anesthetic_depth=0.8, cpb_ir=1.0,
+    )
+    assert gir_cpb < gir_pre * 0.65
+
+    # 2. 0.5 g/kg glucose prime under volatile CPB (Kuntschen 1986 Fig. 3): 28 C CPB blocks
+    # hyperglycemia-stimulated insulin secretion while suppressing hepatic EGP.
+    gm_norm = GlucoseModel(lean_mass_kg=56.0, ecf_l=14.0, age=55.0)
+    gm_hypo = GlucoseModel(lean_mass_kg=56.0, ecf_l=14.0, age=55.0)
+    for gm in (gm_norm, gm_hypo):
+        gm._standalone_glucose_mmol += (35.0 * 1000.0) / 180.156
+    for _ in range(45):
+        gm_norm.step(60.0, temp_c=37.0, cpb_active=True, mac_sevo=1.0, anesthetic_depth=0.8)
+        gm_hypo.step(60.0, temp_c=28.0, cpb_active=True, mac_sevo=1.0, anesthetic_depth=0.8)
+    assert gm_hypo.state.insulin_mu_l < gm_norm.state.insulin_mu_l * 0.40
+    assert gm_hypo.state.egp_mg_kg_min < gm_norm.state.egp_mg_kg_min * 0.45
+
+    # 3. Glucose-free 28 C CPB stays flatter during cooling than 37 C CPB, then rebounds on rewarming.
+    gf_norm = GlucoseModel(lean_mass_kg=56.0, ecf_l=14.0, age=55.0)
+    gf_hypo = GlucoseModel(lean_mass_kg=56.0, ecf_l=14.0, age=55.0)
+    for _ in range(50):
+        gf_norm.step(60.0, temp_c=37.0, cpb_active=True, anesthetic_depth=0.8)
+        gf_hypo.step(60.0, temp_c=28.0, cpb_active=True, anesthetic_depth=0.8)
+    bg_hypo_cool = gf_hypo.state.glucose_mg_dl
+    assert bg_hypo_cool < gf_norm.state.glucose_mg_dl - 12.0
+    for _ in range(50):
+        gf_hypo.step(60.0, temp_c=36.5, cpb_active=True, anesthetic_depth=0.8)
+    assert gf_hypo.state.glucose_mg_dl > bg_hypo_cool + 25.0
+
+
+@pytest.mark.clinical
 def test_t2d_impairs_insulin_glucose_disposal_kolterman_1981(engine_factory, advance_time):
     """Kolterman 1981: T2D reduces insulin-stimulated glucose disposal."""
     t2d = engine_factory(

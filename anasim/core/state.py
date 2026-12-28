@@ -123,13 +123,8 @@ class SimulationState:
     cpr_rate: float = 110.0  # /min
     cpr_depth_cm: float = 5.5  # cm
     cpr_recoil: float = 1.0  # Full decompression fraction, 0-1
-    shock_energy_j: float = 200.0  # Selected biphasic defibrillator energy, J
     pacing_mode: str = "off"
-    pacing_route: str = "transcutaneous"
-    pacing_rate: float = 70.0  # bpm
-    pacing_output_ma: float = 0.0  # mA
     pacing_capture: bool = False
-    pacing_threshold_ma: float = 55.0  # mA
 
     # Effect-site (ce) and plasma (cp) concentrations: propofol, remimazolam, etomidate,
     # ketamine, lidocaine, bupivacaine, ropivacaine, methylene_blue, amiodarone,
@@ -235,8 +230,6 @@ class SimulationState:
     hco3: float = 24.5  # Plasma bicarbonate, mmol/L.
     base_excess: float = 0.0  # Standard base excess, mmol/L.
     lactate: float = 0.9  # Plasma lactate, mmol/L.
-    acetate: float = 0.0  # Plasma acetate from balanced crystalloid (Plasma-Lyte), mmol/L.
-    gluconate: float = 0.0  # Plasma gluconate from balanced crystalloid (Plasma-Lyte), mmol/L.
     sodium: float = 140.0  # mmol/L
     potassium: float = 4.0  # mmol/L
     chloride: float = 104.0  # mmol/L
@@ -281,7 +274,6 @@ class SimulationState:
     nibp_dia: float = 80.0
     nibp_map: float = 93.3
     nibp_timestamp: float | None = None
-    nibp_interval_sec: float = 300.0
     nibp_is_cycling: bool = False
     nibp_measurement_failed: bool = False
     nibp_cuff_pressure: float = 0.0
@@ -334,9 +326,6 @@ class SimulationState:
     air_cylinder_psig: float = 1900.0
     n2o_cylinder_psig: float = 745.0
     o2_cylinder_l: float = 660.0
-    air_cylinder_l: float = 625.0
-    n2o_cylinder_l: float = 1590.0
-    o2_supply_source: str = "pipeline"
     vent_drive_gas_l_min: float = 0.0
     temp_c: float = 37.0
     bair_hugger_target: float = 0.0  # °C; 0 is off
@@ -372,16 +361,9 @@ class SimulationState:
     ecmo_co2_removal: float = 0.0  # STPD mL/min
     cpb_reservoir_ml: float = 0.0  # Open venous reservoir level, mL
     cpb_cross_clamp: bool = False
-    cpb_cardioplegia_protocol: str = "buckberg"
-    cpb_cardioplegia_route: str = "antegrade"
-    cpb_cardioplegia_active: bool = False
     cpb_cardioplegia_protection: float = 0.0
-    cpb_cardioplegia_redose_due_s: float = 0.0
     cpb_cs_pressure: float = 0.0  # Retrograde coronary sinus pressure, mmHg
     cpb_myocardial_temp_c: float = 37.0
-    ecmo_outlet_temp_c: float = 37.0  # Circuit heat-exchanger arterial outlet temperature, °C
-    ecmo_venous_suction_alarm: bool = False  # Closed-circuit venous cannula chatter / suction
-    ecmo_rewarm_gradient_alarm: bool = False  # Engelman 2015 rewarming outlet/gradient limit exceeded
     post_cpb_vasoplegia: float = 0.0  # Post-CPB SIRS/NO vasoplegia severity, 0-1
     upper_sao2: float = 98.0  # Upper-body / right-radial arterial saturation, %
     lower_sao2: float = 98.0  # Lower-body / femoral arterial saturation, %
@@ -397,7 +379,6 @@ class SimulationState:
 
     # Thoracic and embolic crisis telemetry.
     pneumothorax_pressure: float = 0.0  # Intrapleural tension above baseline, mmHg
-    pneumothorax_decompressed: bool = False
     pneumoperitoneum_iap: float = 0.0  # Intra-abdominal CO2 insufflation pressure, mmHg
     pe_obstruction: float = 0.0  # Pulmonary vascular obstruction from PE, 0-1
     vae_air_ml: float = 0.0  # Entrained intravascular air volume, mL
@@ -407,17 +388,13 @@ class SimulationState:
     isolated_lung: str = "none"  # none, left, right
     nondep_cpap_cmh2o: float = 0.0  # O2 CPAP applied to isolated non-dependent lung, cmH2O
     olv_shunt_fraction: float = 0.0  # Non-ventilated compartment shunt during OLV/mainstem, 0-0.80
-    tamponade_active: bool = False
     pericardial_volume_ml: float = 0.0  # Pericardial effusion volume, mL
     pericardial_pressure_mmhg: float = 0.0  # Intrapericardial pressure, mmHg
     pulsus_paradoxus_mmhg: float = 0.0  # Inspiratory SBP fall during spontaneous tamponade, mmHg
-    tamponade_drained: bool = False
 
     # Neuraxial anesthesia telemetry.
-    neuraxial_mode: str = "none"
     neuraxial_sensory_level: float = 0.0  # 0=None .. 11=T12 .. 22=T1 .. 27=C4 .. 30=Brainstem
     neuraxial_sensory_label: str = "None"
-    neuraxial_motor_label: str = "None"
     neuraxial_bromage: int = 0
     epidural_catheter: bool = False
     epidural_infusion_ml_hr: float = 0.0

@@ -182,6 +182,15 @@ class CardioplegiaController:
         self._dose_delivered_ml: float = 0.0
         self._dose_start_protection_window_s: float = self.protection_window_s
 
+    def _relax_myocardial_temp(
+        self, dt: float, core_temp_c: float, coronary_perfusion: float,
+    ) -> float:
+        core_t = clamp_finite(core_temp_c, 10.0, 44.0, self.myocardial_temp_c)
+        perf = clamp_finite(coronary_perfusion, 0.0, 1.0, 0.0)
+        rewarm_rate = perf / 30.0 + (1.0 - perf) / 1800.0
+        self.myocardial_temp_c += (core_t - self.myocardial_temp_c) * -math.expm1(-dt * rewarm_rate)
+        return core_t
+
     def step_myocardial_temperature(
         self,
         dt: float,
@@ -192,14 +201,27 @@ class CardioplegiaController:
         """Advance passive and coronary-perfused myocardial rewarming toward core temperature."""
         if not math.isfinite(dt) or dt <= 0.0:
             return self.myocardial_temp_c
-        core_t = clamp_finite(core_temp_c, 10.0, 44.0, self.myocardial_temp_c)
-        perf = clamp_finite(coronary_perfusion, 0.0, 1.0, 0.0)
-        rewarm_rate = perf / 30.0 + (1.0 - perf) / 1800.0
-        self.myocardial_temp_c += (core_t - self.myocardial_temp_c) * -math.expm1(-dt * rewarm_rate)
+        core_t = self._relax_myocardial_temp(dt, core_temp_c, coronary_perfusion)
         if abs(self.myocardial_temp_c - core_t) <= 0.01:
             self.myocardial_temp_c = core_t
             self.myocardial_temp_tracked = False
         return self.myocardial_temp_c
+
+    def on_unclamp(self, *, clear_reperfusion: bool = False) -> None:
+        """Clear active infusion/hold flags on cross-clamp release and reset clamp history once protection clears."""
+        self.stop_infusion()
+        self.manual_arrest_hold = False
+        self.breakthrough = False
+        if self.protection < 0.25:
+            self._arrest_achieved = False
+            self.doses_this_clamp = 0
+            self.had_antegrade_this_clamp = False
+            self.had_retrograde_this_clamp = False
+            if clear_reperfusion:
+                self.reperfusion_pending = False
+                self.last_protocol_used = ""
+        if self.protection <= 0.0:
+            self.time_since_dose_s = 0.0
 
     @staticmethod
     def recipe(protocol: str, phase: str) -> CardioplegiaRecipe:
@@ -324,16 +346,11 @@ class CardioplegiaController:
             return out
 
         if not cross_clamped:
-            self.stop_infusion()
-            self.manual_arrest_hold = False
-            self.breakthrough = False
             # Reperfusion washes out cardioplegic arrest and rewarms myocardium in proportion
             # to coronary perfusion; during unclamped zero-flow circulatory arrest (DHCA),
             # cardioplegia protection decays along the same metabolic window until washed out.
-            core_t = clamp(core_temp_c, 10.0, 44.0) if math.isfinite(core_temp_c) else self.myocardial_temp_c
             perf = clamp01(coronary_perfusion)
-            rewarm_rate = perf / 30.0 + (1.0 - perf) / 1800.0
-            self.myocardial_temp_c += (core_t - self.myocardial_temp_c) * -math.expm1(-dt * rewarm_rate)
+            self._relax_myocardial_temp(dt, core_temp_c, perf)
             if self.protection > 0.0:
                 self.time_since_dose_s += dt * (1.0 - perf)
                 intrinsic_decay = self._intrinsic_decay_rate(self._effective_protection_window_s())
@@ -341,15 +358,7 @@ class CardioplegiaController:
                 self.protection = max(0.0, self.protection * math.exp(-dt * washout_rate))
                 if self.protection < 1e-3:
                     self.protection = 0.0
-            if self.protection < 0.25:
-                self._arrest_achieved = False
-                self.doses_this_clamp = 0
-                self.had_antegrade_this_clamp = False
-                self.had_retrograde_this_clamp = False
-                self.reperfusion_pending = False
-                self.last_protocol_used = ""
-            if self.protection <= 0.0:
-                self.time_since_dose_s = 0.0
+            self.on_unclamp(clear_reperfusion=True)
             return out
 
         cad_severity = clamp01((2.5 - coronary_flow_reserve) / 1.5)
@@ -490,8 +499,7 @@ class CardioplegiaController:
         else:
             self.last_cs_pressure_mmhg = 0.0
             # Passive ambient/mediastinal equilibration continues under cross-clamp regardless of hold/protection.
-            core_t = clamp(core_temp_c, 10.0, 44.0) if math.isfinite(core_temp_c) else self.myocardial_temp_c
-            self.myocardial_temp_c += (core_t - self.myocardial_temp_c) * -math.expm1(-dt / 1800.0)
+            self._relax_myocardial_temp(dt, core_temp_c, 0.0)
             if not self.manual_arrest_hold and self.protection > 0.0:
                 self.time_since_dose_s += dt
                 decay_rate = self._intrinsic_decay_rate(self._effective_protection_window_s())

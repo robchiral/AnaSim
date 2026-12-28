@@ -130,6 +130,19 @@ class PneumothoraxModel:
         self.n2o_volume_l = 0.0
         self.severity_scale = 1.0
 
+    def _step_n2o_diffusion(self, alpha: float, n2o_ratio: float, f_n2o_blood: float) -> None:
+        """Equilibrate closed-space N2O toward Dalton equilibrium V_n2o_eq = V_air * F_N2O / (1 - F_N2O)."""
+        if alpha <= 0.0 or (self.air_volume_l <= 1e-5 and self.n2o_volume_l <= 1e-5):
+            return
+        target_n2o = self.air_volume_l * n2o_ratio
+        self.n2o_volume_l = clamp(
+            self.n2o_volume_l + (target_n2o - self.n2o_volume_l) * alpha,
+            0.0,
+            max(0.0, MAX_PLEURAL_VOLUME_L - self.air_volume_l),
+        )
+        if self.n2o_volume_l < 1e-5 and f_n2o_blood <= 1e-4:
+            self.n2o_volume_l = 0.0
+
     def step(
         self,
         dt: float,
@@ -174,6 +187,7 @@ class PneumothoraxModel:
         raw_blood_n2o = p_alv_n2o if p_art_n2o is None else p_art_n2o
         f_n2o_blood = clamp_finite(float(raw_blood_n2o), 0.0, 0.85, 0.0)
         circ = clamp_finite(float(circulation), 0.0, 1.0, 0.0)
+        n2o_ratio = f_n2o_blood / max(0.15, 1.0 - f_n2o_blood)
         if self.active:
             substeps = max(1, math.ceil(dt / 0.5))
             sub_dt = dt / substeps
@@ -185,7 +199,6 @@ class PneumothoraxModel:
                 else min(MAX_PLEURAL_PRESSURE_MMHG, max(0.0, peak_paw) * CMH2O_TO_MMHG)
             )
             n2o_alpha_sub = -math.expm1(-sub_dt * circ / N2O_PLEURAL_TAU_S) if circ > 0.0 else 0.0
-            n2o_ratio = f_n2o_blood / max(0.15, 1.0 - f_n2o_blood)
             for _ in range(substeps):
                 p_now = self.pleural_pressure_mmhg
                 driving = max(0.0, mean_paw + 0.5 * max(0.0, peep))
@@ -207,24 +220,7 @@ class PneumothoraxModel:
                     added = min(leak_l, headroom)
                     self.air_volume_l += added * (1.0 - f_n2o_alv)
                     self.n2o_volume_l += added * f_n2o_alv
-                if n2o_alpha_sub > 0.0 and (self.air_volume_l > 1e-5 or self.n2o_volume_l > 1e-5):
-                    target_n2o = self.air_volume_l * n2o_ratio
-                    self.n2o_volume_l = clamp(
-                        self.n2o_volume_l + (target_n2o - self.n2o_volume_l) * n2o_alpha_sub,
-                        0.0,
-                        max(0.0, MAX_PLEURAL_VOLUME_L - self.air_volume_l),
-                    )
-                    if self.n2o_volume_l < 1e-5 and f_n2o_blood <= 1e-4:
-                        self.n2o_volume_l = 0.0
-        elif circ > 0.0 and (self.air_volume_l > 1e-5 or self.n2o_volume_l > 1e-5):
-            # Blood-borne N2O diffuses into or out of closed pleural spaces toward Dalton equilibrium
-            # V_n2o_eq = V_air * F_art_N2O / (1 - F_art_N2O) (Eger and Saidman 1965); halts at zero circulation.
-            target_n2o = self.air_volume_l * f_n2o_blood / max(0.15, 1.0 - f_n2o_blood)
-            alpha = -math.expm1(-dt * circ / N2O_PLEURAL_TAU_S)
-            self.n2o_volume_l = clamp(
-                self.n2o_volume_l + (target_n2o - self.n2o_volume_l) * alpha,
-                0.0,
-                max(0.0, MAX_PLEURAL_VOLUME_L - self.air_volume_l),
-            )
-            if self.n2o_volume_l < 1e-5 and f_n2o_blood <= 1e-4:
-                self.n2o_volume_l = 0.0
+                self._step_n2o_diffusion(n2o_alpha_sub, n2o_ratio, f_n2o_blood)
+        elif circ > 0.0:
+            # Blood-borne N2O diffuses into or out of closed pleural spaces (Eger and Saidman 1965).
+            self._step_n2o_diffusion(-math.expm1(-dt * circ / N2O_PLEURAL_TAU_S), n2o_ratio, f_n2o_blood)

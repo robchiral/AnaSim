@@ -87,7 +87,7 @@ def test_r_on_t_risk_follows_rendered_t_wave_including_irregular_rr(rhythm, shoc
     for _ in range(400):
         sample = cycle.step(0.01, 80, rhythm)
         ecg.step(0.01, sample)
-        vulnerable = ecg.vulnerable(sample)
+        vulnerable = ecg.vulnerable_for_state(sample)
         outcome = shock_outcome(
             rhythm, synchronized=False, energy_failure=0, electrically_silent=False,
             vulnerable=vulnerable, antiarrhythmic=0, rng=shock_succeeds,
@@ -286,15 +286,22 @@ def test_r_on_t_upper_limit_of_vulnerability_gallagher_2008():
 
 
 def test_higher_shock_energy_increases_post_shock_stunning(engine_factory, advance_time):
-    """Higher delivered biphasic shock energy increases post-shock myocardial stunning and logs energy."""
+    """Higher delivered biphasic shock energy develops greater post-shock myocardial stunning
+    smoothly over seconds (without an instantaneous 0-ms drop) and logs energy."""
     low_e = engine_factory(start=True)
     high_e = engine_factory(start=True)
     low_e.charge_defibrillator(50.0)
     high_e.charge_defibrillator(360.0)
     advance_time(low_e, 7.0, dt=1.0, monitors=False)
     advance_time(high_e, 7.0, dt=1.0, monitors=False)
+    pre_map = high_e.state.map
     assert low_e.defibrillate(synchronized=False) == ShockResult.DELIVERED
     assert high_e.defibrillate(synchronized=False) == ShockResult.DELIVERED
+    # No instantaneous 0-ms pressure or contractility cliff on shock discharge.
+    assert high_e.hemo.coronary.shock_stunning == 0.0
+    assert high_e.state.map == pytest.approx(pre_map, abs=0.5)
+    advance_time(low_e, 12.0, dt=0.5, monitors=False)
+    advance_time(high_e, 12.0, dt=0.5, monitors=False)
     assert high_e.hemo.coronary.shock_stunning > low_e.hemo.coronary.shock_stunning * 3.0
     assert low_e.actions.since_case(ACTION_SHOCK)[0].amount == pytest.approx(50.0)
     assert high_e.actions.since_case(ACTION_SHOCK)[0].amount == pytest.approx(360.0)

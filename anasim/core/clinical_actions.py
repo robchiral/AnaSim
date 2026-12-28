@@ -358,7 +358,13 @@ def check_airway_removal(engine: SimulationEngine) -> ActionFeedback | None:
 
 
 def check_position_change(engine: SimulationEngine, position: str) -> ActionFeedback | None:
-    """Warn if positioning prone without a secured airway."""
+    """Block moving to sitting during active CPR and warn if positioning prone without a secured airway."""
+    if position == "sitting" and engine.hemo.compressions:
+        return ActionFeedback(
+            "sitting_cpr_blocked",
+            "Cannot move the patient into the sitting position while chest compressions are in progress; keep the patient supine during CPR.",
+            blocked=True,
+        )
     if position == "prone" and (
         engine.state.airway_mode not in (AirwayType.ETT, AirwayType.SGA, AirwayType.FONA)
         or engine.airway_crisis.esophageal_intubation
@@ -393,11 +399,9 @@ def check_pacing(
     *,
     mode: str | None = None,
     route: str | None = None,
-    rate_bpm: float | None = None,
     output_ma: float | None = None,
 ) -> ActionFeedback | None:
     """Warn on unsafe temporary pacing modes or awake transcutaneous capture."""
-    _ = rate_bpm
     pacer = engine.pacemaker
     eff_mode = (pacer.mode if mode is None else str(mode)).strip().lower()
     eff_route = (pacer.route if route is None else str(route)).strip().lower()
@@ -540,6 +544,13 @@ def check_shock(engine: SimulationEngine, *, synchronized: bool = False) -> Acti
 
 LAST_MAX_EPI_BOLUS_MCG_KG = 1.0
 LAST_MAX_EPI_RATE_MCG_KG_MIN = 0.25
+LAST_CONTRAINDICATED_DRUGS: tuple[str, ...] = (
+    "vaso", "esmolol", "labetalol", "nicardipine", "clevidipine",
+    "lidocaine", "bupivacaine", "ropivacaine", "flumazenil",
+)
+LAST_CONTRAINDICATED_INFUSIONS: tuple[str, ...] = (
+    "vaso", "esmolol", "nicardipine", "clevidipine", "lidocaine",
+)
 
 
 def is_high_dose_epi_in_last(
@@ -561,10 +572,17 @@ def is_high_dose_epi_in_last(
     return False
 
 
-def check_sugammadex_dose(engine: SimulationEngine, mg_per_kg: float) -> ActionFeedback | None:
-    """Return dose-selection feedback for sugammadex based on block depth and recovery status."""
-    if not math.isfinite(mg_per_kg) or mg_per_kg <= 0.0:
-        return None
+def _exceeds_ceiling(
+    current: float, added: float | None, limit: float, *, tol: float = 1e-6,
+) -> bool:
+    """Return whether a bolus addition or ongoing state meets/exceeds a cumulative safety ceiling."""
+    if added is not None:
+        return current + added > limit + tol
+    return current >= limit - tol
+
+
+def _rocuronium_block_status(engine: SimulationEngine) -> tuple[bool, float, float, int, bool]:
+    """Sync PK state and return (exposed, nmba_t1_pct, roc_tof, tof_count, developing)."""
     sync_pk_state(engine)
     roc_pk = engine.pk["roc"].state
     roc_exposed = (
@@ -578,22 +596,7 @@ def check_sugammadex_dose(engine: SimulationEngine, mg_per_kg: float) -> ActionF
         )
     )
     if not roc_exposed:
-        if nmba_twitch_fraction(engine) < 0.90 or engine.state.tof < 90.0:
-            return ActionFeedback(
-                "sugammadex_unnecessary",
-                "No residual rocuronium block remains; sugammadex does not reverse "
-                "depolarizing (succinylcholine) paralysis.",
-            )
-        if engine.state.twitch < 90.0:
-            return ActionFeedback(
-                "sugammadex_unnecessary",
-                "No residual rocuronium block remains; sugammadex does not reverse "
-                "non-steroidal neuromuscular weakness.",
-            )
-        return ActionFeedback(
-            "sugammadex_unnecessary",
-            "No rocuronium block is present; sugammadex is unnecessary.",
-        )
+        return False, 100.0, 100.0, 4, False
     nmj = engine.tof_pd
     muscle_sevo = nmj.nmj_mac_sevo
     muscle_n2o = nmj.nmj_mac_n2o
@@ -612,32 +615,52 @@ def check_sugammadex_dose(engine: SimulationEngine, mg_per_kg: float) -> ActionF
     )
     t1 = max(0.0, min(1.0, float(roc_t1)))
     ratio = max(0.0, min(1.0, float(roc_tof) / 100.0))
-    nmba_t1_pct = 100.0 * t1
+    tof_count = sum(1 for i in range(4) if t1 * (ratio ** (i / 3.0)) >= DETECTION_THRESHOLD)
     # During onset, plasma rocuronium can still drive T1 below the recovery threshold.
     developing = (
         roc_pk.c1 > ce_t1
         and nmj.twitch_block(roc_pk.c1, muscle_sevo, muscle_n2o) > 0.10
     )
-    tof_count = sum(1 for i in range(4) if t1 * (ratio ** (i / 3.0)) >= DETECTION_THRESHOLD)
+    return True, 100.0 * t1, roc_tof, tof_count, developing
+
+
+def _sugammadex_unnecessary_feedback(
+    engine: SimulationEngine, *, complete_msg: str,
+) -> ActionFeedback:
+    if nmba_twitch_fraction(engine) < 0.90 or engine.state.tof < 90.0:
+        msg = (
+            "No residual rocuronium block remains; sugammadex does not reverse "
+            "depolarizing (succinylcholine) paralysis."
+        )
+    elif engine.state.twitch < 90.0:
+        msg = (
+            "No residual rocuronium block remains; sugammadex does not reverse "
+            "non-steroidal neuromuscular weakness."
+        )
+    else:
+        msg = complete_msg
+    return ActionFeedback("sugammadex_unnecessary", msg)
+
+
+def check_sugammadex_dose(engine: SimulationEngine, mg_per_kg: float) -> ActionFeedback | None:
+    """Return dose-selection feedback for sugammadex based on block depth and recovery status."""
+    if not math.isfinite(mg_per_kg) or mg_per_kg <= 0.0:
+        return None
+    roc_exposed, nmba_t1_pct, roc_tof, tof_count, developing = _rocuronium_block_status(engine)
+    if not roc_exposed:
+        return _sugammadex_unnecessary_feedback(
+            engine, complete_msg="No rocuronium block is present; sugammadex is unnecessary.",
+        )
     if developing and tof_count >= 2:
         return None
     if nmba_t1_pct >= 90.0 and roc_tof >= 90.0:
-        if nmba_twitch_fraction(engine) < 0.90 or engine.state.tof < 90.0:
-            msg = (
-                "No residual rocuronium block remains; sugammadex does not reverse "
-                "depolarizing (succinylcholine) paralysis."
-            )
-        elif engine.state.twitch < 90.0:
-            msg = (
-                "No residual rocuronium block remains; sugammadex does not reverse "
-                "non-steroidal neuromuscular weakness."
-            )
-        else:
-            msg = (
+        return _sugammadex_unnecessary_feedback(
+            engine,
+            complete_msg=(
                 "Neuromuscular recovery is already complete (TOF ratio ≥ 90%); "
                 "additional sugammadex is unnecessary."
-            )
-        return ActionFeedback("sugammadex_unnecessary", msg)
+            ),
+        )
     if tof_count < 2:
         recent_mg = sum(
             r.amount
@@ -658,6 +681,240 @@ def check_sugammadex_dose(engine: SimulationEngine, mg_per_kg: float) -> ActionF
     return None
 
 
+@dataclass(frozen=True, slots=True)
+class _DrugHazardRule:
+    """Declarative drug administration hazard, optionally mirrored to ongoing infusion compatibility."""
+
+    code: str
+    keys: tuple[str, ...]
+    condition: Callable[[SimulationEngine], bool]
+    message: str
+    blocked: bool = False
+    ongoing_message: str | None = None
+    ongoing_condition: Callable[[SimulationEngine], bool] | None = None
+    ongoing_extra_infusing: Callable[[SimulationEngine], bool] | None = None
+    clear_condition: Callable[[SimulationEngine], bool] | None = None
+    score_on_transition: bool = False
+
+
+def _arterial_ph_for_bicarb(engine: SimulationEngine) -> float:
+    return (
+        regional_arterial_gases(engine, "upper")[3]
+        if abs(engine.state.ph - engine.resp.state.ph) < 1e-4
+        else engine.state.ph
+    )
+
+
+def _build_drug_hazard_rules() -> tuple[_DrugHazardRule, ...]:
+    return (
+        _DrugHazardRule(
+            code="vasopressin_in_last",
+            keys=("vaso",),
+            condition=lambda e: e.event_active("last_crisis"),
+            message="Vasopressin is contraindicated in local anesthetic systemic toxicity; it worsens pulmonary edema, lactic acidosis, and resuscitation outcomes.",
+            ongoing_message="Vasopressin infusion is running during local anesthetic systemic toxicity; stop vasopressin immediately.",
+        ),
+        _DrugHazardRule(
+            code="beta_blocker_in_last",
+            keys=("esmolol", "labetalol"),
+            condition=lambda e: e.event_active("last_crisis"),
+            message="Beta-blockers are avoided in local anesthetic systemic toxicity and can precipitate cardiovascular collapse.",
+            ongoing_message="Beta-blocker infusion is running during local anesthetic systemic toxicity; stop the beta-blocker immediately.",
+        ),
+        _DrugHazardRule(
+            code="ccb_in_last",
+            keys=("nicardipine", "clevidipine"),
+            condition=lambda e: e.event_active("last_crisis"),
+            message="Calcium channel blockers are avoided in local anesthetic systemic toxicity and can worsen myocardial depression and cardiovascular collapse.",
+            ongoing_message="Calcium channel blocker infusion is running during local anesthetic systemic toxicity; stop the CCB immediately.",
+        ),
+        _DrugHazardRule(
+            code="lidocaine_in_last",
+            keys=("lidocaine", "bupivacaine", "ropivacaine"),
+            condition=lambda e: e.event_active("last_crisis"),
+            message="Avoid local anesthetics (including lidocaine, bupivacaine, or ropivacaine) during LAST; sodium-channel blockade is additive.",
+            ongoing_message="Local anesthetic infusion is running during LAST; stop all local anesthetic infusions immediately.",
+            ongoing_extra_infusing=lambda e: e.neuraxial.epidural_infusion_ml_hr > 0.0,
+        ),
+        _DrugHazardRule(
+            code="flumazenil_in_last",
+            keys=("flumazenil",),
+            condition=lambda e: e.event_active("last_crisis"),
+            message="Flumazenil reverses benzodiazepine seizure protection and lowers the seizure threshold during LAST.",
+        ),
+        _DrugHazardRule(
+            code="phenylephrine_in_phtn",
+            keys=("phenyl",),
+            condition=lambda e: e.patient.pulmonary_hypertension,
+            message="Phenylephrine constricts the pulmonary vasculature (alpha-1) and can worsen right ventricular afterload in chronic pulmonary hypertension; vasopressin or norepinephrine preserves the PVR/SVR ratio better.",
+        ),
+        _DrugHazardRule(
+            code="vasodilator_in_severe_as",
+            keys=("nitroglycerin", "nicardipine", "clevidipine"),
+            condition=lambda e: e.patient.aortic_stenosis,
+            message="Arteriolar or venous vasodilators drop SVR and coronary perfusion pressure across a fixed outflow obstruction in severe aortic stenosis and risk acute myocardial ischemia.",
+        ),
+        _DrugHazardRule(
+            code="labetalol_in_bronchospasm",
+            keys=("labetalol",),
+            condition=lambda e: e.patient.copd_severity >= 0.6 or e.state.bronchospasm >= 0.25,
+            message="Non-selective beta-2 blockade with labetalol can worsen bronchospasm in severe COPD or active reactive airways; prefer a beta-1-selective agent (esmolol) or a calcium channel blocker.",
+            ongoing_message="Labetalol infusion is running during active bronchospasm; consider stopping non-selective beta-2 blockade.",
+            ongoing_condition=lambda e: e.state.bronchospasm >= 0.25,
+            clear_condition=lambda e: e.state.bronchospasm < 0.18,
+        ),
+        _DrugHazardRule(
+            code="magnesium_in_renal_impairment",
+            keys=("magnesium_sulfate",),
+            condition=lambda e: e.patient.renal_function <= 0.45,
+            message="Magnesium is cleared exclusively by the kidneys; severe renal impairment risks hypermagnesemic respiratory and cardiac toxicity.",
+        ),
+        _DrugHazardRule(
+            code="txa_in_renal_impairment",
+            keys=("txa",),
+            condition=lambda e: e.patient.renal_function <= 0.45,
+            message="Tranexamic acid is predominantly renally cleared and accumulates in renal impairment, increasing seizure risk; reduce the maintenance infusion or total dose.",
+        ),
+        _DrugHazardRule(
+            code="protamine_on_bypass",
+            keys=("protamine",),
+            condition=lambda e: e.extracorporeal.is_active,
+            message="Protamine held while extracorporeal circulation is running; separate from bypass before reversing heparin.",
+            blocked=True,
+        ),
+        _DrugHazardRule(
+            code="protamine_without_heparin",
+            keys=("protamine",),
+            condition=lambda e: (
+                not e.extracorporeal.is_active
+                and e.state.heparin_u_ml < 0.05
+                and e.pk["heparin"].state.c1 < 50.0
+            ),
+            message="Protamine given with minimal circulating heparin can paradoxically prolong ACT, impair platelet function, and increase bleeding; use ROTEM INTEM vs HEPTEM to distinguish excess protamine from residual heparin.",
+        ),
+        _DrugHazardRule(
+            code="lipid_on_extracorporeal",
+            keys=("lipid",),
+            condition=lambda e: e.extracorporeal.is_active,
+            message="Concurrent 20% lipid emulsion during extracorporeal circulation risks lipid agglutination, oxygenator fouling, and circuit thrombosis (especially >10 mL/kg cumulative); prefer a separate IV line and monitor circuit pressures, ACT, and plasma triglycerides.",
+        ),
+        _DrugHazardRule(
+            code="insulin_in_hypoglycemia",
+            keys=("insulin",),
+            condition=lambda e: e.glucose.arterial_glucose_mg_dl < 70.0,
+            message="Insulin given during hypoglycemia (glucose < 70 mg/dL) risks severe neuroglycopenia.",
+            ongoing_message="Insulin infusion is running during hypoglycemia (glucose < 70 mg/dL); stop insulin and give IV dextrose.",
+            clear_condition=lambda e: e.glucose.arterial_glucose_mg_dl >= 75.0,
+            score_on_transition=True,
+        ),
+        _DrugHazardRule(
+            code="insulin_in_hypokalemia",
+            keys=("insulin",),
+            condition=lambda e: e.state.potassium < 3.5,
+            message="Insulin shifts potassium intracellularly and can worsen hypokalemia (K⁺ < 3.5 mmol/L).",
+            ongoing_message="Insulin infusion is running during hypokalemia (K⁺ < 3.5 mmol/L); check and replete potassium.",
+            clear_condition=lambda e: e.state.potassium >= 3.6,
+            score_on_transition=True,
+        ),
+        _DrugHazardRule(
+            code="diuretic_in_tamponade",
+            keys=("furosemide",),
+            condition=lambda e: e.tamponade.pericardial_pressure_mmhg >= 10.0,
+            message="Diuretics deplete venous preload in cardiac tamponade and can precipitate acute circulatory collapse.",
+            ongoing_message="Loop diuretic infusion is running during cardiac tamponade; stop furosemide to preserve venous preload.",
+        ),
+        _DrugHazardRule(
+            code="furosemide_in_hypokalemia",
+            keys=("furosemide",),
+            condition=lambda e: e.state.potassium < 3.5,
+            message="Furosemide increases urinary potassium loss and can worsen hypokalemia (K⁺ < 3.5 mmol/L).",
+            ongoing_message="Furosemide infusion is running during hypokalemia (K⁺ < 3.5 mmol/L); hold diuretic and replete potassium.",
+            clear_condition=lambda e: e.state.potassium >= 3.6,
+            score_on_transition=True,
+        ),
+        _DrugHazardRule(
+            code="furosemide_in_hypovolemia",
+            keys=("furosemide",),
+            condition=lambda e: e.hemo._volume_deficit_fraction > 0.10 or e.state.map < 65.0,
+            message="Furosemide during hypovolemia or hypotension can worsen preload depletion and renal perfusion.",
+            ongoing_message="Furosemide infusion is running during hypovolemia or hypotension; hold diuretic and reassess volume status.",
+            clear_condition=lambda e: e.hemo._volume_deficit_fraction <= 0.08 and e.state.map >= 68.0,
+            score_on_transition=True,
+        ),
+        _DrugHazardRule(
+            code="adenosine_in_copd",
+            keys=("adenosine",),
+            condition=lambda e: e.patient.copd_severity > 0.0,
+            message="Adenosine can precipitate acute bronchospasm in COPD or reactive airway disease; have inhaled albuterol ready.",
+        ),
+        _DrugHazardRule(
+            code="adenosine_in_vtach",
+            keys=("adenosine",),
+            condition=lambda e: e.hemo.rhythm_type == RhythmType.VTACH,
+            message="Adenosine does not terminate ventricular tachycardia and can destabilize irregular wide-complex rhythms.",
+        ),
+        _DrugHazardRule(
+            code="bicarbonate_in_alkalemia",
+            keys=("sodium_bicarbonate",),
+            condition=lambda e: _arterial_ph_for_bicarb(e) > 7.50,
+            message="Sodium bicarbonate given during alkalemia (pH > 7.50) worsens metabolic alkalosis and hypocalcemia.",
+        ),
+        _DrugHazardRule(
+            code="bicarbonate_in_hypernatremia",
+            keys=("sodium_bicarbonate",),
+            condition=lambda e: e.state.sodium > 155.0,
+            message="Hypertonic 8.4% sodium bicarbonate (1000 mEq/L Na⁺) can worsen severe hypernatremia (Na⁺ > 155 mmol/L).",
+        ),
+        _DrugHazardRule(
+            code="vasodilator_in_tamponade",
+            keys=("nitroglycerin", "nicardipine", "clevidipine"),
+            condition=lambda e: e.tamponade.pericardial_pressure_mmhg >= 10.0,
+            message="Vasodilators abolish compensatory vasoconstriction in cardiac tamponade and can precipitate cardiovascular collapse.",
+            ongoing_message="Systemic vasodilator infusion is running during cardiac tamponade; stop vasodilators to preserve compensatory vasoconstriction.",
+        ),
+        _DrugHazardRule(
+            code="ccb_in_mh",
+            keys=("nicardipine", "clevidipine"),
+            condition=lambda e: e.malignant_hyperthermia.active,
+            message="Avoid calcium channel blockers during an active malignant hyperthermia crisis; CCBs do not treat MH (life-threatening hyperkalemia with dantrolene is specifically established for verapamil and diltiazem rather than dihydropyridines, but manage MH hypertension or tachyarrhythmias with dantrolene and esmolol or amiodarone instead).",
+            ongoing_message="Calcium channel blocker infusion is running during an active malignant hyperthermia crisis; stop the CCB and treat MH with dantrolene.",
+        ),
+        _DrugHazardRule(
+            code="lipid_on_extracorporeal",
+            keys=("clevidipine",),
+            condition=lambda e: e.extracorporeal.is_active,
+            message="Clevidipine is formulated in a 20% lipid emulsion (0.2 g fat/mL) and adds to circuit lipid load during extracorporeal circulation (especially alongside propofol); monitor oxygenator pressures, ACT, and plasma triglycerides.",
+        ),
+        _DrugHazardRule(
+            code="succinylcholine_in_mh",
+            keys=("succinylcholine",),
+            condition=lambda e: e.malignant_hyperthermia.active or e.malignant_hyperthermia.susceptible,
+            message="Succinylcholine is contraindicated in malignant hyperthermia.",
+        ),
+        _DrugHazardRule(
+            code="succinylcholine_in_hyperkalemia",
+            keys=("succinylcholine",),
+            condition=lambda e: e.state.potassium >= 5.5,
+            message="Succinylcholine risks hyperkalemic cardiac arrest when serum potassium is elevated.",
+        ),
+    )
+
+
+_DRUG_HAZARD_RULES = _build_drug_hazard_rules()
+
+
+def _index_drug_hazards() -> dict[str, tuple[_DrugHazardRule, ...]]:
+    grouped: dict[str, list[_DrugHazardRule]] = {}
+    for rule in _DRUG_HAZARD_RULES:
+        for drug_key in rule.keys:
+            grouped.setdefault(drug_key, []).append(rule)
+    return {drug_key: tuple(rules) for drug_key, rules in grouped.items()}
+
+
+_DRUG_HAZARDS_BY_KEY = _index_drug_hazards()
+_REMIM_YSITE_INCOMPAT = frozenset({"sodium_bicarbonate", "furosemide", "txa", "heparin", "insulin"})
+
+
 def check_drug_administration(
     engine: SimulationEngine,
     key: str,
@@ -672,33 +929,12 @@ def check_drug_administration(
         or (target is not None and (not math.isfinite(target) or target <= 0.0))
     ):
         return None
-    warnings: list[ActionFeedback] = []
+    warnings: list[ActionFeedback] = [
+        ActionFeedback(rule.code, rule.message, blocked=rule.blocked)
+        for rule in _DRUG_HAZARDS_BY_KEY.get(key, ())
+        if rule.condition(engine)
+    ]
     if engine.event_active("last_crisis"):
-        if key == "vaso":
-            warnings.append(ActionFeedback(
-                "vasopressin_in_last",
-                "Vasopressin is contraindicated in local anesthetic systemic toxicity; it worsens pulmonary edema, lactic acidosis, and resuscitation outcomes.",
-            ))
-        if key in {"esmolol", "labetalol"}:
-            warnings.append(ActionFeedback(
-                "beta_blocker_in_last",
-                "Beta-blockers are avoided in local anesthetic systemic toxicity and can precipitate cardiovascular collapse.",
-            ))
-        if key in {"nicardipine", "clevidipine"}:
-            warnings.append(ActionFeedback(
-                "ccb_in_last",
-                "Calcium channel blockers are avoided in local anesthetic systemic toxicity and can worsen myocardial depression and cardiovascular collapse.",
-            ))
-        if key in {"lidocaine", "bupivacaine", "ropivacaine"}:
-            warnings.append(ActionFeedback(
-                "lidocaine_in_last",
-                "Avoid local anesthetics (including lidocaine, bupivacaine, or ropivacaine) during LAST; sodium-channel blockade is additive.",
-            ))
-        if key == "flumazenil":
-            warnings.append(ActionFeedback(
-                "flumazenil_in_last",
-                "Flumazenil reverses benzodiazepine seizure protection and lowers the seizure threshold during LAST.",
-            ))
         if key == "epi" and is_high_dose_epi_in_last(
             engine.patient.weight,
             bolus_mcg=amount,
@@ -746,32 +982,9 @@ def check_drug_administration(
         neo_fb = _check_neostigmine_administration(engine)
         if neo_fb is not None:
             warnings.append(neo_fb)
-    if key == "phenyl" and engine.patient.pulmonary_hypertension:
-        warnings.append(ActionFeedback(
-            "phenylephrine_in_phtn",
-            "Phenylephrine constricts the pulmonary vasculature (alpha-1) and can worsen right ventricular afterload in chronic pulmonary hypertension; vasopressin or norepinephrine preserves the PVR/SVR ratio better.",
-        ))
-    if key in {"nitroglycerin", "nicardipine", "clevidipine"} and engine.patient.aortic_stenosis:
-        warnings.append(ActionFeedback(
-            "vasodilator_in_severe_as",
-            "Arteriolar or venous vasodilators drop SVR and coronary perfusion pressure across a fixed outflow obstruction in severe aortic stenosis and risk acute myocardial ischemia.",
-        ))
-    if key == "labetalol" and (engine.patient.copd_severity >= 0.6 or engine.state.bronchospasm >= 0.25):
-        warnings.append(ActionFeedback(
-            "labetalol_in_bronchospasm",
-            "Non-selective beta-2 blockade with labetalol can worsen bronchospasm in severe COPD or active reactive airways; prefer a beta-1-selective agent (esmolol) or a calcium channel blocker.",
-        ))
-    if key == "magnesium_sulfate" and engine.patient.renal_function <= 0.45:
-        warnings.append(ActionFeedback(
-            "magnesium_in_renal_impairment",
-            "Magnesium is cleared exclusively by the kidneys; severe renal impairment risks hypermagnesemic respiratory and cardiac toxicity.",
-        ))
     if key == "methylene_blue":
-        cum_mb = engine.methemoglobin.cumulative_mb_mg_kg
-        added_mg_kg = (amount / engine.patient.weight) if (amount is not None and amount > 0.0) else 0.0
-        if (amount is not None and cum_mb + added_mg_kg > 7.0 + 1e-9) or (
-            amount is None and cum_mb >= 7.0 - 1e-9
-        ):
+        added_mg_kg = (amount / engine.patient.weight) if amount is not None else None
+        if _exceeds_ceiling(engine.methemoglobin.cumulative_mb_mg_kg, added_mg_kg, 7.0, tol=1e-9):
             warnings.append(ActionFeedback(
                 "methylene_blue_max_dose",
                 "Methylene blue held: cumulative dose exceeds 7 mg/kg (risk of paradoxical methemoglobinemia and serotonin toxicity).",
@@ -779,37 +992,21 @@ def check_drug_administration(
             ))
     if key == "dantrolene":
         limit_mg = 10.0 * max(1.0, engine.patient.weight)
-        total_dant = engine.dantrolene_total_mg
-        if (amount is not None and total_dant + amount > limit_mg + 1e-6) or (
-            amount is None and total_dant >= limit_mg - 1e-6
-        ):
+        if _exceeds_ceiling(engine.dantrolene_total_mg, amount, limit_mg):
             warnings.append(ActionFeedback(
                 "dantrolene_max_dose",
-                f"Dantrolene held: cumulative dose exceeds the 10 mg/kg ({limit_mg:.0f} mg) MHAUS ceiling; reconsider the diagnosis if hypermetabolism persists.",
-                blocked=True,
+                f"Cumulative dantrolene exceeds 10 mg/kg ({limit_mg:.0f} mg): MHAUS allows higher doses for persistent rigidity, but reconsider alternative diagnoses if hypermetabolism does not respond.",
+                blocked=False,
+                score_safety=not engine.malignant_hyperthermia.active,
             ))
     if key == "txa":
         limit_mg = max(2000.0, min(4000.0, 50.0 * max(1.0, engine.patient.weight)))
-        total_txa = engine.txa_total_mg
-        if (amount is not None and total_txa + amount > limit_mg + 1e-6) or (
-            amount is None and total_txa >= limit_mg - 1e-6
-        ):
+        if _exceeds_ceiling(engine.txa_total_mg, amount, limit_mg):
             warnings.append(ActionFeedback(
                 "txa_max_dose",
                 f"Tranexamic acid held: cumulative dose exceeds the {limit_mg:.0f} mg ceiling (high-dose seizure risk).",
                 blocked=True,
             ))
-        if engine.patient.renal_function <= 0.45:
-            warnings.append(ActionFeedback(
-                "txa_in_renal_impairment",
-                "Tranexamic acid is predominantly renally cleared and accumulates in renal impairment, increasing seizure risk; reduce the maintenance infusion or total dose.",
-            ))
-    if key == "protamine" and engine.extracorporeal.is_active:
-        warnings.append(ActionFeedback(
-            "protamine_on_bypass",
-            "Protamine held while extracorporeal circulation is running; separate from bypass before reversing heparin.",
-            blocked=True,
-        ))
     if key == "lipid":
         # Neal 2018 Table 5: lean/ideal body weight basis (consistent with engine.toxicity.weight).
         w = max(1.0, engine.toxicity.weight)
@@ -817,108 +1014,28 @@ def check_drug_administration(
             engine.toxicity.cumulative_lipid_ml_kg
             + sum(inf.remaining_ml for inf in engine.pending_infusions if inf.label == "lipid") / w
         )
-        added_ml_kg = (amount / w) if (amount is not None and amount > 0.0) else 0.0
+        added_ml_kg = (amount / w) if amount is not None else None
         if (
             engine.toxicity.lipid_overload
             or committed_ml_kg >= 12.0 - 1e-6
-            or (added_ml_kg > 0.0 and committed_ml_kg + added_ml_kg > 12.0 + 1e-6)
+            or _exceeds_ceiling(committed_ml_kg, added_ml_kg, 12.0)
         ):
             warnings.append(ActionFeedback(
                 "lipid_max_dose",
                 "20% lipid emulsion held: cumulative dose exceeds the ASRA 12 mL/kg ceiling (fat-overload, pancreatitis, and laboratory-interference risk).",
                 blocked=True,
             ))
-        if engine.extracorporeal.is_active:
-            warnings.append(ActionFeedback(
-                "lipid_on_extracorporeal",
-                "Concurrent 20% lipid emulsion during extracorporeal circulation risks lipid agglutination, oxygenator fouling, and circuit thrombosis (especially >10 mL/kg cumulative); prefer a separate IV line and monitor circuit pressures, ACT, and plasma triglycerides.",
-            ))
-    if key == "insulin":
-        if engine.glucose.arterial_glucose_mg_dl < 70.0:
-            warnings.append(ActionFeedback(
-                "insulin_in_hypoglycemia",
-                "Insulin given during hypoglycemia (glucose < 70 mg/dL) risks severe neuroglycopenia.",
-            ))
-        if engine.state.potassium < 3.5:
-            warnings.append(ActionFeedback(
-                "insulin_in_hypokalemia",
-                "Insulin shifts potassium intracellularly and can worsen hypokalemia (K⁺ < 3.5 mmol/L).",
-            ))
-    if key == "furosemide":
-        if engine.tamponade.pericardial_pressure_mmhg >= 10.0:
-            warnings.append(ActionFeedback(
-                "diuretic_in_tamponade",
-                "Diuretics deplete venous preload in cardiac tamponade and can precipitate acute circulatory collapse.",
-            ))
-        if engine.state.potassium < 3.5:
-            warnings.append(ActionFeedback(
-                "furosemide_in_hypokalemia",
-                "Furosemide increases urinary potassium loss and can worsen hypokalemia (K⁺ < 3.5 mmol/L).",
-            ))
-        if engine.hemo._volume_deficit_fraction > 0.10 or engine.state.map < 65.0:
-            warnings.append(ActionFeedback(
-                "furosemide_in_hypovolemia",
-                "Furosemide during hypovolemia or hypotension can worsen preload depletion and renal perfusion.",
-            ))
-        if amount is not None and amount >= 160.0 - 1e-6:
-            warnings.append(ActionFeedback(
-                "furosemide_ototoxicity_dose",
-                "Rapid high-dose IV furosemide boluses (≥160 mg) carry ototoxicity risk; administer slowly (≤4 mg/min).",
-            ))
-    if key == "adenosine":
-        if engine.patient.copd_severity > 0.0:
-            warnings.append(ActionFeedback(
-                "adenosine_in_copd",
-                "Adenosine can precipitate acute bronchospasm in COPD or reactive airway disease; have inhaled albuterol ready.",
-            ))
-        if engine.hemo.rhythm_type == RhythmType.VTACH:
-            warnings.append(ActionFeedback(
-                "adenosine_in_vtach",
-                "Adenosine does not terminate ventricular tachycardia and can destabilize irregular wide-complex rhythms.",
-            ))
-        if engine.config.central_line_enabled and (amount is None or amount >= 5.0 - 1e-6):
-            warnings.append(ActionFeedback(
-                "adenosine_central_line",
-                "Central venous adenosine delivery increases cardiac potency and AV-block duration; consider a reduced 3 mg initial bolus.",
-            ))
-    if key == "sodium_bicarbonate":
-        ph_check = (
-            regional_arterial_gases(engine, "upper")[3]
-            if abs(engine.state.ph - engine.resp.state.ph) < 1e-4
-            else engine.state.ph
-        )
-        if ph_check > 7.50:
-            warnings.append(ActionFeedback(
-                "bicarbonate_in_alkalemia",
-                "Sodium bicarbonate given during alkalemia (pH > 7.50) worsens metabolic alkalosis and hypocalcemia.",
-            ))
-        if engine.state.sodium > 155.0:
-            warnings.append(ActionFeedback(
-                "bicarbonate_in_hypernatremia",
-                "Hypertonic 8.4% sodium bicarbonate (1000 mEq/L Na⁺) can worsen severe hypernatremia (Na⁺ > 155 mmol/L).",
-            ))
-    if key in {"nitroglycerin", "nicardipine", "clevidipine"} and engine.tamponade.pericardial_pressure_mmhg >= 10.0:
+    if key == "furosemide" and amount is not None and amount >= 160.0 - 1e-6:
         warnings.append(ActionFeedback(
-            "vasodilator_in_tamponade",
-            "Vasodilators abolish compensatory vasoconstriction in cardiac tamponade and can precipitate cardiovascular collapse.",
+            "furosemide_ototoxicity_dose",
+            "Rapid high-dose IV furosemide boluses (≥160 mg) carry ototoxicity risk; administer slowly (≤4 mg/min).",
         ))
-    if key in {"nicardipine", "clevidipine"}:
-        if (
-            engine.malignant_hyperthermia.active
-            or engine.state.dantrolene_ce > 0.05
-            or engine.pk["dantrolene"].state.c1 > 0.05
-        ):
-            warnings.append(ActionFeedback(
-                "ccb_in_mh",
-                "Avoid calcium channel blockers (including nicardipine and clevidipine) during active malignant hyperthermia or dantrolene therapy; CCBs are ineffective for MH, can precipitate hyperkalemia and cardiovascular collapse with dantrolene (especially non-dihydropyridines), and dihydropyridines may promote skeletal-muscle Ca²⁺ release.",
-            ))
-    if key == "clevidipine" and engine.extracorporeal.is_active:
+    if key == "adenosine" and engine.config.central_line_enabled and (amount is None or amount >= 5.0 - 1e-6):
         warnings.append(ActionFeedback(
-            "lipid_on_extracorporeal",
-            "Clevidipine is formulated in a 20% lipid emulsion (0.2 g fat/mL) and adds to circuit lipid load during extracorporeal circulation (especially alongside propofol); monitor oxygenator pressures, ACT, and plasma triglycerides.",
+            "adenosine_central_line",
+            "Central venous adenosine delivery increases cardiac potency and AV-block duration; consider a reduced 3 mg initial bolus.",
         ))
     # Hofmann 2024: alkaline/neutral IV drugs precipitate on simulated Y-site mixing with acidic remimazolam (pH 3.44).
-    remim_ysite_incompat = {"sodium_bicarbonate", "furosemide", "txa", "heparin", "insulin"}
     if key == "remimazolam":
         if any(inf.label in {"crystalloid", "plasmalyte"} for inf in engine.pending_infusions):
             warnings.append(ActionFeedback(
@@ -927,30 +1044,19 @@ def check_drug_administration(
             ))
         if any(
             engine.infusion_rates.get(drug_k, 0.0) > 0.0 or drug_k in engine.tci
-            for drug_k in remim_ysite_incompat
+            for drug_k in _REMIM_YSITE_INCOMPAT
         ):
             warnings.append(ActionFeedback(
                 "remimazolam_ysite_precipitation",
                 "Remimazolam precipitates on Y-site co-infusion with neutral or alkaline IV drugs (furosemide, sodium bicarbonate, tranexamic acid, heparin, insulin); flush with 0.9% NaCl or use a dedicated lumen.",
             ))
-    elif key in remim_ysite_incompat and (
+    elif key in _REMIM_YSITE_INCOMPAT and (
         engine.infusion_rates.get("remimazolam", 0.0) > 0.0 or "remimazolam" in engine.tci
     ):
         warnings.append(ActionFeedback(
             "remimazolam_ysite_precipitation",
             "Remimazolam precipitates on Y-site co-infusion with neutral or alkaline IV drugs (furosemide, sodium bicarbonate, tranexamic acid, heparin, insulin); flush with 0.9% NaCl or use a dedicated lumen.",
         ))
-    if key == "succinylcholine":
-        if engine.malignant_hyperthermia.active or engine.malignant_hyperthermia.susceptible:
-            warnings.append(ActionFeedback(
-                "succinylcholine_in_mh",
-                "Succinylcholine is contraindicated in malignant hyperthermia.",
-            ))
-        if engine.state.potassium >= 5.5:
-            warnings.append(ActionFeedback(
-                "succinylcholine_in_hyperkalemia",
-                "Succinylcholine risks hyperkalemic cardiac arrest when serum potassium is elevated.",
-            ))
     if key in {"roc", "succinylcholine"} and not _in_arrest(engine):
         unconscious, _ = _responsiveness(engine)
         if unconscious < 0.1 and not _induction_in_progress(engine):
@@ -988,65 +1094,39 @@ def check_drug_administration(
 
 
 def _check_neostigmine_administration(engine: SimulationEngine) -> ActionFeedback | None:
-    """Return depth, necessity, and antimuscarinic pairing advisories for neostigmine."""
-    sync_pk_state(engine)
-    roc_pk = engine.pk["roc"].state
-    roc_exposed = (
-        roc_pk.c1 > 1e-4
-        or roc_pk.ce > 1e-4
-        or engine.tof_pd.complex.state.c1 > 1e-4
-        or engine.actions.total(ACTION_DRUG_BOLUS, "roc") > 1e-6
-        or any(
-            r.amount > 1e-6
-            for r in engine.actions.since_case(ACTION_INFUSION_RATE, labels=("roc",))
-        )
-    )
-    warnings: list[ActionFeedback] = []
+    """Return ASA 2023 depth and necessity advisories for neostigmine.
+
+    Paired antimuscarinic coverage (neostigmine_unopposed) is evaluated via
+    COMPATIBILITY_RULES after simulation time advances so giving neostigmine
+    immediately before glycopyrrolate or atropine never triggers a false penalty.
+    """
+    roc_exposed, nmba_t1_pct, roc_tof, tof_count, _ = _rocuronium_block_status(engine)
     if not roc_exposed:
-        warnings.append(ActionFeedback(
+        return ActionFeedback(
             "neostigmine_unnecessary",
             "No non-depolarizing (rocuronium) block is present; neostigmine is unnecessary and can cause paradoxical muscle weakness.",
-        ))
-    else:
-        nmj = engine.tof_pd
-        muscle_sevo = nmj.nmj_mac_sevo
-        muscle_n2o = nmj.nmj_mac_n2o
-        sux_ce = float(engine.state.succinylcholine_ce)
-        roc_ce = float(engine.state.roc_ce)
-        ce_t1 = nmj.ce_t1
-        roc_t1 = (
-            1.0 - nmj.twitch_block(ce_t1, muscle_sevo, muscle_n2o, sux_ce=sux_ce)
-            if (ce_t1 > 1e-9 or nmj.neostigmine_ce > 1e-9)
-            else 1.0
         )
-        roc_tof = (
-            nmj.compute_tof_from_ce(roc_ce, muscle_sevo, muscle_n2o, sux_ce=sux_ce)
-            if (roc_ce > 1e-9 or nmj.neostigmine_ce > 1e-9)
-            else 100.0
+    if nmba_t1_pct >= 90.0 and roc_tof >= 90.0:
+        return ActionFeedback(
+            "neostigmine_unnecessary",
+            "Neuromuscular recovery is already complete (TOF ratio ≥ 90%); neostigmine is unnecessary and can cause paradoxical weakness.",
         )
-        t1 = max(0.0, min(1.0, float(roc_t1)))
-        ratio = max(0.0, min(1.0, float(roc_tof) / 100.0))
-        tof_count = sum(1 for i in range(4) if t1 * (ratio ** (i / 3.0)) >= DETECTION_THRESHOLD)
-        if 100.0 * t1 >= 90.0 and roc_tof >= 90.0:
-            warnings.append(ActionFeedback(
-                "neostigmine_unnecessary",
-                "Neuromuscular recovery is already complete (TOF ratio ≥ 90%); neostigmine is unnecessary and can cause paradoxical weakness.",
-            ))
-        elif tof_count < 2:
-            warnings.append(ActionFeedback(
-                "neostigmine_deep_block",
-                "Neostigmine is ineffective during deep neuromuscular block (TOF count < 2); wait for spontaneous recovery (TOF count ≥ 2) or use sugammadex.",
-            ))
-    if (
-        engine.hemo._vagal_block < 0.15
-        and engine._pk_atropine.state.c1 < 0.5
-        and engine.pk["glyco"].state.c1 < 0.5
-    ):
-        warnings.append(ActionFeedback(
-            "neostigmine_unopposed",
-            "Administer an antimuscarinic (glycopyrrolate or atropine) with neostigmine to prevent severe muscarinic bradycardia and bronchospasm.",
-        ))
-    return combine_feedback(*warnings)
+    if tof_count == 0:
+        return ActionFeedback(
+            "neostigmine_deep_block",
+            "Neostigmine is ineffective during deep neuromuscular block (TOF count 0); use sugammadex or wait for spontaneous recovery to minimal block (TOF ratio ≥ 40%).",
+        )
+    if tof_count < 4 or roc_tof < 40.0:
+        depth_label = (
+            f"moderate block (TOF count {tof_count})"
+            if tof_count < 4
+            else "shallow block (TOF count 4, TOF ratio < 40%)"
+        )
+        return ActionFeedback(
+            "neostigmine_moderate_block",
+            f"ASA 2023 guidelines recommend sugammadex over neostigmine for {depth_label} from rocuronium; if using neostigmine, wait for minimal block (TOF ratio ≥ 40%) and confirm TOF ratio ≥ 90% quantitatively before extubation.",
+        )
+    return None
 
 
 def check_fluid_administration(
@@ -1255,7 +1335,6 @@ class CompatibilityRule:
     code: str
     message: str
     predicate: Callable[[SimulationEngine], bool]
-    blocked: bool = False
     score_on_transition: bool = False
     clear_predicate: Callable[[SimulationEngine], bool] | None = None
 
@@ -1300,37 +1379,37 @@ def _large_propofol_infusing_in_last(engine: SimulationEngine) -> bool:
     )
 
 
+def _compatibility_rule_from_hazard(rule: _DrugHazardRule) -> CompatibilityRule:
+    assert rule.ongoing_message is not None
+    keys = rule.keys
+    cond = rule.ongoing_condition or rule.condition
+    extra = rule.ongoing_extra_infusing
+    clear_cond = rule.clear_condition
+
+    def _infusing(engine: SimulationEngine) -> bool:
+        return _drug_infusing(engine, *keys) or (extra is not None and extra(engine))
+
+    def _pred(engine: SimulationEngine) -> bool:
+        return cond(engine) and _infusing(engine)
+
+    clear_pred: Callable[[SimulationEngine], bool] | None = None
+    if clear_cond is not None:
+        def _clear(engine: SimulationEngine) -> bool:
+            return not _infusing(engine) or clear_cond(engine)
+
+        clear_pred = _clear
+
+    return CompatibilityRule(
+        code=rule.code,
+        message=rule.ongoing_message,
+        predicate=_pred,
+        score_on_transition=rule.score_on_transition,
+        clear_predicate=clear_pred,
+    )
+
+
 def _pred_volatile_in_mh(e: SimulationEngine) -> bool:
     return (e.malignant_hyperthermia.active or e.malignant_hyperthermia.susceptible) and _volatile_flowing(e)
-
-
-def _pred_ccb_in_mh(e: SimulationEngine) -> bool:
-    return (
-        (e.malignant_hyperthermia.active or e.state.dantrolene_ce > 0.05 or e.pk["dantrolene"].state.c1 > 0.05)
-        and _drug_infusing(e, "nicardipine", "clevidipine")
-    )
-
-
-def _pred_vaso_in_last(e: SimulationEngine) -> bool:
-    return e.event_active("last_crisis") and _drug_infusing(e, "vaso")
-
-
-def _pred_bb_in_last(e: SimulationEngine) -> bool:
-    return e.event_active("last_crisis") and _drug_infusing(e, "esmolol", "labetalol")
-
-
-def _pred_ccb_in_last(e: SimulationEngine) -> bool:
-    return e.event_active("last_crisis") and _drug_infusing(e, "nicardipine", "clevidipine")
-
-
-def _pred_la_in_last(e: SimulationEngine) -> bool:
-    return (
-        e.event_active("last_crisis")
-        and (
-            _drug_infusing(e, "lidocaine", "bupivacaine", "ropivacaine")
-            or e.neuraxial.epidural_infusion_ml_hr > 0.0
-        )
-    )
 
 
 def _pred_high_epi_in_last(e: SimulationEngine) -> bool:
@@ -1339,21 +1418,6 @@ def _pred_high_epi_in_last(e: SimulationEngine) -> bool:
 
 def _pred_prop_in_last_cv(e: SimulationEngine) -> bool:
     return e.event_active("last_crisis") and _large_propofol_infusing_in_last(e)
-
-
-def _pred_vasodilator_in_tamponade(e: SimulationEngine) -> bool:
-    return (
-        e.tamponade.pericardial_pressure_mmhg >= 10.0
-        and _drug_infusing(e, "nitroglycerin", "nicardipine", "clevidipine")
-    )
-
-
-def _pred_diuretic_in_tamponade(e: SimulationEngine) -> bool:
-    return e.tamponade.pericardial_pressure_mmhg >= 10.0 and _drug_infusing(e, "furosemide")
-
-
-def _pred_labetalol_in_bronchospasm(e: SimulationEngine) -> bool:
-    return e.state.bronchospasm >= 0.25 and _drug_infusing(e, "labetalol")
 
 
 def _pred_n2o_in_pneumothorax(e: SimulationEngine) -> bool:
@@ -1371,46 +1435,31 @@ def _pred_n2o_in_vae(e: SimulationEngine) -> bool:
     return e.circuit.fgf_n2o > 1e-6 and (e.embolism.vae_active or e.embolism.vae_air_ml >= 2.0)
 
 
-def _pred_insulin_in_hypoglycemia(e: SimulationEngine) -> bool:
-    return _drug_infusing(e, "insulin") and e.glucose.arterial_glucose_mg_dl < 70.0
-
-
-def _pred_insulin_in_hypokalemia(e: SimulationEngine) -> bool:
-    return _drug_infusing(e, "insulin") and e.state.potassium < 3.5
-
-
-def _pred_furosemide_in_hypokalemia(e: SimulationEngine) -> bool:
-    return _drug_infusing(e, "furosemide") and e.state.potassium < 3.5
-
-
-def _pred_furosemide_in_hypovolemia(e: SimulationEngine) -> bool:
+def _antimuscarinic_covers_neostigmine(e: SimulationEngine) -> bool:
     return (
-        _drug_infusing(e, "furosemide")
-        and (e.hemo._volume_deficit_fraction > 0.10 or e.state.map < 65.0)
+        e.hemo._vagal_block >= 0.15
+        or e._pk_atropine.state.c1 >= 0.5
+        or e.pk["glyco"].state.c1 >= 0.5
+        or (e._pk_neostigmine.state.c1 < 5.0 and e.state.neostigmine_ce < 5.0)
     )
 
 
-def _clear_labetalol_in_bronchospasm(e: SimulationEngine) -> bool:
-    return not _drug_infusing(e, "labetalol") or e.state.bronchospasm < 0.18
+def _pred_neostigmine_unopposed(e: SimulationEngine) -> bool:
+    since = e._unopposed_neo_since
+    if since is None:
+        return False
+    if _antimuscarinic_covers_neostigmine(e):
+        e._unopposed_neo_since = None
+        return False
+    eval_time = e.state.time if e._compat_eval_time is None else e._compat_eval_time
+    return (eval_time - since) >= 15.0 - 1e-9
 
 
-def _clear_insulin_in_hypoglycemia(e: SimulationEngine) -> bool:
-    return not _drug_infusing(e, "insulin") or e.glucose.arterial_glucose_mg_dl >= 75.0
-
-
-def _clear_insulin_in_hypokalemia(e: SimulationEngine) -> bool:
-    return not _drug_infusing(e, "insulin") or e.state.potassium >= 3.6
-
-
-def _clear_furosemide_in_hypokalemia(e: SimulationEngine) -> bool:
-    return not _drug_infusing(e, "furosemide") or e.state.potassium >= 3.6
-
-
-def _clear_furosemide_in_hypovolemia(e: SimulationEngine) -> bool:
-    return (
-        not _drug_infusing(e, "furosemide")
-        or (e.hemo._volume_deficit_fraction <= 0.08 and e.state.map >= 68.0)
-    )
+def _clear_neostigmine_unopposed(e: SimulationEngine) -> bool:
+    if e._unopposed_neo_since is None or _antimuscarinic_covers_neostigmine(e):
+        e._unopposed_neo_since = None
+        return True
+    return False
 
 
 COMPATIBILITY_RULES: tuple[CompatibilityRule, ...] = (
@@ -1418,120 +1467,52 @@ COMPATIBILITY_RULES: tuple[CompatibilityRule, ...] = (
         code="volatile_in_mh",
         message="Volatile anesthetic is running during malignant hyperthermia; turn off volatile delivery immediately and switch to non-triggering TIVA.",
         predicate=_pred_volatile_in_mh,
-        score_on_transition=False,
     ),
-    CompatibilityRule(
-        code="ccb_in_mh",
-        message="Calcium channel blocker infusion is running during active malignant hyperthermia or dantrolene therapy; stop the CCB immediately.",
-        predicate=_pred_ccb_in_mh,
-        score_on_transition=False,
-    ),
-    CompatibilityRule(
-        code="vasopressin_in_last",
-        message="Vasopressin infusion is running during local anesthetic systemic toxicity; stop vasopressin immediately.",
-        predicate=_pred_vaso_in_last,
-        score_on_transition=False,
-    ),
-    CompatibilityRule(
-        code="beta_blocker_in_last",
-        message="Beta-blocker infusion is running during local anesthetic systemic toxicity; stop the beta-blocker immediately.",
-        predicate=_pred_bb_in_last,
-        score_on_transition=False,
-    ),
-    CompatibilityRule(
-        code="ccb_in_last",
-        message="Calcium channel blocker infusion is running during local anesthetic systemic toxicity; stop the CCB immediately.",
-        predicate=_pred_ccb_in_last,
-        score_on_transition=False,
-    ),
-    CompatibilityRule(
-        code="lidocaine_in_last",
-        message="Local anesthetic infusion is running during LAST; stop all local anesthetic infusions immediately.",
-        predicate=_pred_la_in_last,
-        score_on_transition=False,
+    *(
+        _compatibility_rule_from_hazard(rule)
+        for rule in _DRUG_HAZARD_RULES
+        if rule.ongoing_message is not None
     ),
     CompatibilityRule(
         code="high_dose_epi_in_last",
         message="Epinephrine infusion exceeds LAST limits (> 0.25 mcg/kg/min); reduce epinephrine dosing during lipid rescue.",
         predicate=_pred_high_epi_in_last,
-        score_on_transition=False,
     ),
     CompatibilityRule(
         code="propofol_in_last_cv",
         message="High-dose propofol infusion is running during LAST cardiovascular compromise; reduce or stop propofol and treat seizures with benzodiazepines.",
         predicate=_pred_prop_in_last_cv,
-        score_on_transition=False,
-    ),
-    CompatibilityRule(
-        code="vasodilator_in_tamponade",
-        message="Systemic vasodilator infusion is running during cardiac tamponade; stop vasodilators to preserve compensatory vasoconstriction.",
-        predicate=_pred_vasodilator_in_tamponade,
-        score_on_transition=False,
-    ),
-    CompatibilityRule(
-        code="diuretic_in_tamponade",
-        message="Loop diuretic infusion is running during cardiac tamponade; stop furosemide to preserve venous preload.",
-        predicate=_pred_diuretic_in_tamponade,
-        score_on_transition=False,
-    ),
-    CompatibilityRule(
-        code="labetalol_in_bronchospasm",
-        message="Labetalol infusion is running during active bronchospasm; consider stopping non-selective beta-2 blockade.",
-        predicate=_pred_labetalol_in_bronchospasm,
-        score_on_transition=False,
-        clear_predicate=_clear_labetalol_in_bronchospasm,
     ),
     CompatibilityRule(
         code="n2o_in_pneumothorax",
         message="Nitrous oxide is flowing during an active pneumothorax; turn N₂O off immediately and switch to 100% O₂.",
         predicate=_pred_n2o_in_pneumothorax,
-        score_on_transition=False,
     ),
     CompatibilityRule(
         code="n2o_in_vae",
         message="Nitrous oxide is flowing during venous air embolism; turn N₂O off immediately and give 100% O₂.",
         predicate=_pred_n2o_in_vae,
-        score_on_transition=False,
     ),
     CompatibilityRule(
-        code="insulin_in_hypoglycemia",
-        message="Insulin infusion is running during hypoglycemia (glucose < 70 mg/dL); stop insulin and give IV dextrose.",
-        predicate=_pred_insulin_in_hypoglycemia,
+        code="neostigmine_unopposed",
+        message="Neostigmine was given without an antimuscarinic (glycopyrrolate or atropine); co-administer an antimuscarinic to prevent severe muscarinic bradycardia and bronchospasm.",
+        predicate=_pred_neostigmine_unopposed,
         score_on_transition=True,
-        clear_predicate=_clear_insulin_in_hypoglycemia,
-    ),
-    CompatibilityRule(
-        code="insulin_in_hypokalemia",
-        message="Insulin infusion is running during hypokalemia (K⁺ < 3.5 mmol/L); check and replete potassium.",
-        predicate=_pred_insulin_in_hypokalemia,
-        score_on_transition=True,
-        clear_predicate=_clear_insulin_in_hypokalemia,
-    ),
-    CompatibilityRule(
-        code="furosemide_in_hypokalemia",
-        message="Furosemide infusion is running during hypokalemia (K⁺ < 3.5 mmol/L); hold diuretic and replete potassium.",
-        predicate=_pred_furosemide_in_hypokalemia,
-        score_on_transition=True,
-        clear_predicate=_clear_furosemide_in_hypokalemia,
-    ),
-    CompatibilityRule(
-        code="furosemide_in_hypovolemia",
-        message="Furosemide infusion is running during hypovolemia or hypotension; hold diuretic and reassess volume status.",
-        predicate=_pred_furosemide_in_hypovolemia,
-        score_on_transition=True,
-        clear_predicate=_clear_furosemide_in_hypovolemia,
+        clear_predicate=_clear_neostigmine_unopposed,
     ),
 )
 
-_MONITORED_OVERLAP_INFUSIONS = (
-    "vaso", "esmolol", "labetalol", "nicardipine", "clevidipine",
-    "lidocaine", "bupivacaine", "ropivacaine", "epi", "propofol",
-    "nitroglycerin", "furosemide", "insulin",
-)
+_MONITORED_OVERLAP_INFUSIONS: tuple[str, ...] = tuple(dict.fromkeys((
+    *(key for rule in _DRUG_HAZARD_RULES if rule.ongoing_message is not None for key in rule.keys),
+    "epi",
+    "propofol",
+)))
 
 
 def has_monitored_overlap_inputs(engine: SimulationEngine) -> bool:
     """Fast O(1) gate skipping compatibility scans when no monitored infusion, volatile, or N2O is active."""
+    if engine._unopposed_neo_since is not None:
+        return True
     if engine.circuit.fgf_n2o > 1e-6 or engine.neuraxial.epidural_infusion_ml_hr > 0.0:
         return True
     if (engine.malignant_hyperthermia.active or engine.malignant_hyperthermia.susceptible) and _volatile_flowing(engine):
@@ -1544,19 +1525,3 @@ def has_monitored_overlap_inputs(engine: SimulationEngine) -> bool:
         if key in tci and tci[key].target > 1e-9:
             return True
     return False
-
-
-def evaluate_active_compatibility_rules(engine: SimulationEngine) -> list[ActionFeedback]:
-    """Return all currently triggered CompatibilityRule items for engine."""
-    if not has_monitored_overlap_inputs(engine):
-        return []
-    hits: list[ActionFeedback] = []
-    for rule in COMPATIBILITY_RULES:
-        if rule.predicate(engine):
-            hits.append(ActionFeedback(
-                rule.code,
-                rule.message,
-                blocked=rule.blocked,
-                score_safety=rule.score_on_transition,
-            ))
-    return hits

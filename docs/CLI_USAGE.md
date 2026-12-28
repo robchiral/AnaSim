@@ -80,9 +80,10 @@ finite. If you set `baseline_hct`, it must be within 0.12 of
 `0.03 * baseline_hb`, and setting both `renal_function` and
 `creatinine_clearance_ml_min` rejects grossly inconsistent combinations. During
 pregnancy, hemoglobin and hematocrit are the measured starting values.
-`engine.set_position(...)` changes position directly in Python, while the
-browser interface limits intraoperative position changes to maneuvers compatible
-with the starting table setup. The
+`engine.set_position(...)` and the browser interface both allow switching among
+all seven surgical positions in canonical order, subject to clinical safety
+checks (such as blocking sitting transitions during active chest compressions).
+The
 [model guide](MODELS.md#supported-patient-domain) describes how the models
 represent these patient conditions.
 

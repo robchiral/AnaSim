@@ -7,7 +7,7 @@
 - Added cardiac tamponade physiology, pulsus paradoxus, pericardial drainage,
   and a tamponade case.
 - Added Trendelenburg, reverse Trendelenburg, prone, sitting, and right-lateral
-  positioning with arterial transducer-height zeroing.
+  positioning with consistent repositioning and arterial transducer zeroing.
 - Added intravenous remimazolam with plasma and effect-site TCI.
 - Added intravenous nitroglycerin, nicardipine, and clevidipine vasodilators.
 - Added intravenous furosemide and adenosine.
@@ -21,8 +21,8 @@
   arrest.
 - Added cardiovascular and thermoregulatory responses to hyperthermia and fever.
 - Added hypokalemia and hypocalcemia ECG and arrhythmia responses.
-- Added tranexamic acid, hyperfibrinolysis modeling, and heparin-specific ROTEM
-  differentiation.
+- Added tranexamic acid, hyperfibrinolysis, excess-protamine, and
+  hypothermia-acidemia ROTEM coagulation modeling.
 - Added inhaled albuterol and expanded anesthetic and reversal bronchomotor
   effects.
 - Added pulmonary vascular resistance and hypoxic pulmonary vasoconstriction
@@ -57,13 +57,18 @@
   reversal.
 - Improved drug-drug interactions and Y-site safety advisories across
   vasoactive, sedative, and antifibrinolytic drugs.
-- Improved pregnancy anesthetic physiology and renal potassium handling.
+- Improved pregnancy anesthetic physiology, postural aortocaval compression,
+  local-anesthetic binding, and renal potassium handling.
 - Improved cirrhosis hemostasis, renal hypoglycemia, acidemic neuromuscular
   block, anaphylaxis airway edema, and neuraxial kinetics.
+- Improved anaphylaxis venous pooling and epinephrine response, post-ischemic
+  stunning, and lipid rescue vascular recovery.
 - Improved methylene-blue optical pulse-oximetry interference.
 - Removed non-clinical setup, TCI, and browser CPR quality options.
-- Sped up simulation stepping, TCI control, monitor rendering, and Pyodide
-  browser startup.
+- Sped up simulation stepping, TCI control, monitor rendering, Pyodide
+  startup, and chunked long-session CSV exports.
+- Simplified internal physiology, core runtime, scenario, and browser-control
+  code paths onto shared O(N) pools and single-sourced registries.
 - Fixed mass-conservation and step-size bugs across fluids, drugs, and
   extracorporeal circuits.
 - Fixed physiology, ventilator, monitor, case, and browser-control bugs.

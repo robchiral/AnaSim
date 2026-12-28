@@ -13,6 +13,36 @@ if TYPE_CHECKING:
     from .lung import LungAeration
 
 
+def _viscoelastic_eigen(
+    e: float, e2: float, rt: float, tau: float,
+) -> tuple[float, float, float, float, float, float, float, float, float]:
+    """Return 2x2 viscoelastic state-matrix entries and spectral parameters."""
+    inv_rt = 1.0 / rt
+    inv_tau = 1.0 / tau
+    a11 = -e * inv_rt
+    a12 = -inv_rt
+    a21 = e2 * a11
+    a22 = -e2 * inv_rt - inv_tau
+    s = 0.5 * (a11 + a22)
+    disc = s * s - e * inv_rt * inv_tau
+    w = math.sqrt(disc) if disc > 0.0 else 0.0
+    return a11, a12, a21, a22, s, w, s + w, s - w, (0.5 / w if w > 0.0 else 0.0)
+
+
+def _viscoelastic_cg(
+    t: float, s: float, w: float, spw: float, smw: float, half_inv_w: float,
+) -> tuple[float, float]:
+    """Return (e^{st} cosh(wt), e^{st} sinh(wt)/w) with Taylor guard for small wt."""
+    wt = w * t
+    if wt < 1e-4:
+        decay = math.exp(s * t)
+        wt2 = wt * wt
+        return decay * (1.0 + 0.5 * wt2), decay * t * (1.0 + wt2 / 6.0)
+    fast = math.exp(spw * t)
+    slow = math.exp(smw * t)
+    return 0.5 * (fast + slow), (fast - slow) * half_inv_w
+
+
 class RespiratoryMechanics:
     """Equation of motion: Paw + Pmus = R x flow + V/C + P2 (+ Pcpr during CPR), above PEEP.
 
@@ -281,6 +311,12 @@ class RespiratoryMechanics:
             recoil_offset=recoil_offset, cpr_pressure=cpr_pressure,
         )
 
+    @property
+    def expiratory_base_resistance(self) -> float:
+        """Baseline intrathoracic + glottic expiratory resistance when Starling collapse splints open."""
+        diff = self.resistance - 0.85 * self.collapse_resistance
+        return (self.reference_resistance if self.reference_resistance >= diff else diff) + self.glottic_exp_resistance
+
     def pressure_segment(
         self,
         pressure: tuple[float, float],
@@ -299,13 +335,7 @@ class RespiratoryMechanics:
                 # Positive intrapharyngeal expiratory pressure splints passive soft-tissue
                 # pharyngeal collapse open (Starling resistor; Eastwood 2005; Hillman 2009),
                 # while an unbypassed glottis retains expiratory adductor braking.
-                airway_resistance = (
-                    max(
-                        self.reference_resistance,
-                        self.resistance - 0.85 * self.collapse_resistance,
-                    )
-                    + self.glottic_exp_resistance
-                )
+                airway_resistance = self.expiratory_base_resistance
         return PressureSegment(
             self, pressure, pmus, series_resistance,
             elastance=elastance, airway_resistance=airway_resistance,
@@ -329,10 +359,7 @@ class RespiratoryMechanics:
             scale = 10.0 * aeration.reference_compliance
         else:
             scale = 10.0 * self.compliance
-        exp_r_diff = self.resistance - 0.85 * self.collapse_resistance
-        exp_base_r = (
-            self.reference_resistance if self.reference_resistance >= exp_r_diff else exp_r_diff
-        ) + self.glottic_exp_resistance
+        exp_base_r = self.expiratory_base_resistance
         denom = 1.0 + (inflation / scale if inflation > 0.0 else 0.0)
         intrathoracic_r = (
             exp_base_r
@@ -759,20 +786,12 @@ class PressureSegment:
         e2 = lung.viscoelastic_ratio * base_elastance
         r_aw = lung.resistance if airway_resistance is None else airway_resistance
         rt = self.rt = r_aw + series_resistance
-        inv_rt = 1.0 / rt
-        inv_tau = 1.0 / tau
-        a11 = -e * inv_rt
-        a12 = -inv_rt
-        a21 = e2 * a11
-        a22 = -e2 * inv_rt - inv_tau
-        s = 0.5 * (a11 + a22)
-        disc = s * s - e * inv_rt * inv_tau
-        w = math.sqrt(disc) if disc > 0.0 else 0.0
+        a11, a12, a21, a22, s, w, spw, smw, half_inv_w = _viscoelastic_eigen(e, e2, rt, tau)
         self.s = s
         self.w = w
-        self._spw = s + w
-        self._smw = s - w
-        self._half_inv_w = 0.5 / w if w > 0.0 else 0.0
+        self._spw = spw
+        self._smw = smw
+        self._half_inv_w = half_inv_w
         # Slow drive changes leave V lagging by (R + R2) / E behind D/E.
         e2_tau = e2 * tau
         slope = self.slope = self.d1 * inv_e
@@ -798,17 +817,7 @@ class PressureSegment:
             return self.start
         if t == self.last_t and self.last is not None:
             return self.last
-        wt = self.w * t
-        if wt < 1e-4:
-            decay = math.exp(self.s * t)
-            wt2 = wt * wt
-            c = decay * (1.0 + 0.5 * wt2)
-            g = decay * t * (1.0 + wt2 / 6.0)
-        else:
-            fast = math.exp(self._spw * t)
-            slow = math.exp(self._smw * t)
-            c = 0.5 * (fast + slow)
-            g = (fast - slow) * self._half_inv_w
+        c, g = _viscoelastic_cg(t, self.s, self.w, self._spw, self._smw, self._half_inv_w)
         res = (
             c * self.y1 + g * self.gy1 + self.pv + self.slope * t,
             c * self.y2 + g * self.gy2 + self.pp,
@@ -874,147 +883,55 @@ class PressureSegment:
     ) -> None:
         """Append uniform-step ventilator samples using multiplicative exponential recurrence."""
         previous_volume = vol_start
+        if not connected:
+            for i in range(1, n + 1):
+                volume = vt if (i == n and is_final) else self.volume(end if i == n else start + step_dt * i)
+                samples_append((step_dt, volume - previous_volume, 0.0, 0.0, 0.0))
+                previous_volume = volume
+            return
         if n == 1 and is_final:
-            if connected:
-                p_val = peep + paw1
-                samples_append((
-                    step_dt,
-                    vt - previous_volume,
-                    min_paw if p_val < min_paw else p_val,
-                    f1_val * 60.0,
-                    vt + vol_base,
-                ))
-            else:
-                samples_append((step_dt, vt - previous_volume, 0.0, 0.0, 0.0))
+            p_val = peep + paw1
+            samples_append((
+                step_dt,
+                vt - previous_volume,
+                min_paw if p_val < min_paw else p_val,
+                f1_val * 60.0,
+                vt + vol_base,
+            ))
             return
         w = self.w
         y1 = self.y1
         gy1 = self.gy1
         pv = self.pv
         slope = self.slope
+        z1 = self.z1
+        gz1 = self.gz1
+        p0_peep = peep + self.p0
+        p1 = self.p1
+        rs = self.rs
         if w * step_dt >= 1e-4:
             df = math.exp(self._spw * step_dt)
             ds = math.exp(self._smw * step_dt)
             fast = 1.0 if start == 0.0 else math.exp(self._spw * start)
             slow = 1.0 if start == 0.0 else math.exp(self._smw * start)
             half_inv_w = self._half_inv_w
-            if connected:
-                z1 = self.z1
-                gz1 = self.gz1
-                p0_peep = peep + self.p0
-                p1 = self.p1
-                rs = self.rs
-                for i in range(1, n + 1):
-                    if i == n and is_final:
-                        volume = vt
-                        flow = f1_val
-                        p_val = peep + paw1
-                    else:
-                        if i == n:
-                            u = end
-                            fast = math.exp(self._spw * u)
-                            slow = math.exp(self._smw * u)
-                        else:
-                            u = start + step_dt * i
-                            fast *= df
-                            slow *= ds
-                        c = 0.5 * (fast + slow)
-                        g = (fast - slow) * half_inv_w
-                        volume = c * y1 + g * gy1 + pv + slope * u
-                        flow = c * z1 + g * gz1 + slope
-                        p_val = p0_peep + p1 * u - rs * flow
-                    samples_append((
-                        step_dt,
-                        volume - previous_volume,
-                        min_paw if p_val < min_paw else p_val,
-                        flow * 60.0,
-                        volume + vol_base,
-                    ))
-                    previous_volume = volume
-            else:
-                for i in range(1, n + 1):
-                    if i == n and is_final:
-                        volume = vt
-                    else:
-                        if i == n:
-                            u = end
-                            fast = math.exp(self._spw * u)
-                            slow = math.exp(self._smw * u)
-                        else:
-                            u = start + step_dt * i
-                            fast *= df
-                            slow *= ds
-                        c = 0.5 * (fast + slow)
-                        g = (fast - slow) * half_inv_w
-                        volume = c * y1 + g * gy1 + pv + slope * u
-                    samples_append((step_dt, volume - previous_volume, 0.0, 0.0, 0.0))
-                    previous_volume = volume
-            return
-        if w * end < 1e-4:
-            s = self.s
-            d_decay = math.exp(s * step_dt)
-            decay = 1.0 if start == 0.0 else math.exp(s * start)
-            if connected:
-                z1 = self.z1
-                gz1 = self.gz1
-                p0_peep = peep + self.p0
-                p1 = self.p1
-                rs = self.rs
-                for i in range(1, n + 1):
-                    if i == n and is_final:
-                        volume = vt
-                        flow = f1_val
-                        p_val = peep + paw1
-                    else:
-                        if i == n:
-                            u = end
-                            decay = math.exp(s * u)
-                        else:
-                            u = start + step_dt * i
-                            decay *= d_decay
-                        wu = w * u
-                        wu2 = wu * wu
-                        c = decay * (1.0 + 0.5 * wu2)
-                        g = decay * u * (1.0 + wu2 / 6.0)
-                        volume = c * y1 + g * gy1 + pv + slope * u
-                        flow = c * z1 + g * gz1 + slope
-                        p_val = p0_peep + p1 * u - rs * flow
-                    samples_append((
-                        step_dt,
-                        volume - previous_volume,
-                        min_paw if p_val < min_paw else p_val,
-                        flow * 60.0,
-                        volume + vol_base,
-                    ))
-                    previous_volume = volume
-            else:
-                for i in range(1, n + 1):
-                    if i == n and is_final:
-                        volume = vt
-                    else:
-                        if i == n:
-                            u = end
-                            decay = math.exp(s * u)
-                        else:
-                            u = start + step_dt * i
-                            decay *= d_decay
-                        wu = w * u
-                        wu2 = wu * wu
-                        c = decay * (1.0 + 0.5 * wu2)
-                        g = decay * u * (1.0 + wu2 / 6.0)
-                        volume = c * y1 + g * gy1 + pv + slope * u
-                    samples_append((step_dt, volume - previous_volume, 0.0, 0.0, 0.0))
-                    previous_volume = volume
-            return
-        # Crossover band where w * step_dt < 1e-4 <= w * end.
-        if connected:
             for i in range(1, n + 1):
                 if i == n and is_final:
-                    volume, flow, paw = vt, f1_val, paw1
+                    volume, flow, p_val = vt, f1_val, peep + paw1
                 else:
-                    u = end if i == n else start + step_dt * i
-                    volume, flow, paw = self.sample(u)
-                p_val = peep + paw
+                    if i == n:
+                        u = end
+                        fast = math.exp(self._spw * u)
+                        slow = math.exp(self._smw * u)
+                    else:
+                        u = start + step_dt * i
+                        fast *= df
+                        slow *= ds
+                    c = 0.5 * (fast + slow)
+                    g = (fast - slow) * half_inv_w
+                    volume = c * y1 + g * gy1 + pv + slope * u
+                    flow = c * z1 + g * gz1 + slope
+                    p_val = p0_peep + p1 * u - rs * flow
                 samples_append((
                     step_dt,
                     volume - previous_volume,
@@ -1023,15 +940,53 @@ class PressureSegment:
                     volume + vol_base,
                 ))
                 previous_volume = volume
-        else:
+            return
+        if w * end < 1e-4:
+            s = self.s
+            d_decay = math.exp(s * step_dt)
+            decay = 1.0 if start == 0.0 else math.exp(s * start)
             for i in range(1, n + 1):
                 if i == n and is_final:
-                    volume = vt
+                    volume, flow, p_val = vt, f1_val, peep + paw1
                 else:
-                    u = end if i == n else start + step_dt * i
-                    volume = self.volume(u)
-                samples_append((step_dt, volume - previous_volume, 0.0, 0.0, 0.0))
+                    if i == n:
+                        u = end
+                        decay = math.exp(s * u)
+                    else:
+                        u = start + step_dt * i
+                        decay *= d_decay
+                    wu = w * u
+                    wu2 = wu * wu
+                    c = decay * (1.0 + 0.5 * wu2)
+                    g = decay * u * (1.0 + wu2 / 6.0)
+                    volume = c * y1 + g * gy1 + pv + slope * u
+                    flow = c * z1 + g * gz1 + slope
+                    p_val = p0_peep + p1 * u - rs * flow
+                samples_append((
+                    step_dt,
+                    volume - previous_volume,
+                    min_paw if p_val < min_paw else p_val,
+                    flow * 60.0,
+                    volume + vol_base,
+                ))
                 previous_volume = volume
+            return
+        # Crossover band where w * step_dt < 1e-4 <= w * end.
+        for i in range(1, n + 1):
+            if i == n and is_final:
+                volume, flow, paw = vt, f1_val, paw1
+            else:
+                u = end if i == n else start + step_dt * i
+                volume, flow, paw = self.sample(u)
+            p_val = peep + paw
+            samples_append((
+                step_dt,
+                volume - previous_volume,
+                min_paw if p_val < min_paw else p_val,
+                flow * 60.0,
+                volume + vol_base,
+            ))
+            previous_volume = volume
 
     def dpaw(self, t: float) -> float:
         if self.rs == 0.0:
@@ -1480,28 +1435,13 @@ class PatientEffort:
         tau = lung.viscoelastic_tau
         e2 = lung.viscoelastic_ratio * e
         rt = r_aw + series_resistance
-        a11, a12 = -e / rt, -1.0 / rt
-        a21, a22 = -e2 * e / rt, -e2 / rt - 1.0 / tau
-        s = 0.5 * (a11 + a22)
-        determinant = e / (rt * tau)
-        w = math.sqrt(max(0.0, s * s - determinant))
-        spw = s + w
-        smw = s - w
-        half_inv_w = 0.5 / w if w > 0.0 else 0.0
+        a11, a12, a21, a22, s, w, spw, smw, half_inv_w = _viscoelastic_eigen(e, e2, rt, tau)
         ee = e * e
         rt_e2_tau = rt + e2 * tau
         e2_tau = e2 * tau
-        exp_fn = math.exp
 
         def _cg(t_val: float) -> tuple[float, float]:
-            wt = w * t_val
-            if wt < 1e-4:
-                decay = exp_fn(s * t_val)
-                wt2 = wt * wt
-                return decay * (1.0 + 0.5 * wt2), decay * t_val * (1.0 + wt2 / 6.0)
-            fast = exp_fn(spw * t_val)
-            slow = exp_fn(smw * t_val)
-            return 0.5 * (fast + slow), (fast - slow) * half_inv_w
+            return _viscoelastic_cg(t_val, s, w, spw, smw, half_inv_w)
 
         knots = self._knots
         values = self._values

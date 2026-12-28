@@ -87,7 +87,10 @@ def test_zero_flow_arterial_isolation_across_all_iv_inputs(engine_factory, advan
         config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=0.5, rng_seed=1, maintenance_fluid_ml_hr=0.0),
         start=True,
     )
-    eng.coagulation.record_blood_loss(1.5 * eng.hemo.blood_volume_0, eng.hemo.blood_volume_0)
+    eng.coagulation.state.fibrinogen_g_l = 0.85
+    eng.coagulation.state.factor_activity_pct = 35.0
+    eng.coagulation.state.platelets_10e9_l = 85.0
+    eng.coagulation.sync_hemostasis(temp_c=37.0, ph=7.4, ionized_calcium_mmol_l=1.2)
     eng.trigger_methemoglobinemia("benzocaine", severity=0.8)
     eng.give_spinal(drug="bupivacaine", dose_mg=12.5)
     advance_time(eng, 20.0, dt=0.5, monitors=False)
@@ -1002,7 +1005,7 @@ def test_atomic_setters_and_cross_subsystem_nonfinite_guards(engine_factory):
 
     pt = Patient()
     assert math.isfinite(RespiratoryModel(pt).step(1.0, 0.0, 0.0, fio2=0.21, lung_volume_l=0.0).pa_co2)
-    assert math.isfinite(SpO2Monitor().step_light(1.0, True, 1, 0.5, 0.5, 1.0, 98.0, math.inf, 1.0))
+    assert math.isfinite(SpO2Monitor().step_light(1.0, True, 0.5, 0.5, 1.0, 98.0, math.inf, 1.0, beat_events=[(0.5, 0.5, 1.0)]))
     for extreme_ph in (110.0, 500.0, -500.0):
         c_buf = PlasmaBuffers(42.0, 1.1).contents(extreme_ph)
         assert all(math.isfinite(x) for x in c_buf)

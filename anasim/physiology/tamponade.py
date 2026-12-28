@@ -33,7 +33,10 @@ class CardiacTamponadeModel:
         bsa_val = clamp(finite_number("bsa", bsa), 0.8, 3.2)
         self.v_heart_0_ml: float = clamp(480.0 * (bsa_val / 1.8), 320.0, 680.0)
         self._scale: float = self.v_heart_0_ml / 480.0
+        self.reset()
 
+    def reset(self) -> None:
+        """Reset all pericardial tamponade state back to neutral baseline."""
         self.active: bool = False  # Ongoing pericardial fluid accumulation
         self.chronic: bool = False
         self.drained: bool = False  # Continuous catheter or surgical window open
@@ -49,6 +52,7 @@ class CardiacTamponadeModel:
         self._pit_0: float = -2.0
         self._pit_smooth: float = -2.0
         self._pit_inst: float = -2.0
+        self._baseline_lap_mmhg: float = 9.0
         self._insp_depth_mean: float = 0.30
         self._ppv_active: bool = False
         self._spont_effort_active: bool = True
@@ -57,7 +61,6 @@ class CardiacTamponadeModel:
         self._last_rap_tm_mmhg: float = 5.0
         self._last_co_loss_frac: float = 0.0
         self._last_sbp_mmhg: float = 120.0
-        self._baseline_lap_mmhg: float = 9.0
         self._native_flow_share: float = 1.0
 
         # Dynamic sympathetic compensation (washes out slowly -> rebound HTN post-drainage)
@@ -105,7 +108,7 @@ class CardiacTamponadeModel:
             return 0.0
         d_pit = pit_mmhg - self._pit_0
         tense = clamp01(p_tperi / 7.0)
-        pos_tense = clamp01(p_tperi / 5.0)
+        pos_tense = clamp01(p_tperi / 2.5)
         k_neg = 1.0 - 0.63 * tense
         delta_trans = (k_neg * d_pit) if d_pit < 0.0 else (pos_tense * d_pit)
         return max(0.0, p_tperi + delta_trans)
@@ -285,36 +288,6 @@ class CardiacTamponadeModel:
         self._unreported_drained_ml = 0.0
         return amount
 
-    def reset(self) -> None:
-        """Reset all pericardial tamponade state back to neutral baseline."""
-        self.active = False
-        self.chronic = False
-        self.drained = False
-        self.surgical_window = False
-        self.accumulation_rate_ml_min = 0.0
-        self.effusion_ml = 0.0
-        self._pending_aspiration_ml = 0.0
-        self.total_drained_ml = 0.0
-        self._unreported_drained_ml = 0.0
-        self._v_heart_delta_ml = 0.0
-        self._pit_0 = -2.0
-        self._pit_smooth = -2.0
-        self._pit_inst = -2.0
-        self._baseline_lap_mmhg = 9.0
-        self._insp_depth_mean = 0.30
-        self._ppv_active = False
-        self._spont_effort_active = True
-        self._pulsatile_ejection = True
-        self._last_cvp_mmhg = 5.0
-        self._last_rap_tm_mmhg = 5.0
-        self._last_co_loss_frac = 0.0
-        self._last_sbp_mmhg = 120.0
-        self._native_flow_share = 1.0
-        self.sympathetic_tone = 0.0
-        self.arterial_stroke_scale = 1.0
-        self.arterial_sbp_delta_mmhg = 0.0
-        self.pulsus_paradoxus_mmhg = 0.0
-
     def update_hemodynamic_feedback(
         self,
         *,
@@ -336,12 +309,15 @@ class CardiacTamponadeModel:
         self._native_flow_share = clamp01(native_flow_share) if math.isfinite(native_flow_share) else 1.0
         self._update_pulsus_outputs()
 
+    def _clear_pulsus_outputs(self) -> None:
+        self.pulsus_paradoxus_mmhg = 0.0
+        self.arterial_stroke_scale = 1.0
+        self.arterial_sbp_delta_mmhg = 0.0
+
     def _update_pulsus_outputs(self) -> None:
         p_peri = self.pericardial_pressure_mmhg
         if p_peri <= 5.0 or self.effusion_ml <= 20.0 or not self._pulsatile_ejection:
-            self.pulsus_paradoxus_mmhg = 0.0
-            self.arterial_stroke_scale = 1.0
-            self.arterial_sbp_delta_mmhg = 0.0
+            self._clear_pulsus_outputs()
             return
         # Pulsus paradoxus requires biventricular equilibration and is blunted when baseline
         # LVEDP greatly exceeds P_peri (e.g. severe HFrEF; Reddy 1978).
@@ -366,9 +342,7 @@ class CardiacTamponadeModel:
             return
 
         if not self._spont_effort_active:
-            self.pulsus_paradoxus_mmhg = 0.0
-            self.arterial_stroke_scale = 1.0
-            self.arterial_sbp_delta_mmhg = 0.0
+            self._clear_pulsus_outputs()
             return
 
         ppx_target = clamp(
@@ -418,11 +392,26 @@ class CardiacTamponadeModel:
         mcfp_r = clamp_finite(mcfp_ratio, 0.3, 2.5, 1.0)
         ino_s = clamp_finite(inotropic_support, 0.5, 2.0, 1.0)
         co2_v = clamp_finite(paco2_mmhg, 15.0, 120.0, 40.0)
-        self._v_heart_delta_ml = (
+        v_heart_base = (
             36.0 * clamp(mcfp_r - 1.0, -0.35, 0.65)
             - 26.0 * clamp(ino_s - 1.0, 0.0, 0.60)
             + 14.0 * clamp01((co2_v - 44.0) / 18.0)
         ) * self._scale
+        # Sustained positive pleural pressure reduces venous return and cardiac chamber volume
+        # (human Smiseth 1996: LV EDA -4/-15/-26% and net dP_peri/dP_pl ~0.52-0.62 at PEEP 5-15 cmH2O;
+        # canine Kingma 1987: stronger P_tperi unloading at higher baseline tension), tapered as
+        # tense fluid tamponade leaves less cardiac volume to unload (baboon Möller 1979).
+        d_pit_pos = max(0.0, self._pit_smooth - self._pit_0)
+        if d_pit_pos > 0.0:
+            self._v_heart_delta_ml = v_heart_base
+            p0 = self.transpericardial_pressure_mmhg
+            heart_fill_reserve = clamp(1.0 - max(0.0, p0 - 4.0) / 8.0, 0.12, 1.0)
+            unload_gate = clamp01((p0 - 1.5) / 2.5)
+            d_pit_eff = 7.5 * (1.0 - math.exp(-d_pit_pos / 7.5))
+            v_peep_unload = 6.0 * d_pit_eff * heart_fill_reserve * unload_gate * self._scale
+            self._v_heart_delta_ml = v_heart_base - v_peep_unload
+        else:
+            self._v_heart_delta_ml = v_heart_base
 
         if dt > 0.0:
             circ = clamp_finite(circulation, 0.0, 1.0, 0.0)

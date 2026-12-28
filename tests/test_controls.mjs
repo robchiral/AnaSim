@@ -1886,30 +1886,30 @@ test("remimazolam, clevidipine, intraoperative position filtering, and arterial 
   assert.equal(posRow.parentElement?.id, "panel-machine");
   assert.notEqual(posRow.closest("fieldset"), $("c-airway").closest("fieldset"));
 
-  // Default supine session filters in-session options to horizontal table tilts only.
+  // All 7 positions stay available in canonical order across starting postures.
+  const ALL_POSITIONS = [
+    "supine", "left_lateral", "right_lateral", "trendelenburg",
+    "reverse_trendelenburg", "prone", "sitting",
+  ];
   controls.sync(makeState({
     position: "supine",
-    allowed_positions: ["supine", "left_lateral", "trendelenburg", "reverse_trendelenburg"],
+    allowed_positions: ALL_POSITIONS,
   }), 0);
-  const supOpts = $("c-position").children.map((opt) => opt.value);
-  assert.deepEqual(supOpts, ["supine", "left_lateral", "trendelenburg", "reverse_trendelenburg"]);
+  assert.deepEqual($("c-position").children.map((opt) => opt.value), ALL_POSITIONS);
 
-  // Sitting session exposes lowering options without prone; prone exposes supine flip only.
   controls.sync(makeState({
     position: "sitting",
-    allowed_positions: ["sitting", "reverse_trendelenburg", "supine", "trendelenburg", "left_lateral"],
+    allowed_positions: ALL_POSITIONS,
   }), 0.5);
-  assert.deepEqual(
-    $("c-position").children.map((opt) => opt.value),
-    ["sitting", "reverse_trendelenburg", "supine", "trendelenburg", "left_lateral"],
-  );
+  assert.deepEqual($("c-position").children.map((opt) => opt.value), ALL_POSITIONS);
   assert.equal($("c-position").value, "sitting");
 
   controls.sync(makeState({
     position: "prone",
-    allowed_positions: ["prone", "supine"],
+    allowed_positions: ALL_POSITIONS,
   }), 0.75);
-  assert.deepEqual($("c-position").children.map((opt) => opt.value), ["prone", "supine"]);
+  assert.deepEqual($("c-position").children.map((opt) => opt.value), ALL_POSITIONS);
+  assert.equal($("c-position").value, "prone");
 
   const zeroRow = $("c-art-zero-row");
   const zeroSelect = $("c-art-zero");

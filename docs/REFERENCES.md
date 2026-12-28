@@ -66,6 +66,9 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Gee et al. (1967). *J Clin Invest*. [Pulmonary mechanics during pregnancy](https://pubmed.ncbi.nlm.nih.gov/6026099/).
 - Marx et al. (1970). *Br J Anaesth*. [Static compliance before and after vaginal delivery](https://pubmed.ncbi.nlm.nih.gov/5504452/).
 - Humphries et al. (2019). *J Matern Fetal Neonatal Med*. [Supine positioning and maternal hemodynamics in late pregnancy](https://pubmed.ncbi.nlm.nih.gov/29772936/).
+- Milsom and Forssman (1984). *Am J Obstet Gynecol*. [Aortocaval compression across maternal postures in late pregnancy](https://pubmed.ncbi.nlm.nih.gov/6702946/).
+- Higuchi et al. (2015). *Anesthesiology*. [MRI abdominal aorta and inferior vena cava compression across lateral tilt angles in pregnancy](https://pubmed.ncbi.nlm.nih.gov/25603203/).
+- Saravanakumar et al. (2016). *Int J Obstet Anesth*. [Reverse Trendelenburg positioning and aortocaval compression in obese pregnant women](https://pubmed.ncbi.nlm.nih.gov/26597402/).
 - Gin and Chan (1994). *Anesthesiology*. [Decreased isoflurane MAC in pregnant humans](https://pubmed.ncbi.nlm.nih.gov/7943833/).
 - Mongardon et al. (2009). *Anesth Analg*. [Predicted propofol effect-site concentration for induction and emergence in early pregnancy](https://pubmed.ncbi.nlm.nih.gov/19439683/).
 - Higuchi et al. (2001). *Anesth Analg*. [Early pregnancy and propofol C₅₀ for loss of consciousness](https://pubmed.ncbi.nlm.nih.gov/11726445/).
@@ -125,6 +128,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 
 - Albrecht et al. (1999). *Clin Pharmacol Ther*. [Midazolam PK/PD and age](https://pubmed.ncbi.nlm.nih.gov/10391668/).
 - Eleveld et al. (2025). *Br J Anaesth*. [Remimazolam PK/PD model and dosing for anesthesia and sedation](https://pubmed.ncbi.nlm.nih.gov/40312166/).
+- Masui et al. (2022). *J Anesth*. [Population pharmacokinetic model of remimazolam with adjusted body weight scaling](https://pubmed.ncbi.nlm.nih.gov/35708787/).
+- Kim et al. (2026). *Korean J Anesthesiol*. [Total versus ideal body weight remimazolam dosing for spinal-anesthesia sedation in overweight and obese adults](https://pubmed.ncbi.nlm.nih.gov/42712184/).
 - Schüttler et al. (2020). *Anesthesiology*. [Remimazolam and CNS7054 PK and clinical PD during continuous infusion](https://pubmed.ncbi.nlm.nih.gov/31972655/).
 - Stöhr et al. (2021). *Br J Anaesth*. [Remimazolam PK in hepatic and renal impairment](https://pubmed.ncbi.nlm.nih.gov/34246461/).
 - Doi et al. (2020). *J Anesth*. [Remimazolam versus propofol randomized trial for general anesthesia](https://pubmed.ncbi.nlm.nih.gov/32417976/).
@@ -488,9 +493,16 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Martin et al. (1990). *Acta Anaesthesiol Scand*. [Vascular resistance in septic shock](https://pubmed.ncbi.nlm.nih.gov/2389659/).
 - Bellissant and Annane (2000). *Clin Pharmacol Ther*. [Pressor hyporesponsiveness in septic shock](https://pubmed.ncbi.nlm.nih.gov/11014411/).
 - Margarson and Soni (2002). *J Appl Physiol*. [Albumin leakage in septic shock](https://pubmed.ncbi.nlm.nih.gov/11960967/).
+- Fisher (1977). *Br J Anaesth*. [Blood volume replacement in acute anaphylactic cardiovascular collapse](https://pubmed.ncbi.nlm.nih.gov/921866/).
 - Fisher (1986). *Anaesth Intensive Care*. [Plasma escape during anaphylaxis](https://pubmed.ncbi.nlm.nih.gov/2869715/).
+- Moss et al. (1981). *Circulation*. [Hormonal and hemodynamic profile of human anaphylaxis](https://pubmed.ncbi.nlm.nih.gov/7002360/).
+- Nicolas et al. (1984). *Crit Care Med*. [Hemodynamic pattern and preload collapse in anaphylactic shock](https://pubmed.ncbi.nlm.nih.gov/6697733/).
+- Levy (1989). *J Clin Anesth*. [Anaphylactic and anaphylactoid hemodynamic reactions during cardiac surgery](https://pubmed.ncbi.nlm.nih.gov/2624750/).
+- Dewachter et al. (2009). *Anesthesiology*. [Perioperative anaphylaxis pathophysiology and management](https://pubmed.ncbi.nlm.nih.gov/19858877/).
 - Harper et al. (2018). *Br J Anaesth*. [Epidemiology and clinical features of perioperative anaphylaxis in NAP6](https://pubmed.ncbi.nlm.nih.gov/29935567/).
 - Brown et al. (2004). *Emerg Med J*. [IV epinephrine and rapid saline for sting anaphylaxis](https://pubmed.ncbi.nlm.nih.gov/14988337/).
+- Bautista et al. (2002). *Int Arch Allergy Immunol*. [Bolus epinephrine hemodynamics in canine anaphylactic shock](https://doi.org/10.1159/000059406).
+- Mink et al. (2004). *Clin Exp Allergy*. [Continuous infusion versus bolus epinephrine in canine anaphylactic shock](https://pubmed.ncbi.nlm.nih.gov/15544604/).
 - Schotola et al. (2012). *Crit Care*. [Acidosis and the adrenergic response of human failing myocardium](https://pubmed.ncbi.nlm.nih.gov/22889236/).
 - Teplinsky et al. (1990). *Am J Physiol*. [Canine left ventricular mechanics and hemodynamics during lactic acidosis](https://pubmed.ncbi.nlm.nih.gov/2331007/).
 - McGillivray-Anderson and Faber (1990). *Circ Res*. [Acidosis effects on microvascular alpha-1 and alpha-2 vasoconstriction](https://pubmed.ncbi.nlm.nih.gov/1971536/).
@@ -729,6 +741,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Klocke et al. (1981). *J Clin Invest*. [Canine coronary zero-flow pressures during prolonged diastoles before and during maximum vasodilation](https://pubmed.ncbi.nlm.nih.gov/7287909/).
 - Jeremy et al. (1986). *Cardiovasc Res*. [Diastolic ventricular pressure and the coronary pressure-flow relation](https://pubmed.ncbi.nlm.nih.gov/3802128/).
 - Nanto et al. (2001). *Jpn Circ J*. [Coronary zero-flow pressure in humans](https://pubmed.ncbi.nlm.nih.gov/11548878/).
+- Heyndrickx et al. (1975). *J Clin Invest*. [Post-ischemic regional myocardial stunning after brief coronary occlusion in conscious dogs](https://pubmed.ncbi.nlm.nih.gov/1159098/).
 - Nebout et al. (2013). *Ann Fr Anesth Reanim*. [BIS for early detection of cerebral hypoperfusion](https://pubmed.ncbi.nlm.nih.gov/23953319/).
 - Astrup et al. (1981). *Stroke*. [Cerebral ischemia thresholds and the ischemic penumbra](https://pubmed.ncbi.nlm.nih.gov/6272455/).
 - Jones et al. (1981). *J Neurosurg*. [Thresholds of focal cerebral ischemia in awake monkeys](https://pubmed.ncbi.nlm.nih.gov/7241187/).
@@ -829,6 +842,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Reiz et al. (1989). *Acta Anaesthesiol Scand*. [Intracoronary cardiotoxicity of S-ropivacaine, bupivacaine, and lidocaine in pigs](https://pubmed.ncbi.nlm.nih.gov/2922986/).
 - Morishima et al. (1985). *Anesthesiology*. [Bupivacaine toxicity in pregnant and nonpregnant ewes](https://pubmed.ncbi.nlm.nih.gov/4025863/).
 - Santos et al. (1995). *Anesthesiology*. [Blinded comparison of ropivacaine and bupivacaine toxicity in pregnant and nonpregnant ewes](https://pubmed.ncbi.nlm.nih.gov/7879941/).
+- Wulf et al. (1991). *Acta Anaesthesiol Scand*. [Plasma protein binding and unbound fraction of bupivacaine in term pregnancy](https://pubmed.ncbi.nlm.nih.gov/2024561/).
 - Routledge et al. (1980). *Clin Pharmacol Ther*. [Lidocaine plasma protein binding](https://pubmed.ncbi.nlm.nih.gov/7357791/).
 - McNamara et al. (1981). *Anesth Analg*. [Human serum protein binding and pH effects on lidocaine free fraction](https://pubmed.ncbi.nlm.nih.gov/6165258/).
 - Denson et al. (1984). *Clin Pharmacol Ther*. [Alpha-1-acid glycoprotein and albumin binding of bupivacaine in human serum](https://pubmed.ncbi.nlm.nih.gov/6697648/).
@@ -837,9 +851,12 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Taheri et al. (2003). *J Pharmacol Exp Ther*. [Hydrophobic and ionization determinants of local anesthetic binding to human alpha-1-acid glycoprotein](https://pubmed.ncbi.nlm.nih.gov/12490577/).
 - Mazoit et al. (2009). *Anesthesiology*. [In vitro binding of bupivacaine, levobupivacaine, and ropivacaine to lipid emulsions and pH effects](https://pubmed.ncbi.nlm.nih.gov/19194164/).
 - Ruan et al. (2012). *Anesthesiology*. [Whole-serum local anesthetic lipid extraction at normal and acidemic pH](https://pubmed.ncbi.nlm.nih.gov/22273855/).
+- Weinberg et al. (2006). *Reg Anesth Pain Med*. [Lipid infusion accelerates bupivacaine removal and recovery in isolated rat hearts](https://pubmed.ncbi.nlm.nih.gov/16857549/).
 - Zausig et al. (2009). *Anesth Analg*. [Lipid emulsion recovery after bupivacaine, ropivacaine, and mepivacaine arrest in isolated rat hearts](https://pubmed.ncbi.nlm.nih.gov/19762764/).
-- Litonius et al. (2012). *Anaesthesia*. [Effect of intravenous lipid emulsion on bupivacaine plasma concentrations in volunteers](https://pubmed.ncbi.nlm.nih.gov/22352703/).
+- Litonius et al. (2012a). *Anaesthesia*. [Effect of intravenous lipid emulsion on bupivacaine plasma concentrations in volunteers](https://pubmed.ncbi.nlm.nih.gov/22352703/).
+- Litonius et al. (2012b). *Anesth Analg*. [Intravenous lipid emulsion hemodynamics and plasma bupivacaine distribution in pigs](https://pubmed.ncbi.nlm.nih.gov/22025489/).
 - Heinonen et al. (2015). *Basic Clin Pharmacol Toxicol*. [Lipid emulsion and lidocaine toxicity in volunteers](https://pubmed.ncbi.nlm.nih.gov/25207682/).
+- Heinonen et al. (2017). *Hum Exp Toxicol*. [Intravenous lipid emulsion vascular recovery and myocardial mitochondrial respiration in porcine bupivacaine toxicity](https://pubmed.ncbi.nlm.nih.gov/27222493/).
 - Dureau et al. (2016). *Anesthesiology*. [Intralipid effects on tolerated doses and peak concentrations of ropivacaine and levobupivacaine in volunteers](https://pubmed.ncbi.nlm.nih.gov/27404223/).
 - Kuo and Akpa (2013). *Anesthesiology*. [Human PBPK modeling of lipid emulsion partitioning in bupivacaine overdose](https://pubmed.ncbi.nlm.nih.gov/23459217/).
 - French et al. (2011). *Clin Toxicol (Phila)*. [Partition constant and volume of distribution as predictors of lipid rescue efficacy](https://pubmed.ncbi.nlm.nih.gov/21981684/).
@@ -977,6 +994,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Schricker et al. (2001). *J Appl Physiol*. [Integrated protein and glucose metabolism during surgery under remifentanil anesthesia](https://pubmed.ncbi.nlm.nih.gov/11717214/).
 - Lattermann et al. (2002). *Anesthesiology*. [Epidural blockade attenuation of perioperative endogenous glucose production](https://pubmed.ncbi.nlm.nih.gov/12151927/).
 - Schricker et al. (2004). *JPEN J Parenter Enteral Nutr*. [Glucose metabolism during intravenous dextrose infusion and surgery](https://pubmed.ncbi.nlm.nih.gov/15141406/).
+- Kuntschen et al. (1985). *J Thorac Cardiovasc Surg*. [Insulin and glucose metabolism during normothermic cardiopulmonary bypass](https://pubmed.ncbi.nlm.nih.gov/3880848/).
+- Kuntschen et al. (1986). *J Thorac Cardiovasc Surg*. [Glucose-insulin interactions during hypothermic versus normothermic cardiopulmonary bypass](https://pubmed.ncbi.nlm.nih.gov/3512920/).
 - Lehot et al. (1992). *Chest*. [Glucose and insulin homeostasis during hypothermic and normothermic CPB](https://pubmed.ncbi.nlm.nih.gov/1623737/).
 
 ## Respiratory control
@@ -1156,6 +1175,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Kurz et al. (1995b). *Anesth Analg*. [Midazolam and thermoregulatory control](https://pubmed.ncbi.nlm.nih.gov/7618734/).
 - Lee et al. (2022b). *Medicina (Kaunas)*. [Core body temperature under remimazolam versus propofol anesthesia](https://pubmed.ncbi.nlm.nih.gov/35630107/).
 - Choi et al. (2025). *Clin Interv Aging*. [Core body temperature under remimazolam versus sevoflurane in older adults](https://pubmed.ncbi.nlm.nih.gov/41170298/).
+- Yarimizu et al. (2026). *J Anesth*. [Perioperative oxygen supply-demand balance under remimazolam versus propofol](https://pubmed.ncbi.nlm.nih.gov/41117856/).
 - Kurz et al. (1995c). *Anesthesiology*. [Alfentanil effects on sweating, vasoconstriction, and shivering thresholds](https://pubmed.ncbi.nlm.nih.gov/7631951/).
 - Ozaki et al. (1997). *Anesth Analg*. [Age and vasoconstriction threshold during sevoflurane anesthesia](https://pubmed.ncbi.nlm.nih.gov/9141926/).
 - Ikeda et al. (2001). *Anesth Analg*. [Ketamine induction reduces redistribution hypothermia](https://pubmed.ncbi.nlm.nih.gov/11574360/).
@@ -1300,8 +1320,11 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Butterworth et al. (2002). *Ann Thorac Surg*. [Rapid disappearance of protamine in adults after CPB](https://pubmed.ncbi.nlm.nih.gov/12440613/).
 - Teoh et al. (2004). *J Thorac Cardiovasc Surg*. [Postoperative protamine infusion and heparin rebound after CPB](https://pubmed.ncbi.nlm.nih.gov/15282457/).
 - Mochizuki et al. (1998). *Anesth Analg*. [Excess protamine effects on platelet aggregation and ACT](https://pubmed.ncbi.nlm.nih.gov/9768770/).
+- Boer et al. (2018). *Br J Anaesth*. [Anticoagulant and side-effects of protamine in cardiac surgery](https://pubmed.ncbi.nlm.nih.gov/29661409/).
+- Hanke et al. (2021). *Asian Cardiovasc Thorac Ann*. [In vitro ROTEM effects of protamine overdose and re-heparinization](https://pubmed.ncbi.nlm.nih.gov/32854516/).
 - Horrow (1985). *Anesth Analg*. [Review of protamine toxicity and hemodynamic reactions](https://pubmed.ncbi.nlm.nih.gov/3883848/).
 - Lowenstein et al. (1983). *Anesthesiology*. [Catastrophic pulmonary vasoconstriction during protamine reversal](https://pubmed.ncbi.nlm.nih.gov/6638558/).
+- Aster (1966). *J Clin Invest*. [Pooling of platelets in the spleen: role in the pathogenesis of "hypersplenic" thrombocytopenia](https://pubmed.ncbi.nlm.nih.gov/5327481/).
 - Hiippala et al. (1995). *Anesth Analg*. [Hemostatic factors and replacement of major blood loss with plasma-poor red cell concentrates](https://pubmed.ncbi.nlm.nih.gov/7542432/).
 - Chowdhury et al. (2004). *Br J Haematol*. [Coagulation factor increments after standard and 30 mL/kg fresh frozen plasma](https://pubmed.ncbi.nlm.nih.gov/15015971/).
 - Ruttmann et al. (2002). *Br J Anaesth*. [Crystalloid and colloid hemodilution effects on coagulation in vascular surgery](https://pubmed.ncbi.nlm.nih.gov/12378657/).
@@ -1318,6 +1341,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Mittermayr et al. (2009). *Anesth Analg*. [ROTEM detection of residual heparin and excess protamine after cardiopulmonary bypass](https://pubmed.ncbi.nlm.nih.gov/19224778/).
 - Gertler et al. (2011). *J Cardiothorac Vasc Anesth*. [ROTEM and Multiplate validity at high heparin concentrations and protamine reversal in vitro](https://pubmed.ncbi.nlm.nih.gov/21315618/).
 - Baksaas-Aasen et al. (2021). *Intensive Care Med*. [Viscoelastic hemostatic assay augmented protocols in major trauma hemorrhage (ITACTIC)](https://pubmed.ncbi.nlm.nih.gov/33048195/).
+- Dirkmann et al. (2008). *Anesth Analg*. [Synergistic hypothermia and acidosis impairment of human whole-blood ROTEM coagulation](https://pubmed.ncbi.nlm.nih.gov/18499589/).
 - Dirkmann et al. (2013). *J Trauma Acute Care Surg*. [Acidosis, hypothermia, and tranexamic acid effects on tPA-evoked ROTEM hyperfibrinolysis](https://pubmed.ncbi.nlm.nih.gov/23354242/).
 - Dowd et al. (2002). *Anesthesiology*. [Pharmacokinetics of tranexamic acid during cardiopulmonary bypass](https://pubmed.ncbi.nlm.nih.gov/12151929/).
 - Grassin-Delyle et al. (2013). *Br J Anaesth*. [Population pharmacokinetics of tranexamic acid during adult cardiopulmonary bypass](https://pubmed.ncbi.nlm.nih.gov/23880099/).
@@ -1380,6 +1404,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Freeman and Little (1986). *Am J Physiol*. [In situ and in vitro pericardial pressure-volume relation in dogs](https://pubmed.ncbi.nlm.nih.gov/3740294/).
 - Shabetai (2004). *Heart*. [Pericardial effusion hemodynamic spectrum](https://pubmed.ncbi.nlm.nih.gov/14966038/).
 - Möller et al. (1979). *Br J Anaesth*. [Hemodynamics of baboon cardiac tamponade during spontaneous and positive-pressure ventilation](https://pubmed.ncbi.nlm.nih.gov/109108/).
+- Kingma et al. (1987). *Ann Biomed Eng*. [Pericardial, pleural, and esophageal pressures during PEEP and volume loading in dogs](https://pubmed.ncbi.nlm.nih.gov/3310760/).
+- Smiseth et al. (1996). *J Am Coll Cardiol*. [Intraoperative human pericardial pressure transmission during PEEP ventilation](https://pubmed.ncbi.nlm.nih.gov/8522690/).
 - Reddy et al. (1978). *Circulation*. [Hemodynamic observations in human cardiac tamponade](https://pubmed.ncbi.nlm.nih.gov/668074/).
 - Reddy et al. (1990). *Am J Cardiol*. [Spectrum of hemodynamic changes in cardiac tamponade](https://pubmed.ncbi.nlm.nih.gov/2251997/).
 - Boltwood (1987). *Circulation*. [Ventricular performance related to transmural filling pressure in clinical cardiac tamponade](https://pubmed.ncbi.nlm.nih.gov/3568311/).
@@ -1492,6 +1518,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Rooke et al. (1997). *Anesth Analg*. [Spinal anesthesia hemodynamics and organ blood volume shifts in elderly men](https://pubmed.ncbi.nlm.nih.gov/9212130/).
 - Caplan et al. (1988). *Anesthesiology*. [Unexpected cardiac arrest during spinal anesthesia](https://pubmed.ncbi.nlm.nih.gov/3337390/).
 - Pollard (2001). *Anesth Analg*. [Cardiac arrest during spinal anesthesia and Bezold-Jarisch reflex mechanisms](https://pubmed.ncbi.nlm.nih.gov/11133639/).
+- Kinsella and Tuckey (2001). *Br J Anaesth*. [Perioperative bradycardia, vasovagal syncope, and the Bezold-Jarisch reflex](https://pubmed.ncbi.nlm.nih.gov/11573596/).
+- Campagna and Carter (2003). *Anesthesiology*. [Clinical relevance of the Bezold-Jarisch reflex](https://pubmed.ncbi.nlm.nih.gov/12717149/).
 - Seow et al. (1982). *Anesthesiology*. [Lidocaine and bupivacaine mixtures for lumbar epidural blockade](https://pubmed.ncbi.nlm.nih.gov/7036799/).
 - Burm et al. (1986). *Anesth Analg*. [Effects of epinephrine on plasma concentration profiles during epidural lidocaine and bupivacaine anesthesia](https://pubmed.ncbi.nlm.nih.gov/3777457/).
 - Abboud et al. (1989). *Reg Anesth*. [Bupivacaine, butorphanol, and epinephrine for obstetric epidural anesthesia](https://pubmed.ncbi.nlm.nih.gov/2486646/).

@@ -8,35 +8,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
-    from .airway import (
-        create_esophageal_intubation,
-        create_failed_laryngoscopy,
-        create_right_mainstem_intubation,
-    )
-    from .anaphylaxis import create_anaphylaxis_scenario
-    from .base import Scenario, ScenarioStep
-    from .cardiac_arrest import create_cardiac_arrest
-    from .emergence import create_emergence
-    from .extracorporeal import (
-        create_cpb_weaning,
-        create_protamine_reversal,
-        create_va_ecmo_harlequin,
-        create_vv_ecmo_ards,
-    )
-    from .hemorrhage import create_hemorrhage_response
-    from .induction import create_induction_balanced, create_induction_tiva
-    from .last_crisis import create_last_crisis
-    from .malignant_hyperthermia import create_malignant_hyperthermia
-    from .neuraxial import create_high_spinal
-    from .oxygen_supply import create_oxygen_supply_failure
-    from .sepsis import create_sepsis_response
-    from .thoracic_embolism import (
-        create_cardiac_tamponade,
-        create_olv_hypoxemia,
-        create_pulmonary_embolism,
-        create_tension_pneumothorax,
-        create_venous_air_embolism,
-    )
+    from .base import Scenario
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,46 +33,8 @@ def _lazy_builder(module: str, attr: str, *args: object) -> Callable[[], Scenari
         mod = importlib.import_module(f".{module}", __name__)
         return getattr(mod, attr)(*args)
 
+    _build._lazy_target = (module, attr)  # type: ignore[attr-defined]
     return _build
-
-
-_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
-    "Scenario": ("base", "Scenario"),
-    "ScenarioStep": ("base", "ScenarioStep"),
-    "create_anaphylaxis_scenario": ("anaphylaxis", "create_anaphylaxis_scenario"),
-    "create_cardiac_arrest": ("cardiac_arrest", "create_cardiac_arrest"),
-    "create_cardiac_tamponade": ("thoracic_embolism", "create_cardiac_tamponade"),
-    "create_cpb_weaning": ("extracorporeal", "create_cpb_weaning"),
-    "create_emergence": ("emergence", "create_emergence"),
-    "create_esophageal_intubation": ("airway", "create_esophageal_intubation"),
-    "create_failed_laryngoscopy": ("airway", "create_failed_laryngoscopy"),
-    "create_hemorrhage_response": ("hemorrhage", "create_hemorrhage_response"),
-    "create_high_spinal": ("neuraxial", "create_high_spinal"),
-    "create_induction_balanced": ("induction", "create_induction_balanced"),
-    "create_induction_tiva": ("induction", "create_induction_tiva"),
-    "create_last_crisis": ("last_crisis", "create_last_crisis"),
-    "create_malignant_hyperthermia": ("malignant_hyperthermia", "create_malignant_hyperthermia"),
-    "create_olv_hypoxemia": ("thoracic_embolism", "create_olv_hypoxemia"),
-    "create_oxygen_supply_failure": ("oxygen_supply", "create_oxygen_supply_failure"),
-    "create_protamine_reversal": ("extracorporeal", "create_protamine_reversal"),
-    "create_pulmonary_embolism": ("thoracic_embolism", "create_pulmonary_embolism"),
-    "create_right_mainstem_intubation": ("airway", "create_right_mainstem_intubation"),
-    "create_sepsis_response": ("sepsis", "create_sepsis_response"),
-    "create_tension_pneumothorax": ("thoracic_embolism", "create_tension_pneumothorax"),
-    "create_va_ecmo_harlequin": ("extracorporeal", "create_va_ecmo_harlequin"),
-    "create_venous_air_embolism": ("thoracic_embolism", "create_venous_air_embolism"),
-    "create_vv_ecmo_ards": ("extracorporeal", "create_vv_ecmo_ards"),
-}
-
-
-def __getattr__(name: str):
-    target = _LAZY_EXPORTS.get(name)
-    if target is not None:
-        mod = importlib.import_module(f".{target[0]}", __name__)
-        val = getattr(mod, target[1])
-        globals()[name] = val
-        return val
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 SCENARIO_REGISTRY = (
@@ -327,32 +261,25 @@ SCENARIO_REGISTRY = (
     ),
 )
 
-__all__ = [
-    "SCENARIO_REGISTRY",
-    "Scenario",
-    "ScenarioSpec",
-    "ScenarioStep",
-    "create_anaphylaxis_scenario",
-    "create_cardiac_arrest",
-    "create_cardiac_tamponade",
-    "create_cpb_weaning",
-    "create_emergence",
-    "create_esophageal_intubation",
-    "create_failed_laryngoscopy",
-    "create_hemorrhage_response",
-    "create_high_spinal",
-    "create_induction_balanced",
-    "create_induction_tiva",
-    "create_last_crisis",
-    "create_malignant_hyperthermia",
-    "create_olv_hypoxemia",
-    "create_oxygen_supply_failure",
-    "create_protamine_reversal",
-    "create_pulmonary_embolism",
-    "create_right_mainstem_intubation",
-    "create_sepsis_response",
-    "create_tension_pneumothorax",
-    "create_va_ecmo_harlequin",
-    "create_venous_air_embolism",
-    "create_vv_ecmo_ards",
-]
+_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "Scenario": ("base", "Scenario"),
+    "ScenarioStep": ("base", "ScenarioStep"),
+    **{
+        target[1]: target
+        for spec in SCENARIO_REGISTRY
+        if (target := getattr(spec.builder, "_lazy_target", None)) is not None
+    },
+}
+
+
+def __getattr__(name: str):
+    target = _LAZY_EXPORTS.get(name)
+    if target is not None:
+        mod = importlib.import_module(f".{target[0]}", __name__)
+        val = getattr(mod, target[1])
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+__all__ = ["SCENARIO_REGISTRY", "ScenarioSpec", *sorted(_LAZY_EXPORTS)]

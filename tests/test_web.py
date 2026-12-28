@@ -624,7 +624,7 @@ def test_recording_returns_the_session_as_csv_even_after_a_failure(tmp_path, adv
 
 
 def test_packed_recording_stages_binary_csv_download_buffer():
-    """Packed stop stages a UTF-8 CSV memoryview once and clears it on take_download_buffer()."""
+    """Packed stop stages a CSV path/memoryview once and clears it on take_download_buffer()."""
     sess = WebSession({**PATIENT, "mode": "awake"})
     sess.apply_command("run", {"running": True})
     sess.apply_command("record", {"active": True})
@@ -635,6 +635,107 @@ def test_packed_recording_stages_binary_csv_download_buffer():
     buf = sess.take_download_buffer()
     assert buf is not None and bytes(buf).decode("utf-8").startswith("time,")
     assert sess.take_download_buffer() is None
+    assert sess.take_download_path() is None
+    sess.close()
+
+
+@pytest.mark.parametrize("binary", [False, True])
+@pytest.mark.parametrize("auto_stop", [False, True])
+def test_recording_download_survives_cleanup_permission_error(monkeypatch, tmp_path, binary, auto_stop):
+    """A cleanup PermissionError on os.remove must not drop already-read CSV downloads."""
+    import os
+
+    sess = WebSession({**PATIENT, "mode": "awake"}, recordings_dir=str(tmp_path))
+    sess.apply_command("run", {"running": True})
+    sess.apply_command("record", {"active": True})
+    if binary:
+        for _ in range(5):
+            sess.advance_packed(0.2)
+    else:
+        for _ in range(5):
+            sess.advance(0.2)
+
+    def fail_remove(_path):
+        raise PermissionError("locked by antivirus")
+
+    monkeypatch.setattr(os, "remove", fail_remove)
+    if auto_stop:
+        sess.engine.config.dt = 0.5
+        sess.apply_command("speed", {"value": 25})
+        sess.engine.set_rhythm("ASYSTOLE")
+        sess.engine.hemo.coronary.injury = 1.0
+        payload = None
+        for _ in range(10):
+            snap = parse(sess.advance_packed(1.0) if binary else sess.advance(1.0))
+            if snap["download"] is not None:
+                payload = snap["download"]
+                break
+        assert snap["ended"]
+    else:
+        payload = (
+            parse(sess.command_packed("record", json.dumps({"active": False})))
+            if binary
+            else cmd(sess, "record", active=False)
+        )
+    assert payload is not None and payload["filename"].endswith(".csv")
+    if binary:
+        buf = sess.take_download_buffer()
+        assert buf is not None and bytes(buf).decode("utf-8").startswith("time,")
+    else:
+        assert payload["csv"].startswith("time,")
+    sess.close()
+
+
+@pytest.mark.parametrize("binary", [False, True])
+def test_recording_read_error_preserves_file_and_allows_retry(monkeypatch, tmp_path, binary):
+    """A transient read OSError preserves the CSV on disk, sets a notice, and allows stop retry."""
+    import builtins
+
+    sess = WebSession({**PATIENT, "mode": "awake"}, recordings_dir=str(tmp_path))
+    sess.apply_command("run", {"running": True})
+    sess.apply_command("record", {"active": True})
+    for _ in range(5):
+        if binary:
+            sess.advance_packed(0.2)
+        else:
+            sess.advance(0.2)
+
+    rec = sess.engine.recorder
+    assert rec is not None
+    rec_path = rec.file_path
+    rec_name = rec.filename
+    real_open = builtins.open
+    fail_once = {"armed": True}
+
+    def flaky_open(file, mode="r", *args, **kwargs):
+        if str(file) == rec_path and "rb" in mode and fail_once["armed"]:
+            fail_once["armed"] = False
+            raise PermissionError("temporary read lock")
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", flaky_open)
+    first = (
+        parse(sess.command_packed("record", json.dumps({"active": False})))
+        if binary
+        else cmd(sess, "record", active=False)
+    )
+    assert first is None
+    assert sess.notice is not None and "Could not read recording" in sess.notice
+    assert tmp_path.joinpath(rec_name).exists()
+
+    retry = (
+        parse(sess.command_packed("record", json.dumps({"active": False})))
+        if binary
+        else cmd(sess, "record", active=False)
+    )
+    assert retry is not None and retry["filename"].endswith(".csv")
+    if binary:
+        staged = sess.take_download_path()
+        assert staged == rec_path and staged is not None
+        with real_open(staged, "rb") as fh:
+            assert fh.read().decode("utf-8").startswith("time,")
+    else:
+        assert retry["csv"].startswith("time,")
     sess.close()
 
 
@@ -664,7 +765,10 @@ def test_session_continues_through_arrest_until_circulation_cannot_return(monkey
     snap = end_snaps[-1]
     assert snap["ended"] and not snap["running"] and not snap["recording"]
     assert snap["arrest_reason"] == "Asystole"
-    assert any(s["download"] is not None for s in end_snaps)
+    downloads = [s["download"] for s in end_snaps if s["download"] is not None]
+    assert len(downloads) == 1
+    assert downloads[0]["actions_filename"].endswith("_actions.jsonl")
+    assert "circulation_lost" in downloads[0]["actions_jsonl"]
     assert not any(tmp_path.iterdir())
     # The final state is the one at the endpoint, even at 50x.
     assert not steps_after_end
@@ -2308,50 +2412,30 @@ def test_web_remimazolam_clevidipine_positions_zeroing_and_phenotypes(advance_we
     assert info["patient"]["chronic_acei_arb"] is True
     assert info["patient"]["chronic_beta_blocker"] is True
 
+    expected_positions = [
+        "supine", "left_lateral", "right_lateral", "trendelenburg",
+        "reverse_trendelenburg", "prone", "sitting",
+    ]
     snap = advance_web_session(s, 5)
     assert snap["controls"]["position"] == "sitting"
-    assert snap["controls"]["allowed_positions"] == [
-        "sitting", "reverse_trendelenburg", "supine", "trendelenburg", "left_lateral", "right_lateral",
-    ]
+    assert snap["controls"]["allowed_positions"] == expected_positions
     assert snap["controls"]["lines"]["arterial_zero"] == "brain"
     assert snap["vitals"]["nibp"] is not None
     assert snap["vitals"]["art"][2] < snap["vitals"]["nibp"][2] - 12.0
 
-    # Sitting (beach-chair) allows lowering flat/tilted and returning to sitting, but not prone.
-    for pos in ("reverse_trendelenburg", "supine", "trendelenburg", "left_lateral", "sitting"):
+    # All 7 positions stay consistently available in canonical order regardless of starting posture.
+    for pos in ("reverse_trendelenburg", "supine", "trendelenburg", "left_lateral", "prone", "sitting"):
         cmd(s, "position", position=pos)
         assert s.snapshot()["controls"]["position"] == pos
-    with pytest.raises(ValueError, match="Cannot change position"):
-        cmd(s, "position", position="prone")
-    assert s.snapshot()["controls"]["position"] == "sitting"
+        assert s.snapshot()["controls"]["allowed_positions"] == expected_positions
 
-    # Supine session allows table tilts and lateral positions, but rejects prone and sitting.
-    s_sup = WebSession({**PATIENT, "mode": "awake", "position": "supine"})
-    assert s_sup.snapshot()["controls"]["allowed_positions"] == [
-        "supine", "left_lateral", "right_lateral", "trendelenburg", "reverse_trendelenburg",
-    ]
-    for pos in ("trendelenburg", "reverse_trendelenburg", "left_lateral", "right_lateral", "supine"):
-        cmd(s_sup, "position", position=pos)
-        assert s_sup.snapshot()["controls"]["position"] == pos
-    for forbidden in ("prone", "sitting"):
-        with pytest.raises(ValueError, match="Cannot change position"):
-            cmd(s_sup, "position", position=forbidden)
-    assert s_sup.snapshot()["controls"]["position"] == "supine"
-
-    # Prone session allows emergency flip to supine (then horizontal tilts), but never sitting.
-    s_prone = WebSession({**PATIENT, "mode": "awake", "position": "prone"})
-    assert s_prone.snapshot()["controls"]["allowed_positions"] == ["prone", "supine"]
-    for forbidden in ("sitting", "trendelenburg", "reverse_trendelenburg"):
-        with pytest.raises(ValueError, match="Cannot change position"):
-            cmd(s_prone, "position", position=forbidden)
-    cmd(s_prone, "position", position="supine")
-    assert s_prone.snapshot()["controls"]["allowed_positions"] == [
-        "supine", "left_lateral", "right_lateral", "trendelenburg", "reverse_trendelenburg", "prone",
-    ]
-    cmd(s_prone, "position", position="trendelenburg")
-    assert s_prone.snapshot()["controls"]["position"] == "trendelenburg"
-    with pytest.raises(ValueError, match="Cannot change position"):
-        cmd(s_prone, "position", position="sitting")
+    for start_pos in ("supine", "prone"):
+        sess_pos = WebSession({**PATIENT, "mode": "awake", "position": start_pos})
+        assert sess_pos.snapshot()["controls"]["allowed_positions"] == expected_positions
+        for target_pos in expected_positions:
+            cmd(sess_pos, "position", position=target_pos)
+            assert sess_pos.snapshot()["controls"]["position"] == target_pos
+            assert sess_pos.snapshot()["controls"]["allowed_positions"] == expected_positions
 
     cmd(s, "arterial_transducer_level", level="heart")
     assert s.snapshot()["controls"]["lines"]["arterial_zero"] == "heart"

@@ -13,6 +13,8 @@ from anasim.core.action_log import (
     ACTION_TCI_TARGET,
 )
 from anasim.core.clinical_actions import (
+    LAST_CONTRAINDICATED_DRUGS,
+    LAST_CONTRAINDICATED_INFUSIONS,
     is_high_dose_epi_in_last,
     is_large_propofol_in_last,
 )
@@ -37,11 +39,9 @@ from .base import (
     infusion_delivered,
     is_circulating,
     patient_stable,
-    require_ecmo_monitored_map,
-    require_ecmo_upper_oxygenation,
-    require_map_at_least,
     require_oxygen_flow,
-    require_oxygenation,
+    require_perfused_map,
+    require_perfused_oxygenation,
     setup_epidural_topup,
 )
 
@@ -127,11 +127,11 @@ def _contraindicated_drugs_avoided(engine) -> bool:
         return False
     boluses = engine.actions.since_event(
         "last_crisis", ACTION_DRUG_BOLUS,
-        labels=("vaso", "esmolol", "labetalol", "nicardipine", "clevidipine", "lidocaine", "bupivacaine", "ropivacaine", "flumazenil"),
+        labels=LAST_CONTRAINDICATED_DRUGS,
     )
     infusions = engine.actions.since_event(
         "last_crisis", ACTION_INFUSION_RATE,
-        labels=("vaso", "esmolol", "nicardipine", "clevidipine", "lidocaine"),
+        labels=LAST_CONTRAINDICATED_INFUSIONS,
     )
     neuraxial = engine.actions.since_event("last_crisis", ACTION_NEURAXIAL)
     if any(r.amount > 0.0 for r in (*boluses, *infusions)):
@@ -139,7 +139,7 @@ def _contraindicated_drugs_avoided(engine) -> bool:
     # Also reject pre-existing contraindicated infusions left running during LAST.
     if any(
         engine.infusion_rates.get(key, 0.0) > 1e-9
-        for key in ("vaso", "esmolol", "nicardipine", "clevidipine", "lidocaine")
+        for key in LAST_CONTRAINDICATED_INFUSIONS
     ):
         return False
     if engine.neuraxial.epidural_infusion_ml_hr > 1e-9:
@@ -298,21 +298,14 @@ def create_last_crisis() -> Scenario:
             missing.append("Continue lipid rescue and oxygenation until wide-complex block resolves")
         if not _ventilation_or_breathing(engine):
             missing.append("Maintain assisted ventilation or spontaneous breathing")
-        map_ok, map_msg = (
-            require_ecmo_monitored_map(engine, 65.0)
-            if ecmo_rescue
-            else require_map_at_least(65.0)(engine)
-        )
+        map_ok, map_msg = require_perfused_map(engine, 65.0)
         if not map_ok:
             missing.append(map_msg)
-        if ecmo_rescue and not engine.state.spo2_signal_valid:
-            abg_ok, abg_msg = require_ecmo_upper_oxygenation(engine, 94.0, event_name="last_crisis")
-            if not abg_ok:
-                missing.append(abg_msg)
-        else:
-            spo2_ok, spo2_msg = require_oxygenation(94.0)(engine)
-            if not spo2_ok:
-                missing.append(spo2_msg)
+        oxy_ok, oxy_msg = require_perfused_oxygenation(
+            engine, 94.0, event_name="last_crisis", arterial_support=ecmo_rescue,
+        )
+        if not oxy_ok:
+            missing.append(oxy_msg)
         if not missing and not patient_stable(engine, min_sao2=94.0, min_map=65.0, allow_va_ecmo=ecmo_rescue):
             missing.append("Reassess oxygenation and perfusion")
         return not missing, "; ".join(missing)

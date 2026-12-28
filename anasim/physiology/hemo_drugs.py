@@ -148,27 +148,6 @@ def combine_saturating_factors(factors: tuple[float, ...], scale: float) -> floa
     return neg_prod * math.exp(min(700.0, combine_saturating_gains(pos_logs, scale)))
 
 
-def calc_hr_sv_svr_effects(
-    ce: float,
-    c50: float,
-    gamma: float,
-    emax_hr: float,
-    emax_sv: float,
-    emax_svr: float,
-) -> tuple[float, float, float]:
-    """Return (delta HR, SV factor, SVR factor) from one Hill effect."""
-    if ce <= 0.0:
-        return 0.0, 1.0, 1.0
-    ce_val = _finite_nonneg(ce)
-    if ce_val <= 0.0:
-        return 0.0, 1.0, 1.0
-    hill = hill_function(ce_val, _finite_pos(c50), _finite_pos(gamma))
-    e_hr = float(emax_hr) if math.isfinite(emax_hr) else 0.0
-    e_sv = float(emax_sv) if math.isfinite(emax_sv) else 0.0
-    e_svr = float(emax_svr) if math.isfinite(emax_svr) else 0.0
-    return e_hr * hill, 1.0 + e_sv * hill, max(0.5, 1.0 + e_svr * hill)
-
-
 def calc_phenyl_effects(
     cfg: HemodynamicConfig, ce_phenyl: float, anesthetic_depth: float = 0.0,
 ) -> float:
@@ -285,39 +264,6 @@ def calc_nore_effects_split(
     beta1_sv_factor = 1.0 + basal_beta_sv + exo_beta_sv
     total_sv_factor = beta1_sv_factor + basal_anest_sv + exo_anest_sv
     return basal_hr + exo_hr, beta1_sv_factor, total_sv_factor, 1.0 + basal_svr + exo_svr
-
-
-def calc_nore_effects(
-    cfg: HemodynamicConfig,
-    ce_nore: float,
-    basal_nore_ce: float,
-    age_chronotropy: float,
-    beta1_dr: float = 1.0,
-    alpha_dr: float = 1.0,
-    anesthetic_depth: float = 0.0,
-    *,
-    nore_scale: float = 1.0,
-    hf_beta_hr: float = 1.0,
-    hf_beta_sv: float = 1.0,
-    preload_reserve: float = 1.0,
-    basal_preload_reserve: float | None = None,
-) -> tuple[float, float, float]:
-    """Return direct chronotropy, stroke-volume factor, and vascular-resistance factor."""
-    delta_hr, _, total_sv, svr = calc_nore_effects_split(
-        cfg,
-        ce_nore,
-        basal_nore_ce,
-        age_chronotropy,
-        beta1_dr,
-        alpha_dr,
-        anesthetic_depth,
-        nore_scale=nore_scale,
-        hf_beta_hr=hf_beta_hr,
-        hf_beta_sv=hf_beta_sv,
-        preload_reserve=preload_reserve,
-        basal_preload_reserve=basal_preload_reserve,
-    )
-    return delta_hr, total_sv, svr
 
 
 def calc_epi_effects(
@@ -512,7 +458,7 @@ def compute_anesthetic_factors(
         )
 
     if cr > 0.0:
-        eff_remi_tpr = cfg.emax_remi_tpr * hill_function(cr, cfg.ec50_remi_tpr, cfg.gamma_remi_tpr) * viability
+        eff_remi_tpr = cfg.emax_remi_tpr * (cr / (cfg.ec50_remi_tpr + cr) if cfg.ec50_remi_tpr > 0.0 else 1.0) * viability
         etom_opioid_adj = etom_adj * (1.0 - clamp01(cs) ** 2) if cs > 0.0 else etom_adj
         hypnotic_sv_cp = max(cp, cfg.etomidate_opioid_sv_equiv * etom_opioid_adj)
         hypnotic_hr_cp = max(cp, 0.45 * midaz_adj, etom_opioid_adj)

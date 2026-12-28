@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
@@ -76,6 +77,83 @@ def _patient_bv_ratio(engine: SimulationEngine) -> float:
         else state_bv
     )
     return bv / bv0
+
+
+def _hemo_ratios(engine: SimulationEngine) -> tuple[float, float, float, float]:
+    """Return (co_ratio, svr_ratio, sv_ratio, bv_ratio) relative to patient baselines."""
+    state = engine.state
+    hemo = engine.hemo
+    base_co = max(1.0, float(hemo.base_co_l_min))
+    base_svr = max(1.0, float(hemo.base_tpr * 1000.0))
+    base_sv = max(20.0, float(hemo.base_sv))
+    return (
+        float(state.co) / base_co,
+        float(state.svr) / base_svr,
+        float(state.sv) / base_sv,
+        _patient_bv_ratio(engine),
+    )
+
+
+def _make_finding(
+    engine: SimulationEngine,
+    domain: ExamDomain,
+    parts: list[str],
+    status: ExamStatus,
+    *,
+    time_s: float | None = None,
+) -> ExamFinding:
+    return ExamFinding(
+        time=float(engine.state.time) if time_s is None else float(time_s),
+        domain=domain,
+        title=EXAM_TITLES[domain],
+        summary=_join_clauses(parts),
+        status=status,
+    )
+
+
+def _append_ptx_mild(
+    parts: list[str],
+    status: ExamStatus,
+    ptx,
+    *,
+    primary: bool = False,
+    isolated_right: bool = False,
+) -> ExamStatus:
+    if isolated_right:
+        parts.append("right chest decompressed" if ptx.decompressed else "mild right pneumothorax")
+        return status
+    status = _elevate(status, "caution")
+    if ptx.decompressed:
+        parts.append("diminished right breath sounds (improving post-decompression)")
+    elif primary:
+        parts.append("diminished right breath sounds; reduced right expansion")
+    else:
+        parts.append("diminished right breath sounds (mild right pneumothorax)")
+    return status
+
+
+def _append_upper_airway_obstruction(
+    parts: list[str],
+    status: ExamStatus,
+    obstruction: float,
+    assisted: bool,
+    spont: bool,
+) -> ExamStatus:
+    status = _elevate(status, "critical" if obstruction >= 0.85 else "caution")
+    parts.append(
+        "obstructed upper airway; reduced air entry"
+        if assisted and not spont
+        else "snoring, obstructed upper airway"
+    )
+    return status
+
+
+def _append_olv_bronchospasm(
+    parts: list[str], status: ExamStatus, bronchospasm: float, lung: str,
+) -> ExamStatus:
+    status = _elevate(status, "critical" if bronchospasm >= 0.55 else "caution")
+    parts.append(f"expiratory wheezing over ventilated {lung} lung")
+    return status
 
 
 def _is_circulating(engine: SimulationEngine) -> bool:
@@ -188,23 +266,20 @@ def _exam_neuro(engine: SimulationEngine) -> ExamFinding:
                 status = "caution"
         else:
             status = "critical"
-            if anoxic_unresp >= 0.50 and anoxic_unresp >= max(hypo_gly, co2_narc):
-                parts.append("unresponsive (cerebral/anoxic coma); eyelash reflex absent")
-            elif hypo_gly >= 0.50 and hypo_gly >= co2_narc:
-                parts.append("unresponsive (severe hypoglycemia; diaphoretic, check glucose); eyelash reflex absent")
-            elif co2_narc >= 0.50:
-                parts.append("unresponsive (hypercapnic narcosis; check ventilation/ABG); eyelash reflex absent")
-            elif cereb.unresponsiveness >= 0.50:
-                parts.append("unresponsive (cerebral/anoxic coma); eyelash reflex absent")
-            elif hypo_narcosis >= 0.50:
-                parts.append("unresponsive (hypothermic coma); eyelash reflex absent")
-            elif engine.toxicity.unresponsiveness >= 0.50:
-                parts.append("unresponsive (LAST CNS depression); eyelash reflex absent")
-            elif drug_unconscious >= 0.50:
-                status = "caution"
-                parts.append("deeply sedated (dexmedetomidine); sluggish response to voice")
-            else:
-                parts.append("unresponsive (non-anesthetic coma); eyelash reflex absent")
+            coma_causes: tuple[tuple[bool, ExamStatus, str], ...] = (
+                (anoxic_unresp >= 0.50 and anoxic_unresp >= max(hypo_gly, co2_narc), "critical", "unresponsive (cerebral/anoxic coma); eyelash reflex absent"),
+                (hypo_gly >= 0.50 and hypo_gly >= co2_narc, "critical", "unresponsive (severe hypoglycemia; diaphoretic, check glucose); eyelash reflex absent"),
+                (co2_narc >= 0.50, "critical", "unresponsive (hypercapnic narcosis; check ventilation/ABG); eyelash reflex absent"),
+                (cereb.unresponsiveness >= 0.50, "critical", "unresponsive (cerebral/anoxic coma); eyelash reflex absent"),
+                (hypo_narcosis >= 0.50, "critical", "unresponsive (hypothermic coma); eyelash reflex absent"),
+                (engine.toxicity.unresponsiveness >= 0.50, "critical", "unresponsive (LAST CNS depression); eyelash reflex absent"),
+                (drug_unconscious >= 0.50, "caution", "deeply sedated (dexmedetomidine); sluggish response to voice"),
+            )
+            status, clause = next(
+                ((lvl, text) for cond, lvl, text in coma_causes if cond),
+                ("critical", "unresponsive (non-anesthetic coma); eyelash reflex absent"),
+            )
+            parts.append(clause)
         if nmba_paralyzed:
             parts.append("deep NMB (assess with TOF)")
         elif mg_paralyzed:
@@ -228,29 +303,20 @@ def _exam_neuro(engine: SimulationEngine) -> ExamFinding:
             parts.append("no motor response; absent DTRs (severe hypermagnesemia)")
         status = "critical"
     elif unconscious >= 0.20:
-        if ga_drug_unconscious >= 0.20:
-            parts.append("semiconscious (Stage II); sluggish to voice, gag/cough risk")
-            status = "caution"
-        elif drug_unconscious >= 0.20:
-            parts.append("rousable sleep-like sedation (dexmedetomidine); opens eyes to voice, follows commands, airway reflexes intact")
-        elif hypo_narcosis >= 0.15:
-            parts.append("obtunded, lethargic (hypothermia); sluggish to voice")
-            status = "caution"
-        elif anoxic_unresp >= 0.15 and anoxic_unresp >= max(hypo_gly, co2_narc):
-            parts.append("obtunded, drowsy (cerebral hypoperfusion); sluggish to voice")
-            status = "caution"
-        elif hypo_gly >= 0.15 and hypo_gly >= co2_narc:
-            parts.append("obtunded, diaphoretic (hypoglycemia; check glucose); sluggish to voice")
-            status = "caution"
-        elif co2_narc >= 0.15:
-            parts.append("obtunded, somnolent (hypercapnic narcosis; check ventilation/ABG); sluggish to voice")
-            status = "caution"
-        elif cereb.unresponsiveness >= 0.15:
-            parts.append("obtunded, drowsy (cerebral hypoperfusion); sluggish to voice")
-            status = "caution"
-        else:
-            parts.append("obtunded; sluggish to voice")
-            status = "caution"
+        obtunded_causes: tuple[tuple[bool, ExamStatus, str], ...] = (
+            (ga_drug_unconscious >= 0.20, "caution", "semiconscious (Stage II); sluggish to voice, gag/cough risk"),
+            (drug_unconscious >= 0.20, "normal", "rousable sleep-like sedation (dexmedetomidine); opens eyes to voice, follows commands, airway reflexes intact"),
+            (hypo_narcosis >= 0.15, "caution", "obtunded, lethargic (hypothermia); sluggish to voice"),
+            (anoxic_unresp >= 0.15 and anoxic_unresp >= max(hypo_gly, co2_narc), "caution", "obtunded, drowsy (cerebral hypoperfusion); sluggish to voice"),
+            (hypo_gly >= 0.15 and hypo_gly >= co2_narc, "caution", "obtunded, diaphoretic (hypoglycemia; check glucose); sluggish to voice"),
+            (co2_narc >= 0.15, "caution", "obtunded, somnolent (hypercapnic narcosis; check ventilation/ABG); sluggish to voice"),
+            (cereb.unresponsiveness >= 0.15, "caution", "obtunded, drowsy (cerebral hypoperfusion); sluggish to voice"),
+        )
+        status, clause = next(
+            ((lvl, text) for cond, lvl, text in obtunded_causes if cond),
+            ("caution", "obtunded; sluggish to voice"),
+        )
+        parts.append(clause)
         status = _append_motor_weakness(
             parts, status, weak_nmb=weak_nmb, hypermag_weak=hypermag_weak,
             hypermag_dtr_loss=hypermag_dtr_loss, nmb_clause="weak grip (residual NMB)",
@@ -292,13 +358,7 @@ def _exam_neuro(engine: SimulationEngine) -> ExamFinding:
     elif state.opioid_ce >= 1.2 and not state.cardiac_arrest and (circulating or adeno_pause):
         parts.append("pinpoint pupils")
 
-    return ExamFinding(
-        time=float(state.time),
-        domain="neuro",
-        title=EXAM_TITLES["neuro"],
-        summary=_join_clauses(parts),
-        status=status,
-    )
+    return _make_finding(engine, "neuro", parts, status)
 
 
 def _exam_chest(engine: SimulationEngine) -> ExamFinding:
@@ -390,19 +450,9 @@ def _exam_chest(engine: SimulationEngine) -> ExamFinding:
             status = "caution"
             parts.append("bilateral expiratory wheezing; prolonged expiration")
         if ptx_mild:
-            status = _elevate(status, "caution")
-            parts.append(
-                "diminished right breath sounds (improving post-decompression)"
-                if ptx.decompressed
-                else "diminished right breath sounds (mild right pneumothorax)"
-            )
+            status = _append_ptx_mild(parts, status, ptx)
         if state.airway_obstruction >= 0.30 and not infraglottic:
-            status = _elevate(status, "critical" if state.airway_obstruction >= 0.85 else "caution")
-            parts.append(
-                "obstructed upper airway; reduced air entry"
-                if assisted and not spont
-                else "snoring, obstructed upper airway"
-            )
+            status = _append_upper_airway_obstruction(parts, status, state.airway_obstruction, assisted, spont)
     elif state.airway_obstruction >= 0.30 and not infraglottic and not any_vent and spont_effort:
         status = "critical"
         parts.append("silent chest; paradoxical effort (complete upper airway obstruction)")
@@ -416,26 +466,11 @@ def _exam_chest(engine: SimulationEngine) -> ExamFinding:
             status = "critical"
             parts.append("apneic; no rise or breath sounds")
     elif ptx_mild and not (engine.one_lung.is_endobronchial or engine.one_lung.is_intentional_olv):
-        status = "caution"
-        parts.append(
-            "diminished right breath sounds (improving post-decompression)"
-            if ptx.decompressed
-            else "diminished right breath sounds; reduced right expansion"
-        )
+        status = _append_ptx_mild(parts, status, ptx, primary=True)
         if state.airway_obstruction >= 0.30 and not infraglottic:
-            status = _elevate(status, "critical" if state.airway_obstruction >= 0.85 else "caution")
-            parts.append(
-                "obstructed upper airway; reduced air entry"
-                if assisted and not spont
-                else "snoring, obstructed upper airway"
-            )
+            status = _append_upper_airway_obstruction(parts, status, state.airway_obstruction, assisted, spont)
     elif state.airway_obstruction >= 0.30 and not infraglottic:
-        status = "critical" if state.airway_obstruction >= 0.85 else "caution"
-        parts.append(
-            "obstructed upper airway; reduced air entry"
-            if assisted and not spont
-            else "snoring, obstructed upper airway"
-        )
+        status = _append_upper_airway_obstruction(parts, status, state.airway_obstruction, assisted, spont)
     elif assisted and state.airway_mode == AirwayType.MASK and effective_mask_seal(engine) < 0.50:
         status = "caution"
         parts.append("audible mask leak; poor rise")
@@ -462,35 +497,28 @@ def _exam_chest(engine: SimulationEngine) -> ExamFinding:
                 f"ETT at {ol.ett_depth_cm:.1f} cm"
             )
         if ptx_mild:
-            status = _elevate(status, "caution")
-            parts.append(
-                "diminished right breath sounds (improving post-decompression)"
-                if ptx.decompressed
-                else "diminished right breath sounds (mild right pneumothorax)"
-            )
+            status = _append_ptx_mild(parts, status, ptx)
         if state.bronchospasm >= 0.20:
-            status = _elevate(status, "critical" if state.bronchospasm >= 0.55 else "caution")
-            parts.append("expiratory wheezing over ventilated right lung")
+            status = _append_olv_bronchospasm(parts, status, state.bronchospasm, "right")
     elif engine.one_lung.is_intentional_olv:
         ol = engine.one_lung
         dev_label = "DLT" if ol.lung_isolation_mode.startswith("dlt") else "bronchial blocker"
-        parts.append(
-            f"unilateral {ol.ventilated_lung} breath sounds (intentional OLV via {dev_label}); "
-            f"absent {ol.active_nonvent_lung} breath sounds"
-        )
+        if ol.is_blocker_malpositioned:
+            status = _elevate(status, "critical" if ol.blocker_malposition >= 0.50 else "caution")
+            parts.append(
+                f"malpositioned {ol.active_nonvent_lung} bronchial blocker "
+                f"(ETT migrated past carina at {ol.ett_depth_cm:.1f} cm); "
+                f"high airway resistance with partial leak into isolated {ol.active_nonvent_lung} lung"
+            )
+        else:
+            parts.append(
+                f"unilateral {ol.ventilated_lung} breath sounds (intentional OLV via {dev_label}); "
+                f"absent {ol.active_nonvent_lung} breath sounds"
+            )
         if ptx_mild:
-            if ol.active_nonvent_lung == "right":
-                parts.append("right chest decompressed" if ptx.decompressed else "mild right pneumothorax")
-            else:
-                status = _elevate(status, "caution")
-                parts.append(
-                    "diminished right breath sounds (improving post-decompression)"
-                    if ptx.decompressed
-                    else "diminished right breath sounds (mild right pneumothorax)"
-                )
+            status = _append_ptx_mild(parts, status, ptx, isolated_right=ol.active_nonvent_lung == "right")
         if state.bronchospasm >= 0.20:
-            status = _elevate(status, "critical" if state.bronchospasm >= 0.55 else "caution")
-            parts.append(f"expiratory wheezing over ventilated {ol.ventilated_lung} lung")
+            status = _append_olv_bronchospasm(parts, status, state.bronchospasm, ol.ventilated_lung)
         if ol.nondep_cpap_cmh2o > 0.0:
             if ol.delivered_nondep_cpap_cmh2o > 0.0:
                 cpap_note = f"non-dependent CPAP {ol.delivered_nondep_cpap_cmh2o:g} cmH2O"
@@ -564,13 +592,7 @@ def _exam_chest(engine: SimulationEngine) -> ExamFinding:
     if state.airway_mode in (AirwayType.ETT, AirwayType.FONA) and not state.esophageal_intubation and assisted and status == "normal":
         parts.append("no epigastric sounds")
 
-    return ExamFinding(
-        time=float(state.time),
-        domain="chest",
-        title=EXAM_TITLES["chest"],
-        summary=_join_clauses(parts),
-        status=status,
-    )
+    return _make_finding(engine, "chest", parts, status)
 
 
 def _exam_circulation(engine: SimulationEngine) -> ExamFinding:
@@ -581,12 +603,7 @@ def _exam_circulation(engine: SimulationEngine) -> ExamFinding:
     parts: list[str] = []
     status: ExamStatus = "normal"
 
-    base_co = max(1.0, float(hemo.base_co_l_min))
-    base_svr = max(1.0, float(hemo.base_tpr * 1000.0))
-    base_sv = max(20.0, float(hemo.base_sv))
-    co_ratio = float(state.co) / base_co
-    svr_ratio = float(state.svr) / base_svr
-    sv_ratio = float(state.sv) / base_sv
+    co_ratio, svr_ratio, sv_ratio, bv_ratio = _hemo_ratios(engine)
 
     pp = _pulse_pressure(engine)
     pump_flow = is_arterial_mechanical_perfusing(engine, hemo_state)
@@ -650,7 +667,6 @@ def _exam_circulation(engine: SimulationEngine) -> ExamFinding:
             status = _elevate(status, "caution")
             parts.append(f"narrow pulse pressure ({pp:.0f} mmHg)")
 
-    bv_ratio = _patient_bv_ratio(engine)
     cold_hypoperfused = (
         state.cardiac_arrest
         or (not pump_flow and not adeno_pause and (co_ratio < 0.59 or bv_ratio < 0.85))
@@ -752,13 +768,7 @@ def _exam_circulation(engine: SimulationEngine) -> ExamFinding:
     elif engine.patient.pulmonary_hypertension and state.cvp >= 9.0:
         parts.append("elevated JVP")
 
-    return ExamFinding(
-        time=float(state.time),
-        domain="circulation",
-        title=EXAM_TITLES["circulation"],
-        summary=_join_clauses(parts),
-        status=status,
-    )
+    return _make_finding(engine, "circulation", parts, status)
 
 
 def _exam_cardiac(engine: SimulationEngine) -> ExamFinding:
@@ -774,10 +784,7 @@ def _exam_cardiac(engine: SimulationEngine) -> ExamFinding:
     status: ExamStatus = "normal"
 
     base_co = max(1.0, float(hemo.base_co_l_min))
-    base_svr = max(1.0, float(hemo.base_tpr * 1000.0))
-    co_ratio = float(state.co) / base_co
-    svr_ratio = float(state.svr) / base_svr
-    bv_ratio = _patient_bv_ratio(engine)
+    co_ratio, svr_ratio, _, bv_ratio = _hemo_ratios(engine)
 
     ptx_us = ptx.pleural_pressure_mmhg >= 3.0 or (ptx.active and ptx.collapse_fraction >= 0.25)
     if ptx_us:
@@ -863,7 +870,8 @@ def _exam_cardiac(engine: SimulationEngine) -> ExamFinding:
 
     depressed_lv = (
         state.myocardial_ischemia >= 0.25
-        or hemo.coronary.shock_stunning >= 0.25
+        or hemo.coronary.ischemic_stunning >= 0.08
+        or hemo.coronary.shock_stunning >= 0.16
         or hemo.coronary.injury >= 0.25
         or hemo.myocardial_hypoxia >= 0.25
         or engine.toxicity.contractility_loss >= 0.25
@@ -927,6 +935,8 @@ def _exam_cardiac(engine: SimulationEngine) -> ExamFinding:
             parts.append(clause)
             if state.myocardial_ischemia >= 0.25:
                 parts.append("regional wall motion abnormality")
+            elif hemo.coronary.ischemic_stunning >= 0.08:
+                parts.append("post-ischemic hypokinesis (myocardial stunning)")
 
         vasoplegic_cause = (
             state.map < 65.0
@@ -1002,29 +1012,16 @@ def _exam_cardiac(engine: SimulationEngine) -> ExamFinding:
                 status = _elevate(status, "critical" if state.map < 58.0 or state.myocardial_ischemia >= 0.35 else "caution")
         if engine.patient.pulmonary_hypertension:
             rv_failing = hemo.rv_ischemia >= 0.20 or hemo._last_rap_tm >= 12.5 or state.map - hemo.estimated_mpap_mmhg < 20.0
-            if has_embolic_or_rv:
-                if rv_failing:
-                    status = _elevate(status, "critical" if hemo.rv_ischemia >= 0.45 or state.map < 58.0 else "caution")
-                parts.append(
-                    f"loud P2; chronic PH superimposed, estimated mPAP {hemo.estimated_mpap_mmhg:.0f} mmHg ({echo_tag})"
-                )
-            elif rv_failing:
+            if rv_failing:
                 status = _elevate(status, "critical" if hemo.rv_ischemia >= 0.45 or state.map < 58.0 else "caution")
-                parts.append(
-                    f"loud P2; RV dilation/hypokinesis, D-shaped LV, estimated mPAP {hemo.estimated_mpap_mmhg:.0f} mmHg ({echo_tag})"
-                )
-            else:
-                parts.append(
-                    f"loud P2; RV hypertrophy with mild D-shaped septum, estimated mPAP {hemo.estimated_mpap_mmhg:.0f} mmHg ({echo_tag})"
-                )
+            ph_detail = (
+                "chronic PH superimposed"
+                if has_embolic_or_rv
+                else ("RV dilation/hypokinesis, D-shaped LV" if rv_failing else "RV hypertrophy with mild D-shaped septum")
+            )
+            parts.append(f"loud P2; {ph_detail}, estimated mPAP {hemo.estimated_mpap_mmhg:.0f} mmHg ({echo_tag})")
 
-    return ExamFinding(
-        time=float(state.time),
-        domain="cardiac",
-        title=EXAM_TITLES["cardiac"],
-        summary=_join_clauses(parts),
-        status=status,
-    )
+    return _make_finding(engine, "cardiac", parts, status)
 
 
 def _exam_neuraxial(engine: SimulationEngine) -> ExamFinding:
@@ -1094,26 +1091,21 @@ def _exam_neuraxial(engine: SimulationEngine) -> ExamFinding:
         else:
             parts.append("epidural catheter off")
 
-    return ExamFinding(
-        time=ts,
-        domain="neuraxial",
-        title=EXAM_TITLES["neuraxial"],
-        summary=_join_clauses(parts),
-        status=status,
-    )
+    return _make_finding(engine, "neuraxial", parts, status, time_s=ts)
+
+
+_EXAM_HANDLERS: dict[str, Callable[[SimulationEngine], ExamFinding]] = {
+    "neuro": _exam_neuro,
+    "chest": _exam_chest,
+    "circulation": _exam_circulation,
+    "cardiac": _exam_cardiac,
+    "neuraxial": _exam_neuraxial,
+}
 
 
 def perform_patient_exam(engine: SimulationEngine, domain: str) -> ExamFinding:
     """Evaluate a bedside physical exam domain from live engine physiology."""
-    key = domain.strip().lower() if isinstance(domain, str) else ""
-    if key == "neuro":
-        return _exam_neuro(engine)
-    if key == "chest":
-        return _exam_chest(engine)
-    if key == "circulation":
-        return _exam_circulation(engine)
-    if key == "cardiac":
-        return _exam_cardiac(engine)
-    if key == "neuraxial":
-        return _exam_neuraxial(engine)
-    raise ValueError(f"Unsupported exam domain: {domain!r}")
+    handler = _EXAM_HANDLERS.get(domain.strip().lower()) if isinstance(domain, str) else None
+    if handler is None:
+        raise ValueError(f"Unsupported exam domain: {domain!r}")
+    return handler(engine)

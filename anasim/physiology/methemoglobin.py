@@ -96,20 +96,7 @@ class MethemoglobinModel:
     def __init__(self, weight_kg: float = 70.0) -> None:
         self.weight_kg = clamp(finite_number("weight_kg", weight_kg), 1.0, 400.0)
         self._max_mb_mg = MAX_METHYLENE_BLUE_MG_KG * self.weight_kg
-        self.methb_fraction = 0.0  # 0.0 at rest (zero perturbation unless triggered); up to 0.85
-        self._arterial_methb = 0.0
-        self._last_central_methb = 0.0
-        self._circulation = 1.0
-        self.oxidizer_load = 0.0
-        self._rebound_load = 0.0  # Secondary lipophilic mucosal/metabolite depot (Guay 2009: 2.5-18 h rebound)
-        self._depot_tau_s = 1800.0
-        self._conv_rate_per_min = 0.090
-        self.trigger_agent = "none"
-        self.cumulative_mb_mg = 0.0
-        self._mb_optical_load_mg_kg = 0.0
-        self._arterial_mb_optical_load = 0.0
-        self._pending_mb_optical_load_mg_kg = 0.0
-        self.mb_optical_dip = 0.0  # Transient post-IV methylene blue pulse-ox dip (%)
+        self.reset()
 
     @property
     def active(self) -> bool:
@@ -147,6 +134,14 @@ class MethemoglobinModel:
             return 0.0
         return clamp(60.0 * (load / (load + 0.75)), 0.0, 65.0)
 
+    def _commit_methb_delta(self, prev_central: float, circ: float) -> None:
+        self._arterial_methb = clamp(
+            commit_arterial_step(self._arterial_methb, prev_central, self.methb_fraction, circ),
+            0.0,
+            0.85,
+        )
+        self._last_central_methb = self.methb_fraction
+
     def dilute_red_cells(
         self, prev_rbc_ml: float, added_donor_rbc_ml: float, *, circulation: float | None = None,
     ) -> None:
@@ -165,12 +160,7 @@ class MethemoglobinModel:
         circ = self._circulation if circulation is None else (clamp01(circulation) if math.isfinite(circulation) else self._circulation)
         prev_central = self.methb_fraction
         self.methb_fraction = clamp(self.methb_fraction * (prev_rbc_ml / total_rbc), 0.0, 0.85)
-        self._arterial_methb = clamp(
-            commit_arterial_step(self._arterial_methb, prev_central, self.methb_fraction, circ),
-            0.0,
-            0.85,
-        )
-        self._last_central_methb = self.methb_fraction
+        self._commit_methb_delta(prev_central, circ)
 
     def trigger(
         self,
@@ -204,14 +194,10 @@ class MethemoglobinModel:
                 self._conv_rate_per_min = conv_rate
             prev_central = self.methb_fraction
             self.methb_fraction = max(self.methb_fraction, frac)
-            delta = self.methb_fraction - prev_central
-            if delta > 0.0:
-                self._arterial_methb = clamp(
-                    commit_arterial_step(self._arterial_methb, prev_central, self.methb_fraction, self._circulation),
-                    0.0,
-                    0.85,
-                )
-            self._last_central_methb = self.methb_fraction
+            if self.methb_fraction > prev_central:
+                self._commit_methb_delta(prev_central, self._circulation)
+            else:
+                self._last_central_methb = self.methb_fraction
         else:
             # Add mucosal/systemic oxidizer depot; preserve existing load kinetics via load-weighting.
             added_load = base_load * sev
@@ -236,12 +222,7 @@ class MethemoglobinModel:
                 self.methb_fraction = clamp(
                     self.methb_fraction + 0.04 * sev * self._circulation, 0.0, 0.85,
                 )
-                self._arterial_methb = clamp(
-                    commit_arterial_step(self._arterial_methb, prev_central, self.methb_fraction, self._circulation),
-                    0.0,
-                    0.85,
-                )
-                self._last_central_methb = self.methb_fraction
+                self._commit_methb_delta(prev_central, self._circulation)
 
     def record_methylene_blue_dose(self, dose_mg: float, *, circulation: float | None = None) -> None:
         """Record IV methylene blue dose for cumulative toxicity tracking and optical dip."""

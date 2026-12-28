@@ -34,7 +34,6 @@ class DisturbanceProfileSpec:
     points: np.ndarray
     sympathetic_intensity: float
     tonic_svr_fraction: float = 0.0  # Plateau rise in resistance that anesthetics do not block
-    tonic_hr_fraction: float = 0.0  # Plateau rise in HR that anesthetics do not block
     tonic_onset_s: float = 0.0  # Time constant of that rise
     finite: bool = False
     airway_stimulus_s: float = 0.0  # Instrumentation that can provoke laryngospasm
@@ -65,15 +64,20 @@ class DisturbanceProfileSpec:
             return 0.0
         return self.tonic_svr_fraction * tpr_wood * self._tonic_progress(elapsed_s)
 
-    def tonic_hr(self, elapsed_s: float, hr_base: float) -> float:
-        """Unblocked chronotropic drive (bpm) `elapsed_s` into the profile."""
-        if self.tonic_hr_fraction == 0.0:
-            return 0.0
-        return self.tonic_hr_fraction * hr_base * self._tonic_progress(elapsed_s)
-
 
 CLINICAL_STRETCH = 3.0
 CLINICAL_INTENSITY = 1.64
+
+_INTUBATION_POINTS = np.array([
+    # time, BIS, HR (bpm), SVR (Wood units), SV (mL)
+    [0.0, 0.0, 0.0, 0.0, 0.0],
+    [15.0, 10.8, 14.0, 0.18, 5.8],
+    [35.0, 17.2, 36.0, 0.25, 8.0],
+    [45.0, 18.0, 24.0, 0.46, 14.7],
+    [90.0, 10.8, 10.0, 0.28, 8.8],
+    [180.0, 4.5, 0.0, 0.115, 3.7],
+    [300.0, 0.0, 0.0, 0.0, 0.0],
+])
 
 # Without opioid, intubation after propofol or at 1 MAC sevoflurane raised HR
 # 36-38 bpm and MAP 35-40 mmHg (Ebert 1992; Ebert 1995), with HR peaking
@@ -87,16 +91,7 @@ PROFILE_SPECS = {
         finite=True,
         airway_stimulus_s=40.0,
         cranial_reflex=True,
-        points=np.array([
-            # time, BIS, HR (bpm), SVR (Wood units), SV (mL)
-            [0.0, 0.0, 0.0, 0.0, 0.0],
-            [15.0, 10.8, 14.0, 0.18, 5.8],
-            [35.0, 17.2, 36.0, 0.25, 8.0],
-            [45.0, 18.0, 24.0, 0.46, 14.7],
-            [90.0, 10.8, 10.0, 0.28, 8.8],
-            [180.0, 4.5, 0.0, 0.115, 3.7],
-            [300.0, 0.0, 0.0, 0.0, 0.0],
-        ]),
+        points=_INTUBATION_POINTS,
     ),
     # Routine clinical intubation keeps HR and MAP above the isolated pulse for several minutes (tube
     # tolerance, airway care, and line placement). In VitalDB TIVA and propofol-sevoflurane
@@ -134,7 +129,6 @@ PROFILE_SPECS = {
         label="Sustained surgery",
         sympathetic_intensity=1.25,
         tonic_svr_fraction=0.155,
-        tonic_hr_fraction=0.0,
         tonic_onset_s=300.0,
         points=np.array(
             [
@@ -158,16 +152,7 @@ PROFILE_SPECS = {
         airway_stimulus_s=0.0,
         cranial_reflex=False,
         user_selectable=False,
-        points=np.array([
-            # time, BIS, HR (bpm), SVR (Wood units), SV (mL)
-            [0.0, 0.0, 0.0, 0.0, 0.0],
-            [15.0, 10.8, 14.0, 0.18, 5.8],
-            [35.0, 17.2, 36.0, 0.25, 8.0],
-            [45.0, 18.0, 24.0, 0.46, 14.7],
-            [90.0, 10.8, 10.0, 0.28, 8.8],
-            [180.0, 4.5, 0.0, 0.115, 3.7],
-            [300.0, 0.0, 0.0, 0.0, 0.0],
-        ]),
+        points=_INTUBATION_POINTS,
     ),
     # Supraglottic airway placement elicits roughly half the arterial pressor
     # surge of tracheal intubation with faster HR recovery after 1 min

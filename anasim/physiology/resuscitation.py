@@ -196,7 +196,7 @@ def compression_pressure_drive(
     v0, v1 = _COMPRESSION_VALUES[i], _COMPRESSION_VALUES[i + 1]
     slope = (v1 - v0) / (end - start)
     value = v0 + slope * (t - start)
-    amp = COMPRESSION_PRESSURE_CMH2O * (clamp(depth_safe, *COMPRESSION_DEPTH_RANGE_CM) / COMPRESSION_DEPTH_CM)
+    amp = COMPRESSION_PRESSURE_CMH2O * (depth_safe / COMPRESSION_DEPTH_CM)
     # Incomplete decompression leaves positive residual intrathoracic pressure (porcine Yannopoulos 2005).
     leaning_offset = 8.0 * clamp01(1.0 - recoil_safe)
     return leaning_offset + amp * value, amp * slope, end - t
@@ -276,15 +276,22 @@ _BIPHASIC_EFFICACY_PARAMS: dict[RhythmType, tuple[float, float, float, float]] =
 _VTACH_EFFICACY_PARAMS: tuple[float, float, float, float] = (0.020, 45.0, 2.4, 1.04)
 
 
-def _biphasic_energy_scale(rhythm: RhythmType, energy_j: float, bmi: float) -> float:
-    """Energy- and impedance-dependent conversion efficacy relative to 200 J at BMI <= 25."""
+def _effective_shock_energy(energy_j: float, bmi: float, imp_slope: float) -> float:
+    """Impedance-adjusted biphasic shock energy (J), or 0.0 if non-positive/NaN."""
     e_raw = float(energy_j)
     if math.isnan(e_raw) or e_raw <= 0.0:
         return 0.0
     e = clamp(e_raw, *SHOCK_ENERGY_RANGE_J)
     excess_bmi = max(0.0, clamp_finite(float(bmi), 10.0, 80.0, 25.0) - 25.0)
+    return e / (1.0 + imp_slope * excess_bmi)
+
+
+def _biphasic_energy_scale(rhythm: RhythmType, energy_j: float, bmi: float) -> float:
+    """Energy- and impedance-dependent conversion efficacy relative to 200 J at BMI <= 25."""
     imp_slope, e50, gamma, cap = _BIPHASIC_EFFICACY_PARAMS.get(rhythm, _VTACH_EFFICACY_PARAMS)
-    eff_e = e / (1.0 + imp_slope * excess_bmi)
+    eff_e = _effective_shock_energy(energy_j, bmi, imp_slope)
+    if eff_e <= 0.0:
+        return 0.0
     ref = (SHOCK_ENERGY_J ** gamma) / (SHOCK_ENERGY_J ** gamma + e50 ** gamma)
     raw = (eff_e ** gamma) / (eff_e ** gamma + e50 ** gamma)
     return clamp(raw / ref, 0.05, cap)
@@ -298,12 +305,9 @@ def _r_on_t_probability(energy_j: float, bmi: float = 24.0) -> float:
     energies above the transthoracic upper limit of vulnerability (>=150-200 J
     biphasic) markedly reduce VF induction.
     """
-    e_raw = float(energy_j)
-    if math.isnan(e_raw) or e_raw <= 0.0:
+    eff_e = _effective_shock_energy(energy_j, bmi, 0.015)
+    if eff_e <= 0.0:
         return 0.0
-    e = clamp(e_raw, *SHOCK_ENERGY_RANGE_J)
-    excess_bmi = max(0.0, clamp_finite(float(bmi), 10.0, 80.0, 25.0) - 25.0)
-    eff_e = e / (1.0 + 0.015 * excess_bmi)
     ulv_fall = 1.0 / (1.0 + math.exp((eff_e - 125.0) / 25.0))
     return R_ON_T_PROBABILITY * (0.08 + 0.92 * ulv_fall)
 

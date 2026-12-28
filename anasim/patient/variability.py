@@ -63,6 +63,19 @@ RESTING_SYMPATHETIC_TONE_OMEGA = 0.16**2
 PREOP_VOLUME_FRACTION_SD = 0.032
 
 
+def _require_positive_fields(
+    obj: object, *names: str, allow_zero: tuple[str, ...] = (),
+) -> None:
+    for name in names:
+        val = getattr(obj, name)
+        if isinstance(val, bool) or not math.isfinite(float(val)) or float(val) <= 0.0:
+            raise ValueError(f"{name} must be finite and positive")
+    for name in allow_zero:
+        val = getattr(obj, name)
+        if isinstance(val, bool) or not math.isfinite(float(val)) or float(val) < 0.0:
+            raise ValueError(f"{name} must be finite and non-negative")
+
+
 @dataclass(frozen=True, slots=True)
 class KineticVariability:
     """Volumes, clearances, and the ke0 of the main effect site. In Eleveld's
@@ -77,10 +90,7 @@ class KineticVariability:
     ke0: float = 1.0
 
     def __post_init__(self) -> None:
-        for name in ("v1", "v2", "v3", "cl", "q2", "q3", "ke0"):
-            val = getattr(self, name)
-            if isinstance(val, bool) or not math.isfinite(float(val)) or float(val) <= 0.0:
-                raise ValueError(f"{name} must be finite and positive")
+        _require_positive_fields(self, "v1", "v2", "v3", "cl", "q2", "q3", "ke0")
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,8 +101,7 @@ class PropofolVariability(KineticVariability):
 
     def __post_init__(self) -> None:
         KineticVariability.__post_init__(self)
-        if isinstance(self.ce50, bool) or not math.isfinite(float(self.ce50)) or float(self.ce50) <= 0.0:
-            raise ValueError("ce50 must be finite and positive")
+        _require_positive_fields(self, "ce50")
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,16 +119,14 @@ class HemodynamicVariability:
     preop_volume_fraction: float = 1.0
 
     def __post_init__(self) -> None:
-        for name in ("propofol_tpr_c50", "sevoflurane_tpr_c50", "resting_sympathetic_tone", "preop_volume_fraction"):
-            val = getattr(self, name)
-            if isinstance(val, bool) or not math.isfinite(float(val)) or float(val) <= 0.0:
-                raise ValueError(f"{name} must be finite and positive")
-        if (
-            isinstance(self.opioid_tpr_emax, bool)
-            or not math.isfinite(float(self.opioid_tpr_emax))
-            or float(self.opioid_tpr_emax) < 0.0
-        ):
-            raise ValueError("opioid_tpr_emax must be finite and non-negative")
+        _require_positive_fields(
+            self,
+            "propofol_tpr_c50",
+            "sevoflurane_tpr_c50",
+            "resting_sympathetic_tone",
+            "preop_volume_fraction",
+            allow_zero=("opioid_tpr_emax",),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,10 +138,7 @@ class OpioidRateVariability:
     gamma: float = 1.0
 
     def __post_init__(self) -> None:
-        for name in ("half_time", "c25", "gamma"):
-            val = getattr(self, name)
-            if isinstance(val, bool) or not math.isfinite(float(val)) or float(val) <= 0.0:
-                raise ValueError(f"{name} must be finite and positive")
+        _require_positive_fields(self, "half_time", "c25", "gamma")
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,12 +153,7 @@ class PatientVariability:
     sevoflurane_mac: float = 1.0
 
     def __post_init__(self) -> None:
-        if (
-            isinstance(self.sevoflurane_mac, bool)
-            or not math.isfinite(float(self.sevoflurane_mac))
-            or float(self.sevoflurane_mac) <= 0.0
-        ):
-            raise ValueError("sevoflurane_mac must be finite and positive")
+        _require_positive_fields(self, "sevoflurane_mac")
 
 
 TYPICAL = PatientVariability()

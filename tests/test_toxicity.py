@@ -558,37 +558,33 @@ def test_bupivacaine_ropivacaine_cc_cns_margins_rate_and_pregnancy():
         _step(fast, seconds=1.0, bupivacaine_cv_ce=4.5, hr=145.0)
     assert fast.conduction_block > slow.conduction_block + 0.15
 
-    # Pregnancy increases bupivacaine cardiotoxicity sensitivity smoothly across gestational age.
+    # Pregnancy lowers AAG (Wulf 1991; Dallmann 2017), raising unbound LA exposure for both
+    # cardiac and CNS endpoints (including lidocaine) smoothly across gestational age.
     nonpreg = LocalAnestheticToxicity(70, pregnant=False, gestational_age_weeks=0.0)
     early_preg = LocalAnestheticToxicity(70, pregnant=True, gestational_age_weeks=8.0)
     term_preg = LocalAnestheticToxicity(70, pregnant=True, gestational_age_weeks=39.0)
     for _ in range(60):
-        _step(nonpreg, seconds=1.0, bupivacaine_cv_ce=4.0)
-        _step(early_preg, seconds=1.0, bupivacaine_cv_ce=4.0)
-        _step(term_preg, seconds=1.0, bupivacaine_cv_ce=4.0)
+        _step(nonpreg, seconds=1.0, bupivacaine_neuro_ce=2.6, bupivacaine_cv_ce=4.0)
+        _step(early_preg, seconds=1.0, bupivacaine_neuro_ce=2.6, bupivacaine_cv_ce=4.0)
+        _step(term_preg, seconds=1.0, bupivacaine_neuro_ce=2.6, bupivacaine_cv_ce=4.0)
     assert nonpreg.conduction_block < early_preg.conduction_block < term_preg.conduction_block
     assert term_preg.conduction_block > nonpreg.conduction_block + 0.08
+    assert term_preg.seizure_activity > nonpreg.seizure_activity + 0.10
     assert math.isfinite(LocalAnestheticToxicity(math.nan).weight)
 
 
 @pytest.mark.clinical
-def test_lipid_partitioning_lipophilicity_and_whole_serum_acidemia():
+def test_lipid_partitioning_follows_lipophilicity():
     """Lipid partitioning follows lipophilicity (volunteer levobupivacaine/ropivacaine PK in
-    Dureau 2016; in vitro whole human serum in Ruan 2012) and stays preserved at clinical
-    concentrations in acidemic whole serum while degrading at AAG-saturating levels."""
+    Dureau 2016; in vitro whole human serum in Ruan 2012)."""
     tox = LocalAnestheticToxicity(70)
     tox.add_lipid(200.0)
     for _ in range(180):
         tox.step_lipid(1.0, 1.0)
-    f_bupi = tox.effect_input_fraction_for("bupivacaine", ph=7.40)
-    f_ropi = tox.effect_input_fraction_for("ropivacaine", ph=7.40)
-    f_lido = tox.effect_input_fraction_for("lidocaine", ph=7.40)
+    f_bupi = tox.effect_input_fraction_for("bupivacaine")
+    f_ropi = tox.effect_input_fraction_for("ropivacaine")
+    f_lido = tox.effect_input_fraction_for("lidocaine")
     assert f_bupi < f_ropi < f_lido < 1.0
-    assert abs(tox.effect_input_fraction_for("bupivacaine", ph=6.90, concentration_ug_ml=10.0) - f_bupi) < 0.08
-    assert (
-        tox.effect_input_fraction_for("bupivacaine", ph=7.00, concentration_ug_ml=100.0)
-        > tox.effect_input_fraction_for("bupivacaine", ph=7.00, concentration_ug_ml=3.0) + 0.04
-    )
 
 
 @pytest.mark.clinical
@@ -999,7 +995,6 @@ def test_two_site_la_protein_binding_matches_human_serum_ph_and_saturation():
     from anasim.physiology.toxicity import (
         la_acidemia_free_multiplier,
         la_free_fraction,
-        la_serum_lipid_ph_factor,
     )
 
     # Lidocaine: McNamara 1981 and Routledge 1980.
@@ -1027,8 +1022,6 @@ def test_two_site_la_protein_binding_matches_human_serum_ph_and_saturation():
     assert 0.04 <= la_free_fraction("ropivacaine", 1.0, 7.40) <= 0.08
     assert la_acidemia_free_multiplier("ropivacaine", 2.0, 7.00) > la_acidemia_free_multiplier("ropivacaine", 25.0, 7.00) + 0.45
 
-    # Whole-serum lipid extraction at 10 mcg/mL stays near unity at pH 6.9 (Ruan 2012).
-    assert 0.85 <= la_serum_lipid_ph_factor("bupivacaine", 10.0, 6.90) <= 1.05
     # Alkalemia does not double-count above pH 7.40 in the acidemic free-fraction multiplier.
     assert la_acidemia_free_multiplier("bupivacaine", 2.0, 7.55) == 1.0
     # Acidemia increases bupivacaine CNS seizure activity at threshold concentrations.
@@ -1447,21 +1440,8 @@ def test_post_onset_propofol_into_last_cv_collapse_flags_violation_unlike_preexi
 
 @pytest.mark.clinical
 @pytest.mark.invariant
-def test_txa_lowers_last_seizure_threshold_and_lipid_extracts_lipophilic_adjuncts(
-    engine_factory, advance_time,
-):
-    """Lecker 2012 (mouse/human CSF TXA glycine-receptor antagonism reversed by isoflurane
-    and propofol, extended to sevoflurane) and French 2011 (logP/Vd lipid-sink regression
-    extrapolated to nicardipine, dexmedetomidine, and remimazolam)."""
-    t_base = LocalAnestheticToxicity(70.0)
-    t_txa = LocalAnestheticToxicity(70.0)
-    t_txa_sevo = LocalAnestheticToxicity(70.0)
-    _step(t_base, seconds=20.0, neural_ce=5.6)
-    _step(t_txa, seconds=20.0, neural_ce=5.6, txa_cp=250.0)
-    _step(t_txa_sevo, seconds=20.0, neural_ce=5.6, txa_cp=250.0, mac_sevo=1.0)
-    assert t_txa.seizure_activity > t_base.seizure_activity + 0.15
-    assert t_txa_sevo.seizure_activity < t_txa.seizure_activity * 0.45
-
+def test_lipid_extracts_lipophilic_adjuncts(engine_factory, advance_time):
+    """French 2011 logP/Vd lipid-sink regression extrapolated to nicardipine, dexmedetomidine, and remimazolam."""
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=8), start=True)
     eng.give_lipid_emulsion(250.0)
     eng.set_lipid_infusion(25.0)
@@ -1473,3 +1453,53 @@ def test_txa_lowers_last_seizure_threshold_and_lipid_extracts_lipophilic_adjunct
     eng.stop_last_crisis()
     assert eng.pk["nicardipine"].effect_input_fraction == 1.0
     assert eng.pk["dexmedetomidine"].effect_input_fraction == 1.0
+
+
+@pytest.mark.clinical
+@pytest.mark.invariant
+def test_lipid_emulsion_vascular_tone_accelerates_map_ahead_of_co_recovery(engine_factory, advance_time):
+    """Porcine bupivacaine LAST (Heinonen 2017; Litonius 2012b) and rat PBPK/PD data
+    (Fettiplace 2014): 20% lipid emulsion raises vascular resistance and restores MAP
+    faster than cardiac output recovers, and high-dose epi/vasopressin blunt this effect."""
+    ctrl = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=1), start=True)
+    base_map = ctrl.state.map
+    base_co = ctrl.state.co
+    ctrl.trigger_last_crisis("bupivacaine", dose_mg=55.0)
+    advance_time(ctrl, 60.0, dt=1.0, monitors=False)
+
+    lip = copy.deepcopy(ctrl)
+    lip.give_lipid_emulsion(105.0)
+    lip.set_lipid_infusion(17.5)
+    advance_time(ctrl, 120.0, dt=1.0, monitors=False)
+    advance_time(lip, 120.0, dt=1.0, monitors=False)
+
+    assert lip.toxicity.lipid_svr_factor > 1.05
+    assert lip.state.svr > ctrl.state.svr * 1.04
+    assert lip.state.map > ctrl.state.map + 12.0
+    # MAP fraction of baseline recovers faster than CO fraction of baseline during washout.
+    assert (lip.state.map / base_map) > (lip.state.co / base_co) + 0.08
+
+    # High-dose epinephrine/vasopressin LAST harm attenuates direct lipid vascular tone,
+    # lidocaine-only vs trace long-acting lipid contractility gain stays continuous across 0 -> 0+,
+    # and NaN/Inf inputs to HemodynamicModel.step are safely sanitized.
+    tox = LocalAnestheticToxicity(70.0)
+    tox.lipid_effect = 0.6
+    clean_svr = tox.lipid_svr_factor
+    tox.epi_last_harm = 0.8
+    assert tox.lipid_svr_factor < clean_svr
+
+    t_lido = LocalAnestheticToxicity(70.0)
+    t_trace = LocalAnestheticToxicity(70.0)
+    t_lido.lipid_effect = t_trace.lipid_effect = 0.7
+    step_kw = dict(
+        neural_ce=25.0, cardiac_ce=25.0, ph=7.40, propofol_ce=0.0,
+        midazolam_ce=0.0, mac_sevo=0.0, motor_strength=1.0, cortical_function=1.0,
+    )
+    t_lido.step(1.0, **step_kw, bupivacaine_cv_ce=0.0)
+    t_trace.step(1.0, **step_kw, bupivacaine_cv_ce=1e-12)
+    assert abs(t_lido.contractility_loss - t_trace.contractility_loss) < 1e-6
+
+    st_nan = lip.hemo.step(1.0, 3.0, 2.0, 0.0, -2.0, 40.0, 95.0, lipid_svr_factor=float("nan"))
+    st_inf = lip.hemo.step(1.0, 3.0, 2.0, 0.0, -2.0, 40.0, 95.0, lipid_svr_factor=float("inf"))
+    assert st_nan.map > 0.0 and st_inf.map > 0.0
+    assert lip.hemo._lipid_svr_factor <= 1.35

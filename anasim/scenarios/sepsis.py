@@ -15,7 +15,7 @@ from .base import (
     ScenarioStep,
     action_taken_in_case,
     create_observe_step,
-    equilibrate_maintenance_fio2,
+    equilibrate_routine_fio2,
     infusion_delivered,
     patient_stable,
     preroll_scenario,
@@ -39,7 +39,7 @@ _PRE_LACTATE_ADD_MMOL_L = 1.4
 
 def _prepare_septic_patient(engine) -> None:
     """Arrive in the OR already septic: febrile, mildly volume-depleted, and hyperlactatemic on ~45% air/O₂."""
-    equilibrate_maintenance_fio2(engine, target_fio2=0.45, min_air_l_min=1.2, air_vo2_factor=4.5)
+    equilibrate_routine_fio2(engine)
     engine.state.temp_c = max(engine.state.temp_c, 38.5)
     leak_ml = _PRE_LEAK_FRACTION * engine.hemo.blood_volume_0
     engine.hemo.blood_volume -= leak_ml

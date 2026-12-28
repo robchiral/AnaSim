@@ -154,13 +154,12 @@ class PneumoperitoneumModel:
             return 0.0
         return 10.8 * (self.iap_mmhg / 15.0) * (1.0 - 0.45 * self._peep_relief(peep_cmh2o))
 
-    def airway_resistance_add_for_peep(self, peep_cmh2o: float, bmi: float = 25.0) -> float:
+    def airway_resistance_add_for_peep(self, peep_cmh2o: float) -> float:
         """IAP-induced ohmic airway resistance increase from cranial diaphragm shift (cmH2O/(L/s)).
 
         Flat across BMI (Fahy 1995; Valenza 2007); viscoelastic resistance scales separately
         with static elastance (Sprung 2002; Nguyen 2004).
         """
-        del bmi
         if self.iap_mmhg <= 1e-6:
             return 0.0
         return 1.95 * (self.iap_mmhg / 15.0) * (1.0 - 0.50 * self._peep_relief(peep_cmh2o))
@@ -216,6 +215,25 @@ class PneumoperitoneumModel:
         self._co2_load_fraction = 0.0
         self._vagal_stretch = 0.0
 
+    @staticmethod
+    def _relax_to(
+        cur: float,
+        target: float,
+        dt_eff: float,
+        tau_on: float,
+        tau_off: float,
+        *,
+        zero_tol: float = 1e-4,
+        snap_zero: bool = True,
+    ) -> float:
+        if target == cur:
+            return cur
+        tau = tau_on if target > cur else tau_off
+        nxt = cur + (target - cur) * -math.expm1(-dt_eff / tau)
+        if snap_zero and target == 0.0 and nxt < zero_tol:
+            return 0.0
+        return nxt
+
     def step(
         self,
         dt: float,
@@ -249,44 +267,32 @@ class PneumoperitoneumModel:
         h = dt / substeps
         for _ in range(substeps):
             prev_iap = self.iap_mmhg
-            if target != self.iap_mmhg:
-                tau = INSUFFLATION_TAU_S if target > self.iap_mmhg else DESUFFLATION_TAU_S
-                self.iap_mmhg += (target - self.iap_mmhg) * -math.expm1(-h / tau)
-                if not self.active and self.iap_mmhg < 1e-3:
-                    self.iap_mmhg = 0.0
+            self.iap_mmhg = self._relax_to(
+                self.iap_mmhg, target, h, INSUFFLATION_TAU_S, DESUFFLATION_TAU_S,
+                zero_tol=1e-3, snap_zero=not self.active,
+            )
             d_iap_rate = max(0.0, (self.iap_mmhg - prev_iap) / h)
             stretch_drive = clamp01(d_iap_rate / 0.30) * viability * circ
-            if stretch_drive != self._vagal_stretch:
-                v_tau = 8.0 if stretch_drive > self._vagal_stretch else VAGAL_STRETCH_TAU_S
-                self._vagal_stretch += (stretch_drive - self._vagal_stretch) * -math.expm1(-h / v_tau)
-                if stretch_drive == 0.0 and self._vagal_stretch < 1e-4:
-                    self._vagal_stretch = 0.0
+            self._vagal_stretch = self._relax_to(
+                self._vagal_stretch, stretch_drive, h, 8.0, VAGAL_STRETCH_TAU_S,
+            )
             if circ > 0.0:
                 iap_norm = self._iap_norm
+                h_circ = h * circ
                 # Neurohumoral AVP and catecholamine release during pneumoperitoneum requires
                 # intact hypothalamic/brainstem visceral-afferent pathways (Joris 1998; Melville 1985),
                 # while opioids, deep volatile MAC-BAR, ketamine, and neuraxial block attenuate the
                 # catecholamine limb without suppressing vasopressin (Joris 1998; Chen 2021).
-                humoral_target = iap_norm * viability
-                catechol_target = iap_norm * viability * symp_keep
-                h_tau = HUMORAL_ON_TAU_S if humoral_target > self._humoral_tone else HUMORAL_OFF_TAU_S
-                self._humoral_tone += (humoral_target - self._humoral_tone) * -math.expm1(-h * circ / h_tau)
-                if humoral_target == 0.0 and self._humoral_tone < 1e-4:
-                    self._humoral_tone = 0.0
-
-                cat_tau = HUMORAL_ON_TAU_S if catechol_target > self._catechol_tone else HUMORAL_OFF_TAU_S
-                self._catechol_tone += (catechol_target - self._catechol_tone) * -math.expm1(-h * circ / cat_tau)
-                if catechol_target == 0.0 and self._catechol_tone < 1e-4:
-                    self._catechol_tone = 0.0
-
-                adapt_target = clamp01(iap_norm)
-                a_tau = ADAPTATION_ON_TAU_S if adapt_target > self._adaptation else ADAPTATION_OFF_TAU_S
-                self._adaptation += (adapt_target - self._adaptation) * -math.expm1(-h * circ / a_tau)
-                if adapt_target == 0.0 and self._adaptation < 1e-4:
-                    self._adaptation = 0.0
-
+                self._humoral_tone = self._relax_to(
+                    self._humoral_tone, iap_norm * viability, h_circ, HUMORAL_ON_TAU_S, HUMORAL_OFF_TAU_S,
+                )
+                self._catechol_tone = self._relax_to(
+                    self._catechol_tone, iap_norm * viability * symp_keep, h_circ, HUMORAL_ON_TAU_S, HUMORAL_OFF_TAU_S,
+                )
+                self._adaptation = self._relax_to(
+                    self._adaptation, clamp01(iap_norm), h_circ, ADAPTATION_ON_TAU_S, ADAPTATION_OFF_TAU_S,
+                )
                 co2_target = min(1.35, iap_norm ** 0.70) if iap_norm > 0.0 else 0.0
-                c_tau = CO2_ABSORB_ON_TAU_S if co2_target > self._co2_load_fraction else CO2_ABSORB_OFF_TAU_S
-                self._co2_load_fraction += (co2_target - self._co2_load_fraction) * -math.expm1(-h * circ / c_tau)
-                if co2_target == 0.0 and self._co2_load_fraction < 1e-4:
-                    self._co2_load_fraction = 0.0
+                self._co2_load_fraction = self._relax_to(
+                    self._co2_load_fraction, co2_target, h_circ, CO2_ABSORB_ON_TAU_S, CO2_ABSORB_OFF_TAU_S,
+                )

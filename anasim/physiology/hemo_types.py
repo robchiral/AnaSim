@@ -22,7 +22,6 @@ class HemoState:
     tde_sv: float = 7.4
     ce_sevo: float = 0.0
     mcfp: float = 0.0
-    rap: float = 0.0
     lap: float = 0.0
     pvr: float = 0.0
     rv_co: float = 0.0
@@ -49,3 +48,8 @@ class HemoState:
     nonpulsatile_map: float = 0.0
     paced_capture: bool = False
     paced_mode: str = "off"
+
+    @property
+    def rap(self) -> float:
+        """Right atrial pressure (alias of venous_pressure)."""
+        return self.venous_pressure

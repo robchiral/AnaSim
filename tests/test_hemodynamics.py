@@ -2610,3 +2610,201 @@ def test_fentanyl_hr_propofol_depth_scaling_and_surgical_stimulation_partition(e
     assert opioid_surg.hr < 0.5
     assert opioid_surg.svr > 1.5
     assert light_surg.svr > opioid_surg.svr
+
+
+@pytest.mark.clinical
+def test_anaphylaxis_epinephrine_mast_dampening_and_beta_blocker_antagonism():
+    """Therapeutic epinephrine attenuates anaphylactic vascular dysfunction and capillary leak
+    via beta-2 cAMP signaling; chronic beta-blockade (partial beta-2 antagonism) and
+    non-selective beta-blockade (labetalol) blunt this dampening, and ramping severity
+    preserves active dampening while staying continuous across catechol_gain = 1.0."""
+    normal = HemodynamicModel(Patient(age=40, weight=70.0, height=170.0, sex="male"))
+    no_epi = HemodynamicModel(Patient(age=40, weight=70.0, height=170.0, sex="male"))
+    bb = HemodynamicModel(Patient(age=40, weight=70.0, height=170.0, sex="male", chronic_beta_blocker=True))
+    lab = HemodynamicModel(Patient(age=40, weight=70.0, height=170.0, sex="male"))
+    for hm in (normal, no_epi, bb, lab):
+        hm.anaphylaxis_severity = 0.8
+    for _ in range(120):
+        normal.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, ce_epi=6.0)
+        no_epi.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, ce_epi=0.0)
+        bb.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, ce_epi=6.0)
+        lab.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, ce_epi=6.0, ce_labetalol=120.0)
+    assert normal._anaph_vaso_sev < no_epi._anaph_vaso_sev - 0.04
+    assert normal._anaphylaxis_leak_ml < no_epi._anaphylaxis_leak_ml * 0.93
+    assert normal._anaph_vaso_sev < bb._anaph_vaso_sev < lab._anaph_vaso_sev
+
+    # Incremental severity ramp preserves active epi_mast_damp rather than resetting it.
+    damped_before = normal._anaph_vaso_sev
+    normal.anaphylaxis_severity = 0.81
+    assert normal._anaph_vaso_sev == pytest.approx(damped_before * (0.81 / 0.80), rel=1e-6)
+
+    # Anaphylaxis beta-2 and beta-1 SV attenuation stay continuous at catechol_gain = 1.0.
+    cfg_no_res = replace(normal.config, anaphylaxis_pressor_resistance=0.0)
+    hi = HemodynamicModel(Patient(age=40, weight=70.0, height=170.0, sex="male"), config=cfg_no_res)
+    lo = HemodynamicModel(Patient(age=40, weight=70.0, height=170.0, sex="male"), config=cfg_no_res)
+    hi.anaphylaxis_severity = lo.anaphylaxis_severity = 0.8
+    st_hi = hi.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, ce_epi=1.5, ph=7.2000)
+    st_lo = lo.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, ce_epi=1.5, ph=7.1999)
+    assert abs(st_hi.map - st_lo.map) < 0.2
+    assert abs(st_hi.sv - st_lo.sv) < 0.2
+
+
+@pytest.mark.clinical
+@pytest.mark.invariant
+def test_anaphylaxis_venous_capacitance_dual_phenotypes_and_epinephrine_benchmarks(
+    engine_factory, advance_time,
+):
+    """Anaphylactic venous capacitance pooling reproduces both preload-depleted collapse
+    (Nicolas 1984; Fisher 1986) and preload-supported high-CO vasodilation (Levy 1989;
+    Moss 1981), while epinephrine recruits venous pooling, raises SVR, and bounds CO
+    with relapse on bolus wear-off without fluid (Mink 2004; Bautista 2002)."""
+    base = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=1), start=True)
+    base.anaphylaxis.onset_rate = 1.0 / 45.0
+    mcfp0 = base.hemo._last_mcfp
+    lap0 = base.hemo._last_lap_tm
+    co0 = base.state.co
+
+    # 1. Untreated anaphylaxis pools venous blood acutely, lowering MCFP and LAP at 60 s,
+    #    and progressive plasma escape plus pooling drops CO below baseline by 180 s.
+    untreated = copy.deepcopy(base)
+    untreated.start_anaphylaxis()
+    advance_time(untreated, 60.0, dt=1.0, monitors=False)
+    assert untreated.hemo._last_mcfp < mcfp0 - 1.0
+    assert untreated.hemo._last_lap_tm < lap0 - 1.8
+    untreated_late = copy.deepcopy(untreated)
+    advance_time(untreated_late, 120.0, dt=1.0, monitors=False)
+    assert untreated_late.state.co < co0 - 0.5
+
+    # 2. Preload-supported anaphylaxis unmasks high-CO vasodilation (Phenotype A), then
+    #    collapses preload and CO once rapid fluid stops (Nicolas 1984 Phenotype A -> B).
+    supported = copy.deepcopy(base)
+    supported.fluid_infusion_rate_ml_min = 500.0
+    supported.start_anaphylaxis()
+    supported.give_fluid(1500.0)
+    advance_time(supported, 120.0, dt=1.0, monitors=False)
+    co_supported = supported.state.co
+    lap_supported = supported.hemo._last_lap_tm
+    assert co_supported > co0 * 1.35
+    assert supported.state.svr * 80.0 < 650.0
+    advance_time(supported, 360.0, dt=1.0, monitors=False)
+    assert supported.hemo._last_lap_tm < lap_supported - 2.0
+    assert supported.state.co < co_supported - 1.0
+
+    # 3. 50 mcg epi + 1 L fluid + trigger stop recruits venous return, restores SVR,
+    #    and keeps CO bounded (< 8.8 L/min) rather than doubling above 9.5 L/min.
+    treated = copy.deepcopy(untreated)
+    treated.fluid_infusion_rate_ml_min = 250.0
+    treated.stop_anaphylaxis()
+    treated.give_drug_bolus("epi", 50.0)
+    treated.give_fluid(1000.0)
+    treated.set_fgf(10.0, 0.0, 0.0)
+    advance_time(treated, 60.0, dt=1.0, monitors=False)
+    assert treated.state.map > 75.0
+    assert treated.state.svr * 80.0 > 780.0
+    assert treated.hemo._last_mcfp > untreated.hemo._last_mcfp + 2.0
+    assert treated.state.co < 8.8
+
+    # 4. Single 50 mcg epi bolus without fluid or trigger removal rescues transiently then relapses.
+    bolus_only = copy.deepcopy(untreated)
+    bolus_only.give_drug_bolus("epi", 50.0)
+    advance_time(bolus_only, 60.0, dt=1.0, monitors=False)
+    peak_map = bolus_only.state.map
+    assert peak_map > untreated.state.map + 30.0
+    advance_time(bolus_only, 240.0, dt=1.0, monitors=False)
+    assert bolus_only.state.map < 35.0
+
+
+@pytest.mark.clinical
+@pytest.mark.invariant
+def test_post_ischemic_stunning_and_smooth_congestion_recovery(engine_factory, advance_time):
+    """Brief severe non-infarcting CAD ischemia produces reversible post-ischemic stunning
+    that persists after rapid ST recovery (canine Heyndrickx 1975), surfaces on cardiac exam,
+    transitions monotonically into permanent injury, invalidates cached hemodynamic state,
+    and clears smoothly across partial and zero congestion caps."""
+    from anasim.core import projection as projection_core
+    from anasim.physiology.coronary import CoronaryModel
+
+    eng = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=1),
+        start=True,
+        coronary_flow_reserve=1.3,
+    )
+    advance_time(eng, 10.0, dt=1.0, monitors=False)
+    bv0 = eng.hemo.blood_volume_0
+    eng.hemo.add_volume(-0.34 * bv0)
+    advance_time(eng, 300.0, dt=1.0, monitors=False)
+    cor = eng.hemo.coronary
+    assert cor.ischemia > 0.45
+    assert cor.ischemic_stunning > 0.09
+    assert cor.injury == pytest.approx(0.0, abs=1e-4)
+
+    # Restore volume: ST segment resolves within 2 min while myocardial stunning persists.
+    eng.hemo.add_volume(0.34 * bv0, hematocrit=0.40, label="blood")
+    advance_time(eng, 120.0, dt=1.0, monitors=False)
+    assert cor.st_depression_mv < 0.01
+    stun_2m = cor.ischemic_stunning
+    assert stun_2m > 0.08
+    assert "stunning" in eng.perform_exam("cardiac").summary.lower()
+
+    # Direct step_coronary_from_state during pure stunning decay invalidates hemo._cached_state.
+    sv_before = eng.hemo.state.sv
+    projection_core.step_coronary_from_state(eng, 600.0, eng.hemo.state, 98.0)
+    assert eng.hemo.state.sv > sv_before + 1.0
+
+    advance_time(eng, 900.0, dt=2.0, monitors=False)
+    assert 0.0 < cor.ischemic_stunning < stun_2m * 0.40
+
+    # Cold cardioplegia suppresses stunning, and ischemia -> infarction stays monotonic in SV/MAP.
+    c_cpg = CoronaryModel(1.5, 70.0, 85.0, 8.0)
+    for _ in range(300):
+        c_cpg.step(
+            1.0, 0.0, 0.0, 0.0, 4.0, 13.5, 98.0,
+            temp_c=28.0, aortic_cross_clamp=True, cardioplegia_arrest=True, cardioplegia_protection=1.0,
+        )
+    assert c_cpg.ischemic_stunning == 0.0
+
+    for hf in ("none", "hfref"):
+        hm = HemodynamicModel(Patient(heart_failure=hf, coronary_flow_reserve=1.3))
+        prev_sv = float("inf")
+        for _ in range(25):
+            for _ in range(60):
+                hm.coronary.step(1.0, 110.0, 85.0, 42.0, 18.0, 10.0, 98.0)
+            snap = copy.deepcopy(hm)
+            snap.coronary.ischemia = 0.0
+            snap.invalidate_state_cache()
+            sv_now = snap.state.sv
+            assert sv_now <= prev_sv + 1e-6
+            prev_sv = sv_now
+        assert hm.coronary.injury > 0.3 and hm.coronary.ischemic_stunning == 0.0
+
+    # Smooth cap relaxation above a positive congestion_cap (reverts to hard clamp if broken),
+    # continuity across congestion_cap -> 0+, and dt-invariance during drainage.
+    hm_pos = HemodynamicModel(Patient(heart_failure="hfref"))
+    hm_pos._pulmonary_congestion_ml = 180.0
+    hm_pos._last_lap_tm = 35.0
+    hm_pos._last_venous_preload = 0.55
+    hm_pos._last_rv_co = 3.6
+    hm_pos._last_intrinsic_co = 3.5
+    hm_pos._update_pulmonary_coupling(1.0, 95.0, 0.0, 1.0, 0.0, -2.0)
+    # congestion_cap is positive (~87 mL) and below 180 mL: decays smoothly rather than hard-clamping.
+    assert 165.0 < hm_pos._pulmonary_congestion_ml < 178.0
+
+    hm_above = HemodynamicModel(Patient(heart_failure="hfref"))
+    hm_zero = HemodynamicModel(Patient(heart_failure="hfref"))
+    for hm_c, pre in ((hm_above, 0.45001), (hm_zero, 0.45000)):
+        hm_c._pulmonary_congestion_ml = 180.0
+        hm_c._last_lap_tm = 35.0
+        hm_c._last_venous_preload = pre
+        hm_c._last_rv_co = 1.0
+        hm_c._last_intrinsic_co = 4.5
+        hm_c._update_pulmonary_coupling(1.0, 95.0, 0.0, 1.0, 0.0, -2.0)
+    assert abs(hm_above._pulmonary_congestion_ml - hm_zero._pulmonary_congestion_ml) < 1e-3
+
+    hm_fine = HemodynamicModel(Patient(heart_failure="hfref"))
+    hm_coarse = HemodynamicModel(Patient(heart_failure="hfref"))
+    hm_fine._pulmonary_congestion_ml = hm_coarse._pulmonary_congestion_ml = 180.0
+    for _ in range(120):
+        hm_fine.step(0.25, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
+    for _ in range(30):
+        hm_coarse.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
+    assert abs(hm_fine._pulmonary_congestion_ml - hm_coarse._pulmonary_congestion_ml) < 2.0

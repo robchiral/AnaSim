@@ -166,7 +166,7 @@ def test_dexmedetomidine_pk_covariates_bolus_and_co_clearance():
 
 
 @pytest.mark.parametrize("mode", ["plasma", "effect_site"])
-def test_dexmedetomidine_tci_tracking_and_csht(engine_factory, advance_time, mode):
+def test_dexmedetomidine_tci_tracking_and_csht(engine_factory, advance_time, measure_decay, mode):
     """TCI tracks 1.0 ng/mL cleanly in plasma and effect-site modes with physiological CSHT
     and uses awake reference clearances (no 0.82 GA cardiac-output bias)."""
     eng = _awake(engine_factory, advance_time, age=35, weight=70, height=175)
@@ -180,7 +180,7 @@ def test_dexmedetomidine_tci_tracking_and_csht(engine_factory, advance_time, mod
         peak_ce = max(peak_ce, eng.state.dexmedetomidine_ce)
     assert 0.85 <= eng.state.dexmedetomidine_ce <= 1.25
     assert peak_ce < 1.50
-    csht = eng.prediction_model("dexmedetomidine").simulate_decay(max_seconds=7200)
+    csht = measure_decay(eng.prediction_model("dexmedetomidine"), max_seconds=7200)
     assert 8.0 <= csht <= 65.0
 
 

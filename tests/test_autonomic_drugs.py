@@ -599,8 +599,9 @@ def test_mirakhur_1981_glycopyrrolate_graded_tachycardia(engine_factory, advance
 
 @pytest.mark.clinical
 def test_herbstreit_2010_unneeded_neostigmine_impairs_pharyngeal_tone(engine_factory, advance_time):
-    """Herbstreit 2010 (n=10): neostigmine with glycopyrrolate in the absence of neuromuscular
-    block impairs pharyngeal dilator tone while TOF stays >= 90%."""
+    """Herbstreit 2010 (n=10): 0.03 mg/kg neostigmine after spontaneous recovery to TOF ~0.98
+    (and without NMBA) impairs pharyngeal dilator tone while TOF stays >= 90%, whereas
+    neostigmine at TOF 0.50-0.80 improves tone (Eikermann 2008)."""
     awake = engine_factory(
         config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1),
         start=True, age=35.0, weight=75.0, height=178.0, sex="male",
@@ -611,6 +612,26 @@ def test_herbstreit_2010_unneeded_neostigmine_impairs_pharyngeal_tone(engine_fac
     advance_time(awake, 480.0, dt=5.0, monitors=False)
     assert awake.state.tof >= 90.0
     assert awake.tof_pd.pharyngeal_tone_fraction() < tone0 - 0.15
+
+    # Exact Herbstreit 2010 protocol: spontaneous recovery to normalized TOF 0.98 + 0.03 mg/kg neo.
+    rec = engine_factory(
+        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1),
+        start=True, age=34.0, weight=82.0, height=181.0, sex="male",
+    )
+    rec.tof_pd.ce = 0.516  # Normalized TOF ~0.98 (Herbstreit 2009/2010 recovery point)
+    tone_rec = rec.tof_pd.pharyngeal_tone_fraction()
+    assert 0.80 <= tone_rec <= 0.88
+    rec.tof_pd.neostigmine_ce = 24.0  # ~10 min after 0.03 mg/kg IV neostigmine
+    tone_post_neo = rec.tof_pd.pharyngeal_tone_fraction()
+    assert tone_post_neo < tone_rec * 0.80
+    assert 0.55 <= tone_post_neo <= 0.72
+
+    # Partial residual block (TOF ~0.50): neostigmine still improves pharyngeal dilator tone.
+    rec.tof_pd.neostigmine_ce = 0.0
+    rec.tof_pd.ce = 0.93  # TOF ~50%
+    tone_half_pre = rec.tof_pd.pharyngeal_tone_fraction()
+    rec.tof_pd.neostigmine_ce = 24.0
+    assert rec.tof_pd.pharyngeal_tone_fraction() > tone_half_pre + 0.15
 
 
 @pytest.mark.clinical

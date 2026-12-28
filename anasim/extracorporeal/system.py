@@ -349,6 +349,35 @@ class ExtracorporealSystem:
             return prime
         return 0.0
 
+    def _start_ecmo_session(
+        self,
+        mode: str,
+        *,
+        blood_flow_l_min: float,
+        sweep_gas_l_min: float,
+        sweep_fio2: float,
+        sweep_sevo_percent: float,
+        cannulation: CannulationType | str,
+        membrane_type: MembraneType | str,
+        membrane_area_m2: float | None,
+        prime_volume_ml: float | None,
+        heater_cooler_on: bool,
+        water_target_c: float,
+        lv_vent_l_min: float = 0.0,
+        core_temp_c: float = 37.0,
+    ) -> float:
+        ec_mode, cann, def_prime, max_prime, _, _ = self._resolve_mode_defaults(
+            mode, cannulation=cannulation,
+        )
+        fresh, prime = self._begin_session(
+            ec_mode, cannulation=cann, membrane_type=membrane_type, membrane_area_m2=membrane_area_m2,
+            prime_volume_ml=prime_volume_ml, default_prime_ml=def_prime, max_prime_ml=max_prime,
+            blood_flow_l_min=blood_flow_l_min, sweep_gas_l_min=sweep_gas_l_min, sweep_fio2=sweep_fio2,
+            heater_cooler_on=heater_cooler_on, water_target_c=water_target_c,
+            sweep_sevo_percent=sweep_sevo_percent, lv_vent_l_min=lv_vent_l_min, core_temp_c=core_temp_c,
+        )
+        return self._finish_ecmo_session(fresh, prime)
+
     def start_vv_ecmo(
         self,
         *,
@@ -365,17 +394,15 @@ class ExtracorporealSystem:
         core_temp_c: float = 37.0,
     ) -> float:
         """Initiate VV ECMO and return prime volume (mL) to mix into circulating volume."""
-        ec_mode, cann, def_prime, max_prime, _, _ = self._resolve_mode_defaults(
-            "vv_ecmo", cannulation=cannulation,
-        )
-        fresh, prime = self._begin_session(
-            ec_mode, cannulation=cann, membrane_type=membrane_type, membrane_area_m2=membrane_area_m2,
-            prime_volume_ml=prime_volume_ml, default_prime_ml=def_prime, max_prime_ml=max_prime,
-            blood_flow_l_min=blood_flow_l_min, sweep_gas_l_min=sweep_gas_l_min, sweep_fio2=sweep_fio2,
+        return self._start_ecmo_session(
+            "vv_ecmo",
+            blood_flow_l_min=blood_flow_l_min, sweep_gas_l_min=sweep_gas_l_min,
+            sweep_fio2=sweep_fio2, sweep_sevo_percent=sweep_sevo_percent,
+            cannulation=cannulation, membrane_type=membrane_type,
+            membrane_area_m2=membrane_area_m2, prime_volume_ml=prime_volume_ml,
             heater_cooler_on=heater_cooler_on, water_target_c=water_target_c,
-            sweep_sevo_percent=sweep_sevo_percent, core_temp_c=core_temp_c,
+            core_temp_c=core_temp_c,
         )
-        return self._finish_ecmo_session(fresh, prime)
 
     def start_va_ecmo(
         self,
@@ -394,17 +421,15 @@ class ExtracorporealSystem:
         core_temp_c: float = 37.0,
     ) -> float:
         """Initiate VA ECMO and return prime volume (mL) to mix into circulating volume."""
-        ec_mode, cann, def_prime, max_prime, _, _ = self._resolve_mode_defaults(
-            "va_ecmo", cannulation=cannulation,
-        )
-        fresh, prime = self._begin_session(
-            ec_mode, cannulation=cann, membrane_type=membrane_type, membrane_area_m2=membrane_area_m2,
-            prime_volume_ml=prime_volume_ml, default_prime_ml=def_prime, max_prime_ml=max_prime,
-            blood_flow_l_min=blood_flow_l_min, sweep_gas_l_min=sweep_gas_l_min, sweep_fio2=sweep_fio2,
+        return self._start_ecmo_session(
+            "va_ecmo",
+            blood_flow_l_min=blood_flow_l_min, sweep_gas_l_min=sweep_gas_l_min,
+            sweep_fio2=sweep_fio2, sweep_sevo_percent=sweep_sevo_percent,
+            cannulation=cannulation, membrane_type=membrane_type,
+            membrane_area_m2=membrane_area_m2, prime_volume_ml=prime_volume_ml,
             heater_cooler_on=heater_cooler_on, water_target_c=water_target_c,
-            sweep_sevo_percent=sweep_sevo_percent, lv_vent_l_min=lv_vent_l_min, core_temp_c=core_temp_c,
+            lv_vent_l_min=lv_vent_l_min, core_temp_c=core_temp_c,
         )
-        return self._finish_ecmo_session(fresh, prime)
 
     def start_cpb(
         self,
@@ -489,37 +514,34 @@ class ExtracorporealSystem:
         self.oxygenator.area_m2 = self.config.default_membrane_area_m2
 
     @staticmethod
+    def _parse_enum(value, enum_cls, label: str, *, allowed=None):
+        if isinstance(value, enum_cls):
+            parsed = value
+        elif isinstance(value, str):
+            parsed = enum_cls(value.strip().lower())
+        else:
+            raise ValueError(f"Unsupported {label} {value!r}")
+        if allowed is not None and parsed not in allowed:
+            choices = ", ".join(item.value for item in allowed)
+            raise ValueError(f"Unsupported {label} {parsed.value!r}; choose one of: {choices}")
+        return parsed
+
+    @classmethod
     def _parse_cannulation(
+        cls,
         value: CannulationType | str,
         *,
         allowed: tuple[CannulationType, ...],
     ) -> CannulationType:
-        if isinstance(value, CannulationType):
-            cann = value
-        elif isinstance(value, str):
-            cann = CannulationType(value.strip().lower())
-        else:
-            raise ValueError(f"Unsupported cannulation {value!r}")
-        if cann not in allowed:
-            choices = ", ".join(item.value for item in allowed)
-            raise ValueError(f"Unsupported cannulation {cann.value!r}; choose one of: {choices}")
-        return cann
+        return cls._parse_enum(value, CannulationType, "cannulation", allowed=allowed)
 
-    @staticmethod
-    def _parse_membrane(value: MembraneType | str) -> MembraneType:
-        if isinstance(value, MembraneType):
-            return value
-        if isinstance(value, str):
-            return MembraneType(value.strip().lower())
-        raise ValueError(f"Unsupported membrane type {value!r}")
+    @classmethod
+    def _parse_membrane(cls, value: MembraneType | str) -> MembraneType:
+        return cls._parse_enum(value, MembraneType, "membrane type")
 
-    @staticmethod
-    def _parse_bg_strategy(value: BloodGasManagement | str) -> BloodGasManagement:
-        if isinstance(value, BloodGasManagement):
-            return value
-        if isinstance(value, str):
-            return BloodGasManagement(value.strip().lower())
-        raise ValueError(f"Unsupported blood-gas strategy {value!r}")
+    @classmethod
+    def _parse_bg_strategy(cls, value: BloodGasManagement | str) -> BloodGasManagement:
+        return cls._parse_enum(value, BloodGasManagement, "blood-gas strategy")
 
     def set_blood_flow(self, l_min: float) -> None:
         if not self.is_active:
@@ -813,16 +835,7 @@ class ExtracorporealSystem:
             raise ValueError("Aortic cross-clamp can only be adjusted during active CPB")
         self.state.aortic_cross_clamp = clamped
         if not clamped:
-            self.cardioplegia.stop_infusion()
-            self.cardioplegia.manual_arrest_hold = False
-            self.cardioplegia.breakthrough = False
-            if self.cardioplegia.protection < 0.25:
-                self.cardioplegia._arrest_achieved = False
-                self.cardioplegia.doses_this_clamp = 0
-                self.cardioplegia.had_antegrade_this_clamp = False
-                self.cardioplegia.had_retrograde_this_clamp = False
-            if self.cardioplegia.protection <= 0.0:
-                self.cardioplegia.time_since_dose_s = 0.0
+            self.cardioplegia.on_unclamp()
             self._sync_cardioplegia_state()
 
     def set_cardioplegia_arrest(self, arrested: bool) -> None:
@@ -1012,6 +1025,13 @@ class ExtracorporealSystem:
         )
         return (eff_flow / 60.0) * _BLOOD_HEAT_CAP_J_PER_L_C * self.config.hx_effectiveness * delta_t
 
+    def _cpb_drain_rate(
+        self, pos_stressed: float, mcfp_mmhg: float, drain_cond: float, back_p: float,
+    ) -> float:
+        fill_gate = clamp01(pos_stressed / 250.0)
+        driving_head = max(0.0, max(0.0, mcfp_mmhg) + self.config.cpb_drain_siphon_mmhg * fill_gate - back_p)
+        return drain_cond * self.state.venous_clamp_open * driving_head * fill_gate
+
     def estimate_cpb_venous_drainage(
         self,
         patient_stressed_vol_ml: float,
@@ -1037,13 +1057,10 @@ class ExtracorporealSystem:
         avail_patient_ml = max(0.0, patient_blood_volume_ml - min_patient_blood_volume_ml)
         if avail_patient_ml <= 1e-6 or st.venous_clamp_open <= 1e-9:
             return 0.0
-        stressed = max(0.0, patient_stressed_vol_ml)
-        fill_gate = clamp01(stressed / 250.0)
         cond_scale = clamp(float(drain_conductance_scale), 0.0, 2.0) if math.isfinite(drain_conductance_scale) else 1.0
         back_p = max(0.0, float(outflow_backpressure_mmhg)) if math.isfinite(outflow_backpressure_mmhg) else 0.0
-        driving_head = max(0.0, max(0.0, patient_mcfp_mmhg) + cfg.cpb_drain_siphon_mmhg * fill_gate - back_p)
         drain_cond = cfg.cpb_drain_conductance_l_min_mmhg * cond_scale
-        drain_l_min = min(drain_cond * st.venous_clamp_open * driving_head * fill_gate, 8.0)
+        drain_l_min = min(self._cpb_drain_rate(max(0.0, patient_stressed_vol_ml), patient_mcfp_mmhg, drain_cond, back_p), 8.0)
         if st.reservoir_volume_ml >= cfg.cpb_reservoir_max_ml - 1e-6:
             return min(drain_l_min, max(0.0, st.blood_flow_l_min))
         return drain_l_min
@@ -1106,9 +1123,7 @@ class ExtracorporealSystem:
             pos_stressed = max(0.0, stressed)
             mcfp = max(0.0, pos_stressed / cv + mcfp_offset)
             # Passive gravity/VAVD drainage from patient stressed venous pool (Magder and De Varennes 1998).
-            fill_gate = clamp01(pos_stressed / 250.0)
-            driving_head = max(0.0, mcfp + cfg.cpb_drain_siphon_mmhg * fill_gate - back_p)
-            drain_l_min = drain_cond * st.venous_clamp_open * driving_head * fill_gate
+            drain_l_min = self._cpb_drain_rate(pos_stressed, mcfp, drain_cond, back_p)
             max_drain_l_min = avail_patient_ml / 1000.0 * (60.0 / sub_dt)
             drain_l_min = min(drain_l_min, max_drain_l_min, 8.0)
 

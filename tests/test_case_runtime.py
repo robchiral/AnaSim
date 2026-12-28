@@ -1049,7 +1049,7 @@ def test_safety_review_covers_all_feedback_codes():
             if not (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Name)
-                and node.func.id == "ActionFeedback"
+                and node.func.id in {"ActionFeedback", "_DrugHazardRule", "CompatibilityRule"}
             ):
                 continue
             code_node = None

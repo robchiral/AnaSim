@@ -147,7 +147,7 @@ def _incision_rise(seed, sevo):
         t_rel = step_idx * 2.0
         stim = disturbance.compute_average(t_rel, t_rel + 2.0)
         svr_dist = stim.svr * p_frac + disturbance.spec.tonic_svr(t_rel + 1.0, 1000.0 * hemo.tpr)
-        hr_dist = stim.hr * hr_frac + disturbance.spec.tonic_hr(t_rel + 1.0, hemo.base_hr)
+        hr_dist = stim.hr * hr_frac
         state = hemo.step(
             2.0, 0.0, 0.0, nore.state.ce, -1.4, 40.0, 450.0, mac_sevo=mac, peep_cmH2O=5.0,
             dist_svr=svr_dist, dist_sv=stim.sv * p_frac, dist_hr=hr_dist,

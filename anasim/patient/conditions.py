@@ -33,39 +33,20 @@ POSITIONS = (
     "prone",
     "sitting",
 )
-HORIZONTAL_POSITIONS: tuple[str, ...] = (
-    "supine",
-    "left_lateral",
-    "right_lateral",
-    "trendelenburg",
-    "reverse_trendelenburg",
-)
 
 
 def allowed_intraop_positions(
     initial_position: str,
     current_position: str | None = None,
 ) -> tuple[str, ...]:
-    """Return clinically valid intraoperative bed positions for a surgical setup.
+    """Return all intraoperative positions in consistent canonical order.
 
-    Patients positioned horizontally on a standard OR table (supine, left or right
-    lateral, Trendelenburg, or reverse Trendelenburg) can be tilted head-down,
-    head-up, leveled supine, or rolled laterally, but cannot be moved to prone or
-    sitting mid-case. Patients positioned sitting (beach chair) can be lowered to
-    reverse Trendelenburg, supine, Trendelenburg, or lateral and raised back to
-    sitting, but not flipped prone. Patients positioned prone can stay prone or
-    be emergently flipped supine (after which horizontal table tilts are also
-    available), but cannot be placed sitting.
+    Clinical safety rules (blocking sitting during chest compressions and warning
+    when turning prone without a secured airway) are enforced in clinical_actions
+    rather than by hiding positions in the selector.
     """
-    init = initial_position.strip().lower()
-    curr = init if current_position is None else current_position.strip().lower()
-    if init == "sitting":
-        return ("sitting", "reverse_trendelenburg", "supine", "trendelenburg", "left_lateral", "right_lateral")
-    if init == "prone":
-        if curr == "prone":
-            return ("prone", "supine")
-        return ("supine", "left_lateral", "right_lateral", "trendelenburg", "reverse_trendelenburg", "prone")
-    return HORIZONTAL_POSITIONS
+    _ = (initial_position, current_position)
+    return POSITIONS
 COPD_RESISTANCE = 7.5  # cmH2O/(L/s) inspiratory added at severity 1 (Lourens 2000; Jubran 1995)
 COPD_EXPIRATORY_RESISTANCE = 18.0  # cmH2O/(L/s) dynamic expiratory collapse scaling at severity 1
 # Share of anesthetized airway closure that persists after emergence. After
@@ -93,6 +74,7 @@ class PregnancyFactors:
     propofol_c50_factor: float = 1.0
     insulin_clearance: float = 1.0
     insulin_sensitivity: float = 1.0
+    aag_scale: float = 1.0
 
 
 def pregnancy_factors(gestational_age_weeks: float) -> PregnancyFactors:
@@ -154,4 +136,8 @@ def pregnancy_factors(gestational_age_weeks: float) -> PregnancyFactors:
         # Catalano 1991, 1992: clamp GIR/FFM falls 22% by 12-14 wk and 56% by 34-36 wk
         # with >90% clamp EGP suppression; applied across late gestation to -55% at term.
         insulin_sensitivity=1.0 - 0.55 * late,
+        # Wulf 1991 (human term AAG 0.42 vs 1.01 g/L, bupivacaine free fraction 8.2% vs 5.4%)
+        # and Dallmann 2017 Eq. 11 (meta-analysis AAG 0.701 -> 0.594 g/L at term): lower
+        # alpha-1-acid glycoprotein elevates unbound amide local anesthetic fractions.
+        aag_scale=1.0 - 0.25 * min(1.0, max(0.0, (gestational_age_weeks - 6.0) / 28.0)),
     )

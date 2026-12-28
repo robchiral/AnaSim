@@ -2324,12 +2324,12 @@ def test_cpr_segment_sga_rohrer_directional_resistance_and_extreme_bounds():
         vent._cpr_recoil = 1.0
         vent._source = "vent"
         vent._cpr_clock = 0.08  # compression outflow
-        q_out = vent._cpr_segment(lung, (0.0, 0.0)).flow(0.0)
+        q_out = vent._segment(lung, (0.0, 0.0)).flow(0.0)
         vent._driven_rohrer = None
         vent._cpr_lin = None
         vent._cpr_clock = 0.35  # recoil inflow
         lung.volume = -0.05
-        q_in = vent._cpr_segment(lung, (0.0, 0.0)).flow(0.0)
+        q_in = vent._segment(lung, (0.0, 0.0)).flow(0.0)
         return q_out, q_in
 
     q_out_k2, q_in_k2 = _cpr_flows(zero_k2=False)
@@ -2363,7 +2363,7 @@ def test_cpr_segment_sga_rohrer_directional_resistance_and_extreme_bounds():
         vent._driven_rohrer = None
         vent._cpr_lin = None
         vent._cpr_clock = cpr_clock
-        return vent._cpr_segment(lung, (0.0, 0.0)).flow(0.0)
+        return vent._segment(lung, (0.0, 0.0)).flow(0.0)
 
     q_drv_in_k2 = _cpr_driven_flow(cpr_clock=0.35, p_insp=18.0, vol=0.0)
     q_drv_in_0 = _cpr_driven_flow(zero_k2=True, cpr_clock=0.35, p_insp=18.0, vol=0.0)

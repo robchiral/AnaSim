@@ -21,7 +21,7 @@ from .base import (
     ScenarioStep,
     anesthetics_stopped,
     create_observe_step,
-    equilibrate_maintenance_fio2,
+    equilibrate_routine_fio2,
     full_cpb_bypass,
     patient_stable,
     require_all,
@@ -36,7 +36,7 @@ from .base import (
 
 def _prepare_cardiac_arrest(engine) -> None:
     """Start on routine intraoperative air/O₂ (~45% FiO₂) so switching to 100% O₂ is meaningful."""
-    equilibrate_maintenance_fio2(engine, target_fio2=0.45, min_air_l_min=1.2, air_vo2_factor=4.5)
+    equilibrate_routine_fio2(engine)
 
 EVENT = "ventricular_fibrillation"
 

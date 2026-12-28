@@ -10,7 +10,7 @@ import math
 import os
 from collections import deque
 from time import time as _wall_time
-from typing import TYPE_CHECKING, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 import numpy as np
 
@@ -240,6 +240,10 @@ _BLOOD_INFUSION_LABELS = frozenset({"blood", "ffp", "platelets", "cryoprecipitat
 _NON_FLUID_INFUSION_LABELS = frozenset({"blood", "ffp", "platelets", "cryoprecipitate", "lipid"})
 _NEURAXIAL_DRUGS = frozenset({"bupivacaine", "ropivacaine", "lidocaine"})
 _NEURAXIAL_BARICITIES = frozenset({"hyperbaric", "isobaric", "hypobaric"})
+_INFORMATIONAL_FEEDBACK_CODES = frozenset({
+    "intubation_note", "failed_laryngoscopy", "sga_failed", "lipid_on_extracorporeal",
+})
+_OVERLAP_FEEDBACK_CODES = frozenset(rule.code for rule in COMPATIBILITY_RULES)
 
 
 def _validate_neuraxial_drug(drug: object, *, label: str = "neuraxial drug") -> str:
@@ -309,7 +313,6 @@ def _coag_panel(result: CoagPanelResult) -> dict:
         "fibrinogen_g_l": _num(result.fibrinogen_g_l, 2),
         "platelets_10e9_l": _num(result.platelets_10e9_l, 0),
         "inr": _num(result.inr, 2),
-        "factor_activity_pct": _num(result.factor_activity_pct, 0),
     }
 
 
@@ -338,9 +341,6 @@ def _rotem(result: ROTEMResult) -> dict:
         "heptem": _rotem_channel(result.heptem),
         "fibtem": _rotem_channel(result.fibtem),
         "aptem": _rotem_channel(result.aptem),
-        "heptem_intem_ct_ratio": (
-            None if result.heptem_intem_ct_ratio is None else _num(result.heptem_intem_ct_ratio, 2)
-        ),
     }
 
 
@@ -360,47 +360,6 @@ def _exam_finding(finding: ExamFinding) -> dict:
         "summary": finding.summary,
         "status": finding.status,
     }
-
-
-_DRUG_RATE_LIMITS: dict[str, float] = {
-    "propofol": 300.0,
-    "remi": 2.0,
-    "fentanyl": 1000.0,
-    "morphine": 100.0,
-    "hydromorphone": 20.0,
-    "midazolam": 50.0,
-    "remimazolam": 12.0,
-    "dexmedetomidine": 3.0,
-    "roc": 50.0,
-    "nore": 100.0,
-    "phenyl": 500.0,
-    "epi": 100.0,
-    "dobu": 40.0,
-    "milri": 2.0,
-    "nitroglycerin": 500.0,
-    "nicardipine": 30.0,
-    "clevidipine": 32.0,
-    "furosemide": 100.0,
-    "esmolol": 500.0,
-    "vaso": 0.2,
-    "heparin": 10000.0,
-    "protamine": 100.0,
-    "txa": 2000.0,
-    "insulin": 50.0,
-    "naloxone": 5.0,
-}
-_UNIT_RATE_LIMITS: dict[str, float] = {
-    "U/min": 1.0,
-    "u/min": 1.0,
-    "U/hr": 10000.0,
-    "u/hr": 10000.0,
-    "mcg/kg/min": 500.0,
-    "mcg/min": 1000.0,
-    "mcg/kg/hr": 25.0,
-    "mg/kg/hr": 25.0,
-    "mg/min": 50.0,
-    "mg/hr": 500.0,
-}
 
 
 def _timeline_text(record: ActionRecord) -> str | None:
@@ -423,11 +382,55 @@ def _timeline_text(record: ActionRecord) -> str | None:
 
 
 def _max_display_rate(spec) -> float:
-    if spec.key in _DRUG_RATE_LIMITS:
-        return _DRUG_RATE_LIMITS[spec.key]
-    if spec.rate_unit in _UNIT_RATE_LIMITS:
-        return _UNIT_RATE_LIMITS[spec.rate_unit]
-    return 2000.0
+    return float(spec.max_display_rate) if spec.max_display_rate is not None else 2000.0
+
+
+def _pack_loop(breath: int | None, loop: list[LoopPoint]) -> dict:
+    paw_vals, flow_vals, vol_vals = zip(*loop, strict=True)
+    return {
+        "breath": breath,
+        "paw": list(paw_vals),
+        "flow": list(flow_vals),
+        "volume": list(vol_vals),
+    }
+
+
+def _resolve_fraction_or_percent(
+    fields: dict,
+    frac_key: str,
+    pct_key: str,
+    label: str,
+    lo_frac: float,
+    hi_frac: float,
+) -> float | None:
+    """Validate optional fractional and percent aliases for the same gas concentration."""
+    frac_val = (
+        domain.bounded_number(label, fields[frac_key], lo_frac, hi_frac)
+        if frac_key in fields
+        else None
+    )
+    pct_val = (
+        domain.bounded_number(label, fields[pct_key], lo_frac * 100.0, hi_frac * 100.0, unit="%") / 100.0
+        if pct_key in fields
+        else None
+    )
+    if frac_val is not None and pct_val is not None and abs(frac_val - pct_val) > 1e-6:
+        raise ValueError(f"Conflicting {frac_key} and {pct_key} values")
+    return frac_val if frac_val is not None else pct_val
+
+
+_ECMO_NUMERIC_SPECS: dict[str, tuple[str, str, str, float, float, str, float]] = {
+    "blood_flow": ("active", "Extracorporeal blood flow can only be adjusted during active support", "extracorporeal blood flow", 0.0, 8.0, "L/min", 1.0),
+    "sweep_gas": ("active", "Sweep gas can only be adjusted during active support", "sweep gas flow", 0.0, 15.0, "L/min", 1.0),
+    "sweep_sevo": ("active", "Oxygenator sevoflurane can only be adjusted during active support", "oxygenator sevoflurane", 0.0, 8.0, "%", 1.0),
+    "venous_clamp": ("cpb", "Venous line clamp can only be adjusted during active CPB", "venous clamp", 0.0, 100.0, "%", 0.01),
+    "lv_vent": ("arterial", "LV venting requires VA ECMO or CPB", "LV vent flow", 0.0, 3.0, "L/min", 1.0),
+}
+_ECMO_BOOL_SPECS: dict[str, tuple[str, str]] = {
+    "cross_clamp": ("cpb", "Aortic cross-clamp can only be adjusted during active CPB"),
+    "cardioplegia": ("cpb", "Cardioplegia arrest can only be adjusted during active CPB"),
+    "bypass_alarm_mode": ("arterial", "Bypass alarm mode requires VA ECMO or CPB"),
+}
 
 
 class WebSession:
@@ -494,8 +497,11 @@ class WebSession:
         self.notice: str | None = None
         self._clinical_feedback: dict | None = None
         self._observed_shock: tuple[float, bool] | None = None
-        self._download: tuple[str, bytes] | None = None
+        self._download: tuple[str, bytes | None, str | None, str | None, str | None, Any] | None = None
         self._last_download_bytes: bytes | None = None
+        self._last_download_path: str | None = None
+        self._last_download_recorder: Any = None
+        self._pending_download_recorder: Any = None
         self._binary_download_mode = False
         self._accumulator = 0.0
         self._last_wave_time = -math.inf
@@ -538,7 +544,6 @@ class WebSession:
         self.step_index = 0
         self.step_met = False
         self.step_status = ""
-        self.step_effect_applied = False
         if spec is not None:
             from anasim.scenarios.runtime import CaseRun
 
@@ -650,8 +655,12 @@ class WebSession:
 
     def advance_packed(self, real_dt: float) -> str:
         """Step and return JSON metadata while staging waveform channels as a contiguous float32 array."""
-        self.step(real_dt)
-        return json.dumps(self.snapshot(binary_waves=True), separators=_JSON_SEPARATORS)
+        self._binary_download_mode = True
+        try:
+            self.step(real_dt)
+            return json.dumps(self.snapshot(binary_waves=True), separators=_JSON_SEPARATORS)
+        finally:
+            self._binary_download_mode = False
 
     def take_wave_buffer(self) -> np.ndarray | None:
         """Return and clear the float32 (7, N) waveform buffer staged by advance_packed()."""
@@ -659,11 +668,32 @@ class WebSession:
         self._last_wave_buffer = None
         return buf
 
+    def take_download_path(self) -> str | None:
+        """Return and clear a staged CSV file path for chunked streaming from Pyodide FS."""
+        path = self._last_download_path
+        self._last_download_path = None
+        self._last_download_recorder = None
+        return path
+
     def take_download_buffer(self) -> memoryview | None:
         """Return and clear raw UTF-8 CSV bytes staged by advance_packed() or command_packed()."""
         raw = self._last_download_bytes
         self._last_download_bytes = None
-        return None if raw is None else memoryview(raw)
+        if raw is not None:
+            self._last_download_recorder = None
+            return memoryview(raw)
+        path = self._last_download_path
+        recorder = self._last_download_recorder
+        self._last_download_path = None
+        self._last_download_recorder = None
+        if path is None:
+            return None
+        raw = self._read_and_cleanup_csv(path)
+        if raw is None:
+            if recorder is not None:
+                self._pending_download_recorder = recorder
+            return None
+        return memoryview(raw)
 
     def _step_cap(self) -> float:
         """Maximum outer engine step (s) for the current speed; waveforms remain 100 Hz."""
@@ -743,14 +773,19 @@ class WebSession:
                 except RecordingError as error:
                     actual_step = max(0.0, engine.state.time - prev_t)
                     self._pause()
+                    prev_notice = self.notice
+                    self.notice = None
                     self._download = self._take_recording_bytes(engine.recorder)
+                    read_note = self.notice
                     saved = "; the recorded part was downloaded" if self._download else ""
                     state_note = (
                         "The simulation has ended."
                         if (engine.irreversible_arrest or engine.max_time_reached)
                         else "The simulation is paused."
                     )
-                    self.notice = f"{error}. The CSV is incomplete{saved}. {state_note}"
+                    base_note = f"{error}. The CSV is incomplete{saved}. {state_note}"
+                    parts = [p for p in (prev_notice, base_note, read_note) if p]
+                    self.notice = " ".join(parts)
                     break
                 finally:
                     # The model step completes before a recording write can fail.
@@ -789,9 +824,22 @@ class WebSession:
     def close(self) -> None:
         """Pause and finish any recording before disconnect or shutdown."""
         self._pause()
+        undrained = self._download
         self._download = None
+        if undrained is not None and not self.retain_recordings:
+            self._remove_file_quietly(undrained[2])
+            self._discard_recording_files(undrained[5])
         self._last_download_bytes = None
-        self.engine.stop_recording()
+        self._discard_staged_download_file()
+        pending = self._pending_download_recorder
+        self._pending_download_recorder = None
+        recorder = self.engine.recorder
+        try:
+            self.engine.stop_recording()
+        finally:
+            self._discard_recording_files(recorder)
+            if pending is not None and pending is not recorder:
+                self._discard_recording_files(pending)
 
     def _pause(self):
         self.engine.stop()
@@ -811,11 +859,12 @@ class WebSession:
         """Return monitor values, new waveform samples, and control state."""
         self._drain_auto_feedback()
         self._update_scenario()
-        notice, self.notice = self.notice, None
         download, self._download = self._download, None
         if binary_waves:
             self._last_download_bytes = None
+            self._discard_staged_download_file()
         download_payload = self._format_download(download, binary=binary_waves)
+        notice, self.notice = self.notice, None
         state = self.engine.state
         trends = list(self._trend_pending)
         self._trend_pending.clear()
@@ -1296,18 +1345,10 @@ class WebSession:
             self._loop_replay = False
             self._loop_new = []
             out: list[dict] = [{"reset": True}] if reset else []
-            runs = [self._loop_previous] if self._loop_previous else []
+            if self._loop_previous and self._loop_previous[1]:
+                out.append(_pack_loop(*self._loop_previous))
             if self._loop_current:
-                runs.append((self._loop_breath, self._loop_current))
-            for breath, loop in runs:
-                if loop:
-                    paw_vals, flow_vals, vol_vals = zip(*loop, strict=True)
-                    out.append({
-                        "breath": breath,
-                        "paw": list(paw_vals),
-                        "flow": list(flow_vals),
-                        "volume": list(vol_vals),
-                    })
+                out.append(_pack_loop(self._loop_breath, self._loop_current))
             return out
         runs_new = self._loop_new
         self._loop_new = []
@@ -1316,24 +1357,10 @@ class WebSession:
                 runs_new = runs_new[-2:]
             else:
                 runs_new = []
-                if self._loop_previous:
-                    breath, loop = self._loop_previous
-                    if loop:
-                        paw_vals, flow_vals, vol_vals = zip(*loop, strict=True)
-                        runs_new.append({
-                            "breath": breath,
-                            "paw": list(paw_vals),
-                            "flow": list(flow_vals),
-                            "volume": list(vol_vals),
-                        })
+                if self._loop_previous and self._loop_previous[1]:
+                    runs_new.append(_pack_loop(*self._loop_previous))
                 if self._loop_current:
-                    paw_vals, flow_vals, vol_vals = zip(*self._loop_current, strict=True)
-                    runs_new.append({
-                        "breath": self._loop_breath,
-                        "paw": list(paw_vals),
-                        "flow": list(flow_vals),
-                        "volume": list(vol_vals),
-                    })
+                    runs_new.append(_pack_loop(self._loop_breath, self._loop_current))
         if reset:
             return [{"reset": True}, *runs_new]
         return runs_new
@@ -1381,6 +1408,19 @@ class WebSession:
                 blood_pending += inf.remaining_ml
             elif inf.label not in _NON_FLUID_INFUSION_LABELS:
                 fluid_pending += inf.remaining_ml
+        gas_supply_data: dict[str, object] = {}
+        for gas_name in ("o2", "air", "n2o"):
+            src = getattr(circuit.gas_supply, gas_name)
+            gas_supply_data[f"{gas_name}_pipeline"] = src.pipeline_connected
+            gas_supply_data[f"{gas_name}_pipeline_psig"] = _num(src.effective_pipeline_psig, 0)
+            gas_supply_data[f"{gas_name}_cylinder_open"] = src.cylinder_valve_open
+            gas_supply_data[f"{gas_name}_cylinder_psig"] = _num(src.cylinder_pressure_psig, 0)
+            gas_supply_data[f"{gas_name}_source"] = src.active_source
+            gas_supply_data[f"{gas_name}_available"] = src.available
+            gas_supply_data[f"{gas_name}_scale"] = _num(src.delivery_scale, 3)
+        gas_supply_data["vent_drive_mode"] = circuit.gas_supply.drive_gas_mode
+        gas_supply_data["vent_drive_available"] = circuit.gas_supply.vent_drive_available
+        gas_supply_data["vent_drive_l_min"] = _num(circuit.gas_supply.last_drive_gas_l_min, 1)
         return {
             "airway": engine.state.airway_mode.value,
             "mask_seal": engine.mask_seal * 100.0,
@@ -1394,17 +1434,17 @@ class WebSession:
             "muscle_rigidity": bool(engine.malignant_hyperthermia.rigidity),
             "chest_wall_rigidity": bool(engine.opioid_toxicity.rigidity >= 0.30),
             "surface_cooling": engine.state.surface_cooling,
-            "dantrolene_total_mg": engine.dantrolene_total_mg,
-            "txa_total_mg": engine.txa_total_mg,
-            "methylene_blue_total_mg": engine.methemoglobin.cumulative_mb_mg,
+            "dantrolene_total_mg": _num(engine.dantrolene_total_mg, 1),
+            "txa_total_mg": _num(engine.txa_total_mg, 1),
+            "methylene_blue_total_mg": _num(engine.methemoglobin.cumulative_mb_mg, 1),
             "lipid": {
                 "rate": engine.lipid_infusion_ml_min,
-                "total_ml": engine.toxicity.total_lipid_ml,
+                "total_ml": _num(engine.toxicity.total_lipid_ml, 1),
                 "max_ml": _num(12.0 * engine.toxicity.weight, 0),
             },
             "magnesium": {
                 "rate": engine.magnesium_infusion_g_hr,
-                "total_g": engine.actions.total(ACTION_DRUG_BOLUS, "magnesium_sulfate") + engine.magnesium_infused_g,
+                "total_g": _num(engine.actions.total(ACTION_DRUG_BOLUS, "magnesium_sulfate") + engine.magnesium_infused_g, 2),
                 "serum_mmol_l": _num(engine.state.magnesium, 2),
             },
             "position": engine.hemo.position,
@@ -1418,32 +1458,7 @@ class WebSession:
                 "n2o": _num(circuit.delivered_n2o_flow(), 2),
             },
             "o2_connected": circuit.oxygen_supply_connected,
-            "gas_supply": {
-                "o2_pipeline": circuit.gas_supply.o2.pipeline_connected,
-                "o2_pipeline_psig": _num(circuit.gas_supply.o2.effective_pipeline_psig, 0),
-                "o2_cylinder_open": circuit.gas_supply.o2.cylinder_valve_open,
-                "o2_cylinder_psig": _num(circuit.gas_supply.o2.cylinder_pressure_psig, 0),
-                "o2_source": circuit.gas_supply.o2.active_source,
-                "o2_available": circuit.gas_supply.o2.available,
-                "o2_scale": _num(circuit.gas_supply.o2.delivery_scale, 3),
-                "air_pipeline": circuit.gas_supply.air.pipeline_connected,
-                "air_pipeline_psig": _num(circuit.gas_supply.air.effective_pipeline_psig, 0),
-                "air_cylinder_open": circuit.gas_supply.air.cylinder_valve_open,
-                "air_cylinder_psig": _num(circuit.gas_supply.air.cylinder_pressure_psig, 0),
-                "air_source": circuit.gas_supply.air.active_source,
-                "air_available": circuit.gas_supply.air.available,
-                "air_scale": _num(circuit.gas_supply.air.delivery_scale, 3),
-                "n2o_pipeline": circuit.gas_supply.n2o.pipeline_connected,
-                "n2o_pipeline_psig": _num(circuit.gas_supply.n2o.effective_pipeline_psig, 0),
-                "n2o_cylinder_open": circuit.gas_supply.n2o.cylinder_valve_open,
-                "n2o_cylinder_psig": _num(circuit.gas_supply.n2o.cylinder_pressure_psig, 0),
-                "n2o_source": circuit.gas_supply.n2o.active_source,
-                "n2o_available": circuit.gas_supply.n2o.available,
-                "n2o_scale": _num(circuit.gas_supply.n2o.delivery_scale, 3),
-                "vent_drive_mode": circuit.gas_supply.drive_gas_mode,
-                "vent_drive_available": circuit.gas_supply.vent_drive_available,
-                "vent_drive_l_min": _num(circuit.gas_supply.last_drive_gas_l_min, 1),
-            },
+            "gas_supply": gas_supply_data,
             "o2_flush": engine._o2_flush_remaining_s > 0.0,
             "vaporizer": engine.vaporizer.state.setting,
             "vaporizer_level": round(engine.vaporizer.state.level, 1),
@@ -1557,7 +1572,6 @@ class WebSession:
             },
             "one_lung": {
                 "ett_depth_cm": _num(engine.one_lung.ett_depth_cm, 1),
-                "tip_to_carina_cm": _num(engine.one_lung.ett_tip_to_carina_cm, 1),
                 "endobronchial": engine.one_lung.is_endobronchial,
                 "mode": engine.one_lung.lung_isolation_mode,
                 "isolated_lung": engine.one_lung.isolated_lung,
@@ -1569,8 +1583,6 @@ class WebSession:
                 "active": engine.tamponade.active,
                 "drained": engine.tamponade.drained,
                 "volume_ml": _num(engine.tamponade.effusion_ml, 0),
-                "pressure_mmhg": _num(engine.tamponade.pericardial_pressure_mmhg, 1),
-                "pulsus_paradoxus": _num(engine.tamponade.pulsus_paradoxus_mmhg, 0),
             },
             "neuraxial": {
                 "active": engine.neuraxial.active,
@@ -1647,37 +1659,37 @@ class WebSession:
             return res
         return {
             "mode": st.mode.value,
-            "active": active,
+            "active": True,
             "cannulation": st.cannulation.value,
             "blood_gas_strategy": st.blood_gas_strategy.value,
             "target_flow": _num(st.target_blood_flow_l_min, 2),
-            "flow": _num(st.blood_flow_l_min, 2) if active else 0.0,
-            "sweep": _num(st.sweep_gas_l_min, 2) if active else 0.0,
+            "flow": _num(st.blood_flow_l_min, 2),
+            "sweep": _num(st.sweep_gas_l_min, 2),
             "fio2": _num(st.sweep_fio2 * 100.0, 0),
             "fco2": _num(st.sweep_fco2 * 100.0, 1),
-            "sevo": _num(st.sweep_sevo_percent, 1) if active else 0.0,
+            "sevo": _num(st.sweep_sevo_percent, 1),
             "heater_cooler_on": bool(st.heater_cooler_on),
             "water_target_c": _num(st.water_target_c, 1),
             "venous_clamp": _num(st.venous_clamp_open * 100.0, 0),
-            "cross_clamp": bool(st.aortic_cross_clamp) if active else False,
-            "cardioplegia": bool(st.cardioplegia_arrest) if active else False,
-            "lv_vent": _num(st.lv_vent_l_min, 2) if active else 0.0,
-            "bypass_alarm_mode": bool(st.bypass_alarm_mode) if active else False,
+            "cross_clamp": bool(st.aortic_cross_clamp),
+            "cardioplegia": bool(st.cardioplegia_arrest),
+            "lv_vent": _num(st.lv_vent_l_min, 2),
+            "bypass_alarm_mode": bool(st.bypass_alarm_mode),
             "reservoir_ml": _num(st.reservoir_volume_ml, 0),
-            "reservoir_low": bool(st.reservoir_low_alarm) if active else False,
-            "pre_so2": _num(st.pre_oxy_so2, 1) if active else 0.0,
+            "reservoir_low": bool(st.reservoir_low_alarm),
+            "pre_so2": _num(st.pre_oxy_so2, 1),
             "cardioplegia_protocol": str(st.cardioplegia_protocol),
             "cardioplegia_route": str(st.cardioplegia_route),
-            "cardioplegia_active": bool(st.cardioplegia_active_infusion) if active else False,
-            "cardioplegia_protection": _num(st.cardioplegia_protection * 100.0, 0) if active else 0.0,
-            "cardioplegia_redose_due_s": _num(st.cardioplegia_redose_due_s, 0) if active else 0.0,
-            "cardioplegia_breakthrough": bool(st.cardioplegia_breakthrough) if active else False,
-            "cs_pressure": _num(st.coronary_sinus_pressure_mmhg, 0) if active else 0.0,
-            "cs_high": bool(st.coronary_sinus_high_alarm) if active else False,
-            "myocardial_temp_c": _num(effective_myocardial_temp_c(self.engine), 1) if active else 0.0,
-            "outlet_temp_c": _num(st.arterial_outlet_temp_c, 1) if (active and st.heater_cooler_on) else 0.0,
-            "venous_suction": bool(st.venous_suction_alarm) if active else False,
-            "rewarm_gradient": bool(st.rewarming_gradient_alarm) if active else False,
+            "cardioplegia_active": bool(st.cardioplegia_active_infusion),
+            "cardioplegia_protection": _num(st.cardioplegia_protection * 100.0, 0),
+            "cardioplegia_redose_due_s": _num(st.cardioplegia_redose_due_s, 0),
+            "cardioplegia_breakthrough": bool(st.cardioplegia_breakthrough),
+            "cs_pressure": _num(st.coronary_sinus_pressure_mmhg, 0),
+            "cs_high": bool(st.coronary_sinus_high_alarm),
+            "myocardial_temp_c": _num(effective_myocardial_temp_c(self.engine), 1),
+            "outlet_temp_c": _num(st.arterial_outlet_temp_c, 1) if st.heater_cooler_on else 0.0,
+            "venous_suction": bool(st.venous_suction_alarm),
+            "rewarm_gradient": bool(st.rewarming_gradient_alarm),
         }
 
     # --- Scenario -------------------------------------------------------
@@ -1685,7 +1697,6 @@ class WebSession:
     def _begin_step(self):
         self.step_met = False
         self.step_status = ""
-        self.step_effect_applied = False
 
     def _update_scenario(self):
         if self.case_run is not None:
@@ -1698,9 +1709,6 @@ class WebSession:
         met, status = step.check_requirements(self.engine)
         self.step_met = bool(met)
         self.step_status = status
-        if met and step.on_met is not None and not self.step_effect_applied:
-            self.step_effect_applied = True
-            step.on_met(self.engine)
 
     def _scenario_state(self):
         if self.scenario is None or self.case_run is None:
@@ -1730,8 +1738,9 @@ class WebSession:
         return json.dumps(self.apply_command(name, parsed), separators=_JSON_SEPARATORS)
 
     def command_packed(self, name: str, args_json: str = "{}") -> str:
-        """JSON command entry point for Pyodide, staging CSV downloads as binary buffers."""
+        """JSON command entry point for Pyodide, staging CSV downloads for binary transfer."""
         self._last_download_bytes = None
+        self._discard_staged_download_file()
         self._binary_download_mode = True
         try:
             return self.command(name, args_json)
@@ -1744,67 +1753,57 @@ class WebSession:
             raise ValueError(f"Unknown command: {name!r}")
         if not isinstance(args, dict) or not all(isinstance(k, str) for k in args):
             raise ValueError("Command arguments must be a dict with string keys")
-        if self.case_run is not None:
-            if self.case_run.report is not None:
-                stopping = (name == "record" and args.get("active") is False) or (
-                    name == "run" and args.get("running") is False
-                )
-                if not (name in ENDED_CASE_COMMANDS or stopping):
-                    raise ValueError("The case has ended. Start a new session to continue.")
-            if name in EVENT_COMMANDS:
-                raise ValueError("Case events are controlled by the case. Use the available case actions.")
-        elif self.ended:
-            stopping = (name == "run" and args.get("running") is False) or (
-                name == "record" and args.get("active") is False
-            )
-            if not (name in ENDED_CASE_COMMANDS or stopping):
-                raise ValueError("The session has ended. Start a new session to continue.")
+        stopping = (
+            (name == "record" and args.get("active") is False)
+            or (name == "run" and args.get("running") is False)
+        )
+        is_ended = (
+            self.case_run.report is not None
+            if self.case_run is not None
+            else self.ended
+        )
+        if is_ended and not (name in ENDED_CASE_COMMANDS or stopping):
+            kind = "case" if self.case_run is not None else "session"
+            raise ValueError(f"The {kind} has ended. Start a new session to continue.")
+        if self.case_run is not None and name in EVENT_COMMANDS:
+            raise ValueError("Case events are controlled by the case. Use the available case actions.")
         handler = getattr(self, f"_cmd_{name}", None)
-        if handler is None:
-            raise ValueError(f"Unknown command: {name!r}")
         raw_func = getattr(handler, "__func__", None)
-        if raw_func is not None and getattr(handler, "__self__", None) is self:
-            spec = self._CMD_PARAMS.get(raw_func)
-            if spec is None:
-                code = raw_func.__code__
-                n_pos = code.co_argcount
-                n_kwonly = code.co_kwonlyargcount
-                self_name = code.co_varnames[0] if n_pos > 0 else "self"
-                all_names = frozenset(code.co_varnames[1 : n_pos + n_kwonly])
-                n_defaults = len(raw_func.__defaults__ or ())
-                kwdefaults = raw_func.__kwdefaults__ or {}
-                req_names = frozenset(
-                    (*code.co_varnames[1 : n_pos - n_defaults], *(
-                        n for n in code.co_varnames[n_pos : n_pos + n_kwonly] if n not in kwdefaults
-                    ))
-                )
-                spec = (self_name, all_names, req_names, bool(code.co_flags & 0x08))
-                self._CMD_PARAMS[raw_func] = spec
-            self_name, all_names, req_names, accepts_kwargs = spec
-            if self_name in args:
+        if raw_func is None or getattr(handler, "__self__", None) is not self:
+            raise ValueError(f"Unknown command: {name!r}")
+        spec = self._CMD_PARAMS.get(raw_func)
+        if spec is None:
+            code = raw_func.__code__
+            n_pos = code.co_argcount
+            n_kwonly = code.co_kwonlyargcount
+            self_name = code.co_varnames[0] if n_pos > 0 else "self"
+            all_names = frozenset(code.co_varnames[1 : n_pos + n_kwonly])
+            n_defaults = len(raw_func.__defaults__ or ())
+            kwdefaults = raw_func.__kwdefaults__ or {}
+            req_names = frozenset(
+                (*code.co_varnames[1 : n_pos - n_defaults], *(
+                    n for n in code.co_varnames[n_pos : n_pos + n_kwonly] if n not in kwdefaults
+                ))
+            )
+            spec = (self_name, all_names, req_names, bool(code.co_flags & 0x08))
+            self._CMD_PARAMS[raw_func] = spec
+        self_name, all_names, req_names, accepts_kwargs = spec
+        if self_name in args:
+            raise ValueError(
+                f"Invalid arguments for command {name!r}: got an unexpected keyword argument {self_name!r}"
+            )
+        missing = req_names - args.keys()
+        if missing:
+            raise ValueError(
+                f"Invalid arguments for command {name!r}: missing a required argument: {', '.join(sorted(missing))}"
+            )
+        if not accepts_kwargs:
+            unexpected = args.keys() - all_names
+            if unexpected:
                 raise ValueError(
-                    f"Invalid arguments for command {name!r}: got an unexpected keyword argument {self_name!r}"
+                    f"Invalid arguments for command {name!r}: got an unexpected keyword argument {', '.join(sorted(unexpected))}"
                 )
-            missing = req_names - args.keys()
-            if missing:
-                raise ValueError(
-                    f"Invalid arguments for command {name!r}: missing a required argument: {', '.join(sorted(missing))}"
-                )
-            if not accepts_kwargs:
-                unexpected = args.keys() - all_names
-                if unexpected:
-                    raise ValueError(
-                        f"Invalid arguments for command {name!r}: got an unexpected keyword argument {', '.join(sorted(unexpected))}"
-                    )
-            result = raw_func(self, **args)
-        else:
-            import inspect
-
-            try:
-                inspect.signature(handler).bind(**args)
-            except TypeError as exc:
-                raise ValueError(f"Invalid arguments for command {name!r}: {exc}") from exc
-            result = handler(**args)
+        result = raw_func(self, **args)
         self._controls_dirty = True
         if not self.engine.running and name not in ("run", "speed", "record", "dismiss_feedback"):
             refresh_instant_alarms(self.engine)
@@ -2127,15 +2126,12 @@ class WebSession:
         holds = self.engine.consume_auto_feedback()
         if not holds:
             return
-        informational_codes = {
-            "intubation_note", "failed_laryngoscopy", "sga_failed", "lipid_on_extracorporeal",
-        }
         independent = self.case_run is not None and self.case_run.mode == "independent"
         visible_items: list[ActionFeedback] = []
         last_visible_time: float | None = None
         for hold_time, feedback in holds:
             for item in feedback.all_items():
-                informational = item.code in informational_codes
+                informational = item.code in _INFORMATIONAL_FEEDBACK_CODES
                 if self.case_run is not None and not informational and item.score_safety:
                     self.case_run.record_safety(item)
                 if independent and not item.blocked:
@@ -2157,23 +2153,16 @@ class WebSession:
         self,
         feedback: ActionFeedback | None,
         receipt: dict | None = None,
-        *,
-        record_safety: bool = True,
-        feedback_time: float | None = None,
     ):
         """Record feedback for the debrief and return what the browser shows now."""
-        informational_codes = {
-            "intubation_note", "failed_laryngoscopy", "sga_failed", "lipid_on_extracorporeal",
-        }
-        overlap_codes = {rule.code for rule in COMPATIBILITY_RULES}
         visible_items: list[ActionFeedback] = []
         if feedback is not None:
             for item in feedback.all_items():
-                if not item.blocked and item.code in overlap_codes:
+                if not item.blocked and item.code in _OVERLAP_FEEDBACK_CODES:
                     self.engine._active_overlap_warnings.add(item.code)
-                informational = item.code in informational_codes
+                informational = item.code in _INFORMATIONAL_FEEDBACK_CODES
                 if self.case_run is not None and not informational:
-                    if record_safety and item.score_safety:
+                    if item.score_safety:
                         self.case_run.record_safety(item)
                     if self.case_run.mode == "independent" and not item.blocked:
                         continue
@@ -2188,7 +2177,7 @@ class WebSession:
             "code": shown.code,
             "level": "blocked" if shown.blocked else "warning",
             "message": shown.message,
-            "time": self.engine.state.time if feedback_time is None else feedback_time,
+            "time": self.engine.state.time,
         }
         return {**(receipt or {}), "feedback": self._clinical_feedback}
 
@@ -2398,35 +2387,49 @@ class WebSession:
             feedback, self._medication_receipt("sugammadex", f"Sugammadex {amount:.0f} mg given ({mg_per_kg:g} mg/kg)"),
         )
 
-    def _cmd_calcium_chloride(self, mg: float):
-        dose = domain.bounded_number("calcium chloride dose", mg, 0.0, 3000.0, unit="mg")
+    def _bolus_receipt_cmd(
+        self,
+        key: str,
+        label: str,
+        value: float,
+        upper: float,
+        unit: str,
+        setter,
+        *,
+        display_name: str,
+        check_drug: bool = False,
+        pass_amount: bool = False,
+    ):
+        dose = domain.bounded_number(f"{label} dose", value, 0.0, upper, unit=unit)
         if dose < 1e-6:
-            raise ValueError("Calcium chloride dose must be positive and finite")
-        self.engine.give_calcium_chloride(dose)
+            raise ValueError(f"{display_name} dose must be positive and finite")
+        feedback = (
+            check_drug_administration(self.engine, key, amount=dose if pass_amount else None)
+            if check_drug
+            else None
+        )
+        setter(dose)
         return self._clinical_result(
-            None, self._medication_receipt("calcium_chloride", f"Calcium chloride {dose:g} mg given"),
+            feedback, self._medication_receipt(key, f"{display_name} {dose:g} {unit} given"),
+        )
+
+    def _cmd_calcium_chloride(self, mg: float):
+        return self._bolus_receipt_cmd(
+            "calcium_chloride", "calcium chloride", mg, 3000.0, "mg",
+            self.engine.give_calcium_chloride, display_name="Calcium chloride",
         )
 
     def _cmd_sodium_bicarbonate(self, meq: float):
-        dose = domain.bounded_number("sodium bicarbonate dose", meq, 0.0, 200.0, unit="mEq")
-        if dose < 1e-6:
-            raise ValueError("Sodium bicarbonate dose must be positive and finite")
-        feedback = check_drug_administration(self.engine, "sodium_bicarbonate")
-        self.engine.give_sodium_bicarbonate(dose)
-        return self._clinical_result(
-            feedback,
-            self._medication_receipt("sodium_bicarbonate", f"Sodium bicarbonate {dose:g} mEq given"),
+        return self._bolus_receipt_cmd(
+            "sodium_bicarbonate", "sodium bicarbonate", meq, 200.0, "mEq",
+            self.engine.give_sodium_bicarbonate, display_name="Sodium bicarbonate", check_drug=True,
         )
 
     def _cmd_magnesium_sulfate(self, grams: float):
-        dose = domain.bounded_number("magnesium sulfate dose", grams, 0.0, 10.0, unit="g")
-        if dose < 1e-6:
-            raise ValueError("Magnesium sulfate dose must be positive and finite")
-        feedback = check_drug_administration(self.engine, "magnesium_sulfate", amount=dose)
-        self.engine.give_magnesium_sulfate(dose)
-        return self._clinical_result(
-            feedback,
-            self._medication_receipt("magnesium_sulfate", f"Magnesium sulfate {dose:g} g given"),
+        return self._bolus_receipt_cmd(
+            "magnesium_sulfate", "magnesium sulfate", grams, 10.0, "g",
+            self.engine.give_magnesium_sulfate, display_name="Magnesium sulfate",
+            check_drug=True, pass_amount=True,
         )
 
     def _cmd_magnesium_rate(self, g_hr: float):
@@ -2619,14 +2622,17 @@ class WebSession:
         else:
             self.engine.stop_disturbance()
 
+    def _percent_cmd(self, label: str, percent: float, setter, hi: float = 100.0) -> None:
+        setter(domain.bounded_number(label, percent, 0.0, hi, unit="%") / 100.0)
+
     def _cmd_obstruction(self, percent: float):
-        self.engine.set_airway_obstruction(domain.bounded_number("airway obstruction", percent, 0.0, 100.0, unit="%") / 100.0)
+        self._percent_cmd("airway obstruction", percent, self.engine.set_airway_obstruction)
 
     def _cmd_bronchospasm(self, percent: float):
-        self.engine.set_bronchospasm(domain.bounded_number("bronchospasm", percent, 0.0, 100.0, unit="%") / 100.0)
+        self._percent_cmd("bronchospasm", percent, self.engine.set_bronchospasm)
 
     def _cmd_ards_shunt(self, percent: float):
-        self.engine.set_ards_shunt(domain.bounded_number("ARDS shunt", percent, 0.0, 90.0, unit="%") / 100.0)
+        self._percent_cmd("ARDS shunt", percent, self.engine.set_ards_shunt, hi=90.0)
 
     def _cmd_extracorporeal_start(self, mode: str, **kwargs):
         common = {
@@ -2657,33 +2663,21 @@ class WebSession:
             "sweep_sevo": "sweep_sevo_percent",
         }
         opts: dict = {}
-        fio2_direct: float | None = None
-        fio2_pct: float | None = None
-        fco2_direct: float | None = None
-        fco2_pct: float | None = None
         for key, value in kwargs.items():
+            if key in ("sweep_fio2", "fio2_percent", "sweep_fco2", "fco2_percent"):
+                continue
             if key == "venous_clamp":
                 opts["venous_clamp_open"] = domain.bounded_number("venous clamp", value, 0.0, 100.0, unit="%") / 100.0
-            elif key == "sweep_fio2":
-                fio2_direct = domain.bounded_number("sweep FiO2", value, 0.21, 1.0)
-                opts["sweep_fio2"] = fio2_direct
-            elif key == "fio2_percent":
-                fio2_pct = domain.bounded_number("sweep FiO2", value, 21.0, 100.0, unit="%") / 100.0
-                opts["sweep_fio2"] = fio2_pct
-            elif key == "sweep_fco2":
-                fco2_direct = domain.bounded_number("sweep FCO2", value, 0.0, 0.10)
-                opts["sweep_fco2"] = fco2_direct
-            elif key == "fco2_percent":
-                fco2_pct = domain.bounded_number("sweep FCO2", value, 0.0, 10.0, unit="%") / 100.0
-                opts["sweep_fco2"] = fco2_pct
             elif key in ("heater_cooler_on", "bypass_alarm_mode"):
                 opts[key] = _require_bool(key, value)
             else:
                 opts[rename.get(key, key)] = value
-        if fio2_direct is not None and fio2_pct is not None and abs(fio2_direct - fio2_pct) > 1e-6:
-            raise ValueError("Conflicting sweep_fio2 and fio2_percent values")
-        if fco2_direct is not None and fco2_pct is not None and abs(fco2_direct - fco2_pct) > 1e-6:
-            raise ValueError("Conflicting sweep_fco2 and fco2_percent values")
+        sweep_fio2 = _resolve_fraction_or_percent(kwargs, "sweep_fio2", "fio2_percent", "sweep FiO2", 0.21, 1.0)
+        if sweep_fio2 is not None:
+            opts["sweep_fio2"] = sweep_fio2
+        sweep_fco2 = _resolve_fraction_or_percent(kwargs, "sweep_fco2", "fco2_percent", "sweep FCO2", 0.0, 0.10)
+        if sweep_fco2 is not None:
+            opts["sweep_fco2"] = sweep_fco2
         val_opts = {
             k: v for k, v in opts.items()
             if k not in ("heater_cooler_on", "bypass_alarm_mode")
@@ -2750,36 +2744,30 @@ class WebSession:
         if unknown:
             raise ValueError(f"Unknown extracorporeal setting(s): {', '.join(sorted(unknown))}")
         ecmo = self.engine.extracorporeal
+        mode_ok = {
+            "active": ecmo.is_active,
+            "cpb": ecmo.is_cpb,
+            "arterial": ecmo.is_arterial_support,
+        }
         # Validate every field atomically before mutating engine state.
         validated: dict = {}
-        if "blood_flow" in fields:
-            if not ecmo.is_active:
-                raise ValueError("Extracorporeal blood flow can only be adjusted during active support")
-            validated["blood_flow"] = domain.bounded_number("extracorporeal blood flow", fields["blood_flow"], 0.0, 8.0, unit="L/min")
-        if "sweep_gas" in fields:
-            if not ecmo.is_active:
-                raise ValueError("Sweep gas can only be adjusted during active support")
-            validated["sweep_gas"] = domain.bounded_number("sweep gas flow", fields["sweep_gas"], 0.0, 15.0, unit="L/min")
-        if "sweep_fio2" in fields:
+        for key, (req_mode, err, label, lo, hi, unit, scale) in _ECMO_NUMERIC_SPECS.items():
+            if key in fields:
+                if not mode_ok[req_mode]:
+                    raise ValueError(err)
+                validated[key] = domain.bounded_number(label, fields[key], lo, hi, unit=unit) * scale
+        if "sweep_fio2" in fields or "fio2_percent" in fields:
             if not ecmo.is_active:
                 raise ValueError("Sweep FiO2 can only be adjusted during active support")
-            validated["sweep_fio2"] = domain.bounded_number("sweep FiO2", fields["sweep_fio2"], 0.21, 1.0)
-        if "fio2_percent" in fields:
-            if not ecmo.is_active:
-                raise ValueError("Sweep FiO2 can only be adjusted during active support")
-            validated["fio2_percent"] = domain.bounded_number("sweep FiO2", fields["fio2_percent"], 21.0, 100.0, unit="%") / 100.0
-        if "sweep_fco2" in fields:
+            validated["sweep_fio2"] = _resolve_fraction_or_percent(
+                fields, "sweep_fio2", "fio2_percent", "sweep FiO2", 0.21, 1.0,
+            )
+        if "sweep_fco2" in fields or "fco2_percent" in fields:
             if not ecmo.is_cpb:
                 raise ValueError("Sweep CO2 addition is only available during CPB")
-            validated["sweep_fco2"] = domain.bounded_number("sweep FCO2", fields["sweep_fco2"], 0.0, 0.10)
-        if "fco2_percent" in fields:
-            if not ecmo.is_cpb:
-                raise ValueError("Sweep CO2 addition is only available during CPB")
-            validated["fco2_percent"] = domain.bounded_number("sweep FCO2", fields["fco2_percent"], 0.0, 10.0, unit="%") / 100.0
-        if "sweep_sevo" in fields:
-            if not ecmo.is_active:
-                raise ValueError("Oxygenator sevoflurane can only be adjusted during active support")
-            validated["sweep_sevo"] = domain.bounded_number("oxygenator sevoflurane", fields["sweep_sevo"], 0.0, 8.0, unit="%")
+            validated["sweep_fco2"] = _resolve_fraction_or_percent(
+                fields, "sweep_fco2", "fco2_percent", "sweep FCO2", 0.0, 0.10,
+            )
         if "heater_cooler_on" in fields or "water_target_c" in fields:
             if not ecmo.is_active:
                 raise ValueError("Heater-cooler can only be adjusted during active support")
@@ -2794,26 +2782,12 @@ class WebSession:
                 else None
             )
             validated["heater_cooler"] = (hc_on, hc_target)
-        if "venous_clamp" in fields:
-            if not ecmo.is_cpb:
-                raise ValueError("Venous line clamp can only be adjusted during active CPB")
-            validated["venous_clamp"] = domain.bounded_number("venous clamp", fields["venous_clamp"], 0.0, 100.0, unit="%") / 100.0
-        if "cross_clamp" in fields:
-            cc = _require_bool("cross_clamp", fields["cross_clamp"])
-            if not ecmo.is_cpb:
-                raise ValueError("Aortic cross-clamp can only be adjusted during active CPB")
-            validated["cross_clamp"] = cc
-        if "cardioplegia" in fields:
-            cpg_flag = _require_bool("cardioplegia", fields["cardioplegia"])
-            if not ecmo.is_cpb:
-                raise ValueError("Cardioplegia arrest can only be adjusted during active CPB")
-            validated["cardioplegia"] = cpg_flag
-        if "sweep_fio2" in validated and "fio2_percent" in validated:
-            if abs(validated["sweep_fio2"] - validated["fio2_percent"]) > 1e-6:
-                raise ValueError("Conflicting sweep_fio2 and fio2_percent values")
-        if "sweep_fco2" in validated and "fco2_percent" in validated:
-            if abs(validated["sweep_fco2"] - validated["fco2_percent"]) > 1e-6:
-                raise ValueError("Conflicting sweep_fco2 and fco2_percent values")
+        for key, (req_mode, err) in _ECMO_BOOL_SPECS.items():
+            if key in fields:
+                flag = _require_bool(key, fields[key])
+                if not mode_ok[req_mode]:
+                    raise ValueError(err)
+                validated[key] = flag
         if validated.get("cross_clamp") is False and validated.get("cardioplegia") is True:
             raise ValueError("Cannot start cardioplegia arrest while removing aortic cross-clamp")
         if validated.get("cardioplegia") is True:
@@ -2821,10 +2795,6 @@ class WebSession:
             eff_clamp = validated.get("venous_clamp", ecmo.state.venous_clamp_open)
             if eff_flow <= 1e-6 and eff_clamp <= 1e-9:
                 raise ValueError("Cardioplegia cannot be delivered while CPB circuit is isolated")
-        if "lv_vent" in fields:
-            if not ecmo.is_arterial_support:
-                raise ValueError("LV venting requires VA ECMO or CPB")
-            validated["lv_vent"] = domain.bounded_number("LV vent flow", fields["lv_vent"], 0.0, 3.0, unit="L/min")
         if "blood_gas_strategy" in fields:
             if not ecmo.is_cpb:
                 raise ValueError("Blood-gas strategy can only be changed during CPB")
@@ -2837,11 +2807,6 @@ class WebSession:
                 except ValueError as exc:
                     raise ValueError(f"Unsupported blood-gas strategy: {fields['blood_gas_strategy']!r}") from exc
             validated["blood_gas_strategy"] = strat
-        if "bypass_alarm_mode" in fields:
-            bam = _require_bool("bypass_alarm_mode", fields["bypass_alarm_mode"])
-            if not ecmo.is_arterial_support:
-                raise ValueError("Bypass alarm mode requires VA ECMO or CPB")
-            validated["bypass_alarm_mode"] = bam
 
         was_ecmo_gas = self._ecmo_gas_supported()
         if "blood_flow" in validated:
@@ -2850,12 +2815,8 @@ class WebSession:
             self.engine.set_ecmo_sweep(validated["sweep_gas"])
         if "sweep_fio2" in validated:
             self.engine.set_ecmo_fio2(validated["sweep_fio2"])
-        elif "fio2_percent" in validated:
-            self.engine.set_ecmo_fio2(validated["fio2_percent"])
         if "sweep_fco2" in validated:
             self.engine.set_ecmo_fco2(validated["sweep_fco2"])
-        elif "fco2_percent" in validated:
-            self.engine.set_ecmo_fco2(validated["fco2_percent"])
         feedback: ActionFeedback | None = None
         if "sweep_sevo" in validated:
             self.engine.set_ecmo_sevo(validated["sweep_sevo"])
@@ -2967,6 +2928,8 @@ class WebSession:
             if pos != self.engine.hemo.position
             else None
         )
+        if feedback is not None and feedback.blocked:
+            return self._clinical_result(feedback)
         self.engine.set_position(pos)
         return self._clinical_result(feedback)
 
@@ -2983,21 +2946,20 @@ class WebSession:
         else:
             self.engine.stop_hemorrhage()
 
+    def _toggle_crisis(self, active: bool, start_fn, stop_fn) -> None:
+        (start_fn if _require_bool("active", active) else stop_fn)()
+
     def _cmd_anaphylaxis(self, active: bool):
-        active = _require_bool("active", active)
-        (self.engine.start_anaphylaxis if active else self.engine.stop_anaphylaxis)()
+        self._toggle_crisis(active, self.engine.start_anaphylaxis, self.engine.stop_anaphylaxis)
 
     def _cmd_sepsis(self, active: bool):
-        active = _require_bool("active", active)
-        (self.engine.start_sepsis if active else self.engine.stop_sepsis)()
+        self._toggle_crisis(active, self.engine.start_sepsis, self.engine.stop_sepsis)
 
     def _cmd_malignant_hyperthermia(self, active: bool):
-        active = _require_bool("active", active)
-        (self.engine.start_malignant_hyperthermia if active else self.engine.stop_malignant_hyperthermia)()
+        self._toggle_crisis(active, self.engine.start_malignant_hyperthermia, self.engine.stop_malignant_hyperthermia)
 
     def _cmd_protamine_reaction(self, active: bool):
-        active = _require_bool("active", active)
-        (self.engine.start_protamine_reaction if active else self.engine.stop_protamine_reaction)()
+        self._toggle_crisis(active, self.engine.start_protamine_reaction, self.engine.stop_protamine_reaction)
 
     def _cmd_difficult_airway(self, profile: str = "none"):
         self.engine.set_difficult_airway(profile)
@@ -3205,51 +3167,148 @@ class WebSession:
     def _cmd_nmb_measure(self):
         self.engine.nmb.measure(self.engine.state.time)
 
-    def _stop_recording_bytes(self) -> tuple[str, bytes] | None:
-        """Stop an active recording and return (filename, raw_utf8_bytes), if non-retained."""
+    def _stop_recording_bytes(
+        self,
+    ) -> tuple[str, bytes | None, str | None, str | None, str | None, Any] | None:
+        """Stop an active recording (or retry an unread finished one) and return its payload."""
         engine = self.engine
         recorder = engine.recorder
-        if recorder is None or not recorder.is_recording:
-            return None
-        try:
-            engine.stop_recording()
-        except RecordingError as error:
-            self.notice = f"{error}. The CSV may be incomplete."
-        return self._take_recording_bytes(recorder)
+        if recorder is not None and recorder.is_recording:
+            try:
+                engine.stop_recording()
+            except RecordingError as error:
+                self.notice = f"{error}. The CSV may be incomplete."
+            return self._take_recording_bytes(recorder)
+        if self._pending_download_recorder is not None:
+            return self._take_recording_bytes(self._pending_download_recorder)
+        return None
 
     def _cmd_record(self, active: bool):
         """Start recording, or stop it and return a download payload, if any."""
         active = _require_bool("active", active)
         engine = self.engine
         if active:
+            if self._download is not None and not self.retain_recordings:
+                self._remove_file_quietly(self._download[2])
+                self._discard_recording_files(self._download[5])
+                self._download = None
+            if self._pending_download_recorder is not None:
+                self._discard_recording_files(self._pending_download_recorder)
+                self._pending_download_recorder = None
             try:
                 engine.start_recording(output_dir=self._get_recordings_dir())
             except RecordingError:
-                self._take_recording_bytes(engine.recorder)
+                self._discard_recording_files(engine.recorder)
                 raise
             return None
         return self._format_download(self._stop_recording_bytes(), binary=self._binary_download_mode)
 
-    def _format_download(self, download: tuple[str, bytes] | None, *, binary: bool) -> dict | None:
+    @staticmethod
+    def _remove_file_quietly(path: str | None) -> None:
+        if not path:
+            return
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+    def _discard_staged_download_file(self) -> None:
+        path = self._last_download_path
+        self._last_download_path = None
+        self._last_download_recorder = None
+        if path and not self.retain_recordings:
+            self._remove_file_quietly(path)
+
+    def _discard_recording_files(self, recorder) -> None:
+        if self.retain_recordings or recorder is None:
+            return
+        self._remove_file_quietly(getattr(recorder, "file_path", None))
+        actions_path = getattr(recorder, "actions_file_path", None)
+        if actions_path:
+            self._remove_file_quietly(actions_path)
+            recorder.actions_file_path = None
+
+    def _read_and_cleanup_csv(self, file_path: str) -> bytes | None:
+        try:
+            with open(file_path, "rb") as file:
+                raw = file.read()
+        except OSError as error:
+            note = f"Could not read recording '{os.path.basename(file_path)}': {error}."
+            self.notice = f"{self.notice} {note}" if self.notice else note
+            return None
+        self._remove_file_quietly(file_path)
+        return raw
+
+    def _format_download(
+        self,
+        download: tuple[str, bytes | None, str | None, str | None, str | None, Any] | None,
+        *,
+        binary: bool,
+    ) -> dict | None:
         if download is None:
             return None
-        filename, raw = download
+        filename, raw, file_path, actions_filename, actions_jsonl, recorder = download
         if binary:
             self._last_download_bytes = raw
-            return {"filename": filename, "binary": True}
-        return {"filename": filename, "csv": raw.decode("utf-8")}
+            self._last_download_path = file_path
+            self._last_download_recorder = recorder
+            payload: dict = {"filename": filename, "binary": True}
+        else:
+            if raw is None and file_path is not None:
+                raw = self._read_and_cleanup_csv(file_path)
+                if raw is None:
+                    if recorder is not None:
+                        self._pending_download_recorder = recorder
+                    return None
+            if raw is None:
+                return None
+            payload = {"filename": filename, "csv": raw.decode("utf-8")}
+        if actions_filename and actions_jsonl:
+            payload["actions_filename"] = actions_filename
+            payload["actions_jsonl"] = actions_jsonl
+        return payload
 
-    def _take_recording_bytes(self, recorder) -> tuple[str, bytes] | None:
-        """Move a finished recording into raw UTF-8 bytes; retained recordings stay on disk."""
+    def _take_recording_bytes(
+        self,
+        recorder,
+    ) -> tuple[str, bytes | None, str | None, str | None, str | None, Any] | None:
+        """Collect finished recording files for download; retained recordings stay on disk."""
         if self.retain_recordings or recorder is None:
             return None
-        try:
-            with open(recorder.file_path, "rb") as file:
-                raw = file.read()
-            os.remove(recorder.file_path)
-        except OSError:
-            return None
-        return (recorder.filename, raw)
+        raw: bytes | None = None
+        staged_path: str | None = None
+        if self._binary_download_mode:
+            try:
+                with open(recorder.file_path, "rb"):
+                    pass
+            except OSError as error:
+                self._pending_download_recorder = recorder
+                note = f"Could not read recording '{recorder.filename}': {error}."
+                self.notice = f"{self.notice} {note}" if self.notice else note
+                return None
+            staged_path = recorder.file_path
+        else:
+            raw = self._read_and_cleanup_csv(recorder.file_path)
+            if raw is None:
+                self._pending_download_recorder = recorder
+                return None
+        if self._pending_download_recorder is recorder:
+            self._pending_download_recorder = None
+        actions_path = getattr(recorder, "actions_file_path", None)
+        actions_filename: str | None = None
+        actions_jsonl: str | None = None
+        if actions_path:
+            try:
+                with open(actions_path, encoding="utf-8") as afh:
+                    actions_jsonl = afh.read()
+                actions_filename = os.path.basename(actions_path)
+            except OSError:
+                actions_filename = None
+                actions_jsonl = None
+            finally:
+                self._remove_file_quietly(actions_path)
+                recorder.actions_file_path = None
+        return (recorder.filename, raw, staged_path, actions_filename, actions_jsonl, recorder)
 
     def _recording(self) -> bool:
         recorder = self.engine.recorder

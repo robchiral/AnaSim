@@ -410,13 +410,13 @@ def test_controller_rebuilds_on_pk_drift_and_rejects_nan_target(patient):
 
 
 @pytest.mark.invariant
-def test_manual_dosing_does_not_pollute_pump_pk(engine_factory, advance_time):
+def test_manual_dosing_does_not_pollute_pump_pk(engine_factory, advance_time, measure_decay):
     """Manual dosing and balanced steady-state startup leave population pump_pk unpolluted."""
     tci_eng = engine_factory(config=SimulationConfig(mode="awake", tci_enabled=True, rng_seed=1), start=True)
     tci_eng.set_drug_rate("propofol", 150.0)
     advance_time(tci_eng, 180.0, dt=1.0, monitors=False)
     assert tci_eng.pump_pk["propofol"].state.ce == 0.0
-    assert tci_eng.pk["propofol"].simulate_decay(max_seconds=7200) > 1.0
+    assert measure_decay(tci_eng.pk["propofol"], max_seconds=7200) > 1.0
 
     bal = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=1))
     assert bal.pump_pk["fentanyl"].state.c1 == 0.0 and bal.pump_pk["fentanyl"].state.ce == 0.0

@@ -7,6 +7,64 @@ const editors = new WeakMap();
 const MIN_DELIVERABLE_PRESSURE_CMH2O = 0.5;
 const MIN_DELIVERABLE_TV_ML = 20;
 const ECMO_MODE_LABELS = { vv_ecmo: "VV ECMO", va_ecmo: "VA ECMO", cpb: "CPB" };
+const GAS_CHANNELS = [["o2", "O₂"], ["air", "Air"], ["n2o", "N₂O"]];
+const EPIDURAL_DEFAULT_CONC = { lidocaine: 0.5, ropivacaine: 0.2, bupivacaine: 0.125 };
+const ROTEM_CHANNELS = [
+  { key: "EXTEM", field: "extem", ct: [35, 80], a5: [34, 55], a10: [43, 65], mcf: [53, 72] },
+  { key: "INTEM", field: "intem", ct: [100, 240], a5: [34, 55], a10: [43, 65], mcf: [53, 72] },
+  { key: "HEPTEM", field: "heptem", ct: [100, 240], a5: [34, 55], a10: [43, 65], mcf: [53, 72] },
+  { key: "FIBTEM", field: "fibtem", ct: null, a5: [6, 21], a10: [7, 23], mcf: [9, 25] },
+];
+const ROTEM_APTEM_CHANNEL = { key: "APTEM", field: "aptem", ct: [35, 80], a5: [34, 55], a10: [43, 65], mcf: [53, 72] };
+const ECMO_NUMERIC_FIELDS = [
+  ["c-ecmo-flow", "blood_flow", "target_flow", 2, null],
+  ["c-ecmo-sweep", "sweep_gas", "sweep", 2, null],
+  ["c-ecmo-fio2", "fio2_percent", "fio2", 0, null],
+  ["c-ecmo-water", "water_target_c", "water_target_c", 1, null],
+  ["c-ecmo-sevo", "sweep_sevo", "sevo", 1, null],
+  ["c-ecmo-lv-vent", "lv_vent", "lv_vent", 2, "arterial"],
+  ["c-ecmo-venous-clamp", "venous_clamp", "venous_clamp", 0, "cpb"],
+  ["c-ecmo-fco2", "fco2_percent", "fco2", 1, "cpb"],
+];
+const EVENT_TOGGLES = [
+  ["c-anaphylaxis", "anaphylaxis", (c) => c.anaphylaxis, "Stop anaphylaxis", "Anaphylaxis"],
+  ["c-sepsis", "sepsis", (c) => c.sepsis, "Stop sepsis", "Sepsis"],
+  ["c-protamine-reaction", "protamine_reaction", (c) => c.protamine_reaction, "Stop protamine reaction", "Protamine reaction"],
+  ["c-pneumothorax", "pneumothorax", (c) => (c.pneumothorax ? Boolean(c.pneumothorax.active) : undefined), "Stop pleural leak", "Tension pneumothorax"],
+  ["c-pe", "pulmonary_embolism", (c) => (c.embolism ? Boolean(c.embolism.pe_active) : undefined), "Stop massive PE", "Massive PE"],
+  ["c-vae", "venous_air_embolism", (c) => (c.embolism ? Boolean(c.embolism.vae_active) : undefined), "Stop air entry", "Venous air embolism"],
+  ["c-tamponade", "cardiac_tamponade", (c) => (c.tamponade ? Boolean(c.tamponade.active) : undefined), "Stop pericardial leak", "Cardiac tamponade"],
+  [
+    "c-high-spinal",
+    "high_spinal",
+    (c) => (c.neuraxial ? Boolean(c.neuraxial.active && c.neuraxial.mode === "high_spinal") : undefined),
+    "Stop high spinal",
+    "High spinal",
+  ],
+  ["c-mh", "malignant_hyperthermia", (c) => c.malignant_hyperthermia, "Stop malignant hyperthermia", "Malignant hyperthermia"],
+];
+const ACTION_DISABLED_PREDICATES = {
+  "c-bag-breath": (c) => bagBreathBlocked(c),
+  "c-o2-flush": (c) => o2SupplyScale(c) <= 0,
+  "c-fona": (c) => c.airway === "FONA",
+  "c-reposition-ett": (c) => !(c.airway === "ETT" && !c.airway_crisis?.esophageal_active),
+  "c-nondep-reinflate": (c) => !(
+    c.airway === "ETT"
+    && !c.airway_crisis?.esophageal_active
+    && c.one_lung?.mode && c.one_lung.mode !== "none"
+    && c.one_lung?.isolated_lung && c.one_lung.isolated_lung !== "none"
+  ),
+  "c-vae-aspirate": (c) => !c.lines.central,
+};
+
+function validateRequiredInput(input) {
+  if (!input) return true;
+  if (!String(input.value ?? "").trim()) {
+    input.reportValidity?.();
+    return false;
+  }
+  return !(input.reportValidity && !input.reportValidity());
+}
 
 function bagBreathBlocked(c) {
   const maskUnsealed = c.airway === "Mask" && Number(c.mask_seal ?? 100) <= 0;
@@ -551,24 +609,8 @@ export class Controls {
         button.disabled = false;
         if (this.state?.defibrillator && (button.id === "c-shock" || button.id === "c-charge")) {
           this.syncDefibrillator(this.state.defibrillator);
-        } else if (this.state && button.id === "c-bag-breath") {
-          button.disabled = bagBreathBlocked(this.state);
-        } else if (this.state && button.id === "c-o2-flush") {
-          button.disabled = o2SupplyScale(this.state) <= 0;
-        } else if (this.state && button.id === "c-fona") {
-          button.disabled = this.state.airway === "FONA";
-        } else if (this.state && button.id === "c-reposition-ett") {
-          button.disabled = !(this.state.airway === "ETT" && !this.state.airway_crisis?.esophageal_active);
-        } else if (this.state && button.id === "c-nondep-reinflate") {
-          const ol = this.state.one_lung;
-          button.disabled = !(
-            this.state.airway === "ETT"
-            && !this.state.airway_crisis?.esophageal_active
-            && ol?.mode && ol.mode !== "none"
-            && ol?.isolated_lung && ol.isolated_lung !== "none"
-          );
-        } else if (this.state && button.id === "c-vae-aspirate") {
-          button.disabled = !this.state.lines.central;
+        } else if (this.state && Object.hasOwn(ACTION_DISABLED_PREDICATES, button.id)) {
+          button.disabled = ACTION_DISABLED_PREDICATES[button.id](this.state);
         }
       }
     }
@@ -760,7 +802,7 @@ export class Controls {
       );
     }
     this.gasCylEntries = [];
-    for (const [gas, label] of [["o2", "O₂"], ["air", "Air"], ["n2o", "N₂O"]]) {
+    for (const [gas, label] of GAS_CHANNELS) {
       const valve = this.el(`c-${gas}-cyl-valve`);
       if (valve) {
         this.gasCylEntries.push([gas, label, valve]);
@@ -777,39 +819,28 @@ export class Controls {
   syncGasSupply(gs) {
     const module = this.el("gas-supply-module");
     if (!module || !gs) return;
-    const o2Avail = gs.o2_available ?? (gs.o2_pipeline || gs.o2_source === "cylinder");
-    const airAvail = gs.air_available ?? (gs.air_pipeline || gs.air_source === "cylinder");
-    const n2oAvail = gs.n2o_available ?? (gs.n2o_pipeline || gs.n2o_source === "cylinder");
-    const o2Flowing = gs.o2_scale !== undefined ? gs.o2_scale > 0 : o2Avail;
-    const airFlowing = gs.air_scale !== undefined ? gs.air_scale > 0 : airAvail;
-    const n2oFlowing = gs.n2o_scale !== undefined ? gs.n2o_scale > 0 : n2oAvail;
-    const o2PipeOk = gs.o2_pipeline && (gs.o2_pipeline_psig ?? 50) >= 35;
-    const airPipeOk = gs.air_pipeline && (gs.air_pipeline_psig ?? 50) >= 35;
-    const n2oPipeOk = gs.n2o_pipeline && (gs.n2o_pipeline_psig ?? 50) >= 35;
     const summary = this.el("gas-supply-summary");
-    if (summary) {
-      const tags = [];
-      if (!o2PipeOk) {
-        tags.push(gs.o2_source === "cylinder" && o2Avail ? "O₂ cyl" : o2Flowing ? "O₂ low" : "O₂ lost");
-      }
-      if (!airPipeOk) {
-        tags.push(gs.air_source === "cylinder" && airAvail ? "Air cyl" : airFlowing ? "Air low" : "Air lost");
-      }
-      if (!n2oPipeOk) {
-        tags.push(gs.n2o_source === "cylinder" && n2oAvail ? "N₂O cyl" : n2oFlowing ? "N₂O low" : "N₂O lost");
-      }
-      if (!gs.vent_drive_available) tags.push("Drive lost");
-      setHidden(summary, tags.length === 0);
-      setText(summary, tags.join(" · "));
-    }
-    for (const [gas, pipeOk, avail] of [["o2", o2PipeOk, o2Avail], ["air", airPipeOk, airAvail], ["n2o", n2oPipeOk, n2oAvail]]) {
+    const tags = [];
+    for (const [gas, label] of GAS_CHANNELS) {
       const source = gs[`${gas}_source`];
+      const avail = gs[`${gas}_available`] ?? (gs[`${gas}_pipeline`] || source === "cylinder");
+      const scale = gs[`${gas}_scale`];
+      const flowing = scale !== undefined ? scale > 0 : avail;
+      const pipeOk = Boolean(gs[`${gas}_pipeline`]) && (gs[`${gas}_pipeline_psig`] ?? 50) >= 35;
+      if (summary && !pipeOk) {
+        tags.push(source === "cylinder" && avail ? `${label} cyl` : flowing ? `${label} low` : `${label} lost`);
+      }
       const pipe = this.el(`c-${gas}-pipe-psig`);
       setText(pipe, String(Math.round(gs[`${gas}_pipeline_psig`] ?? 0)));
       setClass(pipe, !pipeOk ? "bad" : source === "pipeline" ? "in-use" : "");
       const cylinder = this.el(`c-${gas}-cyl-psig`);
       setText(cylinder, String(Math.round(gs[`${gas}_cylinder_psig`] ?? 0)));
       setClass(cylinder, source !== "cylinder" ? "" : avail ? "in-use" : "bad");
+    }
+    if (summary) {
+      if (!gs.vent_drive_available) tags.push("Drive lost");
+      setHidden(summary, tags.length === 0);
+      setText(summary, tags.join(" · "));
     }
     const driveFlow = gs.vent_drive_l_min ?? 0;
     setText(this.el("c-vent-drive-flow"), driveFlow > 0 ? `${driveFlow.toFixed(1)} L/min` : "");
@@ -1513,30 +1544,22 @@ export class Controls {
       });
     }
     const settingsBox = $("c-ecmo-settings");
-    const fields = [
-      "c-ecmo-flow", "c-ecmo-sweep", "c-ecmo-fio2", "c-ecmo-water",
-      "c-ecmo-lv-vent", "c-ecmo-sevo", "c-ecmo-venous-clamp", "c-ecmo-fco2", "c-ecmo-bg-strategy",
-    ].map($).filter(Boolean);
+    const fields = [...ECMO_NUMERIC_FIELDS.map(([id]) => id), "c-ecmo-bg-strategy"].map($).filter(Boolean);
     if (settingsBox && fields.length) {
       this.ecmoEditor = this.editSettings(fields, () => {
         const ec = this.state?.extracorporeal;
         if (!ec?.active) return true;
         const payload = {};
-        const addNum = (id, key, current, digits) => {
+        for (const [id, key, prop, digits, gate] of ECMO_NUMERIC_FIELDS) {
+          if (gate === "arterial" && ec.mode !== "va_ecmo" && ec.mode !== "cpb") continue;
+          if (gate === "cpb" && ec.mode !== "cpb") continue;
+          if (ec[prop] === undefined) continue;
           const el = $(id);
-          if (!el) return;
+          if (!el) continue;
           const val = readNumber(el);
-          if (val !== round(current, digits)) payload[key] = val;
-        };
-        addNum("c-ecmo-flow", "blood_flow", ec.target_flow, 2);
-        addNum("c-ecmo-sweep", "sweep_gas", ec.sweep, 2);
-        addNum("c-ecmo-fio2", "fio2_percent", ec.fio2, 0);
-        addNum("c-ecmo-water", "water_target_c", ec.water_target_c, 1);
-        addNum("c-ecmo-sevo", "sweep_sevo", ec.sevo, 1);
-        if (ec.mode === "va_ecmo" || ec.mode === "cpb") addNum("c-ecmo-lv-vent", "lv_vent", ec.lv_vent, 2);
+          if (val !== round(ec[prop], digits)) payload[key] = val;
+        }
         if (ec.mode === "cpb") {
-          addNum("c-ecmo-venous-clamp", "venous_clamp", ec.venous_clamp, 0);
-          if (ec.fco2 !== undefined) addNum("c-ecmo-fco2", "fco2_percent", ec.fco2, 1);
           const bgEl = $("c-ecmo-bg-strategy");
           if (bgEl && bgEl.value !== ec.blood_gas_strategy) {
             payload.blood_gas_strategy = bgEl.value;
@@ -1872,19 +1895,24 @@ export class Controls {
         }
         epiConc.value = isLido ? "2" : "0.5";
         const rateLabel = $("c-epidural-rate-label");
-        if (rateLabel) setText(rateLabel, `Epidural infusion (${isLido ? "0.5" : isRopi ? "0.2" : "0.125"}%)`);
+        if (rateLabel) setText(rateLabel, `Epidural infusion (${EPIDURAL_DEFAULT_CONC[epiDrug.value] ?? 0.125}%)`);
       };
       epiDrug.onchange = syncEpiDrugConc;
       syncEpiDrugConc();
     }
+    const runEpiduralAction = async (button, cmd, args) => {
+      const result = await this.performAction(button, cmd, args);
+      if (!this.destroyed && result !== undefined) {
+        this.epiduralRateDraft = false;
+        if (result?.feedback?.level === "blocked" && epiRate && this.state?.neuraxial) {
+          setValue(epiRate, round(this.state.neuraxial.epidural_rate ?? 0, 1), { force: true });
+        }
+      }
+    };
     const spinalGive = $("c-spinal-give");
     if (spinalGive) {
       spinalGive.onclick = () => {
-        if (spinalDose && !String(spinalDose.value ?? "").trim()) {
-          spinalDose.reportValidity?.();
-          return;
-        }
-        if (spinalDose?.reportValidity && !spinalDose.reportValidity()) return;
+        if (!validateRequiredInput(spinalDose)) return;
         return this.performAction(spinalGive, "neuraxial_spinal", {
           drug: spinalDrug?.value ?? "bupivacaine",
           dose_mg: readNumber(spinalDose),
@@ -1895,11 +1923,7 @@ export class Controls {
     const epiBolus = $("c-epidural-bolus");
     if (epiBolus) {
       epiBolus.onclick = () => {
-        if (epiVol && !String(epiVol.value ?? "").trim()) {
-          epiVol.reportValidity?.();
-          return;
-        }
-        if (epiVol?.reportValidity && !epiVol.reportValidity()) return;
+        if (!validateRequiredInput(epiVol)) return;
         return this.performAction(epiBolus, "neuraxial_epidural_bolus", {
           drug: epiDrug?.value ?? "bupivacaine",
           volume_ml: readNumber(epiVol),
@@ -1910,51 +1934,25 @@ export class Controls {
     }
     const epiRateApply = $("c-epidural-rate-apply");
     if (epiRateApply) {
-      epiRateApply.onclick = async () => {
-        if (epiRate && !String(epiRate.value ?? "").trim()) {
-          epiRate.reportValidity?.();
-          return;
-        }
-        if (epiRate?.reportValidity && !epiRate.reportValidity()) return;
+      epiRateApply.onclick = () => {
+        if (!validateRequiredInput(epiRate)) return;
         const drug = epiDrug?.value ?? "bupivacaine";
-        const result = await this.performAction(epiRateApply, "neuraxial_epidural_rate", {
+        return runEpiduralAction(epiRateApply, "neuraxial_epidural_rate", {
           ml_hr: readNumber(epiRate),
           drug,
-          concentration_pct: drug === "lidocaine" ? 0.5 : drug === "ropivacaine" ? 0.2 : 0.125,
+          concentration_pct: EPIDURAL_DEFAULT_CONC[drug] ?? 0.125,
         });
-        if (!this.destroyed && result !== undefined) {
-          this.epiduralRateDraft = false;
-          if (result?.feedback?.level === "blocked" && epiRate && this.state?.neuraxial) {
-            setValue(epiRate, round(this.state.neuraxial.epidural_rate ?? 0, 1), { force: true });
-          }
-        }
       };
     }
     const epiStop = $("c-epidural-stop");
     if (epiStop) {
       epiStop.hidden = true;
-      epiStop.onclick = async () => {
-        const result = await this.performAction(epiStop, "neuraxial_epidural_rate", { ml_hr: 0 });
-        if (!this.destroyed && result !== undefined) {
-          this.epiduralRateDraft = false;
-          if (result?.feedback?.level === "blocked" && epiRate && this.state?.neuraxial) {
-            setValue(epiRate, round(this.state.neuraxial.epidural_rate ?? 0, 1), { force: true });
-          }
-        }
-      };
+      epiStop.onclick = () => runEpiduralAction(epiStop, "neuraxial_epidural_rate", { ml_hr: 0 });
     }
     const epiRemove = $("c-epidural-remove");
     if (epiRemove) {
       epiRemove.hidden = true;
-      epiRemove.onclick = async () => {
-        const result = await this.performAction(epiRemove, "neuraxial_epidural_catheter", { placed: false });
-        if (!this.destroyed && result !== undefined) {
-          this.epiduralRateDraft = false;
-          if (result?.feedback?.level === "blocked" && epiRate && this.state?.neuraxial) {
-            setValue(epiRate, round(this.state.neuraxial.epidural_rate ?? 0, 1), { force: true });
-          }
-        }
-      };
+      epiRemove.onclick = () => runEpiduralAction(epiRemove, "neuraxial_epidural_catheter", { placed: false });
     }
     const checkBtn = $("c-neuraxial-check");
     if (checkBtn) {
@@ -2000,9 +1998,7 @@ export class Controls {
             setText(rateLabel, `Epidural infusion (${nx.epidural_conc}%)`);
           }
         } else if (rateLabel && epiDrug) {
-          const isLido = epiDrug.value === "lidocaine";
-          const isRopi = epiDrug.value === "ropivacaine";
-          setText(rateLabel, `Epidural infusion (${isLido ? "0.5" : isRopi ? "0.2" : "0.125"}%)`);
+          setText(rateLabel, `Epidural infusion (${EPIDURAL_DEFAULT_CONC[epiDrug.value] ?? 0.125}%)`);
         }
       }
     }
@@ -2108,18 +2104,10 @@ export class Controls {
           ec.bypass_alarm_mode ? "Bypass alarm mode: On" : "Bypass alarm mode: Off");
       }
     }
-    setValue(this.el("c-ecmo-flow"), round(ec.target_flow, 2));
-    setValue(this.el("c-ecmo-sweep"), round(ec.sweep, 2));
-    setValue(this.el("c-ecmo-fio2"), round(ec.fio2, 0));
-    setValue(this.el("c-ecmo-water"), round(ec.water_target_c, 1));
-    const lvVent = this.el("c-ecmo-lv-vent");
-    if (lvVent && ec.lv_vent !== undefined) setValue(lvVent, round(ec.lv_vent, 2));
-    const ecSevo = this.el("c-ecmo-sevo");
-    if (ecSevo && ec.sevo !== undefined) setValue(ecSevo, round(ec.sevo, 1));
-    const venClamp = this.el("c-ecmo-venous-clamp");
-    if (venClamp && ec.venous_clamp !== undefined) setValue(venClamp, round(ec.venous_clamp, 0));
-    const ecFco2 = this.el("c-ecmo-fco2");
-    if (ecFco2 && ec.fco2 !== undefined) setValue(ecFco2, round(ec.fco2, 1));
+    for (const [id, , prop, digits] of ECMO_NUMERIC_FIELDS) {
+      const el = this.el(id);
+      if (el && ec[prop] !== undefined) setValue(el, round(ec[prop], digits));
+    }
     const bgStrat = this.el("c-ecmo-bg-strategy");
     if (bgStrat && ec.blood_gas_strategy !== undefined) setValue(bgStrat, ec.blood_gas_strategy);
     const hcBtn = this.el("c-ecmo-hc");
@@ -2257,6 +2245,22 @@ export class Controls {
     for (const key of ["abg", "rotem"]) this.el(`${key}-card`).open = true;
     this.rotemTraceViews = null;
     this.rotemTableKey = null;
+    const rotemRefBody = this.el("rotem-ref-body");
+    if (rotemRefBody) {
+      const fmtRange = (bounds) => (bounds ? `${bounds[0]}–${bounds[1]}` : "—");
+      rotemRefBody.replaceChildren(...ROTEM_CHANNELS.map(({ key, ct, a5, a10, mcf }) => {
+        const row = document.createElement("tr");
+        const head = document.createElement("th");
+        head.scope = "row";
+        head.textContent = key;
+        row.append(head, ...[fmtRange(ct), fmtRange(a5), fmtRange(a10), fmtRange(mcf), "≤15"].map((text) => {
+          const td = document.createElement("td");
+          td.textContent = text;
+          return td;
+        }));
+        return row;
+      }));
+    }
     const abgSite = this.el("c-abg-site");
     if (abgSite) abgSite.value = "arterial";
     const abgSiteRow = $("c-abg-site-row");
@@ -2576,30 +2580,22 @@ export class Controls {
 
     const table = container.querySelector?.("table");
     if (!table) return;
-    const channels = [
-      { key: "EXTEM", p: exProg, ctLow: 35, ctHigh: 80, a5Low: 34, a5High: 55, a10Low: 43, a10High: 65, mcfLow: 53, mcfHigh: 72 },
-      { key: "INTEM", p: inProg, ctLow: 100, ctHigh: 240, a5Low: 34, a5High: 55, a10Low: 43, a10High: 65, mcfLow: 53, mcfHigh: 72 },
-      { key: "HEPTEM", p: hepProg, ctLow: 100, ctHigh: 240, a5Low: 34, a5High: 55, a10Low: 43, a10High: 65, mcfLow: 53, mcfHigh: 72 },
-      { key: "FIBTEM", p: fibProg, ctLow: null, ctHigh: null, a5Low: 6, a5High: 21, a10Low: 7, a10High: 23, mcfLow: 9, mcfHigh: 25 },
-    ];
-    if (latest.aptem && exLysis) {
-      channels.push({
-        key: "APTEM", p: apProg, ctLow: 35, ctHigh: 80, a5Low: 34, a5High: 55, a10Low: 43, a10High: 65, mcfLow: 53, mcfHigh: 72,
-      });
-    }
+    const progByField = { extem: exProg, intem: inProg, heptem: hepProg, fibtem: fibProg, aptem: apProg };
+    const channels = latest.aptem && exLysis ? [...ROTEM_CHANNELS, ROTEM_APTEM_CHANNEL] : ROTEM_CHANNELS;
     // ROTEM delta marks preliminary results with an asterisk (sample report, Ohio State procedure POC-13 rev 10).
     const pendingMark = isRunning ? "…" : "—";
-    const rowSpecs = channels.map(({ key, p, ctLow, ctHigh, a5Low, a5High, a10Low, a10High, mcfLow, mcfHigh }) => {
+    const rowSpecs = channels.map(({ key, field, ct, a5, a10, mcf }) => {
+      const p = progByField[field];
       const ctDisp = p.ct != null ? Math.round(p.ct) : null;
       const a5Disp = p.a5 != null ? Math.round(p.a5) : null;
       const a10Disp = p.a10 != null ? Math.round(p.a10) : null;
       const mcfDisp = p.mcf != null ? Math.round(p.mcf) : null;
       const mlDisp = p.ml != null ? Math.round(p.ml) : null;
-      const ctFlag = (ctDisp != null && ctHigh != null) ? (ctDisp > ctHigh ? "H" : ctDisp < ctLow ? "L" : "") : "";
-      const a5Flag = a5Disp != null ? (a5Disp < a5Low ? "L" : a5Disp > a5High ? "H" : "") : "";
-      const a10Flag = a10Disp != null ? (a10Disp < a10Low ? "L" : a10Disp > a10High ? "H" : "") : "";
+      const ctFlag = (ctDisp != null && ct != null) ? (ctDisp > ct[1] ? "H" : ctDisp < ct[0] ? "L" : "") : "";
+      const a5Flag = a5Disp != null ? (a5Disp < a5[0] ? "L" : a5Disp > a5[1] ? "H" : "") : "";
+      const a10Flag = a10Disp != null ? (a10Disp < a10[0] ? "L" : a10Disp > a10[1] ? "H" : "") : "";
       const mcfLowSettled = p.mcfFinal || !isRunning;
-      const mcfFlag = mcfDisp != null ? (mcfDisp > mcfHigh ? "H" : mcfDisp < mcfLow && mcfLowSettled ? "L" : "") : "";
+      const mcfFlag = mcfDisp != null ? (mcfDisp > mcf[1] ? "H" : mcfDisp < mcf[0] && mcfLowSettled ? "L" : "") : "";
       const mlFlag = mlDisp != null && mlDisp > 15 ? "H" : "";
       const cftText = p.cft != null ? String(Math.round(p.cft)) : (p.flatline || p.cftSettled ? "—" : pendingMark);
       return [
@@ -2704,7 +2700,7 @@ export class Controls {
     }));
     this.el("c-o2-supply").onclick = () => this.send("oxygen_supply", { connected: !this.state.o2_connected });
     this.gasPipeEntries = [];
-    for (const [gas, label] of [["o2", "O₂"], ["air", "Air"], ["n2o", "N₂O"]]) {
+    for (const [gas, label] of GAS_CHANNELS) {
       const pipeBtn = this.el(`c-${gas}-pipeline`);
       this.gasPipeEntries.push([gas, label, pipeBtn]);
       if (pipeBtn) {
@@ -2779,11 +2775,9 @@ export class Controls {
       posSelect, "position", { position: posSelect.value },
       () => this.state?.position,
     );
-    $("c-anaphylaxis").onclick = () => this.send("anaphylaxis", { active: !this.state.anaphylaxis });
-    $("c-sepsis").onclick = () => this.send("sepsis", { active: !this.state.sepsis });
-    const protReaction = $("c-protamine-reaction");
-    if (protReaction) {
-      protReaction.onclick = () => this.send("protamine_reaction", { active: !this.state.protamine_reaction });
+    for (const [id, cmd, getActive] of EVENT_TOGGLES) {
+      const btn = $(id);
+      if (btn) btn.onclick = () => this.send(cmd, { active: !getActive(this.state ?? {}) });
     }
     const diffAirway = $("c-difficult-airway");
     if (diffAirway) {
@@ -2803,10 +2797,6 @@ export class Controls {
       esophNow.onclick = () => this.send("esophageal_intubation", {
         active: !this.state?.airway_crisis?.esophageal_active,
       });
-    }
-    const ptx = $("c-pneumothorax");
-    if (ptx) {
-      ptx.onclick = () => this.send("pneumothorax", { active: !this.state?.pneumothorax?.active });
     }
     const rmsb = $("c-right-mainstem");
     if (rmsb) {
@@ -2833,24 +2823,6 @@ export class Controls {
         }
       };
     }
-    const pe = $("c-pe");
-    if (pe) {
-      pe.onclick = () => this.send("pulmonary_embolism", { active: !this.state?.embolism?.pe_active });
-    }
-    const vae = $("c-vae");
-    if (vae) {
-      vae.onclick = () => this.send("venous_air_embolism", { active: !this.state?.embolism?.vae_active });
-    }
-    const tamp = $("c-tamponade");
-    if (tamp) {
-      tamp.onclick = () => this.send("cardiac_tamponade", { active: !this.state?.tamponade?.active });
-    }
-    const highSpinal = $("c-high-spinal");
-    if (highSpinal) {
-      highSpinal.onclick = () => this.send("high_spinal", {
-        active: !(this.state?.neuraxial?.active && this.state?.neuraxial?.mode === "high_spinal"),
-      });
-    }
     if ($("c-last-drug")) $("c-last-drug").value = "bupivacaine";
     const lastCrisis = $("c-last-crisis");
     if (lastCrisis) {
@@ -2867,7 +2839,6 @@ export class Controls {
         agent: $("c-methb-agent")?.value || "benzocaine",
       });
     }
-    $("c-mh").onclick = () => this.send("malignant_hyperthermia", { active: !this.state.malignant_hyperthermia });
   }
 
   syncObservedSelect(selectId, value, propKey, { force = false } = {}) {
@@ -3295,12 +3266,10 @@ export class Controls {
       setValue(posSelect, c.position, { force: rebuilt });
       setDisabled(posSelect, Boolean(this.ended));
     }
-    setPressed(this.el("c-anaphylaxis"), c.anaphylaxis, c.anaphylaxis ? "Stop anaphylaxis" : "Anaphylaxis");
-    setPressed(this.el("c-sepsis"), c.sepsis, c.sepsis ? "Stop sepsis" : "Sepsis");
-    const protReactionBtn = this.el("c-protamine-reaction");
-    if (protReactionBtn && c.protamine_reaction !== undefined) {
-      setPressed(protReactionBtn, c.protamine_reaction,
-        c.protamine_reaction ? "Stop protamine reaction" : "Protamine reaction");
+    for (const [id, , getActive, stopLabel, startLabel] of EVENT_TOGGLES) {
+      const btn = this.el(id);
+      const active = getActive(c);
+      if (btn && active !== undefined) setPressed(btn, active, active ? stopLabel : startLabel);
     }
     const diffAirwayEl = this.el("c-difficult-airway");
     if (diffAirwayEl && c.airway_crisis) {
@@ -3316,11 +3285,6 @@ export class Controls {
       setPressed(esophNowBtn, Boolean(c.airway_crisis.esophageal_active),
         c.airway_crisis.esophageal_active ? "Move tube to trachea" : "Move tube to esophagus");
     }
-    const ptxBtn = this.el("c-pneumothorax");
-    if (ptxBtn && c.pneumothorax) {
-      setPressed(ptxBtn, Boolean(c.pneumothorax.active),
-        c.pneumothorax.active ? "Stop pleural leak" : "Tension pneumothorax");
-    }
     const rmsbBtn = this.el("c-right-mainstem");
     if (rmsbBtn && c.one_lung) {
       const rmsbActive = Boolean(c.one_lung.endobronchial);
@@ -3335,26 +3299,6 @@ export class Controls {
       if (pActive && pneumoIap && c.pneumoperitoneum.target_iap !== undefined) {
         this.syncObservedSelect("c-pneumo-iap", String(round(c.pneumoperitoneum.target_iap, 0)), "observedPneumoIap");
       }
-    }
-    const peBtn = this.el("c-pe");
-    if (peBtn && c.embolism) {
-      setPressed(peBtn, Boolean(c.embolism.pe_active),
-        c.embolism.pe_active ? "Stop massive PE" : "Massive PE");
-    }
-    const vaeBtn = this.el("c-vae");
-    if (vaeBtn && c.embolism) {
-      setPressed(vaeBtn, Boolean(c.embolism.vae_active),
-        c.embolism.vae_active ? "Stop air entry" : "Venous air embolism");
-    }
-    const tampBtn = this.el("c-tamponade");
-    if (tampBtn && c.tamponade) {
-      setPressed(tampBtn, Boolean(c.tamponade.active),
-        c.tamponade.active ? "Stop pericardial leak" : "Cardiac tamponade");
-    }
-    const highSpinalBtn = this.el("c-high-spinal");
-    if (highSpinalBtn && c.neuraxial) {
-      const hsActive = Boolean(c.neuraxial.active && c.neuraxial.mode === "high_spinal");
-      setPressed(highSpinalBtn, hsActive, hsActive ? "Stop high spinal" : "High spinal");
     }
     const lastCrisisBtn = this.el("c-last-crisis");
     if (lastCrisisBtn && c.last_crisis) {
@@ -3380,8 +3324,6 @@ export class Controls {
         setDisabled(methbAgentEl, Boolean(this.ended) || mhActive);
       }
     }
-    setPressed(this.el("c-mh"), c.malignant_hyperthermia,
-      c.malignant_hyperthermia ? "Stop malignant hyperthermia" : "Malignant hyperthermia");
 
     const circulation = [];
     if (c.hemorrhage.active) circulation.push(`Bleeding ${c.hemorrhage.rate} mL/min`);

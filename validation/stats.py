@@ -44,13 +44,12 @@ def mean_ci(
     arr = arr[np.isfinite(arr)]
     if len(arr) == 0:
         return (math.nan, math.nan, math.nan)
-    fn = np.mean if stat == "mean" else np.median
-    pt = float(fn(arr))
+    pt = float(np.mean(arr)) if stat == "mean" else float(np.median(arr))
     if len(arr) == 1:
         return (pt, pt, pt)
     gen = np.random.default_rng(seed) if rng is None else rng
     idx = gen.integers(0, len(arr), size=(n_boot, len(arr)))
-    boots = fn(arr[idx], axis=1)
+    boots = np.mean(arr[idx], axis=1) if stat == "mean" else np.median(arr[idx], axis=1)
     lo, hi = np.percentile(boots, [2.5, 97.5])
     return (pt, float(lo), float(hi))
 
