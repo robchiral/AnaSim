@@ -15,6 +15,7 @@ from anasim.core.enums import PULSELESS_RHYTHMS, RhythmType
 from anasim.core.numerics import brentq
 from anasim.core.utils import (
     advance_arterial_lag,
+    bounded_saturation_pool,
     clamp,
     clamp01,
     clamp_finite,
@@ -381,6 +382,8 @@ class HemodynamicModel:
         self._last_rap_tm = cfg.rap_baseline
         self._last_pvr = cfg.pvr_wood_baseline
         self._last_eff_pvr = 1.0
+        self._last_ph_rel_pvr = 1.0
+        self._last_rv_overload_keep = 1.0
         self._last_starling_keep = 1.0
         self._last_rv_co = self.base_co_l_min
         self._last_lv_inflow = self.base_co_l_min
@@ -609,7 +612,8 @@ class HemodynamicModel:
         if self._pulmonary_hypertension:
             eff_pvr_exp = self.config.pvr_flow_exponent * (1.45 if ph_rel_pvr > 1.0 else 0.55) * (1.0 - 0.28 * rv_ino_drive)
             pvr_trans = ph_rel_pvr ** (-eff_pvr_exp) if ph_rel_pvr > 0.1 else 1.0
-            pvr_trans = clamp(pvr_trans, 0.25, 1.25)
+            # Positive RV beta-1/PDE3 inotropy augments RV pumping headroom in chronic PH.
+            pvr_trans = clamp(pvr_trans * (1.0 + 0.25 * rv_ino_drive), 0.25, 1.45)
             # High thoracic neuraxial block (T1-T4) abolishes RV homeometric reserve (porcine Missant 2011);
             # sevoflurane >1 MAC modestly depresses RV contractility (porcine Kerbaul 2006); RV coronary
             # ischemia (MAP - mPAP < 30 mmHg) drives downward RV failure spiral (Pilkington 2015).
@@ -620,6 +624,10 @@ class HemodynamicModel:
         else:
             eff_pvr_exp = self.config.pvr_flow_exponent * (1.0 - 0.25 * rv_ino_drive)
             pvr_trans = eff_pvr_for_flow ** (-eff_pvr_exp) if eff_pvr_for_flow != 1.0 else 1.0
+            if self._rv_ischemia > 0.0:
+                # Acute RV subendocardial ischemia under severe RV afterload (massive PE,
+                # Type III protamine; canine Vlahakes 1981, Brooks 1971) depresses RV output.
+                pvr_trans *= 1.0 - 0.25 * self._rv_ischemia
         return eff_vr_flow * rv_overload_keep * pvr_trans, eff_pvr_for_flow, rap_tm, rap, rv_overload_keep, pvr_trans
 
     def _compute_chemoreflex_drives(
@@ -738,12 +746,43 @@ class HemodynamicModel:
 
     @property
     def estimated_mpap_mmhg(self) -> float:
-        """Estimated mean pulmonary arterial pressure (mmHg = LAP_tm + Q_pulm * PVR)."""
+        """Estimated mean pulmonary arterial pressure (mmHg)."""
         return float(self._last_mpap_mmhg)
+
+    def _estimate_mpap_mmhg(self, lap_base: float, q_pa: float, cvp_eff: float) -> float:
+        """Estimate mPAP with a continuous PVR-scaled pulmonary closing pressure and RA back-pressure floor."""
+        pvr_wood = self._last_pvr
+        pvr_mult = pvr_wood / max(1e-6, self.config.pvr_wood_baseline)
+        flow_active = clamp01(q_pa / 0.25)
+        if flow_active <= 0.0:
+            return max(lap_base, cvp_eff)
+        cvp_floor = cvp_eff + 2.0 * flow_active
+        if self._pulmonary_hypertension:
+            # Hypertrophied RV sustains elevated pulmonary closing pressure (Starling-resistor
+            # waterfall) that rises monotonically with relative PVR even as CO falls during acute
+            # PH crises and drops cleanly with pulmonary vasodilators.
+            p_close = 22.5 * (max(0.2, self._last_ph_rel_pvr) ** 1.15) * flow_active
+            return max(lap_base, cvp_floor, p_close) + 0.50 * q_pa * pvr_wood
+        # Smoothly transition from static zero-flow equilibration max(lap, cvp) into active-flow
+        # CVP back-pressure and acute pulmonary obstruction closing pressure (McIntyre and Sasahara
+        # 1971; Jardin 1985b) without step discontinuities across flow or PVR thresholds.
+        w_cvp = clamp01((pvr_mult - 1.10) / 0.25)
+        active_floor = lap_base + w_cvp * max(0.0, cvp_floor - lap_base)
+        floor_p = max(lap_base, (1.0 - flow_active) * max(lap_base, cvp_eff) + flow_active * active_floor)
+        w_acute = clamp01((pvr_mult - 1.50) / 0.50)
+        p_close_acute = 18.0 * clamp01((pvr_mult - 1.50) / 4.5) * flow_active
+        back_p = lap_base + w_acute * max(0.0, max(cvp_floor, p_close_acute) - lap_base)
+        raw_mpap = max(back_p + q_pa * pvr_wood, floor_p)
+        if w_acute > 0.0:
+            acute_cap = max(cvp_floor + 4.0, lap_base + 4.0, 42.0)
+            if raw_mpap > acute_cap:
+                capped = acute_cap + 6.0 * math.tanh((raw_mpap - acute_cap) / 6.0)
+                return raw_mpap + w_acute * (capped - raw_mpap)
+        return raw_mpap
 
     @property
     def rv_ischemia(self) -> float:
-        """Right-ventricular coronary ischemia severity (0-1) in pulmonary hypertension."""
+        """Right-ventricular coronary ischemia severity (0-1) in chronic PH or acute severe RV afterload."""
         return float(self._rv_ischemia)
 
     def invalidate_state_cache(self) -> None:
@@ -1264,6 +1303,11 @@ class HemodynamicModel:
         return max(1000.0, self.active_blood_volume_ml - self._vasodil_active_refill_ml)
 
     @property
+    def systemic_interstitial_l(self) -> float:
+        """Systemic interstitial fluid volume excluding alveolar extravascular lung water (L)."""
+        return max(1e-3, self.fluids.interstitial_l - self.lung_water_ml / 1000.0)
+
+    @property
     def effective_protein_albumin_g_l(self) -> float:
         """Arterial plasma albumin adjusted to exclude reversible GA vasodilatory water dilution (g/L)."""
         pv_l = max(1e-3, self.fluids.active_plasma_l)
@@ -1681,7 +1725,7 @@ class HemodynamicModel:
             BLOOD_VOLUME_MIN + ext_vol,
             self.active_red_cell_volume_ml / MAX_HEMATOCRIT,
         )
-        max_gain = max(0.0, (self.fluids.interstitial_l - 1.0) * 1000.0)
+        max_gain = max(0.0, (self.systemic_interstitial_l - 1.0) * 1000.0)
         applied = clamp(delta_ml, min(0.0, min_bv - self.blood_volume), max_gain)
         if applied == 0.0:
             return
@@ -1791,10 +1835,52 @@ class HemodynamicModel:
             alpha_dr=alpha_dr,
         )
 
-    def _calc_base_pvr_factor(self, pao2: float, peep_cmH2O: float | None = None) -> float:
-        """Structural, hypoxic, PEEP, embolic, protamine, pneumoperitoneum, and inodilator PVR multiplier."""
+    def _chronic_pvr_baseline(self) -> float:
+        """Baseline chronic structural PVR multiplier (chronic PH and COPD remodeling)."""
+        return self._ph_base_pvr_factor * (1.0 + 0.45 * self.patient.copd_severity)
+
+    def _pvr_upper_cap(self) -> float:
+        """Maximum pre-vasodilator PVR multiplier for current chronic and acute load."""
         cfg = self.config
-        pvr_factor = self._ph_base_pvr_factor * (1.0 + 0.45 * self.patient.copd_severity)
+        base_pvr_cap = (
+            self._chronic_pvr_baseline() * 2.5
+            if self._pulmonary_hypertension
+            else cfg.pvr_max_factor
+        )
+        return max(
+            base_pvr_cap,
+            base_pvr_cap + (6.0 - cfg.pvr_max_factor) * clamp01((self._protamine_pvr_factor - 1.1) / 0.5),
+            base_pvr_cap + (15.0 - cfg.pvr_max_factor) * clamp01((self._embolic_pvr_factor - 1.1) / 0.5),
+        )
+
+    def _pulmonary_vasodilator_multiplier(self, pre_dil_pvr: float) -> float:
+        """Combined pulmonary vasodilator multiplier evaluated on pre-vasodilator PVR tone."""
+        dil = 1.0
+        if self._mil_pvr_factor != 1.0:
+            dil *= self._mil_pvr_factor
+        if self._dobu_pvr_factor != 1.0:
+            dil *= self._dobu_pvr_factor
+        if self._ntg_pvr_factor != 1.0:
+            dil *= self._ntg_pvr_factor
+        if self._nicardipine_pvr_drop > 0.0 or self._clevidipine_pvr_drop > 0.0:
+            # Nicardipine and clevidipine share vascular L-type Ca2+ channels and reduce
+            # PVR more strongly when pulmonary vascular tone is elevated (Aroney 1989;
+            # Bernard 1992; Vincent 1997; Kieler-Jensen 2000).
+            tone_excess = clamp01((pre_dil_pvr - 1.0) / 0.50)
+            nic_pvr_d = self._nicardipine_pvr_drop * (0.35 + 0.65 * tone_excess)
+            clev_pvr_d = self._clevidipine_pvr_drop * (0.55 + 0.45 * tone_excess)
+            dhp_pvr_cap = 0.22 + 0.13 * tone_excess
+            dhp_pvr_drop = bounded_saturation_pool(dhp_pvr_cap, nic_pvr_d, clev_pvr_d)
+            dil *= max(0.65, 1.0 - dhp_pvr_drop)
+        if self._adenosine_pvr_factor != 1.0:
+            dil *= self._adenosine_pvr_factor
+        return dil
+
+    def _calc_base_pvr_pre_dil(self, pao2: float, peep_cmH2O: float | None = None) -> float:
+        """Structural, hypoxic, PEEP, embolic, protamine, OLV, pneumoperitoneum, and prone PVR before vasodilators."""
+        cfg = self.config
+        chronic_pvr = self._chronic_pvr_baseline()
+        pvr_factor = chronic_pvr
         if pao2 < cfg.pvr_o2_threshold:
             denom = max(1.0, cfg.pvr_o2_threshold - cfg.pvr_o2_floor)
             frac = clamp01((cfg.pvr_o2_threshold - pao2) / denom)
@@ -1812,66 +1898,56 @@ class HemodynamicModel:
             pvr_factor *= self._olv_pvr_factor
         if self._pneumo_pvr_factor != 1.0:
             pvr_factor *= self._pneumo_pvr_factor
-        if self._mil_pvr_factor != 1.0:
-            pvr_factor *= self._mil_pvr_factor
-        if self._dobu_pvr_factor != 1.0:
-            pvr_factor *= self._dobu_pvr_factor
-        if self._ntg_pvr_factor != 1.0:
-            pvr_factor *= self._ntg_pvr_factor
-        if self._nicardipine_pvr_drop > 0.0 or self._clevidipine_pvr_drop > 0.0:
-            # Nicardipine and clevidipine share vascular L-type Ca2+ channels and reduce
-            # PVR more strongly when pulmonary vascular tone is elevated (Aroney 1989;
-            # Bernard 1992; Vincent 1997; Kieler-Jensen 2000).
-            tone_excess = clamp01((pvr_factor - 1.0) / 0.50)
-            nic_pvr_d = self._nicardipine_pvr_drop * (0.35 + 0.65 * tone_excess)
-            clev_pvr_d = self._clevidipine_pvr_drop * (0.55 + 0.45 * tone_excess)
-            dhp_pvr_cap = 0.22 + 0.13 * tone_excess
-            dhp_pvr_drop = nic_pvr_d + clev_pvr_d - (nic_pvr_d * clev_pvr_d) / dhp_pvr_cap
-            pvr_factor *= max(0.65, 1.0 - dhp_pvr_drop)
-        if self._adenosine_pvr_factor != 1.0:
-            pvr_factor *= self._adenosine_pvr_factor
-        if self._prone_level > 0.0 and pvr_factor > 1.35:
-            # Vieillard-Baron 2007: prone dorsal recruitment unloads elevated PVR/RV afterload.
-            pvr_factor *= 1.0 - 0.18 * self._prone_level * clamp01((pvr_factor - 1.35) / 1.0)
+        if self._prone_level > 0.0:
+            # Vieillard-Baron 2007: prone dorsal recruitment unloads acute elevated PVR/RV afterload,
+            # normalized against chronic PH/COPD remodeling so normal-lung chronic PH does not drop.
+            acute_ratio = pvr_factor / max(1.0, chronic_pvr)
+            if acute_ratio > 1.35:
+                pvr_factor = max(
+                    chronic_pvr,
+                    pvr_factor * (1.0 - 0.18 * self._prone_level * clamp01((acute_ratio - 1.35) / 1.0)),
+                )
         return pvr_factor
+
+    def _calc_base_pvr_factor(
+        self,
+        pao2: float,
+        peep_cmH2O: float | None = None,
+        *,
+        pre_dil: float | None = None,
+    ) -> float:
+        """Structural, hypoxic, PEEP, embolic, protamine, pneumoperitoneum, and inodilator PVR multiplier."""
+        base_pre = self._calc_base_pvr_pre_dil(pao2, peep_cmH2O) if pre_dil is None else pre_dil
+        capped_pre_dil = min(base_pre, self._pvr_upper_cap())
+        return max(0.2, capped_pre_dil * self._pulmonary_vasodilator_multiplier(capped_pre_dil))
 
     def _calc_pvr_factor(
         self,
         pao2: float,
         peep_cmH2O: float | None = None,
         *,
-        base_pvr_factor: float | None = None,
+        base_pre_dil: float | None = None,
     ) -> float:
         """PVR multiplier from structural/crisis load plus PaCO2, N2O, ketamine, alpha-1 pressor, and dexmedetomidine vasomotor tone."""
-        cfg = self.config
-        pvr_factor = (
-            self._calc_base_pvr_factor(pao2, peep_cmH2O)
-            if base_pvr_factor is None
-            else base_pvr_factor
-        )
+        pre_dil = self._calc_base_pvr_pre_dil(pao2, peep_cmH2O) if base_pre_dil is None else base_pre_dil
         # Vasomotor PVR modifiers act on recruitable/muscular pulmonary vessels;
         # under extreme fixed mechanical embolism, fractional vasomotor modulation tapers modestly.
         mech_open = 1.0 / (1.0 + 0.15 * max(0.0, self._embolic_pvr_factor - 1.0))
         if self._co2_pvr_factor != 1.0:
-            pvr_factor *= 1.0 + (self._co2_pvr_factor - 1.0) * mech_open
+            pre_dil *= 1.0 + (self._co2_pvr_factor - 1.0) * mech_open
         if self._n2o_pvr_factor != 1.0:
-            pvr_factor *= 1.0 + (self._n2o_pvr_factor - 1.0) * mech_open
+            pre_dil *= 1.0 + (self._n2o_pvr_factor - 1.0) * mech_open
         if self._ketamine_pvr_factor != 1.0:
-            pvr_factor *= 1.0 + (self._ketamine_pvr_factor - 1.0) * mech_open
+            pre_dil *= 1.0 + (self._ketamine_pvr_factor - 1.0) * mech_open
         if self._alpha_pvr_factor != 1.0:
-            pvr_factor *= 1.0 + (self._alpha_pvr_factor - 1.0) * mech_open
+            pre_dil *= 1.0 + (self._alpha_pvr_factor - 1.0) * mech_open
         if self._dex_pvr_factor != 1.0:
-            pvr_factor *= 1.0 + (self._dex_pvr_factor - 1.0) * mech_open
-        base_pvr_cap = (
-            self._ph_base_pvr_factor * (1.0 + 0.45 * self.patient.copd_severity) * 2.5
-            if self._pulmonary_hypertension
-            else cfg.pvr_max_factor
-        )
-        max_pvr = max(
-            base_pvr_cap,
-            base_pvr_cap + (6.0 - cfg.pvr_max_factor) * clamp01((self._protamine_pvr_factor - 1.1) / 0.5),
-            base_pvr_cap + (15.0 - cfg.pvr_max_factor) * clamp01((self._embolic_pvr_factor - 1.1) / 0.5),
-        )
+            pre_dil *= 1.0 + (self._dex_pvr_factor - 1.0) * mech_open
+        # Cap pre-vasodilator vasoconstrictor load before applying pulmonary vasodilators so
+        # rescue milrinone/NTG/DHP remain responsive when structural+vasomotor load exceeds max_pvr.
+        max_pvr = self._pvr_upper_cap()
+        capped_pre_dil = min(pre_dil, max_pvr)
+        pvr_factor = capped_pre_dil * self._pulmonary_vasodilator_multiplier(capped_pre_dil)
         return clamp(pvr_factor, 0.2, max_pvr)
 
     @property
@@ -2380,8 +2456,9 @@ class HemodynamicModel:
                 decay_tau = 15.0 if self._compressions else 20.0
                 self._pulmonary_congestion_ml *= math.exp(-dt / decay_tau)
 
-        base_pvr_factor = self._calc_base_pvr_factor(pao2, peep_cmH2O)
-        pvr_factor = self._calc_pvr_factor(pao2, peep_cmH2O, base_pvr_factor=base_pvr_factor)
+        base_pre_dil = self._calc_base_pvr_pre_dil(pao2, peep_cmH2O)
+        base_pvr_factor = self._calc_base_pvr_factor(pao2, peep_cmH2O, pre_dil=base_pre_dil)
+        pvr_factor = self._calc_pvr_factor(pao2, peep_cmH2O, base_pre_dil=base_pre_dil)
         congestion_lap = self._pulmonary_congestion_ml / 10.0
         rv_backpressure_factor = (
             1.0 / (1.0 + 0.14 * (congestion_lap - 2.0) ** 1.25)
@@ -2557,6 +2634,12 @@ class HemodynamicModel:
         self._last_rap = rap
         self._last_pvr = cfg.pvr_wood_baseline * pvr_factor
         self._last_eff_pvr = eff_pvr_for_flow
+        self._last_ph_rel_pvr = (
+            eff_pvr_for_flow / self._ph_base_pvr_factor
+            if self._pulmonary_hypertension
+            else eff_pvr_for_flow
+        )
+        self._last_rv_overload_keep = rv_overload_keep
         self._last_starling_keep = starling_keep
         post_ref_norm = max(0.1, self._pulm_reference_factor)
         rv_beating = rhythm_beating and not self._cardioplegia_arrest
@@ -2870,6 +2953,7 @@ class HemodynamicModel:
             vaso_sv_factor > 1.10
             or hr > 130.0
             or raw_co > 1.15 * self.base_co_l_min
+            or self._tamponade_p_peri > 4.0
         ):
             hyperdynamic_gate = clamp01((vaso_sv_factor - 1.10) / 0.20)
             hr_vr_gate = clamp01((hr - 130.0) / 35.0)
@@ -2879,8 +2963,9 @@ class HemodynamicModel:
                 * (1.0 + 0.35 * max(0.0, tpr_ratio_vr - 1.0))
             )
             vr_headroom = 1.0 + 0.45 * clamp01(1.15 - tpr_ratio_vr)
+            tamp_mcfp_add, vr_floor_rap = self._tamponade_vr_terms()
             ref_scale = 1.0 / max(0.55, self._pulm_reference_factor)
-            eff_mcfp = self._effective_mcfp(self._last_mcfp)
+            eff_mcfp = max(0.0, self._effective_mcfp(self._last_mcfp) + tamp_mcfp_add - vr_floor_rap)
             max_vr_co = max(
                 0.0,
                 eff_mcfp
@@ -2910,21 +2995,33 @@ class HemodynamicModel:
             high_co_gate = clamp01(
                 (sv * hr / 1000.0 - 1.15 * self.base_co_l_min) / max(0.2, 0.35 * self.base_co_l_min)
             )
-            vr_any_svr_gate = max(hyperdynamic_gate, hr_vr_gate, high_co_gate)
-            abs_vr_sv_cap = 1.15 * vr_sv_cap
+            tamp_vr_gate = clamp01((self._tamponade_p_peri - 4.0) / 4.0)
+            vr_any_svr_gate = max(hyperdynamic_gate, hr_vr_gate, high_co_gate, tamp_vr_gate)
+            abs_vr_sv_cap = (1.02 if self._tamponade_p_peri > 4.0 else 1.15) * vr_sv_cap
             if vr_any_svr_gate > 0.0 and sv > abs_vr_sv_cap:
                 soft_margin = 0.08 * abs_vr_sv_cap
                 capped = abs_vr_sv_cap + soft_margin * math.tanh((sv - abs_vr_sv_cap) / max(1e-6, soft_margin))
                 sv += vr_any_svr_gate * (capped - sv)
-        # Under severe acute pulmonary vascular obstruction (massive PE, Type III protamine)
-        # or chronic pulmonary hypertension, LV output cannot exceed pulmonary venous inflow
-        # from the afterload-limited RV.
+        # Under severe acute pulmonary obstruction (massive PE, Type III protamine),
+        # decompensated PH crisis/RV ischemia, or pericardial tamponade, LV output cannot
+        # exceed venous/pulmonary inflow from the afterload- or compression-limited RV.
+        # Compensated chronic PH at baseline/unloaded PVR (ph_rel_pvr <= 1.35) is not
+        # hard-clamped so inodilators and inopressors can augment forward output.
         acute_pvr = max(self._embolic_pvr_factor, self._protamine_pvr_factor)
-        if (acute_pvr > 1.50 or self._last_eff_pvr > 2.80) and self._last_lv_inflow >= 0.0:
-            pvr_blend = max(
-                clamp01((acute_pvr - 1.50) / 1.00),
-                clamp01((self._last_eff_pvr - 2.80) / 1.00),
-            )
+        pvr_excess_blend = (
+            clamp01((self._last_ph_rel_pvr - 1.35) / 0.85)
+            if self._pulmonary_hypertension
+            else clamp01((self._last_eff_pvr - 2.80) / 1.00)
+        )
+        tamp_inflow_blend = clamp01((self._tamponade_p_peri - 4.0) / 4.0)
+        inflow_blend = max(
+            clamp01((acute_pvr - 1.50) / 1.00),
+            pvr_excess_blend,
+            clamp01(self._rv_ischemia / 0.45),
+            clamp01((1.0 - self._last_rv_overload_keep) / 0.10),
+            tamp_inflow_blend,
+        )
+        if inflow_blend > 0.0 and self._last_lv_inflow >= 0.0:
             inflow_cap = 1.02 * self._last_lv_inflow
             curr_co = sv * hr / 1000.0
             if curr_co > inflow_cap:
@@ -2934,7 +3031,7 @@ class HemodynamicModel:
                     if inflow_cap <= 0.0
                     else inflow_cap + margin * math.tanh((curr_co - inflow_cap) / max(1e-6, margin))
                 )
-                sv += pvr_blend * (capped_co * 1000.0 / hr - sv)
+                sv += inflow_blend * (capped_co * 1000.0 / hr - sv)
         return sv
 
     def _coronary_sv_keep(self) -> float:
@@ -3115,12 +3212,20 @@ class HemodynamicModel:
             pneumo_tpr_add = baseline_vasc_tpr * (pneumo_eff_svr - 1.0)
         else:
             pneumo_tpr_add = 0.0
-        vasc_pre_rescue = max(
-            self._tpr_floor,
-            endogenous_no_pneumo
-            + self.delta_tpr_vasopressors
-            + (eff_crisis_svr + eff_dist_svr) / 1000.0
-            + distributive_tpr_offset,
+        vaso_neg_tpr = min(0.0, self.delta_tpr_vasopressors)
+        vaso_pos_tpr = max(0.0, self.delta_tpr_vasopressors)
+        stim_tpr_delta = (eff_crisis_svr + eff_dist_svr) / 1000.0
+        stim_neg_tpr = min(0.0, stim_tpr_delta)
+        stim_pos_tpr = max(0.0, stim_tpr_delta)
+        # Floor vasodilatory tone before adding positive pressor rescue so severe
+        # anaphylaxis + ACEi/BB does not bury rescue vasopressors inside _tpr_floor.
+        vasc_pre_rescue = (
+            max(
+                self._tpr_floor,
+                endogenous_no_pneumo + distributive_tpr_offset + vaso_neg_tpr + stim_neg_tpr,
+            )
+            + vaso_pos_tpr
+            + stim_pos_tpr
         )
         eff_tpr = max(
             self._tpr_floor,
@@ -3176,7 +3281,10 @@ class HemodynamicModel:
             or current_sv * current_hr / 1000.0 > 1.15 * self.base_co_l_min
             or self._embolic_pvr_factor > 1.50
             or self._protamine_pvr_factor > 1.50
-            or self._last_eff_pvr > 2.80
+            or (self._last_ph_rel_pvr > 1.35 if self._pulmonary_hypertension else self._last_eff_pvr > 2.80)
+            or self._rv_ischemia > 0.0
+            or self._last_rv_overload_keep < 1.0
+            or self._tamponade_p_peri > 4.0
         ):
             current_sv = self._cap_sv_by_venous_return(
                 current_sv, eff_tpr, current_hr, self.vasopressor_sv_factor,
@@ -4451,10 +4559,10 @@ class HemodynamicModel:
             self._clevidipine_pvr_drop = 0.0
             clev_hpv_inhib = 0.0
         if nic_hill > 0.0 or clev_hill > 0.0:
-            dhp_svr_drop = nic_svr_drop + clev_svr_drop - (nic_svr_drop * clev_svr_drop) / 0.60
+            dhp_svr_drop = bounded_saturation_pool(0.60, nic_svr_drop, clev_svr_drop)
             dhp_svr_factor = max(0.35, 1.0 - dhp_svr_drop)
-            dhp_hpv_inhib = nic_hpv_inhib + clev_hpv_inhib - (nic_hpv_inhib * clev_hpv_inhib) / 0.68
-            self._microvascular_coronary_dilation = nic_hill + clev_hill - nic_hill * clev_hill
+            dhp_hpv_inhib = bounded_saturation_pool(0.68, nic_hpv_inhib, clev_hpv_inhib)
+            self._microvascular_coronary_dilation = bounded_saturation_pool(1.0, nic_hill, clev_hill)
         else:
             dhp_svr_factor = 1.0
             dhp_hpv_inhib = 0.0
@@ -4691,7 +4799,16 @@ class HemodynamicModel:
             # central sympatholysis when opioid anesthesia leaves sympathetic tone intact;
             # established propofol, sevoflurane, remimazolam, or dexmedetomidine already
             # withdraws that tone on the shared central arterial pool.
-            midaz_op_overlap = clamp01(primary_arterial_symp + 0.70 * remim_symp + 0.85 * dex_symp)
+            bdz_op_overlap_pool = (
+                primary_arterial_symp + 0.70 * (midaz_symp + remim_symp) + 0.85 * dex_symp
+                if (midaz_cv_occ > 0.0 or remim_cv_occ > 0.0)
+                else 0.0
+            )
+            midaz_op_overlap = (
+                clamp01(bdz_op_overlap_pool - 0.70 * midaz_symp)
+                if midaz_cv_occ > 0.0
+                else 0.0
+            )
             midaz_high_opioid_keep = 1.0 - 0.75 * midaz_op_overlap
             self._midaz_high_opioid_pooling = (
                 cfg.midazolam_venous_scale
@@ -4884,7 +5001,7 @@ class HemodynamicModel:
                 # Dexmedetomidine pre-treatment shares central sympatholysis and suppresses
                 # the vagolytic HR rise (Wei 2023).
                 remim_symp_tpr = cfg.remimazolam_symp_tpr * remim_cv_occ * viability
-                remim_op_overlap = clamp01(primary_arterial_symp + 0.70 * midaz_symp + 0.85 * dex_symp)
+                remim_op_overlap = clamp01(bdz_op_overlap_pool - 0.70 * remim_symp)
                 remim_extra_tpr = (
                     cfg.remimazolam_direct_tpr
                     + cfg.remimazolam_opioid_tpr * opioid_remim * (1.0 - 0.75 * remim_op_overlap) * viability
@@ -4910,13 +5027,7 @@ class HemodynamicModel:
                 # central sympathetic arterial tone, so co-administration saturates monotonically
                 # on a shared pool while preserving exact single-drug responses (Wei 2023;
                 # Wilder-Smith 2001; Talke 2003; Talke and Stapelfeldt 2006).
-                symp_pool_cap = 0.62
-                adj_symp_tpr = symp_pool_cap * (
-                    1.0
-                    - (1.0 - min(symp_pool_cap, midaz_symp_tpr) / symp_pool_cap)
-                    * (1.0 - min(symp_pool_cap, remim_symp_tpr) / symp_pool_cap)
-                    * (1.0 - min(symp_pool_cap, dex_symp_tpr) / symp_pool_cap)
-                )
+                adj_symp_tpr = bounded_saturation_pool(0.62, midaz_symp_tpr, remim_symp_tpr, dex_symp_tpr)
                 adj_symp_drop = adj_symp_tpr * self._sympathetic_gain * (1.0 - primary_arterial_symp)
                 tpr_floor = max(0.30, min(0.50 - 0.20 * midaz_cv_occ, 0.50 - 0.10 * remim_cv_occ))
                 self._drug_tpr *= max(tpr_floor, 1.0 - adj_symp_drop - midaz_extra_tpr - remim_extra_tpr)
@@ -5127,10 +5238,10 @@ class HemodynamicModel:
                     + 0.35 * clamp01(ce_mil / 150.0)
                     + 0.25 * clamp01(furo_venous_eff)
                 )
+                # _reflex_alpha_tone already includes (1 - _neuraxial_symp_vasc_block).
                 self._tamponade_venous_keep = clamp01(
                     self._reflex_alpha_tone
                     * viability
-                    * (1.0 - self._neuraxial_symp_vasc_block)
                     * (1.0 - 0.70 * tamp_veno_dil)
                 )
             else:
@@ -5672,19 +5783,31 @@ class HemodynamicModel:
             )
             self._alpha_pvr_factor = 1.0 + min(0.80 if self._pulmonary_hypertension else 0.45, alpha_pvr_excess)
             # Track estimated mPAP and RV coronary perfusion (ischemia onset below MAP - mPAP 30 mmHg;
-            # Pilkington 2015; Arrigo 2024; McGlothlin 2022) in chronic pulmonary hypertension.
-            # On VA-ECMO/CPB, RV outflow can continue into the PA even if aortic valve closes.
+            # Pilkington 2015; Arrigo 2024; McGlothlin 2022; canine acute RV hypertension in Vlahakes 1981,
+            # Brooks 1971). On VA-ECMO/CPB, RV outflow can continue into the PA even if aortic valve closes.
             lap_base = max(self._last_lap_tm, self._effective_lap())
             q_pa = (
                 max(0.0, self._last_pulmonary_flow, self._last_rv_co)
                 if self._ecmo_arterial_flow_l_min > 0.0
                 else max(0.0, self._last_pulmonary_flow)
             )
-            mpap_now = max(lap_base, lap_base + q_pa * self._last_pvr)
+            mpap_now = self._estimate_mpap_mmhg(lap_base, q_pa, self._last_rap)
             self._last_mpap_mmhg = mpap_now
-            if self._pulmonary_hypertension and sub_dt > 0.0:
+            rv_afterload_isch_gate = (
+                1.0
+                if self._pulmonary_hypertension
+                else clamp01((max(self._embolic_pvr_factor, self._protamine_pvr_factor, self._last_eff_pvr) - 2.2) / 1.8)
+            )
+            if (rv_afterload_isch_gate > 0.0 or self._rv_ischemia > 0.0) and sub_dt > 0.0:
                 rv_perf_margin = map_prev - mpap_now
-                rv_isch_target = clamp01((30.0 - rv_perf_margin) / 26.0) if rv_perf_margin < 30.0 else 0.0
+                # Chronic hypertrophied RV requires higher coronary driving margin (~30 mmHg;
+                # Pilkington 2015) than acute unhypertrophied RV (~24 mmHg; canine Vlahakes 1981).
+                rv_perf_thresh = 30.0 if self._pulmonary_hypertension else 24.0
+                rv_isch_target = (
+                    rv_afterload_isch_gate * clamp01((rv_perf_thresh - rv_perf_margin) / 26.0)
+                    if rv_perf_margin < rv_perf_thresh
+                    else 0.0
+                )
                 if rv_isch_target != self._rv_ischemia:
                     rv_tau = 45.0 if rv_isch_target > self._rv_ischemia else 30.0
                     self._rv_ischemia += (rv_isch_target - self._rv_ischemia) * -math.expm1(-sub_dt / rv_tau)
@@ -5758,7 +5881,7 @@ class HemodynamicModel:
             ortho_svr_add = self._position_svr_add(alpha_occ=alpha_occ, viability=viability)
             if self._tamponade_symp_tone > 0.0:
                 # Compensatory alpha-adrenergic SVR surge and tachycardia in cardiac tamponade
-                # (canine Cogswell 1986; Fowler 1988); blunted by sympatholytic induction or vasodilators,
+                # (canine Cogswell 1986, Fowler 1988); blunted by sympatholytic induction or vasodilators,
                 # preserved by ketamine, and washing out slowly after drainage (rebound HTN).
                 tamp_anest_keep = 1.0 - 0.75 * clamp01(
                     max(anesthetic_depth, 0.70 * midaz_symp, 0.65 * remim_symp, 0.70 * dex_symp)
@@ -6188,7 +6311,7 @@ class HemodynamicModel:
                     )
                     delta_ml = target_ml - self._vasodil_refill_ml
                     if delta_ml > 0.0:
-                        interstitial_avail_ml = max(0.0, (self.fluids.interstitial_l - 6.0) * 1000.0)
+                        interstitial_avail_ml = max(0.0, (self.systemic_interstitial_l - 6.0) * 1000.0)
                         delta_ml = min(delta_ml, interstitial_avail_ml)
                     elif delta_ml < 0.0:
                         max_rem = min(
@@ -6419,13 +6542,19 @@ class HemodynamicModel:
         )
         vr_flow_init /= self._position_rvr_factor()
         vr_rap_init = self.config.rap_baseline * min(1.0, self._last_mcfp / self.mcfp_0)
-        self._pulm_flow_factor, eff_pvr_init, rap_tm_init, rap_init, _, _ = (
+        self._pulm_flow_factor, eff_pvr_init, rap_tm_init, rap_init, rv_overload_init, _ = (
             self._calc_rv_pulmonary_outflow(
                 vr_flow_init, vr_rap_init, self._last_mcfp, pit_init,
                 self.f_preload_pit, pvr_factor, base_pvr_init, clamp(init_sv_factor, 0.7, 1.5),
             )
         )
         self._last_eff_pvr = eff_pvr_init
+        self._last_ph_rel_pvr = (
+            eff_pvr_init / self._ph_base_pvr_factor
+            if self._pulmonary_hypertension
+            else eff_pvr_init
+        )
+        self._last_rv_overload_keep = rv_overload_init
         self._last_starling_keep = starling_keep_init
         self._last_venous_preload = self._pulm_flow_factor / self._pulm_reference_factor * self._position_preload
         f_preload = self._last_venous_preload * self.f_preload_pit
@@ -6445,10 +6574,8 @@ class HemodynamicModel:
         self._last_rap = rap_init
         self._last_pvr = self.config.pvr_wood_baseline * pvr_factor
         lap_base_init = max(last_lap_tm, last_lap)
-        self._last_mpap_mmhg = max(
-            lap_base_init,
-            lap_base_init + max(0.0, self.base_co_l_min * self._pulm_flow_factor / max(0.1, self._pulm_reference_factor)) * self._last_pvr,
-        )
+        q_pa_init = max(0.0, self.base_co_l_min * self._pulm_flow_factor / max(0.1, self._pulm_reference_factor))
+        self._last_mpap_mmhg = self._estimate_mpap_mmhg(lap_base_init, q_pa_init, rap_init)
         lap_factor = (
             1.0 - 0.22 * clamp01((last_lap_tm - 30.0) / 18.0)
             if self.patient.heart_failure != "none" and last_lap_tm > 30.0

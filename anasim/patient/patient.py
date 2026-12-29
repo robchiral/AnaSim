@@ -24,6 +24,7 @@ from .domain import (
     RENAL_FUNCTION_RANGE,
     WEIGHT_RANGE_KG,
     bounded_number,
+    janmahasatian_ffm,
 )
 from .variability import TYPICAL, PatientVariability
 
@@ -143,7 +144,11 @@ class Patient:
                 "creatinine_clearance_ml_min", self.creatinine_clearance_ml_min,
                 *CREATININE_CLEARANCE_RANGE_ML_MIN, unit="mL/min",
             )
-            normal_crcl = self._baseline_creatinine_clearance() * self.pregnancy.filtration
+            normal_crcl = (
+                self._baseline_creatinine_clearance()
+                * ((self.lean_weight_kg() / 70.0) ** 0.75)
+                * self.pregnancy.filtration
+            )
             lo, hi = RENAL_FUNCTION_RANGE
             inferred = min(hi, max(lo, self.creatinine_clearance_ml_min / normal_crcl))
             if self.renal_function == 1.0:
@@ -215,6 +220,20 @@ class Patient:
     def predicted_body_weight(self) -> float:
         """Devine predicted body weight (kg), which tracks lung size."""
         return (50.0 if self.sex == "male" else 45.5) + 0.91 * (self.height - 152.4)
+
+    def lean_weight_kg(self) -> float:
+        """Lean-scaled equivalent body weight (kg) from Janmahasatian FFM (Ingrande and Lemmens 2010).
+
+        Equals actual weight when BMI <= 27 kg/m^2; above BMI 27 adds only the
+        excess Janmahasatian fat-free mass above the BMI 27 reference weight.
+        """
+        ref_w = 27.0 * (self.height / 100.0) ** 2
+        if self.weight <= ref_w:
+            return self.weight
+        male = self.sex == "male"
+        ref_ffm = janmahasatian_ffm(ref_w, self.height, male)
+        actual_ffm = janmahasatian_ffm(self.weight, self.height, male)
+        return ref_w + max(0.0, actual_ffm - ref_ffm)
 
     @staticmethod
     def bmr_age_factor(age: float) -> float:

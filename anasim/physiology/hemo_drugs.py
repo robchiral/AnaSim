@@ -62,20 +62,51 @@ def saturate_total_pressor_svr(factor: float, knee: float = 3.10, cap: float = 4
 
 def combine_positive_gains(gains: tuple[float, ...], exponent: float) -> float:
     """Sub-additive L_p combination of nonnegative gains preserving single-agent exactness."""
-    pos: list[float] = []
+    if len(gains) == 2:
+        a, b = gains
+        if a == math.inf or b == math.inf:
+            return math.inf
+        a_pos = a > 0.0
+        b_pos = b > 0.0
+        if not a_pos:
+            return b if b_pos else 0.0
+        if not b_pos:
+            return a
+        if math.isnan(exponent) or exponent <= 1.0:
+            return a + b
+        scale = a if a >= b else b
+        if math.isinf(exponent):
+            return scale
+        other = b if a >= b else a
+        return scale * ((1.0 + (other / scale) ** exponent) ** (1.0 / exponent))
+    count = 0
+    first = 0.0
+    peak = 0.0
+    total = 0.0
     for g in gains:
         if g == math.inf:
             return math.inf
         if g > 0.0:
-            pos.append(g)
-    if not pos:
+            count += 1
+            if count == 1:
+                first = g
+                peak = g
+            elif g > peak:
+                peak = g
+            total += g
+    if count == 0:
         return 0.0
-    if len(pos) == 1 or math.isnan(exponent) or exponent <= 1.0:
-        return sum(pos)
-    scale = max(pos)
+    if count == 1:
+        return first
+    if math.isnan(exponent) or exponent <= 1.0:
+        return total
     if math.isinf(exponent):
-        return scale
-    return scale * (sum((g / scale) ** exponent for g in pos) ** (1.0 / exponent))
+        return peak
+    acc = 0.0
+    for g in gains:
+        if g > 0.0:
+            acc += (g / peak) ** exponent
+    return peak * (acc ** (1.0 / exponent))
 
 
 def combine_saturating_gains(gains: tuple[float, ...], scale: float) -> float:
@@ -519,6 +550,26 @@ def _no_receptor_blockade(age_chronotropy: float) -> ReceptorBlockade:
     )
 
 
+CHRONIC_BETA1_DR_ADD = 2.2
+CHRONIC_BETA2_DR_ADD = 0.35
+
+
+def compute_beta2_dose_ratio(
+    cfg: HemodynamicConfig,
+    *,
+    esmolol_ce: float = 0.0,
+    labetalol_ce: float = 0.0,
+    chronic_beta_blocker: bool = False,
+) -> float:
+    """Competitive beta-2 antagonist dose ratio (1 + chronic + esmolol + labetalol)."""
+    dr = 1.0 + CHRONIC_BETA2_DR_ADD if chronic_beta_blocker else 1.0
+    if esmolol_ce > 0.0:
+        dr += cfg.esmolol_beta2_selectivity * (esmolol_ce / cfg.esmolol_kb)
+    if labetalol_ce > 0.0:
+        dr += labetalol_ce / cfg.labetalol_kb_beta
+    return dr
+
+
 def compute_receptor_blockade(
     cfg: HemodynamicConfig,
     ce_esmolol: float,
@@ -597,8 +648,8 @@ def compute_receptor_blockade(
     # competitive beta1 DR ~3.2 (~69% occupancy) and modest beta2 DR ~1.35 (Metra 2002;
     # Lowes 2001; Pontén 1983; Stone 1988). Chronic unheld ACEi/ARB right-shifts alpha1
     # pressor potency ~2.4x (Licker 1996) while sparing vasopressin V1.
-    chronic_b1_add = 2.2 if chronic_beta_blocker else 0.0
-    chronic_b2_add = 0.35 if chronic_beta_blocker else 0.0
+    chronic_b1_add = CHRONIC_BETA1_DR_ADD if chronic_beta_blocker else 0.0
+    chronic_b2_add = CHRONIC_BETA2_DR_ADD if chronic_beta_blocker else 0.0
     if ce_esmolol > 0.0 or ce_labetalol > 0.0 or chronic_beta_blocker:
         esmolol_beta = ce_esmolol / cfg.esmolol_kb
         labetalol_beta = ce_labetalol / cfg.labetalol_kb_beta

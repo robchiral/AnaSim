@@ -107,6 +107,7 @@ class ThermalModel:
         """Reset transient thermal redistribution, shivering, fluid/EC heat, and shell state."""
         self.redistributed_heat_j = 0.0  # Core heat moved to the periphery
         self.depth_index = 0.0
+        self.metabolic_depth_index = 0.0
         self.shiver_level = 0.0
         self.metabolic_factor = 1.0
         self.extra_heat_w = 0.0
@@ -306,6 +307,7 @@ class ThermalModel:
         safe_shiver = clamp01(shiver_level)
         depth_index = safe_mac + safe_prop / tuning.depth_propofol_scale
         met_depth = safe_mac + safe_met_prop / tuning.metabolic_propofol_scale
+        self.metabolic_depth_index = met_depth
         metabolic_factor = TEMP_METABOLIC_COEFFICIENT ** (37.0 - safe_temp) if safe_temp != 37.0 else 1.0
         metabolic_factor *= 1.0 - tuning.metabolic_reduction_max * clamp01(met_depth)
         dex_safe = clamp_finite(ce_dex, 0.0, 1e6, 0.0)
@@ -657,20 +659,24 @@ class ThermalModel:
             ec_sub_j = ec_heat_j / n_sub
             base_cond = self.awake_conductance + (self._anesthetized_conductance - self.awake_conductance) * redist_depth
             t_cur = float(temp_c)
-            for _ in range(n_sub):
-                cond_cur = base_cond
-                if thermo_scale > 0.0 and t_cur < vasoconst_threshold:
-                    vc_cur = (
-                        clamp01(vasoconst_threshold - t_cur)
-                        * cold_vasoparesis(t_cur)
-                        * viability
-                        * perf_w
-                        * (1.0 - nx_vc_block)
-                    )
-                    cond_cur += (self._plateau_conductance - cond_cur) * vc_cur
-                cond_eff_cur = self._plateau_conductance + circ * (cond_cur - self._plateau_conductance)
+            for sub_idx in range(n_sub):
+                if sub_idx == 0:
+                    cond_eff_cur = conductance
+                    sw_cur = sweating_w
+                else:
+                    cond_cur = base_cond
+                    if thermo_scale > 0.0 and t_cur < vasoconst_threshold:
+                        vc_cur = (
+                            clamp01(vasoconst_threshold - t_cur)
+                            * cold_vasoparesis(t_cur)
+                            * viability
+                            * perf_w
+                            * (1.0 - nx_vc_block)
+                        )
+                        cond_cur += (self._plateau_conductance - cond_cur) * vc_cur
+                    cond_eff_cur = self._plateau_conductance + circ * (cond_cur - self._plateau_conductance)
+                    sw_cur = sweat_slope * (t_cur - sweat_threshold) if (sweat_slope > 0.0 and t_cur > sweat_threshold) else 0.0
                 hl_cur = cond_eff_cur * exposed_fraction * (t_cur - tuning.ambient_temp_c)
-                sw_cur = sweat_slope * (t_cur - sweat_threshold) if (sweat_slope > 0.0 and t_cur > sweat_threshold) else 0.0
                 net_cur = (
                     production
                     + extracorporeal_heat_w

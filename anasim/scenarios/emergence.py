@@ -12,11 +12,14 @@ from anasim.core.action_log import (
     ACTION_TCI_TARGET,
     ACTION_VAPORIZER,
 )
+from anasim.core.clinical_actions import developing_neuromuscular_block
 from anasim.core.monitors import display_int
 from anasim.core.projection import (
     assisted_positive_pressure,
     effective_mask_seal,
     loss_of_response,
+    skeletal_muscle_n2o_mac,
+    skeletal_muscle_sevo_mac,
     sync_pk_state,
 )
 from anasim.core.state import AirwayType
@@ -47,7 +50,7 @@ from .base import (
 # Rocuronium 0.6 mg/kg at induction leaves a TOF count of 2 at the start.
 # Sevoflurane potentiates rocuronium and slows recovery (Kleijn 2011; Lowry 1998).
 ROCURONIUM_DOSE_MG_KG = 0.6
-ROCURONIUM_MINUTES = {"balanced": 38, "tiva": 30}
+ROCURONIUM_MINUTES = {"balanced": 40, "tiva": 30}
 
 
 def _prepare_emergence(maint_type: Literal["balanced", "tiva"], minutes: int):
@@ -72,7 +75,7 @@ def _prepare_emergence(maint_type: Literal["balanced", "tiva"], minutes: int):
             preroll_scenario(engine, 480.0, dt=5.0, settle_s=15.0, sample_interval_s=10.0)
 
         roc, tof = engine.pk["roc"], engine.tof_pd
-        mac_sevo, mac_n2o = engine.pk_sevo.state.mac, engine.pk_n2o.state.mac
+        mac_sevo, mac_n2o = skeletal_muscle_sevo_mac(engine), skeletal_muscle_n2o_mac(engine)
         roc.state.c1 += ROCURONIUM_DOSE_MG_KG * rocuronium_adjusted_weight(engine.patient) / roc.v1
         for _ in range(minutes * 12):
             roc.step(5.0, 0.0)
@@ -208,6 +211,8 @@ def _check_block_recovery(engine, *, require_recent: bool) -> tuple[bool, str]:
         return False, f"Measured TOF count: {reading.count}/4; assess reversal"
     if not math.isfinite(reading.ratio) or reading.ratio < 90.0:
         return False, f"Measured TOF ratio: {format_unmet_int(reading.ratio, low=90.0)}%/90%+; assess reversal"
+    if developing_neuromuscular_block(engine):
+        return False, "Neuromuscular blockade is developing; wait for recovery and re-measure TOF"
     label, response = neuromuscular_response(engine)
     if not math.isfinite(response) or response < 90.0:
         return False, f"{label}: {format_unmet_int(response, low=90.0)}%/90%+; assess reversal"

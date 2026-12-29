@@ -734,6 +734,7 @@ def test_flumazenil_unmasks_midazolam_suppressed_last_convulsions(engine_factory
     assert last_eng.state.convulsions and last_eng.state.seizure_activity > 0.5
 
 
+@pytest.mark.invariant
 def test_renal_impairment_slows_magnesium_clearance_without_sid_shift(engine_factory, advance_time):
     """Renal impairment slows MgSO4 clearance while electroneutral MgSO4 preserves arterial pH."""
     norm = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True, renal_function=1.0)
@@ -1031,6 +1032,7 @@ def test_two_site_la_protein_binding_matches_human_serum_ph_and_saturation():
     assert t_acid.seizure_activity > t_norm.seizure_activity + 0.35
 
 
+@pytest.mark.invariant
 def test_flumazenil_alone_does_not_suppress_active_last_seizures(engine_factory, advance_time):
     """Flumazenil alone during active LAST neither suppresses seizures nor deepens coma."""
     base = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=3), start=True)
@@ -1284,6 +1286,11 @@ def test_last_toxicity_washout_snaps_to_exact_zero():
     assert tox.contractility_loss == 0.0
     assert tox.last_severity == 0.0
 
+    tox.lipid_ml = 5e-5
+    tox.lipid_effect = 5e-6
+    tox.step_lipid(10.0, circulation=1.0)
+    assert tox.lipid_ml == 0.0 and tox.lipid_effect == 0.0
+
 
 @pytest.mark.clinical
 def test_hiller_2009_french_2011_last_epi_threshold_lipophilic_extraction_and_lipid_overload():
@@ -1313,12 +1320,12 @@ def test_guay_2009_methemoglobin_high_dose_methylene_blue_oxidation():
     ther = MethemoglobinModel(weight_kg=70.0)
     over = MethemoglobinModel(weight_kg=70.0)
     ther.record_methylene_blue_dose(140.0)  # 2 mg/kg (therapeutic)
-    over.record_methylene_blue_dose(600.0)  # 8.6 mg/kg (>7 mg/kg ceiling)
-    for _ in range(30):
-        ther.step(10.0, methylene_blue_ce=1.2)
-        over.step(10.0, methylene_blue_ce=4.0)
+    over.record_methylene_blue_dose(700.0)  # 10 mg/kg (>7 mg/kg ceiling)
+    for _ in range(120):
+        ther.step(60.0, methylene_blue_ce=1.2)
+        over.step(60.0, methylene_blue_ce=4.0)
     assert ther.methb_fraction == pytest.approx(0.0, abs=1e-6)
-    assert over.methb_fraction > 0.02
+    assert 0.08 < over.methb_fraction < 0.35
 
 
 @pytest.mark.clinical
@@ -1401,11 +1408,14 @@ def test_mixed_last_non_lidocaine_conduction_block_matches_bupivacaine_under_dom
 
 
 @pytest.mark.invariant
-def test_post_onset_propofol_into_last_cv_collapse_flags_violation_unlike_preexisting_tiva(
+def test_propofol_into_last_cv_collapse_flags_violation_for_continued_but_not_stopped_or_low_tci(
     engine_factory, advance_time,
 ):
-    """Propofol infusion or TCI ordered during LAST seizure and left running into CV collapse
-    flags _last_propofol_cv_violation, while pre-existing steady-state TIVA propofol does not."""
+    """High-dose propofol (manual or TCI, newly ordered or pre-existing) delivered during LAST CV
+    collapse flags _last_propofol_cv_violation, whereas stopping pre-existing TIVA before CV
+    compromise or using a low TCI target (despite transient loading rate) does not."""
+    from anasim.core.clinical_actions import _large_propofol_infusing_in_last
+
     eng_inf = engine_factory(
         config=SimulationConfig(mode="awake", dt=2.0, tci_enabled=True, rng_seed=7),
         start=True,
@@ -1416,6 +1426,7 @@ def test_post_onset_propofol_into_last_cv_collapse_flags_violation_unlike_preexi
     assert eng_inf.toxicity.conduction_block < 0.15 and eng_inf.toxicity.contractility_loss < 0.15
 
     eng_tci = copy.deepcopy(eng_inf)
+    eng_low_tci = copy.deepcopy(eng_inf)
     eng_inf.set_drug_rate("propofol", 100.0)
     assert eng_inf._last_propofol_cv_violation is False
     advance_time(eng_inf, 15.0, dt=5.0, monitors=False)
@@ -1428,14 +1439,30 @@ def test_post_onset_propofol_into_last_cv_collapse_flags_violation_unlike_preexi
     assert eng_tci.toxicity.conduction_block >= 0.15 or eng_tci.toxicity.contractility_loss >= 0.15
     assert eng_tci._last_propofol_cv_violation is True
 
-    eng_ss = engine_factory(
+    # Low propofol TCI target (0.5 ug/mL) must not trigger CV violation during transient loading rate.
+    advance_time(eng_low_tci, 15.0, dt=5.0, monitors=False)
+    assert eng_low_tci.toxicity.conduction_block >= 0.15 or eng_low_tci.toxicity.contractility_loss >= 0.15
+    eng_low_tci.set_drug_target("propofol", 0.5)
+    assert _large_propofol_infusing_in_last(eng_low_tci) is False
+    advance_time(eng_low_tci, 2.0, dt=0.5, monitors=False)
+    assert eng_low_tci._last_propofol_cv_violation is False
+
+    # Pre-existing high-dose TIVA left running into CV collapse flags violation; stopping beforehand avoids it.
+    eng_ss_cont = engine_factory(
         config=SimulationConfig(mode="steady_state", maint_type="tiva", tci_enabled=True, dt=2.0, rng_seed=7),
         start=True,
     )
-    eng_ss.trigger_last_crisis("bupivacaine", 95.0)
-    advance_time(eng_ss, 20.0, dt=5.0, monitors=False)
-    assert eng_ss.toxicity.conduction_block >= 0.15 or eng_ss.toxicity.contractility_loss >= 0.15
-    assert eng_ss._last_propofol_cv_violation is False
+    eng_ss_stop = copy.deepcopy(eng_ss_cont)
+    eng_ss_cont.trigger_last_crisis("bupivacaine", 95.0)
+    advance_time(eng_ss_cont, 20.0, dt=5.0, monitors=False)
+    assert eng_ss_cont.toxicity.conduction_block >= 0.15 or eng_ss_cont.toxicity.contractility_loss >= 0.15
+    assert eng_ss_cont._last_propofol_cv_violation is True
+
+    eng_ss_stop.trigger_last_crisis("bupivacaine", 95.0)
+    eng_ss_stop.set_drug_target("propofol", 0.0)
+    advance_time(eng_ss_stop, 20.0, dt=5.0, monitors=False)
+    assert eng_ss_stop.toxicity.conduction_block >= 0.15 or eng_ss_stop.toxicity.contractility_loss >= 0.15
+    assert eng_ss_stop._last_propofol_cv_violation is False
 
 
 @pytest.mark.clinical
@@ -1503,3 +1530,42 @@ def test_lipid_emulsion_vascular_tone_accelerates_map_ahead_of_co_recovery(engin
     st_inf = lip.hemo.step(1.0, 3.0, 2.0, 0.0, -2.0, 40.0, 95.0, lipid_svr_factor=float("inf"))
     assert st_nan.map > 0.0 and st_inf.map > 0.0
     assert lip.hemo._lipid_svr_factor <= 1.35
+
+
+@pytest.mark.invariant
+def test_stop_last_crisis_preserves_preexisting_hfref_congestion_and_baroreflex(
+    engine_factory, advance_time,
+):
+    """Stopping LAST leaves pulmonary congestion and baroreflex to recover via hemodynamic
+    kinetics, preserving both pre-existing and newly acquired concurrent HFrEF congestion."""
+    hf_ctrl = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=98),
+        start=True,
+        heart_failure="hfref",
+    )
+    hf_last = copy.deepcopy(hf_ctrl)
+
+    # Volume-loaded HFrEF developing congestion over 60 s during concurrent non-arresting LAST.
+    hf_ctrl.fluid_infusion_rate_ml_min = 1200.0
+    hf_last.fluid_infusion_rate_ml_min = 1200.0
+    hf_ctrl.give_fluid(1200.0)
+    hf_last.give_fluid(1200.0)
+    hf_last.trigger_last_crisis("bupivacaine", 60.0)
+    advance_time(hf_ctrl, 60.0, dt=1.0, monitors=False)
+    advance_time(hf_last, 60.0, dt=1.0, monitors=False)
+    cong_ctrl = hf_ctrl.hemo._pulmonary_congestion_ml
+    cong_with_last = hf_last.hemo._pulmonary_congestion_ml
+    assert cong_ctrl > 20.0 and cong_with_last > 20.0
+
+    baro_hr_before = hf_last.hemo.smoothed_baro_hr
+    baro_vasc_before = hf_last.hemo.smoothed_baro_vasc
+    hf_last.stop_last_crisis()
+    # Stopping LAST does not wipe concurrent HFrEF congestion or baroreflex state.
+    assert hf_last.hemo._pulmonary_congestion_ml == pytest.approx(cong_with_last, abs=1e-6)
+    assert hf_last.hemo.smoothed_baro_hr == pytest.approx(baro_hr_before, abs=1e-6)
+    assert hf_last.hemo.smoothed_baro_vasc == pytest.approx(baro_vasc_before, abs=1e-6)
+
+    # Dynamic hemodynamic recovery converges back toward the no-LAST HFrEF trajectory.
+    advance_time(hf_ctrl, 60.0, dt=1.0, monitors=False)
+    advance_time(hf_last, 60.0, dt=1.0, monitors=False)
+    assert abs(hf_last.hemo._pulmonary_congestion_ml - hf_ctrl.hemo._pulmonary_congestion_ml) < 10.0

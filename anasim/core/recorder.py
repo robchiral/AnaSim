@@ -36,7 +36,7 @@ _DICT_COLUMN_INDICES = tuple(
 del _DEFAULT_STATE
 
 # Device, crisis, and intervention telemetry read selectively from engine subsystems
-# during recording so SimulationState stays lean on the 20 ms simulation hot path.
+# during recording so SimulationState stays lean on the simulation hot path.
 EXTRA_ENGINE_FIELD_NAMES: tuple[str, ...] = (
     "shock_energy_j",
     "pacing_route",

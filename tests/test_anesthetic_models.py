@@ -515,8 +515,9 @@ def test_doufas_2004_propofol_clinical_response_site_scaling():
 
 
 @pytest.mark.invariant
-def test_pd_drug_equivalents_handle_non_finite_inputs():
-    """Hypnotic/opioid equivalents and cardiovascular response fractions stay finite for NaN and +/-inf."""
+def test_pd_drug_equivalents_handle_non_finite_and_extreme_inputs():
+    """Hypnotic/opioid equivalents and cardiovascular response fractions stay finite for NaN/inf
+    and stay finite and monotone up to 1e308."""
     from anasim.patient.pd.anesthesia import (
         ClinicalResponseModel,
         hypnotic_equivalent,
@@ -535,6 +536,37 @@ def test_pd_drug_equivalents_handle_non_finite_inputs():
     assert crm.loss_of_response(0.0, math.inf) > 0.99
     p_inf, h_inf = crm.cardiovascular_response_fractions(math.inf, 0.0, intensity=1.25)
     assert 0.0 <= p_inf <= 1.0 and 0.0 <= h_inf <= 1.0
+
+    h_max = hypnotic_equivalent(1e308, 1e308, 1e308, 100.0, age_factor=1e308, mac_sevo=1e308)
+    assert math.isfinite(h_max) and h_max > 0.0
+    assert (
+        hypnotic_equivalent(0.0, 0.0, 0.0, 100.0)
+        < hypnotic_equivalent(5.0, 0.0, 0.0, 100.0)
+        < hypnotic_equivalent(1e308, 0.0, 0.0, 100.0)
+        == pytest.approx(hypnotic_equivalent(math.inf, 0.0, 0.0, 100.0))
+    )
+    assert (
+        hypnotic_equivalent(0.0, 0.0, 0.0, 100.0)
+        < hypnotic_equivalent(0.0, 1.0, 0.0, 100.0)
+        < hypnotic_equivalent(0.0, 1e308, 0.0, 100.0)
+    )
+    assert (
+        hypnotic_equivalent(0.0, 0.0, 0.0, 100.0)
+        < hypnotic_equivalent(0.0, 0.0, 50.0, 100.0)
+        < hypnotic_equivalent(0.0, 0.0, 1e308, 100.0)
+    )
+
+    op_max = opioid_equivalent(1e308, 1e308, 1e308, 1e308)
+    assert math.isfinite(op_max) and op_max > 0.0
+    for low, hi in (
+        ((5.0, 0.0, 0.0, 0.0), (1e308, 0.0, 0.0, 0.0)),
+        ((0.0, 5.0, 0.0, 0.0), (0.0, 1e308, 0.0, 0.0)),
+        ((0.0, 0.0, 50.0, 0.0), (0.0, 0.0, 1e308, 0.0)),
+        ((0.0, 0.0, 0.0, 15.0), (0.0, 0.0, 0.0, 1e308)),
+    ):
+        v_low = opioid_equivalent(*low)
+        v_hi = opioid_equivalent(*hi)
+        assert math.isfinite(v_hi) and 0.0 < v_low < v_hi
 
 
 @pytest.mark.invariant

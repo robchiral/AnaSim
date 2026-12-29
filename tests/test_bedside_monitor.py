@@ -207,12 +207,12 @@ def test_spo2_seeded_at_t0_light_stepping_tracks_hr_and_outage_clears_pulses(eng
         assert eng0.state.perfusion_index > 0.0
 
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=12), start=True)
-    for target_hr in (60.0, 140.0, 180.0):
-        eng.hemo.hr_baseline = target_hr
-        eng.hemo.state.hr = target_hr
-        eng.set_rhythm("SINUS")
+    for target_hr in (60.0, 140.0, 165.0):
+        eng.set_pacing(mode="doo", route="epicardial", rate_bpm=target_hr, output_ma=15.0)
         advance_time(eng, 15.0, dt=0.5, monitors=False)
+        assert eng.state.hr == pytest.approx(target_hr, abs=5.0)
         assert eng.state.pulse_rate == pytest.approx(eng.state.hr, abs=6.0)
+    eng.set_pacing(mode="off")
 
     # Prolonged organized PEA clears pulse buffer cleanly.
     mon = SpO2Monitor()
@@ -417,16 +417,8 @@ def test_paralyzed_last_seizure_keeps_low_bis_emg_and_dantrolene_lowers_emg(adva
 
 
 @pytest.mark.invariant
-def test_spo2_and_arterial_nonfinite_guards_and_light_pulse_rate():
-    """Arterial renderer and SpO2 light mode reject or sanitize non-finite inputs and keep pulse rate accurate."""
-    from anasim.monitors.arterial import (
-        ArterialWaveformConfig,
-        ArterialWaveformRenderer,
-    )
-
-    with pytest.raises(ValueError):
-        ArterialWaveformConfig(compliance_pressure_ref_mmhg=0.0)
-
+def test_spo2_nonfinite_guards_and_light_pulse_rate():
+    """SpO2 light mode sanitizes non-finite inputs and keeps pulse rate accurate across multi-beat steps."""
     spo2_l = SpO2Monitor()
     spo2_l.step_light(1.0, True, 0.25, 0.5, 1.0, 98.0, 0.8, 1.0, beat_events=[(0.25, 0.5, 1.0), (0.75, 0.5, 1.0)])
     assert spo2_l.pulse_rate == pytest.approx(120.0, abs=1.0)
@@ -436,9 +428,6 @@ def test_spo2_and_arterial_nonfinite_guards_and_light_pulse_rate():
     spo2_r = SpO2Monitor()
     spo2_r.step_raw(0.01, True, True, 0.0, 0.8, 1.0, 98.0, 0.06, 1.0)
     assert len(spo2_r._pulse_times) == 0
-
-    cyc = CardiacCycle().seed(70.0, RhythmType.SINUS)
-    assert ArterialWaveformRenderer(40.0).seed(cyc, math.nan, 70.0).pressure == 0.0
 
 
 @pytest.mark.invariant

@@ -141,7 +141,7 @@ def get_param_scalar(key: str, override: dict[str, Any] | None = None) -> float:
     cfg = HemodynamicConfig()
     if key == "prop_cv_half_time_base":
         ht = ov.get("prop_cv_half_time_by_age", cfg.prop_cv_half_time_by_age)
-        # Scale factor relative to default age-50 half-time (10.5 min)
+        # Age-50 cardiovascular equilibration half-time (min); scaled against the 10.5 min prior in vector_to_override().
         return float(ht[1][1])
     if key == "prop_cv_half_time_elderly":
         ht = ov.get("prop_cv_half_time_by_age", cfg.prop_cv_half_time_by_age)
@@ -641,7 +641,7 @@ def _solve_gn_subproblem(
         (-2.0 * m, 2.0 * m, 2.0),                                 # 0: tiva_overall_map
         (-2.0 * m, 2.0 * m, 2.0),                                 # 1: tiva_untreated_map
         (-2.0 * m, 2.0 * m, 2.0),                                 # 2: tiva_hr_3_10m
-        (frozen_peak_hr - 0.5 * m, None, 1.0),                    # 3: tiva_peak_hr >= -8.18
+        (frozen_peak_hr - 0.5 * m, None, 1.0),                    # 3: tiva_peak_hr (non-regression vs frozen_peak_hr)
         (-2.5 * m, 2.5 * m, 2.5),                                 # 4: tiva_pre_intub_hr
         (-2.0 * m, 2.0 * m, 2.0),                                 # 5: prop_hr_bias
         (-2.5 * m, 2.5 * m, 2.5),                                 # 6: sevo_ind_map

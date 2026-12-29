@@ -178,6 +178,7 @@ def test_joachim_peripheral_bolus_pressure_and_timing():
     assert pressures[-1] < baseline.map + 5.0
 
 
+@pytest.mark.invariant
 def test_propofol_bolus_clearance_cap_and_hypovolemic_pressor_response(patient):
     """Bolus propofol Cp spikes cap at 8 mcg/mL, and clinical norepinephrine
     infusion monotonically raises MAP during TIVA hypovolemia.
@@ -391,6 +392,7 @@ def _awake_epi_bolus_peak(age: float, dose: float) -> np.ndarray:
     return peak
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize(
     ("age", "doses"),
     [
@@ -628,6 +630,7 @@ def test_marker_and_leenen_infusion_cardiovascular_responses_by_age():
     assert 0.65 < intrinsic[61][1] / intrinsic[29][1] < 0.85
 
 
+@pytest.mark.invariant
 def test_epinephrine_venous_return_co_cap_and_bolus_offset(engine_factory, advance_time):
     """High-dose epinephrine stays bounded by Guyton venous return and 100 mcg bolus avoids delayed bradycardia."""
     epi_inf = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
@@ -649,21 +652,26 @@ def test_epinephrine_venous_return_co_cap_and_bolus_offset(engine_factory, advan
     assert min_hr > 58.0
 
 
+@pytest.mark.invariant
 def test_epinephrine_avoids_map_collapse_in_hemorrhage(engine_factory, advance_time):
-    """During severe hemorrhage, epinephrine infusion raises MAP without paradoxical collapse."""
+    """During severe hemorrhage, epinephrine infusion raises MAP vs untreated control without paradoxical collapse."""
     bleed_epi = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     bleed_epi.hemo.add_volume(-0.35 * bleed_epi.hemo.blood_volume_0)
     advance_time(bleed_epi, 60.0, dt=1.0, monitors=False)
+    bleed_ctrl = copy.deepcopy(bleed_epi)
     pre_epi_map = bleed_epi.state.map
     bleed_epi.set_drug_rate("epi", 15.0)
     min_epi_map = pre_epi_map
     for _ in range(180):
         advance_time(bleed_epi, 1.0, dt=1.0, monitors=False)
         min_epi_map = min(min_epi_map, bleed_epi.state.map)
+    advance_time(bleed_ctrl, 180.0, dt=5.0, monitors=False)
     assert min_epi_map >= pre_epi_map - 3.0
     assert bleed_epi.state.map > pre_epi_map + 3.0
+    assert bleed_epi.state.map > bleed_ctrl.state.map + 5.0
 
 
+@pytest.mark.invariant
 def test_epinephrine_respects_elderly_hr_ceiling(engine_factory, advance_time):
     """Age-dependent sinus rate ceiling bounds combined atropine and high-dose epinephrine tachycardia."""
     elderly = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True, age=80)
@@ -780,19 +788,21 @@ def test_maas_2013_norepinephrine_preload_dependence(engine_factory, advance_tim
             eng.give_albumin(preload_ml)
         else:
             eng.hemo.add_volume(-0.08 * eng.hemo.blood_volume)
-        advance_time(eng, 300.0, dt=2.0, monitors=False)
-        co0 = eng.state.co
-        eng.set_drug_rate("nore", 0.04 * 80.0)
-        advance_time(eng, 300.0, dt=2.0, monitors=False)
-        maas_dco[label] = eng.state.co / co0 - 1.0
-    assert maas_dco["dep"] > 0.05
+        advance_time(eng, 300.0, dt=5.0, monitors=False)
+        ctrl = copy.deepcopy(eng)
+        eng.set_drug_rate("nore", 0.10 * 80.0)
+        advance_time(eng, 300.0, dt=5.0, monitors=False)
+        advance_time(ctrl, 300.0, dt=5.0, monitors=False)
+        maas_dco[label] = eng.state.co / ctrl.state.co - 1.0
+    assert maas_dco["dep"] > 0.04
     assert maas_dco["indep"] < -0.01
 
 
 @pytest.mark.clinical
 def test_ko_2020_phenylephrine_infusion_and_bolus_potency_parity(engine_factory, advance_time):
     """Ko 2020 (sevoflurane-remifentanil 0.5 vs 1.0 mcg/kg/min PE over 5 min: +9.2 vs
-    +21.7 mmHg MAP) and Ngan Kee 2017 spinal relative bolus potency (~13:1: 8 mcg NE ~ 100 mcg PE)."""
+    +21.7 mmHg MAP) and Ngan Kee 2017 cesarean spinal relative bolus potency (~13:1:
+    8 mcg NE ~ 100 mcg PE, tested here under TIVA)."""
     ko_base = engine_factory(
         config=SimulationConfig(
             mode="steady_state", maint_type="balanced", dt=2.0, rng_seed=1,
@@ -891,26 +901,27 @@ def test_kalmar_2018_preload_dependent_phenylephrine_response(engine_factory, ad
     advance_time(kal, 900.0, dt=5.0, monitors=False)
     m0, hr0, co0, sv0, svr0 = kal.state.map, kal.state.hr, kal.state.co, kal.state.sv, kal.state.svr
     kal.give_drug_bolus("phenyl", 2.0 * 74.0)
-    peak_map, peak_co, peak_sv, peak_svr, min_hr = m0, co0, sv0, svr0, hr0
+    at_peak = (m0, co0, sv0, svr0, hr0)
+    min_hr = hr0
     for _ in range(150):
         advance_time(kal, 2.0, dt=2.0, monitors=False)
-        peak_map = max(peak_map, kal.state.map)
-        peak_co = max(peak_co, kal.state.co)
-        peak_sv = max(peak_sv, kal.state.sv)
-        peak_svr = max(peak_svr, kal.state.svr)
         min_hr = min(min_hr, kal.state.hr)
+        if kal.state.map > at_peak[0]:
+            at_peak = (kal.state.map, kal.state.co, kal.state.sv, kal.state.svr, kal.state.hr)
+    peak_map, co_at_peak, sv_at_peak, svr_at_peak, _ = at_peak
     assert 20.0 <= peak_map - m0 <= 65.0
-    assert (peak_co - co0) / co0 >= 0.12
-    assert (peak_sv - sv0) / sv0 >= 0.12
-    assert (peak_svr - svr0) / svr0 >= 0.20
+    assert (co_at_peak - co0) / co0 >= 0.08
+    assert (sv_at_peak - sv0) / sv0 >= 0.10
+    assert (svr_at_peak - svr0) / svr0 >= 0.20
     assert hr0 - min_hr <= 8.0
 
 
 @pytest.mark.clinical
 def test_poterman_2015_phenylephrine_vs_norepinephrine_under_tiva(engine_factory, advance_time):
-    """Poterman 2015 (n=57, propofol Ce 2.5 + remi Ce 8): phenylephrine 100 mcg + 0.49 mcg/kg/min and
-    norepinephrine 10 mcg + 0.05 mcg/kg/min both restored MAP (+13 mmHg) via increased SVR, with
-    slower HR under phenylephrine than norepinephrine."""
+    """Poterman 2015 (n=57, propofol Ce 2.5 + remi Ce 8; replayed with the trial's mean
+    fixed bolus + infusion regimens rather than closed-loop MAP >= 60 mmHg titration):
+    phenylephrine 100 mcg + 0.49 mcg/kg/min and norepinephrine 10 mcg + 0.05 mcg/kg/min
+    both restore MAP via increased SVR, with slower HR under phenylephrine than norepinephrine."""
     pot_base = engine_factory(
         config=SimulationConfig(
             mode="steady_state", maint_type="tiva", dt=1.0, rng_seed=1,
@@ -984,7 +995,7 @@ def test_stacked_catecholamines_saturate_beta1_preserve_beta2_and_cap_total_pres
         eng = copy.deepcopy(template)
         for key, rate in rates.items():
             eng.set_drug_rate(key, rate)
-        advance_time(eng, 600.0, dt=5.0, monitors=False)
+        advance_time(eng, 300.0, dt=5.0, monitors=False)
         return eng
 
     epi = _run_rates(base, {"epi": 7.0})

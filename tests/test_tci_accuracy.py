@@ -364,6 +364,7 @@ class TestEngineTCI:
         assert ctrl_eng.pump_pk["fentanyl"].state.c1 == 0.0
         assert ctrl_eng.pump_pk["fentanyl"].k10 == pytest.approx(k10_ref, rel=1e-9)
 
+    @pytest.mark.invariant
     def test_manual_tiva_steady_state_holds_propofol_ce(self, engine_factory, advance_time):
         """Manual TIVA steady-state startup holds propofol Ce across 30 min."""
         manual_tiva = engine_factory(
@@ -380,8 +381,6 @@ class TestEngineTCI:
 @pytest.mark.invariant
 def test_controller_rebuilds_on_pk_drift_and_rejects_nan_target(patient):
     """TCIController tracks target on fractional intervals, rejects NaN atomically, and rebuilds on PK/temp drift."""
-    import math
-
     pk_prop = PropofolPKEleveld(patient)
     ctrl = TCIController(pk_prop, target_compartment="effect_site", sampling_time=0.35, control_time=1.05)
     peak = 0.0

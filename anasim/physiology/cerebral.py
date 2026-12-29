@@ -252,7 +252,7 @@ class CerebralModel:
     @staticmethod
     def _co2_narcosis_targets(pa_co2: float, ph: float, temp_c: float) -> tuple[float, float]:
         """Return (narcosis_target, medullary_resp_depression_target) from in-vivo PaCO2 and pH."""
-        # temperature_pco2_scale(temp_c) < 1 for temp_c < 37 C, so pa_co2 <= 60 never triggers narcosis.
+        # temperature_pco2_scale(temp_c) < 1 for temp_c < 37 °C, so pa_co2 <= 60 never triggers narcosis.
         if pa_co2 <= 60.0:
             return 0.0, 0.0
         if temp_c < 37.0:

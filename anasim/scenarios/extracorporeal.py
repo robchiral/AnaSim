@@ -311,7 +311,7 @@ def _prepare_va_ecmo_harlequin(engine) -> None:
     va_flow = round(max(1.8, min(3.8, 0.55 * engine.hemo.base_co_l_min)), 2)
     engine.start_va_ecmo(
         blood_flow_l_min=va_flow,
-        sweep_gas_l_min=4.0,
+        sweep_gas_l_min=2.0,
         sweep_fio2=1.0,
         cannulation="peripheral_fem",
         prime_volume_ml=0.0,
@@ -364,7 +364,19 @@ def _require_upper_oxygenation(engine) -> tuple[bool, str]:
         if nonpulsatile_va:
             # High retrograde VA flow can close the aortic valve and flatten the pleth;
             # confirm upper-body oxygenation via a resulted post-adjustment right-radial ABG.
-            latest_rad = latest_blood_gas(engine, since=0.0, sites=("right_radial", "arterial"))
+            records = engine.actions.records
+            case_start = engine.actions._case_start_index
+            support_idx: int | None = None
+            since = 0.0
+            for idx in range(len(records) - 1, case_start - 1, -1):
+                rec = records[idx]
+                if rec.action == ACTION_EXTRACORPOREAL and rec.label in ("start_va_ecmo", "start_cpb"):
+                    support_idx = idx
+                    since = rec.time
+                    break
+            latest_rad = latest_blood_gas(
+                engine, since=since, since_action_index=support_idx, sites=("right_radial", "arterial"),
+            )
             if latest_rad is not None and latest_rad.ready_at <= engine.state.time + 1e-6 and latest_rad.sao2 >= 92.0 and engine.state.upper_sao2 >= 92.0:
                 spo2_ok = True
             elif latest_rad is not None and latest_rad.ready_at > engine.state.time + 1e-6:
@@ -515,7 +527,7 @@ def _require_rewarm_unclamp(engine) -> tuple[bool, str]:
             elif not st.aortic_cross_clamp:
                 msgs.append("Wait for cardioplegia washout")
         elif not st.aortic_cross_clamp:
-            rhythm = engine.hemo.rhythm_type
+            rhythm = engine.hemo.state.rhythm_type
             if rhythm in (RhythmType.VFIB, RhythmType.VTACH):
                 msgs.append("Defibrillate reperfusion VF/VT to restore organized rhythm")
             elif rhythm == RhythmType.ASYSTOLE and not engine.hemo.state.paced_capture:

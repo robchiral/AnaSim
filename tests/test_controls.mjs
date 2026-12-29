@@ -1414,17 +1414,38 @@ test("pending fluid and blood infusion counters and NIBP interval sync with cont
 
 test("venous pre-oxygenator blood gas switches labels and suppresses arterial gas flags", (t) => {
   const { controls, $ } = setupControls(t);
-  controls.bloodGases = [{
+  const baseAbg = {
+    ph: 7.40, pa_co2: 40, pao2: 100, hco3: 24.0, base_excess: 0.0, lactate: 1.0,
+    sodium: 140, potassium: 4.0, chloride: 103, ionized_calcium: 1.20, magnesium: 0.85,
+    glucose: 100, sao2: 98.5, methb_pct: 0.5, hb: 13.5, fio2: 0.50,
+  };
+  controls.bloodGases = [
+    { ...baseAbg, drawn_at: 10, ready_at: 20, site: "arterial" },
+    { ...baseAbg, drawn_at: 20, ready_at: 35, site: "arterial", pa_co2: 42 },
+  ];
+  controls.sync(makeState(), 25, false, {});
+  const tableBefore = $("abg-results").querySelector("table");
+  const headRowBefore = tableBefore.tHead.children[0];
+  assert.equal($("abg-title").textContent, "Arterial blood gas");
+  assert.deepEqual(headRowBefore.children.slice(2).map((th) => th.textContent), ["0:10"]);
+
+  // Second arterial ABG prepends incrementally in place (preserving header row identity).
+  controls.syncTick(36, false, {});
+  assert.equal($("abg-results").querySelector("table").tHead.children[0], headRowBefore);
+  assert.deepEqual(headRowBefore.children.slice(2).map((th) => th.textContent), ["0:20", "0:10"]);
+
+  // Adding a venous pre-oxygenator draw triggers a full layout rebuild switching labels and flags.
+  controls.bloodGases.push({
     drawn_at: 30, ready_at: 40, site: "pre_oxy", ph: 7.31, pa_co2: 49, pao2: 42,
     hco3: 24.0, base_excess: -1.0, lactate: 2.5, sodium: 140, potassium: 4.1,
     chloride: 103, ionized_calcium: 1.20, magnesium: 0.85, glucose: 165,
     sao2: 71.0, methb_pct: 0.5, hb: 13.5, fio2: 0.50,
-  }];
-  controls.shownBloodGases = null;
-  controls.time = 60;
-  controls.showBloodGases();
+  });
+  controls.syncTick(60, false, {});
   assert.equal($("abg-title").textContent, "Blood gas");
   const vTable = $("abg-results").querySelector("table");
+  assert.notEqual(vTable.tHead.children[0], headRowBefore);
+  assert.deepEqual(vTable.tHead.children[0].children.slice(2).map((th) => th.textContent), ["0:30 (Pre)", "0:20", "0:10"]);
   const vRows = new Map(vTable.tBodies[0].children.map((tr) => [tr.children[0].textContent, tr.children[2]]));
   assert.equal(vRows.get("PCO₂").className, "");
   assert.equal(vRows.get("PO₂").className, "");
@@ -1785,9 +1806,22 @@ test("Controls.syncTick advances streaming ROTEM until complete_at and keeps res
   controls.syncTick(2780, false, {});
   assert.equal(controls.resusWasUrgent, true);
   assert.equal(resus.open, false);
+
+  // Ending the session disables drug inputs even when drug rates are unchanged since the prior sync.
+  controls.sync(makeState(), 2782, false, {});
+  assert.equal(controls.drugs.propofol.rate.disabled, false);
+  controls.sync(makeState(), 2783, true, {});
+  assert.equal(controls.drugs.propofol.rate.disabled, true);
+  assert.equal(controls.drugs.nore.rate.disabled, true);
+
+  // Time rewind via sync() resets rotemCompleteCursor so streaming ROTEM resumes on syncTick.
+  controls.sync(makeState(), 120, false, {});
+  assert.match($("rotem-pending").textContent, /1:00 \/ 45:00/);
+  controls.syncTick(660, false, {});
+  assert.match($("rotem-pending").textContent, /10:00 \/ 45:00/);
 });
 
-test("practice cases disable #c-vent-drive, session end hides feedback while allowing dismiss_feedback, and freezeControls disables #run", async (t) => {
+test("practice cases disable #c-vent-drive and session end hides feedback while allowing dismiss_feedback", async (t) => {
   const { controls, $, sent } = setupControls(t, {
     info: { scenario: { name: "Induction", mode: "guided", total: 3 } },
   });
@@ -1795,13 +1829,18 @@ test("practice cases disable #c-vent-drive, session end hides feedback while all
   controls.sync(makeState({ gas_supply: { vent_drive_mode: "o2_only" } }), 1, false, {});
   assert.equal($("c-vent-drive").disabled, true);
 
-  // Ending the session hides #clinical-feedback and ignores late showClinicalFeedback calls.
+  // Ending the session hides #clinical-feedback, ignores late showClinicalFeedback and normal commands,
+  // but still allows dismiss_feedback.
   controls.showClinicalFeedback({ level: "warning", message: "Check ventilation." });
   assert.equal($("clinical-feedback").hidden, false);
   controls.sync(makeState({ clinical_feedback: { level: "warning", message: "Check ventilation." } }), 5, true, {});
   assert.equal($("clinical-feedback").hidden, true);
   controls.showClinicalFeedback({ level: "blocked", message: "Late feedback." });
   assert.equal($("clinical-feedback").hidden, true);
+  assert.equal(await controls.send("run", { running: true }), undefined);
+  assert.equal(sent.length, 0);
+  await $("clinical-feedback-dismiss").onclick();
+  assert.deepEqual(sent, [["dismiss_feedback", undefined]]);
 });
 
 test("focused select reverts on rejection, pace-route defers output cap, ASRA clears epidural draft, and ropivacaine offers 0.75%", async (t) => {
@@ -1886,30 +1925,20 @@ test("remimazolam, clevidipine, intraoperative position filtering, and arterial 
   assert.equal(posRow.parentElement?.id, "panel-machine");
   assert.notEqual(posRow.closest("fieldset"), $("c-airway").closest("fieldset"));
 
-  // All 7 positions stay available in canonical order across starting postures.
-  const ALL_POSITIONS = [
-    "supine", "left_lateral", "right_lateral", "trendelenburg",
-    "reverse_trendelenburg", "prone", "sitting",
-  ];
-  controls.sync(makeState({
-    position: "supine",
-    allowed_positions: ALL_POSITIONS,
-  }), 0);
+  // Full catalog positions stay in canonical order; restricted allowed_positions filters options and appends out-of-subset current position.
+  const ALL_POSITIONS = BASE_CONTROLS.allowed_positions;
+  assert.equal(ALL_POSITIONS.length, 7);
+  controls.sync(makeState({ position: "supine", allowed_positions: ALL_POSITIONS }), 0);
   assert.deepEqual($("c-position").children.map((opt) => opt.value), ALL_POSITIONS);
+  assert.equal($("c-position").value, "supine");
 
-  controls.sync(makeState({
-    position: "sitting",
-    allowed_positions: ALL_POSITIONS,
-  }), 0.5);
-  assert.deepEqual($("c-position").children.map((opt) => opt.value), ALL_POSITIONS);
-  assert.equal($("c-position").value, "sitting");
-
-  controls.sync(makeState({
-    position: "prone",
-    allowed_positions: ALL_POSITIONS,
-  }), 0.75);
-  assert.deepEqual($("c-position").children.map((opt) => opt.value), ALL_POSITIONS);
+  controls.sync(makeState({ position: "prone", allowed_positions: ["supine", "prone"] }), 0.5);
+  assert.deepEqual($("c-position").children.map((opt) => opt.value), ["supine", "prone"]);
   assert.equal($("c-position").value, "prone");
+
+  controls.sync(makeState({ position: "sitting", allowed_positions: ["supine", "prone"] }), 0.75);
+  assert.deepEqual($("c-position").children.map((opt) => opt.value), ["supine", "prone", "sitting"]);
+  assert.equal($("c-position").value, "sitting");
 
   const zeroRow = $("c-art-zero-row");
   const zeroSelect = $("c-art-zero");

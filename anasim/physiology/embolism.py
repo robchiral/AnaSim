@@ -35,7 +35,12 @@ VAE_ASPIRATE_FRACTION = 0.45  # Multiorifice right-atrial catheter range 30-60% 
 # (Mirski 2007 notes mixed/negative hemodynamic evidence in canine studies).
 VAE_DURANT_RELIEF_MULT = 0.78
 # Hydrostatic surgical-site-to-RA head pressure (mmHg) and entrainment ceiling by patient position
-# (sitting places cranial sinuses ~25-30 cm above RA; Black 1988; Mirski 2007).
+# (sitting places cranial sinuses ~25-30 cm above RA; Black 1988; Mirski 2007; Iwabuchi 1986).
+# In sitting craniotomy, jugular venous collapse creates a Starling-resistor waterfall that
+# decouples dural sinus pressure from downstream RAP/PEEP <=15 cmH2O (human RCT Giebler 1998;
+# canine head-elevation break pressure ~19-20 mmHg and post-break slope 0.73 in Toung 2000).
+SITTING_WATERFALL_BREAK_MMHG = 19.0
+SITTING_POST_BREAK_SLOPE = 0.73
 _POSITION_HEAD_PARAMS: dict[str, tuple[float, float]] = {
     "trendelenburg": (8.5, 1.25),
     "left_lateral": (11.0, 1.25),
@@ -91,7 +96,7 @@ class PulmonaryEmbolismModel:
 
     @property
     def vae_effective_ml(self) -> float:
-        """Effective intravascular gas volume after N2O bubble expansion (Munson and Merrick 1966)."""
+        """Effective intravascular gas volume after N2O bubble expansion (rabbit data in Munson and Merrick 1966)."""
         return self.vae_air_ml * self.vae_n2o_factor
 
     @property
@@ -304,7 +309,18 @@ class PulmonaryEmbolismModel:
             # abdominal veins, preventing IAP-elevated CVP from falsely suppressing laparoscopic VAE.
             pos_head_mmhg += 0.65 * iap_safe
             max_scale = max(max_scale, min(1.90, 1.0 + 0.06 * iap_safe))
-        entrainment_gradient_scale = clamp((pos_head_mmhg - eff_venous) / 8.0, 0.0, max_scale)
+        if self._last_position == "sitting" and iap_safe <= 0.0:
+            # Jugular collapse Starling resistor: downstream CVP/PEEP does not reduce sitting
+            # cranial venous air entrainment until RAP exceeds the hydrostatic waterfall break
+            # (human sitting PEEP 10 cmH2O null RCT Giebler 1998; Iwabuchi 1986; canine Toung 2000).
+            sit_excess = max(0.0, eff_venous - SITTING_WATERFALL_BREAK_MMHG)
+            entrainment_gradient_scale = clamp(
+                (max_scale * 8.0 - SITTING_POST_BREAK_SLOPE * sit_excess) / 8.0,
+                0.0,
+                max_scale,
+            )
+        else:
+            entrainment_gradient_scale = clamp((pos_head_mmhg - eff_venous) / 8.0, 0.0, max_scale)
         if not self._pending_thrombolysis:
             self._step_once(
                 dt,
@@ -464,7 +480,7 @@ class PulmonaryEmbolismModel:
         if self._pending_thrombolysis and pulm_circ > 0.0:
             self._activate_pending_thrombolysis(self._pe_est_threshold())
 
-        # Venous air embolism kinetics (Munson and Merrick 1966; Mirski 2007).
+        # Venous air embolism kinetics (rabbit N2O expansion in Munson and Merrick 1966; Mirski 2007).
         if self._pending_vae_bolus_ml > 0.0 and pulm_circ > 0.0:
             flush_bolus = self._pending_vae_bolus_ml * -math.expm1(-dt * pulm_circ / 5.0)
             self._pending_vae_bolus_ml = max(0.0, self._pending_vae_bolus_ml - flush_bolus)

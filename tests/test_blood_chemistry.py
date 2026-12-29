@@ -145,6 +145,7 @@ def test_mixing_preserves_buffer_base_and_co2_for_different_cell_compositions():
     )
 
 
+@pytest.mark.invariant
 def test_invalid_or_unsolvable_chemistry_is_rejected():
     with pytest.raises(ValueError, match="hematocrit"):
         BloodChemistry(hemoglobin_mmol_l=9.3, hematocrit=1.0)

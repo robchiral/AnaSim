@@ -5,18 +5,10 @@ import math
 from anasim.core.action_log import (
     ACTION_DRUG_BOLUS,
     ACTION_EVENT_START,
-    ACTION_EXTRACORPOREAL,
     ACTION_FLUID,
     ACTION_INFUSION_RATE,
     ACTION_LIPID_INFUSION,
-    ACTION_NEURAXIAL,
     ACTION_TCI_TARGET,
-)
-from anasim.core.clinical_actions import (
-    LAST_CONTRAINDICATED_DRUGS,
-    LAST_CONTRAINDICATED_INFUSIONS,
-    is_high_dose_epi_in_last,
-    is_large_propofol_in_last,
 )
 from anasim.core.monitors import display_int
 from anasim.core.projection import (
@@ -32,6 +24,7 @@ from .base import (
     ScenarioStep,
     action_taken_in_case,
     create_observe_step,
+    effective_assisted_ventilation,
     effective_sao2,
     format_unmet_int,
     full_cpb_bypass,
@@ -70,24 +63,70 @@ def _last_onset_reached(engine) -> bool:
     )
 
 
-def _remimazolam_tci_delivered(engine) -> bool:
+def _benzodiazepine_given(engine) -> bool:
     starts = engine.actions.since_case(ACTION_EVENT_START, labels=("last_crisis",))
     if not starts:
         return False
-    return engine.tci_delivered_since("remimazolam", starts[-1].time, min_target=0.3)
-
-
-def _benzodiazepine_given(engine) -> bool:
-    boluses = engine.actions.since_event("last_crisis", ACTION_DRUG_BOLUS, labels=("midazolam", "remimazolam"))
-    midaz_inf = engine.actions.since_event("last_crisis", ACTION_INFUSION_RATE, labels=("midazolam",))
-    remim_inf = engine.actions.since_event("last_crisis", ACTION_INFUSION_RATE, labels=("remimazolam",))
-    bolus_total = sum(r.amount for r in boluses if r.amount > 0.0)
-    return (
-        bolus_total >= 1.0
-        or infusion_delivered(midaz_inf, engine.state.time, 5.0)
-        or infusion_delivered(remim_inf, engine.state.time, 0.5)
-        or _remimazolam_tci_delivered(engine)
+    event_t = starts[-1].time
+    midaz_bolus = sum(
+        r.amount
+        for r in engine.actions.since_event("last_crisis", ACTION_DRUG_BOLUS, labels=("midazolam",))
+        if r.amount > 0.0
     )
+    midaz_inf_all = engine.infusion_delivered_amount_since("midazolam", event_t)
+    midaz_inf_qual = engine.infusion_delivered_amount_since("midazolam", event_t, min_user_rate=5.0)
+    if midaz_bolus + midaz_inf_all >= 1.0 - 1e-9 or engine.state.midazolam_ce >= 30.0:
+        return True
+    if midaz_inf_qual > 0.0:
+        midaz_rate_now = engine.infusion_rates.get("midazolam", 0.0)
+        if (
+            midaz_rate_now >= engine._min_internal_rate("midazolam", 5.0) - 1e-12
+            and any(
+                r.amount >= 5.0 - 1e-9
+                for r in engine.actions.since_event("last_crisis", ACTION_INFUSION_RATE, labels=("midazolam",))
+            )
+        ):
+            return True
+    remim_bolus = sum(
+        r.amount
+        for r in engine.actions.since_event("last_crisis", ACTION_DRUG_BOLUS, labels=("remimazolam",))
+        if r.amount > 0.0
+    )
+    remim_inf_all = engine.infusion_delivered_amount_since(
+        "remimazolam", event_t, include_tci=True, min_tci_target=1e-9,
+    )
+    remim_qual_delivered = (
+        engine.infusion_delivered_since("remimazolam", event_t, min_user_rate=0.5)
+        or engine.tci_delivered_since("remimazolam", event_t, min_target=0.3)
+    )
+    if (
+        remim_bolus >= 1.0 - 1e-9
+        or (remim_qual_delivered and remim_bolus + remim_inf_all >= 1.5 - 1e-9)
+        or engine.state.remimazolam_ce >= 0.25
+    ):
+        return True
+    if remim_qual_delivered:
+        remim_tci = engine.tci.get("remimazolam")
+        tci_active = (
+            remim_tci is not None
+            and remim_tci.target >= 0.3 - 1e-9
+            and any(
+                r.amount >= 0.3 - 1e-9
+                for r in engine.actions.since_event("last_crisis", ACTION_TCI_TARGET, labels=("remimazolam",))
+            )
+        )
+        man_active = (
+            remim_tci is None
+            and engine.infusion_rates.get("remimazolam", 0.0)
+            >= engine._min_internal_rate("remimazolam", 0.5) - 1e-12
+            and any(
+                r.amount >= 0.5 - 1e-9
+                for r in engine.actions.since_event("last_crisis", ACTION_INFUSION_RATE, labels=("remimazolam",))
+            )
+        )
+        if tci_active or man_active:
+            return True
+    return False
 
 
 def _seizures_controlled(engine) -> bool:
@@ -117,74 +156,13 @@ def _lipid_infusion_started(engine) -> bool:
 
 
 def _airway_supported(engine) -> bool:
-    if engine.state.esophageal_intubation:
-        return False
-    return circuit_connected(engine) and assisted_positive_pressure(engine)
+    return effective_assisted_ventilation(engine)
 
 
 def _contraindicated_drugs_avoided(engine) -> bool:
     if not action_taken_in_case(engine, ACTION_EVENT_START, "last_crisis"):
         return False
-    boluses = engine.actions.since_event(
-        "last_crisis", ACTION_DRUG_BOLUS,
-        labels=LAST_CONTRAINDICATED_DRUGS,
-    )
-    infusions = engine.actions.since_event(
-        "last_crisis", ACTION_INFUSION_RATE,
-        labels=LAST_CONTRAINDICATED_INFUSIONS,
-    )
-    neuraxial = engine.actions.since_event("last_crisis", ACTION_NEURAXIAL)
-    if any(r.amount > 0.0 for r in (*boluses, *infusions)):
-        return False
-    # Also reject pre-existing contraindicated infusions left running during LAST.
-    if any(
-        engine.infusion_rates.get(key, 0.0) > 1e-9
-        for key in LAST_CONTRAINDICATED_INFUSIONS
-    ):
-        return False
-    if engine.neuraxial.epidural_infusion_ml_hr > 1e-9:
-        return False
-    if any(
-        r.amount > 0.0 and r.label.startswith(("spinal:", "epidural_bolus:", "epidural_rate:"))
-        for r in neuraxial
-    ):
-        return False
-    cpg_post = engine.actions.since_event("last_crisis", ACTION_EXTRACORPOREAL)
-    if any(r.amount > 0.0 and r.label.startswith("cardioplegia_del_nido") for r in cpg_post):
-        return False
-    weight_kg = engine.patient.weight
-    epi_boluses = engine.actions.since_event("last_crisis", ACTION_DRUG_BOLUS, labels=("epi",))
-    if any(is_high_dose_epi_in_last(weight_kg, bolus_mcg=r.amount) for r in epi_boluses):
-        return False
-    epi_rates = engine.actions.since_event("last_crisis", ACTION_INFUSION_RATE, labels=("epi",))
-    if any(is_high_dose_epi_in_last(weight_kg, rate_mcg_min=r.amount) for r in epi_rates):
-        return False
-    if is_high_dose_epi_in_last(weight_kg, rate_mcg_min=engine.infusion_rates.get("epi", 0.0) * 60.0):
-        return False
-    if engine._last_propofol_cv_violation:
-        return False
-    if engine.toxicity.conduction_block >= 0.15 or engine.toxicity.contractility_loss >= 0.15:
-        prop_rate_s = engine.infusion_rates.get("propofol", 0.0)
-        prop_tci = engine.tci.get("propofol")
-        if prop_rate_s > 1e-9 or (prop_tci is not None and prop_tci.target > 1e-9):
-            post_prop = engine.actions.since_event(
-                "last_crisis", ACTION_INFUSION_RATE, ACTION_TCI_TARGET, labels=("propofol",),
-            )
-            if any(r.amount > 1e-9 for r in post_prop) and is_large_propofol_in_last(
-                engine,
-                rate_mcg_kg_min=(
-                    prop_rate_s * 60000.0 / max(1.0, float(weight_kg))
-                    if prop_rate_s > 1e-9
-                    else None
-                ),
-                target_ug_ml=(
-                    prop_tci.target
-                    if prop_tci is not None and prop_tci.target > 1e-9
-                    else None
-                ),
-            ):
-                return False
-    return True
+    return not (engine._last_contraindicated_violation or engine._last_propofol_cv_violation)
 
 
 def create_last_crisis() -> Scenario:
@@ -276,14 +254,28 @@ def create_last_crisis() -> Scenario:
         o2_ok, o2_msg = require_oxygen_flow(6.0)(engine)
         missing = []
         if not _airway_supported(engine):
-            missing.append("Assist ventilation (bag-mask, SGA, or tracheal tube on ventilator)")
+            if (
+                not engine.state.esophageal_intubation
+                and circuit_connected(engine)
+                and assisted_positive_pressure(engine)
+            ):
+                missing.append("Deliver effective assisted breaths (await completed breath and verify airway patency/seal)")
+            else:
+                missing.append("Assist ventilation (bag-mask, SGA, or tracheal tube on ventilator)")
         if not o2_ok:
             missing.append(o2_msg)
         return not missing, "; ".join(missing)
 
     def _ventilation_or_breathing(engine) -> bool:
-        return full_cpb_bypass(engine) or _airway_supported(engine) or (
-            not engine.resp.state.apnea and engine.resp.state.rr > 6.0
+        return (
+            full_cpb_bypass(engine)
+            or has_arterial_ecmo_support(engine)
+            or _airway_supported(engine)
+            or (
+                not engine.resp.state.apnea
+                and engine.resp.state.rr > 6.0
+                and engine.resp.state.va >= 1.2
+            )
         )
 
     def check_stable(engine) -> tuple[bool, str]:

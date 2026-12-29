@@ -51,7 +51,7 @@ from anasim.physiology.toxicity import (
 from .constants import CMH2O_TO_MMHG
 from .enums import PULSELESS_RHYTHMS, RhythmType
 from .state import AirwayType, SimulationState
-from .utils import clamp, clamp01, clamp_finite, hill_function
+from .utils import bounded_saturation_pool, clamp, clamp01, clamp_finite, hill_function
 
 _COMP_MEAN_FRAC = 2.0 * COMPRESSION_DUTY / math.pi
 
@@ -470,13 +470,323 @@ def naloxone_dose_ratio(engine: SimulationEngine) -> float:
     return 1.0 + nal_ce / NALOXONE_KB_NG_ML if nal_ce > 0.0 else 1.0
 
 
+@dataclass(slots=True)
+class HypnoticExposure:
+    """Shared hypnotic effect-site exposure snapshot for one PK/state point."""
+
+    key: tuple[float, ...]
+    prop_ce: float
+    prop_resp: float
+    eto_ce: float
+    midaz_raw: float
+    remim_raw: float
+    midaz_ce: float
+    remim_ce: float
+    remim_bis_ce: float
+    remim_no_tol_ce: float
+    mb_div: float
+    prop_div: float
+    no_adj: bool
+    mac_sevo: float
+    bis_overridden: bool
+    response_overridden: bool
+    bis_inputs: tuple[float, float, float, float, float]
+    cardio_propofol_ce: float
+    cardio_hypnotic_ce: float | None = None
+    loc_hypnotic_ce: float | None = None
+    noxious_hypnotic_ce: float | None = None
+    airway_reflex_ce: float | None = None
+    extubation_ce: float | None = None
+    state_key: tuple[float, ...] = ()
+    thermal_ce: float | None = None
+    metabolic_ce: float | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class RegionalArterialBlood:
+    """Arterial blood gas and composition sample for upper, lower, or coronary beds."""
+
+    sao2_pct: float
+    pao2_invivo: float
+    paco2_37: float
+    ph_37: float
+    hb_g_dl: float
+    methb_fraction: float
+    is_regional: bool = False
+    is_cardioplegia: bool = False
+
+
+def _build_hypnotic_exposure(
+    engine: SimulationEngine,
+    *,
+    key: tuple[float, ...],
+    prop_ce: float,
+    prop_resp: float,
+    eto_ce: float,
+    midaz_raw: float,
+    remim_raw: float,
+    remim_bis_raw: float,
+    remim_tol: float,
+    remim_bis_tol: float,
+    flum_ce: float,
+    mb_ce: float,
+    hyp_ce: float,
+    hyp_resp_ce: float,
+    sevo_val: float,
+    midaz_ce: float | None = None,
+    remim_ce: float | None = None,
+    remim_bis_ce: float | None = None,
+    expected_bis: float | None = None,
+    expected_iv: float | None = None,
+) -> HypnoticExposure:
+    if midaz_ce is None:
+        if midaz_raw <= 0.0:
+            midaz_ce = 0.0
+        elif flum_ce > 0.0:
+            midaz_ce = midaz_raw / (1.0 + flum_ce / FLUMAZENIL_KB_NG_ML)
+        else:
+            midaz_ce = midaz_raw
+    flum_remim_dr = (1.0 + flum_ce / FLUMAZENIL_REMIMAZOLAM_KB_NG_ML) if flum_ce > 0.0 else 1.0
+    if remim_raw <= 0.0:
+        remim_no_tol_ce = 0.0
+        if remim_ce is None:
+            remim_ce = 0.0
+    else:
+        remim_no_tol_ce = remim_raw / flum_remim_dr if flum_remim_dr > 1.0 else remim_raw
+        if remim_ce is None:
+            denom = remim_tol * flum_remim_dr
+            remim_ce = remim_raw / denom if denom > 1.0 else remim_raw
+    if remim_bis_ce is None:
+        if remim_bis_raw <= 0.0:
+            remim_bis_ce = 0.0
+        else:
+            denom_bis = remim_bis_tol * flum_remim_dr
+            remim_bis_ce = remim_bis_raw / denom_bis if denom_bis > 1.0 else remim_bis_raw
+    if mb_ce > 0.0:
+        mb_scale = methylene_blue_propofol_ec50_scale(mb_ce)
+        mb_div = mb_scale if mb_scale > 0.5 else 0.5
+    else:
+        mb_div = 1.0
+    prop_div = mb_div * engine.patient.pregnancy.propofol_c50_factor
+    no_adj = eto_ce <= 0.0 and midaz_ce <= 0.0 and remim_ce <= 0.0
+
+    if expected_bis is None:
+        expected_bis = _expected_bis_hypnotic_ce(engine, prop_ce, eto_ce, midaz_ce, remim_bis_ce)
+        bis_overridden = abs(hyp_ce - expected_bis) > 1e-9
+    else:
+        bis_overridden = abs(hyp_ce - expected_bis) > 1e-9
+
+    if bis_overridden:
+        bis_inputs = (_nonneg_drug_value(hyp_ce), 0.0, 0.0, 0.0, 0.0)
+        cardio_prop = hyp_ce if hyp_ce > 0.0 else 0.0
+        cardio_hyp: float | None = float(hyp_ce)
+    else:
+        bis_inputs = (
+            (prop_ce / mb_div) if prop_ce > 0.0 else 0.0,
+            0.0,
+            eto_ce if eto_ce > 0.0 else 0.0,
+            midaz_ce if midaz_ce > 0.0 else 0.0,
+            remim_bis_ce if remim_bis_ce > 0.0 else 0.0,
+        )
+        cardio_prop = (prop_ce / prop_div) if prop_ce > 0.0 else 0.0
+        cardio_hyp = cardio_prop if no_adj else None
+
+    if expected_iv is None:
+        if no_adj:
+            expected_iv = prop_resp if prop_resp > 0.0 else 0.0
+        else:
+            expected_iv = float(hypnotic_equivalent(
+                prop_resp, eto_ce, midaz_ce, engine.midazolam_c50,
+                engine.response.noxious_age_factor, noxious=True,
+                ce_remimazolam=remim_ce, remimazolam_c50=engine.remimazolam_c50,
+            ))
+    response_overridden = abs(hyp_resp_ce - expected_iv) > 1e-9
+
+    return HypnoticExposure(
+        key=key,
+        prop_ce=prop_ce,
+        prop_resp=prop_resp,
+        eto_ce=eto_ce,
+        midaz_raw=midaz_raw,
+        remim_raw=remim_raw,
+        midaz_ce=midaz_ce,
+        remim_ce=remim_ce,
+        remim_bis_ce=remim_bis_ce,
+        remim_no_tol_ce=remim_no_tol_ce,
+        mb_div=mb_div,
+        prop_div=prop_div,
+        no_adj=no_adj,
+        mac_sevo=sevo_val,
+        bis_overridden=bis_overridden,
+        response_overridden=response_overridden,
+        bis_inputs=bis_inputs,
+        cardio_propofol_ce=cardio_prop,
+        cardio_hypnotic_ce=cardio_hyp,
+    )
+
+
+def hypnotic_exposure(engine: SimulationEngine, mac_sevo: float | None = None) -> HypnoticExposure:
+    """Return cached shared hypnotic exposures for the current PK/state snapshot."""
+    state = engine.state
+    sevo_val = state.mac_sevo if mac_sevo is None else mac_sevo
+    prop_state = engine._pk_propofol.state
+    prop_ce = prop_state.ce
+    prop_resp = prop_state.ce_response
+    eto_ce = engine._pk_etomidate.state.ce
+    midaz_raw = engine._pk_midazolam.state.ce
+    pk_remim = engine._pk_remimazolam
+    remim_st = pk_remim.state
+    remim_raw = remim_st.ce
+    remim_bis_raw = remim_st.ce_bis
+    remim_tol = (
+        pk_remim.moaas_tolerance_factor
+        if (remim_raw > 0.0 or state.remimazolam_ce > 0.0)
+        else 1.0
+    )
+    remim_bis_tol = pk_remim.bis_tolerance_factor if remim_bis_raw > 0.0 else 1.0
+    flum_ce = state.flumazenil_ce
+    mb_ce = state.methylene_blue_ce
+    hyp_ce = state.hypnotic_ce
+    hyp_resp_ce = state.hypnotic_response_ce
+    key = (
+        prop_ce, prop_resp, eto_ce, midaz_raw, remim_raw, remim_bis_raw,
+        remim_tol, remim_bis_tol, flum_ce, mb_ce, hyp_ce, hyp_resp_ce, sevo_val,
+    )
+    cached = engine._hypnotic_exposure
+    if cached is not None and cached.key == key:
+        return cached
+    exp = _build_hypnotic_exposure(
+        engine,
+        key=key,
+        prop_ce=prop_ce,
+        prop_resp=prop_resp,
+        eto_ce=eto_ce,
+        midaz_raw=midaz_raw,
+        remim_raw=remim_raw,
+        remim_bis_raw=remim_bis_raw,
+        remim_tol=remim_tol,
+        remim_bis_tol=remim_bis_tol,
+        flum_ce=flum_ce,
+        mb_ce=mb_ce,
+        hyp_ce=hyp_ce,
+        hyp_resp_ce=hyp_resp_ce,
+        sevo_val=sevo_val,
+    )
+    if mac_sevo is None or mac_sevo == state.mac_sevo:
+        engine._hypnotic_exposure = exp
+    return exp
+
+
+def _loc_hypnotic_ce(engine: SimulationEngine, exp: HypnoticExposure) -> float:
+    if exp.loc_hypnotic_ce is not None:
+        return exp.loc_hypnotic_ce
+    prop_loc = PROPOFOL_LOC_TRANSFER * exp.prop_resp / exp.prop_div
+    if exp.no_adj:
+        val = prop_loc if prop_loc > 0.0 else 0.0
+    else:
+        val = float(hypnotic_equivalent(
+            prop_loc, exp.eto_ce, exp.midaz_ce, engine.midazolam_c50,
+            engine.response.age_factor,
+            mac_sevo=exp.mac_sevo,
+            ce_remimazolam=exp.remim_ce,
+            remimazolam_c50=engine.remimazolam_c50,
+        ))
+    exp.loc_hypnotic_ce = val
+    return val
+
+
+def _noxious_hypnotic_ce(engine: SimulationEngine, exp: HypnoticExposure) -> float:
+    if exp.noxious_hypnotic_ce is not None:
+        return exp.noxious_hypnotic_ce
+    state = engine.state
+    if (exp.mac_sevo <= 0.0 or (exp.midaz_ce <= 0.0 and exp.remim_ce <= 0.0)) and exp.prop_div >= 1.0 - 1e-9:
+        val = float(state.hypnotic_response_ce)
+    elif exp.response_overridden:
+        raw = float(state.hypnotic_response_ce)
+        val = raw if math.isfinite(raw) and raw > 0.0 else (1e9 if raw > 0.0 else 0.0)
+    else:
+        prop_eff = (exp.prop_resp / exp.prop_div) if exp.prop_resp > 0.0 else 0.0
+        if exp.no_adj:
+            val = float(prop_eff)
+        else:
+            val = float(hypnotic_equivalent(
+                prop_eff, exp.eto_ce, exp.midaz_ce, engine.midazolam_c50,
+                engine.response.noxious_age_factor,
+                mac_sevo=exp.mac_sevo, noxious=True,
+                ce_remimazolam=exp.remim_ce, remimazolam_c50=engine.remimazolam_c50,
+            ))
+    exp.noxious_hypnotic_ce = val
+    return val
+
+
+def _airway_reflex_hypnotic_ce(engine: SimulationEngine, exp: HypnoticExposure) -> float:
+    if exp.airway_reflex_ce is not None:
+        return exp.airway_reflex_ce
+    if exp.response_overridden:
+        raw = float(engine.state.hypnotic_response_ce)
+        val = raw if math.isfinite(raw) and raw > 0.0 else (1e9 if raw > 0.0 else 0.0)
+    else:
+        prop_eff = (exp.prop_resp / exp.prop_div) if exp.prop_resp > 0.0 else 0.0
+        if exp.no_adj:
+            val = float(prop_eff)
+        else:
+            val = float(hypnotic_equivalent(
+                prop_eff, exp.eto_ce, exp.midaz_ce, engine.midazolam_c50,
+                engine.response.noxious_age_factor,
+                mac_sevo=exp.mac_sevo, noxious=False, airway_reflex=True,
+                ce_remimazolam=exp.remim_ce, remimazolam_c50=engine.remimazolam_c50,
+            ))
+    exp.airway_reflex_ce = val
+    return val
+
+
+def _thermal_and_metabolic_hypnotic_ce(engine: SimulationEngine) -> tuple[float, float]:
+    exp = hypnotic_exposure(engine)
+    state = engine.state
+    s_key = (
+        state.propofol_ce, state.etomidate_ce, state.midazolam_ce,
+        state.remimazolam_ce, state.ketamine_ce,
+    )
+    if exp.thermal_ce is not None and exp.metabolic_ce is not None and exp.state_key == s_key:
+        return exp.thermal_ce, exp.metabolic_ce
+    prop_scale = PROPOFOL_BIS_C50_REF_40 / max(1e-6, engine.bis.c50_typical)
+    propofol = max(0.0, state.propofol_ce) * prop_scale / exp.mb_div
+    etomidate = (
+        max(0.0, state.etomidate_ce)
+        * PROPOFOL_LOSS_OF_RESPONSE
+        / ETOMIDATE_LOSS_OF_RESPONSE
+    )
+    midaz = exp.midaz_ce if state.midazolam_ce == exp.midaz_raw else effective_midazolam_ce(engine, state.midazolam_ce)
+    remim = exp.remim_ce if state.remimazolam_ce == exp.remim_raw else effective_remimazolam_ce(engine, state.remimazolam_ce)
+    e_midaz = 1.80 * hill_function(midaz, 150.0, 1.0) if midaz > 0.0 else 0.0
+    e_remim_therm = 2.40 * hill_function(remim, 0.35, 1.0) if remim > 0.0 else 0.0
+    bdz_thermal = bounded_saturation_pool(2.55, e_midaz, e_remim_therm)
+    e_remim_met = (
+        remim * (PROPOFOL_LOSS_OF_RESPONSE / max(0.10, engine.remimazolam_c50))
+        if remim > 0.0
+        else 0.0
+    )
+    ketamine = 0.25 * engine.thermal.tuning.depth_propofol_scale * max(0.0, state.ketamine_ce) / KETAMINE_MAC_EQUIVALENT
+    base = propofol + etomidate + ketamine
+    therm = base + bdz_thermal
+    met = base + e_midaz + e_remim_met
+    exp.state_key = s_key
+    exp.thermal_ce = therm
+    exp.metabolic_ce = met
+    return therm, met
+
+
 def effective_midazolam_ce(engine: SimulationEngine, raw_midaz_ce: float | None = None) -> float:
     """Midazolam effect-site concentration after competitive flumazenil antagonism."""
-    midaz = engine._pk_midazolam.state.ce if raw_midaz_ce is None else raw_midaz_ce
-    if midaz <= 0.0:
+    if raw_midaz_ce is None:
+        return hypnotic_exposure(engine).midaz_ce
+    if raw_midaz_ce <= 0.0:
         return 0.0
+    cached = engine._hypnotic_exposure
+    if cached is not None and raw_midaz_ce == cached.midaz_raw and engine.state.flumazenil_ce == cached.key[8]:
+        return cached.midaz_ce
     flum_ce = engine.state.flumazenil_ce
-    return midaz / (1.0 + flum_ce / FLUMAZENIL_KB_NG_ML) if flum_ce > 0.0 else midaz
+    return raw_midaz_ce / (1.0 + flum_ce / FLUMAZENIL_KB_NG_ML) if flum_ce > 0.0 else raw_midaz_ce
 
 
 def effective_remimazolam_ce(
@@ -486,61 +796,53 @@ def effective_remimazolam_ce(
     include_tolerance: bool = True,
 ) -> float:
     """Remimazolam MOAA/S effect-site concentration after flumazenil antagonism and CNS7054 acute tolerance."""
-    pk_remim = engine._pk_remimazolam
-    remim = pk_remim.state.ce if raw_remim_ce is None else raw_remim_ce
-    if remim <= 0.0:
+    if raw_remim_ce is None:
+        exp = hypnotic_exposure(engine)
+        return exp.remim_ce if include_tolerance else exp.remim_no_tol_ce
+    if raw_remim_ce <= 0.0:
         return 0.0
+    pk_remim = engine._pk_remimazolam
+    cached = engine._hypnotic_exposure
+    if (
+        cached is not None
+        and raw_remim_ce == cached.remim_raw
+        and engine.state.flumazenil_ce == cached.key[8]
+        and (not include_tolerance or pk_remim.moaas_tolerance_factor == cached.key[6])
+    ):
+        return cached.remim_ce if include_tolerance else cached.remim_no_tol_ce
     denom = pk_remim.moaas_tolerance_factor if include_tolerance else 1.0
     flum_ce = engine.state.flumazenil_ce
     if flum_ce > 0.0:
         denom *= 1.0 + flum_ce / FLUMAZENIL_REMIMAZOLAM_KB_NG_ML
-    return remim / denom if denom > 1.0 else remim
+    return raw_remim_ce / denom if denom > 1.0 else raw_remim_ce
 
 
 def effective_remimazolam_bis_ce(engine: SimulationEngine) -> float:
     """Remimazolam BIS effect-site concentration after flumazenil antagonism and CNS7054 acute tolerance."""
-    pk_remim = engine._pk_remimazolam
-    remim_bis = pk_remim.state.ce_bis
-    if remim_bis <= 0.0:
-        return 0.0
-    denom = pk_remim.bis_tolerance_factor
-    flum_ce = engine.state.flumazenil_ce
-    if flum_ce > 0.0:
-        denom *= 1.0 + flum_ce / FLUMAZENIL_REMIMAZOLAM_KB_NG_ML
-    return remim_bis / denom if denom > 1.0 else remim_bis
+    return hypnotic_exposure(engine).remim_bis_ce
 
 
 def pulse_ox_target_spo2(engine: SimulationEngine) -> float:
     """Target SpO2 (%) seen by a two-wavelength pulse oximeter, including VA ECMO and MetHb optical bias."""
-    ecmo = engine.extracorporeal
-    regional = engine.resp.has_regional_arterial_pools
-    if ecmo.is_arterial_support:
-        raw_sao2 = ecmo.state.upper_body_sao2
-    elif regional:
-        raw_sao2 = engine.resp.upper_arterial_gases[0]
+    regional = has_regional_arterial_blood(engine)
+    methb_mod = engine.methemoglobin
+    if regional:
+        upper = regional_arterial_blood(engine, "upper")
+        raw_sao2 = upper.sao2_pct
+        art_methb = upper.methb_fraction
     else:
         raw_sao2 = engine.state.sao2
-    methb_mod = engine.methemoglobin
-    art_methb = methb_mod.arterial_methb_fraction
+        art_methb = methb_mod.arterial_methb_fraction
     dip = methb_mod.mb_optical_dip
     if art_methb <= 0.0 and dip <= 0.0:
         return raw_sao2
-    if ecmo.is_arterial_support or regional:
+    if regional:
         func_sao2 = clamp(raw_sao2 / max(0.05, 1.0 - art_methb), 0.0, 100.0)
     elif abs(raw_sao2 - engine.resp.state.sao2) <= 1e-6:
         func_sao2 = engine.resp.functional_sao2_pct
     else:
         func_sao2 = clamp(raw_sao2 / max(0.05, 1.0 - art_methb), 0.0, 100.0)
     return pulse_ox_methemoglobin_spo2(func_sao2, art_methb, mb_optical_dip=dip)
-
-
-def _mb_propofol_divisor(engine: SimulationEngine) -> float:
-    """Propofol EC50 divisor from methylene blue potentiation (clamped >= 0.5)."""
-    mb_ce = engine.state.methylene_blue_ce
-    if mb_ce <= 0.0:
-        return 1.0
-    scale = methylene_blue_propofol_ec50_scale(mb_ce)
-    return scale if scale > 0.5 else 0.5
 
 
 def loss_of_response(
@@ -556,25 +858,13 @@ def loss_of_response(
     LOC sparing intact when primary hypnotics are present.
     """
     state = engine.state
-    prop_ce = PROPOFOL_LOC_TRANSFER * engine._pk_propofol.state.ce_response / _mb_propofol_divisor(engine)
-    eto_ce = engine._pk_etomidate.state.ce
-    midaz_ce = effective_midazolam_ce(engine)
-    remim_ce = effective_remimazolam_ce(engine)
-    hypnotic = (
-        max(0.0, prop_ce)
-        if eto_ce <= 0.0 and midaz_ce <= 0.0 and remim_ce <= 0.0
-        else hypnotic_equivalent(
-            prop_ce, eto_ce, midaz_ce, engine.midazolam_c50, engine.response.age_factor,
-            mac_sevo=state.mac_sevo,
-            ce_remimazolam=remim_ce,
-            remimazolam_c50=engine.remimazolam_c50,
-        )
-    )
+    exp = hypnotic_exposure(engine)
+    hypnotic = _loc_hypnotic_ce(engine, exp)
     dex_resp = engine._pk_dexmedetomidine.state.ce_response if dexmedetomidine else 0.0
     drug_response = engine.response.loss_of_response(
         hypnotic,
         state.opioid_ce,
-        mac_sevo=state.mac_sevo,
+        mac_sevo=exp.mac_sevo,
         mac_n2o=state.mac_n2o,
         ce_ketamine=state.ketamine_ce if ketamine else 0.0,
         ce_dex=dex_resp,
@@ -596,48 +886,9 @@ def _combine_coma_tolerance(engine: SimulationEngine, drug_tolerance: float) -> 
     )
 
 
-def _response_hypnotic_ce(engine: SimulationEngine, *, airway_reflex: bool = False) -> float:
-    """Shared propofol-equivalent Ce for noxious or airway-reflex endpoints, preserving state overrides."""
-    state = engine.state
-    mb_div = _mb_propofol_divisor(engine)
-    if not airway_reflex and state.mac_sevo <= 0.0 and mb_div >= 1.0 - 1e-9:
-        return float(state.hypnotic_response_ce)
-    prop_ce = engine._pk_propofol.state.ce_response
-    eto_ce = engine._pk_etomidate.state.ce
-    midaz_ce = effective_midazolam_ce(engine)
-    remim_ce = effective_remimazolam_ce(engine)
-    if (
-        not airway_reflex
-        and state.mac_sevo > 0.0
-        and midaz_ce <= 0.0
-        and remim_ce <= 0.0
-        and mb_div >= 1.0 - 1e-9
-    ):
-        return float(state.hypnotic_response_ce)
-    no_adj = eto_ce <= 0.0 and midaz_ce <= 0.0 and remim_ce <= 0.0
-    if no_adj:
-        expected_iv = prop_ce if prop_ce > 0.0 else 0.0
-    else:
-        expected_iv = float(hypnotic_equivalent(
-            prop_ce, eto_ce, midaz_ce, engine.midazolam_c50, engine.response.noxious_age_factor, noxious=True,
-            ce_remimazolam=remim_ce, remimazolam_c50=engine.remimazolam_c50,
-        ))
-    if abs(state.hypnotic_response_ce - expected_iv) > 1e-9:
-        val = float(state.hypnotic_response_ce)
-        return val if math.isfinite(val) and val > 0.0 else (1e9 if val > 0.0 else 0.0)
-    prop_eff = (prop_ce / mb_div) if prop_ce > 0.0 else 0.0
-    if no_adj:
-        return float(prop_eff)
-    return float(hypnotic_equivalent(
-        prop_eff, eto_ce, midaz_ce, engine.midazolam_c50, engine.response.noxious_age_factor,
-        mac_sevo=state.mac_sevo, noxious=not airway_reflex, airway_reflex=airway_reflex,
-        ce_remimazolam=remim_ce, remimazolam_c50=engine.remimazolam_c50,
-    ))
-
-
 def noxious_hypnotic_ce(engine: SimulationEngine) -> float:
     """Noxious-endpoint propofol-equivalent Ce including volatile-benzodiazepine synergy and MB potentiation."""
-    return _response_hypnotic_ce(engine, airway_reflex=False)
+    return _noxious_hypnotic_ce(engine, hypnotic_exposure(engine))
 
 
 def stimulus_tolerance(
@@ -660,7 +911,7 @@ def stimulus_tolerance(
 
 def airway_reflex_hypnotic_ce(engine: SimulationEngine) -> float:
     """Upper-airway/laryngeal reflex propofol-equivalent Ce (caps etomidate and remimazolam reflex suppression)."""
-    return _response_hypnotic_ce(engine, airway_reflex=True)
+    return _airway_reflex_hypnotic_ce(engine, hypnotic_exposure(engine))
 
 
 def airway_reflex_tolerance(
@@ -694,24 +945,30 @@ def extubation_tolerance(engine: SimulationEngine) -> float:
     reactive Stage II airway reflexes.
     """
     state = engine.state
-    prop_steady_raw = engine._pk_propofol.state.ce
-    prop_steady = (prop_steady_raw / _mb_propofol_divisor(engine)) if prop_steady_raw > 0.0 else 0.0
-    steady_hyp = float(hypnotic_equivalent(
-        prop_steady,
-        engine._pk_etomidate.state.ce,
-        effective_midazolam_ce(engine),
-        engine.midazolam_c50,
-        engine.response.noxious_age_factor,
-        mac_sevo=state.mac_sevo,
-        airway_reflex=True,
-        ce_remimazolam=effective_remimazolam_ce(engine),
-        remimazolam_c50=engine.remimazolam_c50,
-    ))
-    eff_hyp = min(airway_reflex_hypnotic_ce(engine), steady_hyp)
+    exp = hypnotic_exposure(engine)
+    eff_hyp = exp.extubation_ce
+    if eff_hyp is None:
+        prop_steady = (exp.prop_ce / exp.prop_div) if exp.prop_ce > 0.0 else 0.0
+        if exp.no_adj:
+            steady_hyp = float(prop_steady)
+        else:
+            steady_hyp = float(hypnotic_equivalent(
+                prop_steady,
+                exp.eto_ce,
+                exp.midaz_ce,
+                engine.midazolam_c50,
+                engine.response.noxious_age_factor,
+                mac_sevo=exp.mac_sevo,
+                airway_reflex=True,
+                ce_remimazolam=exp.remim_ce,
+                remimazolam_c50=engine.remimazolam_c50,
+            ))
+        eff_hyp = min(_airway_reflex_hypnotic_ce(engine, exp), steady_hyp)
+        exp.extubation_ce = eff_hyp
     drug_tol = engine.response.tolerance(
         eff_hyp,
         state.opioid_ce,
-        mac_sevo=state.mac_sevo,
+        mac_sevo=exp.mac_sevo,
         mac_n2o=state.mac_n2o,
         ce_ketamine=0.0,
         ce_lidocaine=state.lidocaine_ce,
@@ -774,22 +1031,7 @@ def bis_hypnotic_inputs(engine: SimulationEngine) -> tuple[float, float, float, 
     with propofol-benzodiazepine synergy evaluated after each drug exits its own queue.
     Preserves direct test overrides of state.hypnotic_ce.
     """
-    prop_raw = engine._pk_propofol.state.ce
-    eto_raw = engine._pk_etomidate.state.ce
-    midaz_raw = effective_midazolam_ce(engine)
-    remim_raw = effective_remimazolam_bis_ce(engine)
-    expected = _expected_bis_hypnotic_ce(engine, prop_raw, eto_raw, midaz_raw, remim_raw)
-    hyp_ce = engine.state.hypnotic_ce
-    if abs(hyp_ce - expected) > 1e-9:
-        return _nonneg_drug_value(hyp_ce), 0.0, 0.0, 0.0, 0.0
-    prop_eff = (prop_raw / _mb_propofol_divisor(engine)) if prop_raw > 0.0 else 0.0
-    return (
-        prop_eff,
-        0.0,
-        eto_raw if eto_raw > 0.0 else 0.0,
-        midaz_raw if midaz_raw > 0.0 else 0.0,
-        remim_raw if remim_raw > 0.0 else 0.0,
-    )
+    return hypnotic_exposure(engine).bis_inputs
 
 
 def bis_effective_hypnotic_ce(engine: SimulationEngine, mac_sevo: float | None = None) -> float:
@@ -808,77 +1050,19 @@ def depth_monitor_inputs(
 ) -> tuple[tuple[float, float, float, float, float], float, float]:
     """Compute (bis_hypnotic_inputs, loss_of_response, stimulus_tolerance) in one shared state pass."""
     state = engine.state
-    prop_state = engine._pk_propofol.state
-    prop_raw = prop_state.ce
-    prop_resp = prop_state.ce_response
-    eto_raw = engine._pk_etomidate.state.ce
-    midaz_raw = effective_midazolam_ce(engine)
-    remim_raw = effective_remimazolam_ce(engine)
-    remim_bis_raw = effective_remimazolam_bis_ce(engine)
-    mb_div = _mb_propofol_divisor(engine)
-
-    expected_bis = _expected_bis_hypnotic_ce(engine, prop_raw, eto_raw, midaz_raw, remim_bis_raw)
-    hyp_ce = state.hypnotic_ce
-    if abs(hyp_ce - expected_bis) > 1e-9:
-        bis_inputs = (_nonneg_drug_value(hyp_ce), 0.0, 0.0, 0.0, 0.0)
-    else:
-        bis_inputs = (
-            (prop_raw / mb_div) if prop_raw > 0.0 else 0.0,
-            0.0,
-            eto_raw if eto_raw > 0.0 else 0.0,
-            midaz_raw if midaz_raw > 0.0 else 0.0,
-            remim_bis_raw if remim_bis_raw > 0.0 else 0.0,
-        )
-
+    exp = hypnotic_exposure(engine, mac_sevo=mac_sevo)
     resp_model = engine.response
     opioid_ce = state.opioid_ce
     mac_n2o = state.mac_n2o
     ket_ce = state.ketamine_ce
     dex_resp = engine._pk_dexmedetomidine.state.ce_response
-    no_adj = eto_raw <= 0.0 and midaz_raw <= 0.0 and remim_raw <= 0.0
 
-    prop_loc = PROPOFOL_LOC_TRANSFER * prop_resp / mb_div
-    loc_hyp = (
-        (prop_loc if prop_loc > 0.0 else 0.0)
-        if no_adj
-        else hypnotic_equivalent(
-            prop_loc, eto_raw, midaz_raw, engine.midazolam_c50, resp_model.age_factor,
-            mac_sevo=mac_sevo,
-            ce_remimazolam=remim_raw, remimazolam_c50=engine.remimazolam_c50,
-        )
-    )
     drug_loc = resp_model.loss_of_response(
-        loc_hyp, opioid_ce, mac_sevo=mac_sevo, mac_n2o=mac_n2o,
+        _loc_hypnotic_ce(engine, exp), opioid_ce, mac_sevo=mac_sevo, mac_n2o=mac_n2o,
         ce_ketamine=ket_ce, ce_dex=dex_resp, include_dex_sedation=True,
     )
-
-    if (mac_sevo <= 0.0 or (midaz_raw <= 0.0 and remim_raw <= 0.0)) and mb_div >= 1.0 - 1e-9:
-        nox_hyp = float(state.hypnotic_response_ce)
-    else:
-        expected_iv = (
-            (prop_resp if prop_resp > 0.0 else 0.0)
-            if no_adj
-            else float(hypnotic_equivalent(
-                prop_resp, eto_raw, midaz_raw, engine.midazolam_c50, resp_model.noxious_age_factor, noxious=True,
-                ce_remimazolam=remim_raw, remimazolam_c50=engine.remimazolam_c50,
-            ))
-        )
-        if abs(state.hypnotic_response_ce - expected_iv) > 1e-9:
-            val = float(state.hypnotic_response_ce)
-            nox_hyp = val if math.isfinite(val) and val > 0.0 else (1e9 if val > 0.0 else 0.0)
-        else:
-            prop_eff = (prop_resp / mb_div) if prop_resp > 0.0 else 0.0
-            nox_hyp = (
-                float(prop_eff)
-                if no_adj
-                else float(hypnotic_equivalent(
-                    prop_eff, eto_raw, midaz_raw, engine.midazolam_c50, resp_model.noxious_age_factor,
-                    mac_sevo=mac_sevo, noxious=True,
-                    ce_remimazolam=remim_raw, remimazolam_c50=engine.remimazolam_c50,
-                ))
-            )
     drug_tol = resp_model.tolerance(
-        nox_hyp, opioid_ce, mac_sevo=mac_sevo, mac_n2o=mac_n2o,
+        _noxious_hypnotic_ce(engine, exp), opioid_ce, mac_sevo=mac_sevo, mac_n2o=mac_n2o,
         ce_ketamine=ket_ce, ce_lidocaine=state.lidocaine_ce,
         intensity=LARYNGOSCOPY_INTENSITY, ce_dex=dex_resp,
     )
@@ -891,7 +1075,7 @@ def depth_monitor_inputs(
     )
     loc_val = clamp01(1.0 - (1.0 - clamp01(drug_loc)) * coma_keep)
     tol_val = clamp01(1.0 - (1.0 - clamp01(drug_tol)) * coma_keep)
-    return bis_inputs, loc_val, tol_val
+    return exp.bis_inputs, loc_val, tol_val
 
 
 def thermal_hypnotic_ce(engine: SimulationEngine) -> float:
@@ -905,23 +1089,7 @@ def thermal_hypnotic_ce(engine: SimulationEngine) -> float:
     Ikeda 2001: ketamine preserves peripheral vasoconstriction and limits 1st-h
     core redistribution drop (~0.5 °C vs 1.4 °C with propofol).
     """
-    state = engine.state
-    prop_scale = PROPOFOL_BIS_C50_REF_40 / max(1e-6, engine.bis.c50_typical)
-    propofol = max(0.0, state.propofol_ce) * prop_scale
-    etomidate = (
-        max(0.0, state.etomidate_ce)
-        * PROPOFOL_LOSS_OF_RESPONSE
-        / ETOMIDATE_LOSS_OF_RESPONSE
-    )
-    midaz = effective_midazolam_ce(engine, state.midazolam_ce)
-    # Lee 2022b: remimazolam preserves the vasoconstriction threshold ~0.4 °C higher
-    # than propofol during general anesthesia (35.2 vs 34.8 °C; Choi 2025).
-    remim = effective_remimazolam_ce(engine, state.remimazolam_ce)
-    e_midaz = 1.80 * hill_function(midaz, 150.0, 1.0) if midaz > 0.0 else 0.0
-    e_remim = 2.40 * hill_function(remim, 0.35, 1.0) if remim > 0.0 else 0.0
-    bdz_thermal = e_midaz + e_remim - (e_midaz * e_remim) / 2.55
-    ketamine = 0.25 * engine.thermal.tuning.depth_propofol_scale * max(0.0, state.ketamine_ce) / KETAMINE_MAC_EQUIVALENT
-    return propofol + etomidate + ketamine + bdz_thermal
+    return _thermal_and_metabolic_hypnotic_ce(engine)[0]
 
 
 def metabolic_hypnotic_ce(engine: SimulationEngine) -> float:
@@ -933,24 +1101,7 @@ def metabolic_hypnotic_ce(engine: SimulationEngine) -> float:
     anesthetic depth (Yarimizu 2026: VO2 -17.4% vs -17.6%, P=0.47; VCO2 -31.2%
     vs -26.1%, P=0.59).
     """
-    state = engine.state
-    prop_scale = PROPOFOL_BIS_C50_REF_40 / max(1e-6, engine.bis.c50_typical)
-    propofol = max(0.0, state.propofol_ce) * prop_scale
-    etomidate = (
-        max(0.0, state.etomidate_ce)
-        * PROPOFOL_LOSS_OF_RESPONSE
-        / ETOMIDATE_LOSS_OF_RESPONSE
-    )
-    midaz = effective_midazolam_ce(engine, state.midazolam_ce)
-    remim = effective_remimazolam_ce(engine, state.remimazolam_ce)
-    e_midaz = 1.80 * hill_function(midaz, 150.0, 1.0) if midaz > 0.0 else 0.0
-    e_remim = (
-        remim * (PROPOFOL_LOSS_OF_RESPONSE / max(0.10, engine.remimazolam_c50))
-        if remim > 0.0
-        else 0.0
-    )
-    ketamine = 0.25 * engine.thermal.tuning.depth_propofol_scale * max(0.0, state.ketamine_ce) / KETAMINE_MAC_EQUIVALENT
-    return propofol + etomidate + ketamine + e_midaz + e_remim
+    return _thermal_and_metabolic_hypnotic_ce(engine)[1]
 
 
 def thermal_mac(engine: SimulationEngine) -> float:
@@ -1014,6 +1165,65 @@ def blood_viscosity_ratio(engine: SimulationEngine) -> float:
     """Relative blood viscosity from hematocrit and core temperature."""
     return math.exp(2.2 * (engine.hemo.get_hematocrit() - 0.41)) * (
         1.0 + 0.025 * max(0.0, 37.0 - engine.state.temp_c)
+    )
+
+
+def has_regional_arterial_blood(engine: SimulationEngine) -> bool:
+    """Whether upper/lower/coronary arterial blood differs from systemic lung blood."""
+    return bool(engine.extracorporeal.is_arterial_support or engine.resp.has_regional_arterial_pools)
+
+
+def effective_upper_sao2(engine: SimulationEngine) -> float:
+    """Upper-body SaO2 when regional arterial pools are active, otherwise systemic SaO2."""
+    state = engine.state
+    return float(state.upper_sao2 if has_regional_arterial_blood(engine) else state.sao2)
+
+
+def regional_arterial_blood(
+    engine: SimulationEngine,
+    bed: str = "upper",
+    *,
+    include_cardioplegia: bool = False,
+) -> RegionalArterialBlood:
+    """Return gases and composition for 'upper', 'lower', or 'coronary' arterial blood."""
+    ecmo = engine.extracorporeal
+    art_hb = float(engine.resp._arterial_hb)
+    art_methb = float(engine.methemoglobin.arterial_methb_fraction)
+    if (
+        include_cardioplegia
+        and bed == "coronary"
+        and ecmo.is_cpb
+        and ecmo.state.aortic_cross_clamp
+        and ecmo.state.cardioplegia_active_infusion
+        and not ecmo.cardioplegia.infusion_stalled
+    ):
+        rec = ecmo.cardioplegia.recipe(ecmo.cardioplegia.protocol, ecmo.cardioplegia.phase)
+        st = ecmo.state
+        return RegionalArterialBlood(
+            sao2_pct=float(st.post_oxy_so2),
+            pao2_invivo=float(st.post_oxy_po2),
+            paco2_37=float(st.coronary_paco2_37),
+            ph_37=float(st.coronary_ph_37),
+            hb_g_dl=float(engine.hemo.hb_conc) * (1.0 - rec.crystalloid_fraction),
+            methb_fraction=float(engine.methemoglobin.methb_fraction),
+            is_regional=True,
+            is_cardioplegia=True,
+        )
+    sao2, pao2, paco2_37, ph_37 = regional_arterial_gases(engine, bed)
+    has_pools = engine.resp.has_regional_arterial_pools
+    if has_pools and bed in ("upper", "lower", "coronary"):
+        reg_comp = engine.resp.regional_arterial_composition(bed)
+        if reg_comp is not None:
+            art_hb, art_methb = float(reg_comp[0]), float(reg_comp[1])
+    return RegionalArterialBlood(
+        sao2_pct=sao2,
+        pao2_invivo=pao2,
+        paco2_37=paco2_37,
+        ph_37=ph_37,
+        hb_g_dl=art_hb,
+        methb_fraction=art_methb,
+        is_regional=bool(ecmo.is_arterial_support or has_pools),
+        is_cardioplegia=False,
     )
 
 
@@ -1177,45 +1387,54 @@ def succinylcholine_central_ce(engine: SimulationEngine) -> float:
     )
 
 
-def central_muscle_strength(engine: SimulationEngine) -> float:
-    """Remaining central respiratory/airway strength after neuromuscular blockers and hypermagnesemia."""
+def _central_nmba_components(engine: SimulationEngine) -> tuple[float, float, float]:
+    """Return (effective central rocuronium Ce, succinylcholine central strength, phase-II central strength)."""
     state = engine.state
     ce_central = engine.tof_pd.ce_central
-    if ce_central > 0.0:
-        potentiation = engine.tof_pd.potentiation_factor(state.mac_sevo, state.mac_n2o, twitch=True)
-        roc_strength = clamp01(1.0 - engine.resp.central_nmba_block(
-            ce_central / potentiation, state.mac_sevo, state.mac_n2o,
-        ))
-    else:
-        roc_strength = 1.0
+    ce_roc_eff = (
+        ce_central / engine.tof_pd.potentiation_factor(
+            state.mac_sevo, state.mac_n2o, twitch=True, peripheral=False,
+        )
+        if ce_central > 0.0
+        else 0.0
+    )
     sux_ce = succinylcholine_central_ce(engine)
     sux_strength = (
-        succinylcholine_twitch_fraction(sux_ce, central=True, roc_ce=ce_central, roc_ec50=engine.resp.c50_nmba)
+        succinylcholine_twitch_fraction(
+            sux_ce, central=True, roc_ce=ce_central, roc_ec50=engine.resp.c50_nmba,
+        )
         if sux_ce > 0.0
         else 1.0
     )
     phase2_fade = _effective_phase2_fade(engine)
     phase2_central = phase2_fade ** 0.35 if phase2_fade < 1.0 else 1.0
-    mg_strength = magnesium_muscle_strength(engine.hemo.effective_magnesium)
+    return ce_roc_eff, sux_strength, phase2_central
+
+
+def central_muscle_strength(engine: SimulationEngine, *, include_magnesium: bool = True) -> float:
+    """Remaining central respiratory/airway strength after neuromuscular blockers and hypermagnesemia."""
+    state = engine.state
+    ce_roc_eff, sux_strength, phase2_central = _central_nmba_components(engine)
+    roc_strength = (
+        clamp01(1.0 - engine.resp.central_nmba_block(ce_roc_eff, state.mac_sevo, state.mac_n2o))
+        if ce_roc_eff > 0.0
+        else 1.0
+    )
+    mg_strength = magnesium_muscle_strength(engine.hemo.effective_magnesium) if include_magnesium else 1.0
     return roc_strength * sux_strength * phase2_central * mg_strength
 
 
 def cardiovascular_hypnotic_ce(engine: SimulationEngine) -> float:
     """Propofol-equivalent Ce (mcg/mL) at the steady BIS site without EEG ceilings or BIS age scaling."""
-    prop_ce = engine._pk_propofol.state.ce
-    eto_ce = engine._pk_etomidate.state.ce
-    midaz_ce = effective_midazolam_ce(engine)
-    remim_ce = effective_remimazolam_ce(engine)
-    remim_bis = effective_remimazolam_bis_ce(engine)
-    expected = _expected_bis_hypnotic_ce(engine, prop_ce, eto_ce, midaz_ce, remim_bis)
-    if abs(engine.state.hypnotic_ce - expected) > 1e-9:
-        return float(engine.state.hypnotic_ce)
-    if eto_ce <= 0.0 and midaz_ce <= 0.0 and remim_ce <= 0.0:
-        return expected
-    return float(hypnotic_equivalent(
-        prop_ce, eto_ce, midaz_ce, engine.midazolam_c50,
-        ce_remimazolam=remim_ce, remimazolam_c50=engine.remimazolam_c50,
+    exp = hypnotic_exposure(engine)
+    if exp.cardio_hypnotic_ce is not None:
+        return exp.cardio_hypnotic_ce
+    val = float(hypnotic_equivalent(
+        exp.cardio_propofol_ce, exp.eto_ce, exp.midaz_ce, engine.midazolam_c50,
+        ce_remimazolam=exp.remim_ce, remimazolam_c50=engine.remimazolam_c50,
     ))
+    exp.cardio_hypnotic_ce = val
+    return val
 
 
 def cardiovascular_propofol_ce(engine: SimulationEngine) -> float:
@@ -1229,14 +1448,7 @@ def cardiovascular_propofol_ce(engine: SimulationEngine) -> float:
     remimazolam intubation blunting with dexmedetomidine/sufentanil).
     Preserves direct test overrides of state.hypnotic_ce.
     """
-    prop_ce = engine._pk_propofol.state.ce
-    eto_ce = engine._pk_etomidate.state.ce
-    midaz_ce = effective_midazolam_ce(engine)
-    remim_bis = effective_remimazolam_bis_ce(engine)
-    expected = _expected_bis_hypnotic_ce(engine, prop_ce, eto_ce, midaz_ce, remim_bis)
-    if abs(engine.state.hypnotic_ce - expected) > 1e-9:
-        return engine.state.hypnotic_ce if engine.state.hypnotic_ce > 0.0 else 0.0
-    return prop_ce if prop_ce > 0.0 else 0.0
+    return hypnotic_exposure(engine).cardio_propofol_ce
 
 
 def stimulus_response_fractions(engine: SimulationEngine, intensity: float) -> tuple[float, float, float]:
@@ -1370,19 +1582,77 @@ def sync_pk_state(
         and state.tof == 100.0
     ):
         sync_neuromuscular_state(engine)
-    eto_ce = engine._pk_etomidate.state.ce
-    midaz_ce = effective_midazolam_ce(engine)
-    remim_ce = effective_remimazolam_ce(engine)
-    remim_bis = effective_remimazolam_bis_ce(engine)
     prop_state = engine._pk_propofol.state
-    if eto_ce <= 0.0 and midaz_ce <= 0.0 and remim_ce <= 0.0 and remim_bis <= 0.0:
-        state.hypnotic_ce = prop_state.ce if prop_state.ce > 0.0 else 0.0
-        state.hypnotic_response_ce = prop_state.ce_response if prop_state.ce_response > 0.0 else 0.0
+    prop_ce = prop_state.ce
+    prop_resp = prop_state.ce_response
+    eto_ce = engine._pk_etomidate.state.ce
+    midaz_raw = engine._pk_midazolam.state.ce
+    pk_remim = engine._pk_remimazolam
+    remim_st = pk_remim.state
+    remim_raw = remim_st.ce
+    remim_bis_raw = remim_st.ce_bis
+    flum_ce = state.flumazenil_ce
+    mb_ce = state.methylene_blue_ce
+    remim_tol = (
+        pk_remim.moaas_tolerance_factor
+        if (remim_raw > 0.0 or state.remimazolam_ce > 0.0)
+        else 1.0
+    )
+    remim_bis_tol = pk_remim.bis_tolerance_factor if remim_bis_raw > 0.0 else 1.0
+    if midaz_raw <= 0.0:
+        midaz_ce = 0.0
+    elif flum_ce > 0.0:
+        midaz_ce = midaz_raw / (1.0 + flum_ce / FLUMAZENIL_KB_NG_ML)
     else:
-        state.hypnotic_ce = _expected_bis_hypnotic_ce(engine, prop_state.ce, eto_ce, midaz_ce, remim_bis)
+        midaz_ce = midaz_raw
+    flum_remim_dr = (1.0 + flum_ce / FLUMAZENIL_REMIMAZOLAM_KB_NG_ML) if flum_ce > 0.0 else 1.0
+    if remim_raw <= 0.0:
+        remim_ce = 0.0
+    else:
+        denom = remim_tol * flum_remim_dr
+        remim_ce = remim_raw / denom if denom > 1.0 else remim_raw
+    if remim_bis_raw <= 0.0:
+        remim_bis = 0.0
+    else:
+        denom_bis = remim_bis_tol * flum_remim_dr
+        remim_bis = remim_bis_raw / denom_bis if denom_bis > 1.0 else remim_bis_raw
+    if eto_ce <= 0.0 and midaz_ce <= 0.0 and remim_ce <= 0.0 and remim_bis <= 0.0:
+        state.hypnotic_ce = prop_ce if prop_ce > 0.0 else 0.0
+        state.hypnotic_response_ce = prop_resp if prop_resp > 0.0 else 0.0
+    else:
+        state.hypnotic_ce = _expected_bis_hypnotic_ce(engine, prop_ce, eto_ce, midaz_ce, remim_bis)
         state.hypnotic_response_ce = hypnotic_equivalent(
-            prop_state.ce_response, eto_ce, midaz_ce, engine.midazolam_c50, engine.response.noxious_age_factor,
+            prop_resp, eto_ce, midaz_ce, engine.midazolam_c50, engine.response.noxious_age_factor,
             noxious=True, ce_remimazolam=remim_ce, remimazolam_c50=engine.remimazolam_c50,
+        )
+    exp_key = (
+        prop_ce, prop_resp, eto_ce, midaz_raw, remim_raw, remim_bis_raw,
+        remim_tol, remim_bis_tol, flum_ce, mb_ce,
+        state.hypnotic_ce, state.hypnotic_response_ce, state.mac_sevo,
+    )
+    cached_exp = engine._hypnotic_exposure
+    if cached_exp is None or cached_exp.key != exp_key:
+        engine._hypnotic_exposure = _build_hypnotic_exposure(
+            engine,
+            key=exp_key,
+            prop_ce=prop_ce,
+            prop_resp=prop_resp,
+            eto_ce=eto_ce,
+            midaz_raw=midaz_raw,
+            remim_raw=remim_raw,
+            remim_bis_raw=remim_bis_raw,
+            remim_tol=remim_tol,
+            remim_bis_tol=remim_bis_tol,
+            flum_ce=flum_ce,
+            mb_ce=mb_ce,
+            hyp_ce=state.hypnotic_ce,
+            hyp_resp_ce=state.hypnotic_response_ce,
+            sevo_val=state.mac_sevo,
+            midaz_ce=midaz_ce,
+            remim_ce=remim_ce,
+            remim_bis_ce=remim_bis,
+            expected_bis=state.hypnotic_ce,
+            expected_iv=state.hypnotic_response_ce,
         )
 
 
@@ -2114,23 +2384,11 @@ def step_respiration(
     )
     morphine_pk = engine._pk_morphine
     m6g_excess = morphine_pk.m6g_excess_ce
-    phase2_fade = _effective_phase2_fade(engine)
-    phase2_central = phase2_fade ** 0.35 if phase2_fade < 1.0 else 1.0
-    sux_central = succinylcholine_central_ce(engine)
-    ce_central = engine.tof_pd.ce_central
-    sux_strength = (
-        succinylcholine_twitch_fraction(sux_central, central=True, roc_ce=ce_central, roc_ec50=engine.resp.c50_nmba)
-        if sux_central > 0.0
-        else 1.0
-    )
-    ce_roc_eff = (
-        ce_central / engine.tof_pd.potentiation_factor(state.mac_sevo, state.mac_n2o, twitch=True)
-        if ce_central > 0.0
-        else 0.0
-    )
-    prop_resp = engine._pk_propofol.state.ce_resp
-    midaz_eff = effective_midazolam_ce(engine, state.midazolam_ce)
-    remim_eff = effective_remimazolam_ce(engine, state.remimazolam_ce)
+    ce_roc_eff, sux_strength, phase2_central = _central_nmba_components(engine)
+    exp = hypnotic_exposure(engine)
+    prop_resp = engine._pk_propofol.state.ce_resp / exp.mb_div
+    midaz_eff = exp.midaz_ce if state.midazolam_ce == exp.midaz_raw else effective_midazolam_ce(engine, state.midazolam_ce)
+    remim_eff = exp.remim_ce if state.remimazolam_ce == exp.remim_raw else effective_remimazolam_ce(engine, state.remimazolam_ce)
     ce_prop_resp = (
         max(0.0, prop_resp)
         if state.etomidate_ce <= 0.0 and midaz_eff <= 0.0 and remim_eff <= 0.0
@@ -2724,23 +2982,21 @@ def step_coronary_from_state(
         intrinsic_sbp = raw_int_sbp * int_gate
     else:
         intrinsic_sbp = ref_sbp * int_gate
-    art_hb = float(engine.resp._arterial_hb)
     cpg_infusing = bool(
         ecmo.is_cpb
         and ecmo.state.cardioplegia_active_infusion
         and not ecmo.cardioplegia.infusion_stalled
     )
-    coronary_hb = art_hb
-    coronary_po2: float | None = None
-    if aortic_cross_clamp and cpg_infusing:
-        rec = ecmo.cardioplegia.recipe(ecmo.cardioplegia.protocol, ecmo.cardioplegia.phase)
-        coronary_hb = art_hb * (1.0 - rec.crystalloid_fraction)
-        coronary_sao2 = float(ecmo.state.post_oxy_so2)
-        coronary_po2 = float(ecmo.state.post_oxy_po2)
+    coronary_blood = regional_arterial_blood(engine, "coronary", include_cardioplegia=True)
+    coronary_hb = coronary_blood.hb_g_dl
+    coronary_po2: float | None
+    if coronary_blood.is_cardioplegia:
+        coronary_sao2 = coronary_blood.sao2_pct
+        coronary_po2 = coronary_blood.pao2_invivo
     elif ecmo.is_arterial_support and hemo_state.pump_flow > 0.0:
-        coronary_po2 = float(ecmo.state.coronary_pao2)
+        coronary_po2 = coronary_blood.pao2_invivo
     elif engine.resp.has_regional_arterial_pools:
-        coronary_po2 = float(engine.resp.coronary_arterial_gases[1])
+        coronary_po2 = coronary_blood.pao2_invivo
     else:
         coronary_po2 = float(engine.resp.state.p_arterial_o2)
     coronary = hemo.coronary

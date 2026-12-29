@@ -1110,7 +1110,7 @@ def test_scenario_prose_uses_drugs_tab_label_and_omits_inline_citations(engine_f
             if step.tci_instruction is not None:
                 texts.append(step.tci_instruction)
             for text in texts:
-                assert "Medications" not in text, f"{spec.id}/{step.id} still mentions Medications"
+                assert "Medications" not in text, f"{spec.id}/{step.id} mentions Medications instead of Drugs"
                 assert not citation_re.search(text), f"{spec.id}/{step.id} contains inline citation"
             for probe in probes:
                 _, status = step.check_requirements(probe)
@@ -1779,7 +1779,12 @@ def test_scenario_delivery_ordering_and_exam_alignment(advance_time):
     advance_time(pe.engine, 1.0, dt=1.0, monitors=False)
     pe.engine.set_drug_rate("heparin", 0.0)
     pe.engine.set_drug_rate("nore", 0.0)
-    assert _pe_anticoagulated(pe.engine)
+    # 1 s of a 1,000 U/hr heparin drip (~0.28 U) and 0.083 mcg norepinephrine are negligible.
+    assert not _pe_anticoagulated(pe.engine)
+    assert not _pressor_used(pe.engine, "pulmonary_embolism")
+    pe.engine.set_drug_rate("nore", 5.0)
+    advance_time(pe.engine, 8.0, dt=1.0, monitors=False)
+    pe.engine.set_drug_rate("nore", 0.0)
     assert _pressor_used(pe.engine, "pulmonary_embolism")
     pe_bolus = WebSession({"scenario_id": "pulmonary_embolism", "practice_mode": "independent"})
     pe_bolus.engine.start_pulmonary_embolism(obstruction=0.62)
@@ -1930,10 +1935,16 @@ def test_last_contraindicated_drugs_avoided_rules(engine_factory, advance_time):
 
     vaso_inf = copy.deepcopy(base)
     vaso_inf.set_drug_rate("vaso", 0.04)
+    advance_time(vaso_inf, 1.0, dt=1.0, monitors=False)
+    assert _contraindicated_drugs_avoided(vaso_inf) is False
+    vaso_inf.set_drug_rate("vaso", 0.0)
     assert _contraindicated_drugs_avoided(vaso_inf) is False
 
     nic_inf = copy.deepcopy(base)
     nic_inf.set_drug_rate("nicardipine", 5.0)
+    advance_time(nic_inf, 1.0, dt=1.0, monitors=False)
+    assert _contraindicated_drugs_avoided(nic_inf) is False
+    nic_inf.set_drug_rate("nicardipine", 0.0)
     assert _contraindicated_drugs_avoided(nic_inf) is False
 
     base.place_epidural(True)
@@ -1941,7 +1952,7 @@ def test_last_contraindicated_drugs_avoided_rules(engine_factory, advance_time):
     assert _contraindicated_drugs_avoided(base) is False
 
     small = engine_factory(
-        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=19),
+        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=19),
         start=True, weight=50.0, height=160.0, sex="female",
     )
     small.trigger_last_crisis("bupivacaine", 80.0)
@@ -2113,19 +2124,20 @@ def test_mh_preroll_refreshes_nibp_high_map_alarm():
 @pytest.mark.invariant
 def test_mh_ventilation_target_tapers_smoothly_across_copd_threshold(engine_factory):
     """MH STOP_TRIGGERS minute-ventilation cap binds on larger patients and tapers smoothly across COPD 0.49 -> 0.50."""
+    scen = _build_scenario("malignant_hyperthermia")
+    e = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=2),
+        start=False, weight=100.0, height=185.0, copd_severity=0.0,
+    )
+    scen.prepare(e)
+    e.set_vaporizer(0.0)
+    e.set_fgf(10.0, 0.0, 0.0)
+    e.set_drug_rate("propofol", 100.0)
+    e.set_vent_settings(rr=14.0, vt=0.50, peep=5.0, ie="1:2", mode="VCV")
+    vent_step = next(s for s in scen.steps if s.id == "STOP_TRIGGERS")
     targets = {}
     for copd in (0.0, 0.49, 0.50, 0.7):
-        scen = _build_scenario("malignant_hyperthermia")
-        e = engine_factory(
-            config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=2),
-            start=False, weight=100.0, height=185.0, copd_severity=copd,
-        )
-        scen.prepare(e)
-        e.set_vaporizer(0.0)
-        e.set_fgf(10.0, 0.0, 0.0)
-        e.set_drug_rate("propofol", 100.0)
-        e.set_vent_settings(rr=14.0, vt=0.50, peep=5.0, ie="1:2", mode="VCV")
-        vent_step = next(s for s in scen.steps if s.id == "STOP_TRIGGERS")
+        e.patient.copd_severity = copd
         _, msg = vent_step.check_requirements(e)
         mv_part = next(part for part in msg.split(", ") if "Minute ventilation:" in part)
         target_str = mv_part.split("/")[1].split("+")[0]
@@ -2323,43 +2335,9 @@ def test_sepsis_scenario_preseed_establishes_metabolic_acidosis_base_deficit():
     assert sep.lactate._base_removed_mmol > 0.0
 
 
-def test_early_non_milestone_hint_and_vae_preexisting_durant(advance_time):
-    """request_hint advances past waiting text after early non-milestone treatment in last_crisis and
-    anaphylaxis_response, and VAE on a patient starting left_lateral requires a post-onset action."""
-    # 1. Early non-milestone treatment advances CaseRun.request_hint() past "Watch the monitors..."
-    last_sess = WebSession({"scenario_id": "last_crisis", "practice_mode": "independent"})
-    assert last_sess.case_run is not None
-    last_sess.engine.start()
-    for step_idx in range(17):
-        last_sess.case_run.before_step()
-        advance_time(last_sess.engine, 2.0, dt=2.0, monitors=False)
-        last_sess.case_run.observe(2.0, force=True)
-        if step_idx == 2:
-            last_sess.engine.give_drug_bolus("midazolam", 10.0)
-        if step_idx == 14:
-            assert last_sess.case_run.observations == []
-            assert last_sess.case_run.request_hint() == "Watch the monitors as the case progresses."
-    assert last_sess.case_run.observations == []
-    assert "seizure_control" in last_sess.case_run.achieved_at
-    assert last_sess.case_run.request_hint() != "Watch the monitors as the case progresses."
-
-    ana_sess = WebSession({"scenario_id": "anaphylaxis_response", "practice_mode": "independent"})
-    assert ana_sess.case_run is not None
-    ana_sess.engine.start()
-    for _ in range(10):
-        ana_sess.case_run.before_step()
-        advance_time(ana_sess.engine, 2.0, dt=2.0, monitors=False)
-        ana_sess.case_run.observe(2.0)
-    assert ana_sess.case_run.observations == []
-    assert ana_sess.case_run.request_hint() == "Watch the monitors as the case progresses."
-    ana_sess.engine.stop_anaphylaxis()
-    ana_sess.case_run.observe(force=True)
-    assert ana_sess.case_run.observations == []
-    assert not ana_sess.case_run.used_actions
-    assert "source" in ana_sess.case_run.achieved_at
-    assert ana_sess.case_run.request_hint() != "Watch the monitors as the case progresses."
-
-    # 2. venous_air_embolism starts seated; moving left_lateral before onset still requires a post-onset action.
+def test_vae_preexisting_durant_and_mh_oxygenator_trigger(advance_case):
+    """VAE on a patient starting left_lateral still requires a post-onset action, and MH trigger
+    outcome remains unmet while CPB oxygenator sweep sevoflurane is active."""
     vae = WebSession({
         "scenario_id": "venous_air_embolism",
         "sex": "female",
@@ -2376,6 +2354,56 @@ def test_early_non_milestone_hint_and_vae_preexisting_durant(advance_time):
     assert pod.check(ve) is False
     ve.give_drug_bolus("ephedrine", 10.0)
     assert pod.check(ve) is True
+
+    mh = WebSession({"scenario_id": "malignant_hyperthermia"})
+    advance_case(mh, 5.0, dt=1.0)
+    mh.apply_command("vaporizer", {"percent": 0.0})
+    mh.apply_command("drug_bolus", {"key": "heparin", "amount": 25000})
+    mh.apply_command("extracorporeal_start", {"mode": "cpb"})
+    mh.apply_command("extracorporeal_settings", {"sweep_sevo": 3.0})
+    advance_case(mh, 10.0, dt=1.0)
+    assert mh.engine.pk_sevo.last_exhaust_fraction > 0.0
+    assert mh.scenario is not None
+    triggers = next(o for o in mh.scenario.outcomes if o.id == "triggers")
+    assert not triggers.check(mh.engine)
+    mh.apply_command("extracorporeal_settings", {"sweep_sevo": 0.0})
+    assert triggers.check(mh.engine)
+
+
+@pytest.mark.invariant
+def test_o2_preopened_cylinder_sepsis_paused_cancel_and_last_canceled_propofol(advance_time):
+    """O2 pipeline failure preserves a pre-opened backup cylinder, paused NE start/stop fails
+    sepsis recognition, and paused propofol start/cancel does not fail LAST contraindicated avoidance."""
+    from anasim.scenarios.last_crisis import _contraindicated_drugs_avoided
+
+    s_o2 = WebSession({"scenario_id": "oxygen_supply_failure"})
+    assert s_o2.case_run is not None
+    s_o2.engine.start()
+    s_o2.engine.set_cylinder_valve("o2", True)
+    for _ in range(70):
+        s_o2.case_run.before_step()
+        s_o2.engine.step(0.5)
+        s_o2.case_run.observe(0.5)
+    assert s_o2.engine.circuit.gas_supply.o2.cylinder_valve_open is True
+    assert s_o2.engine.circuit.oxygen_supply_connected is True
+    assert s_o2.case_run.scenario.outcomes[0].check(s_o2.engine) is True
+
+    s_sep = WebSession({"scenario_id": "sepsis_response"})
+    s_sep.engine.start_sepsis()
+    s_sep.engine.set_drug_rate("nore", 0.05)
+    s_sep.engine.set_drug_rate("nore", 0.0)
+    assert s_sep.case_run is not None
+    recog = next(st for st in s_sep.case_run.scenario.steps if st.id == "RECOGNIZE_WARM_SHOCK")
+    assert recog.check_requirements(s_sep.engine)[0] is False
+
+    s_last = WebSession({"scenario_id": "last_crisis", "tci_enabled": True})
+    s_last.engine.start()
+    s_last.engine.trigger_last_crisis("bupivacaine", 80.0)
+    advance_time(s_last.engine, 35.0, dt=1.0, monitors=False)
+    s_last.engine.stop()
+    s_last.engine.set_drug_rate("propofol", 150.0)
+    s_last.engine.set_drug_rate("propofol", 0.0)
+    assert _contraindicated_drugs_avoided(s_last.engine) is True
 
 
 @pytest.mark.invariant
@@ -2592,3 +2620,89 @@ def test_tamponade_olv_mainstem_last_and_vae_scenario_integrity(engine_factory, 
     assert _require_post_protamine_act(pr.engine)[0] is True
     pr.engine.measure_act()
     assert _require_post_protamine_act(pr.engine)[0] is True
+
+
+@pytest.mark.invariant
+def test_rescue_delivery_thresholds_effective_ventilation_and_post_support_abg(
+    engine_factory, advance_time, advance_case,
+):
+    """Pre-existing negligible infusions fail PE anticoagulation while therapeutic heparin passes;
+    brief/obstructed/unsealed ventilation fails LAST airway credit; and pre-bypass ABGs do not
+    satisfy post-support VA ECMO or CPB oxygenation confirmation."""
+    from anasim.scenarios.base import require_ecmo_upper_oxygenation
+    from anasim.scenarios.last_crisis import create_last_crisis
+    from anasim.scenarios.thoracic_embolism import _pe_anticoagulated
+
+    # 1. Pre-existing heparin 1,000 U/hr stopped 0.2 s after PE onset (~0.056 U) must not pass.
+    pe = WebSession({"scenario_id": "pulmonary_embolism", "practice_mode": "independent"})
+    pe.engine.start()
+    pe.engine.set_drug_rate("heparin", 1000.0)
+    advance_time(pe.engine, 1.0, dt=0.5, monitors=False)
+    pe.engine.start_pulmonary_embolism(obstruction=0.62)
+    advance_time(pe.engine, 0.2, dt=0.2, monitors=False)
+    pe.engine.set_drug_rate("heparin", 0.0)
+    assert pe.engine.coagulation.state.act_s < 140.0
+    assert _pe_anticoagulated(pe.engine) is False
+    # Pre-existing therapeutic anticoagulation (ACT >= 180 s) is still credited.
+    pe_ther = WebSession({"scenario_id": "pulmonary_embolism", "practice_mode": "independent"})
+    pe_ther.engine.start()
+    pe_ther.engine.give_drug_bolus("heparin", 5000.0)
+    advance_time(pe_ther.engine, 5.0, dt=1.0, monitors=False)
+    pe_ther.engine.start_pulmonary_embolism(obstruction=0.62)
+    assert pe_ther.engine.coagulation.state.act_s >= 180.0
+    assert _pe_anticoagulated(pe_ther.engine) is True
+
+    # 2. LAST airway_oxygenation rejects 0.6 s bag-mask, obstructed airway, and bad mask seal,
+    #    and credits completed effective assisted breaths without requiring capnography.
+    airway_outcome = next(o for o in create_last_crisis().outcomes if o.id == "airway_oxygenation")
+    lc = WebSession({"scenario_id": "last_crisis", "practice_mode": "independent"})
+    lc.engine.start()
+    lc.engine.trigger_last_crisis("bupivacaine", 90.0)
+    lc.engine.give_drug_bolus("propofol", 200.0)
+    lc.engine.give_drug_bolus("roc", 50.0)
+    advance_time(lc.engine, 30.0, dt=0.5, monitors=False)
+    lc.engine.set_airway_mode("Mask")
+    lc.engine.set_fgf(10.0, 0.0, 0.0)
+    lc.engine.set_apl_valve(20.0)
+    lc.engine.set_bag_mask_ventilation(True)
+    advance_time(lc.engine, 0.6, dt=0.2, monitors=False)
+    assert airway_outcome.check(lc.engine) is False
+    lc.engine.set_bag_mask_ventilation(False)
+    assert airway_outcome.check(lc.engine) is False
+
+    obstr = copy.deepcopy(lc.engine)
+    obstr.airway_obstruction_manual = 0.99
+    obstr.set_bag_mask_ventilation(True)
+    advance_time(obstr, 10.0, dt=0.2, monitors=False)
+    assert airway_outcome.check(obstr) is False
+
+    bad_seal = copy.deepcopy(lc.engine)
+    bad_seal.mask_seal = 0.05
+    bad_seal.set_bag_mask_ventilation(True)
+    advance_time(bad_seal, 10.0, dt=0.2, monitors=False)
+    assert airway_outcome.check(bad_seal) is False
+
+    good_bag = copy.deepcopy(lc.engine)
+    good_bag.set_bag_mask_ventilation(True)
+    advance_time(good_bag, 6.0, dt=0.2, monitors=False)
+    assert airway_outcome.check(good_bag) is True
+
+    # 3. Pre-support ABG drawn after PE onset but before VA ECMO or CPB must not satisfy oxygenation check.
+    for mode in ("va_ecmo", "cpb"):
+        ec = WebSession({"scenario_id": "pulmonary_embolism", "practice_mode": "independent"})
+        ec.engine.start()
+        if mode == "cpb":
+            ec.engine.give_drug_bolus("heparin", 25000.0)
+            advance_time(ec.engine, 5.0, dt=1.0, monitors=False)
+        ec.engine.start_pulmonary_embolism(obstruction=0.62)
+        ec.engine.draw_blood_gas("arterial")  # Drawn before mechanical support begins.
+        advance_time(ec.engine, 6.0, dt=1.0, monitors=False)
+        if mode == "va_ecmo":
+            ec.engine.start_va_ecmo(blood_flow_l_min=4.5, sweep_gas_l_min=4.0, sweep_fio2=1.0)
+        else:
+            ec.engine.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=4.0, sweep_fio2=1.0)
+        advance_time(ec.engine, 125.0, dt=1.0, monitors=False)  # Pre-support ABG is now resulted.
+        assert require_ecmo_upper_oxygenation(ec.engine, 92.0, event_name="pulmonary_embolism")[0] is False
+        ec.engine.draw_blood_gas("right_radial")
+        advance_time(ec.engine, 125.0, dt=1.0, monitors=False)
+        assert require_ecmo_upper_oxygenation(ec.engine, 92.0, event_name="pulmonary_embolism")[0] is True

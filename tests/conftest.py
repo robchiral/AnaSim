@@ -43,10 +43,17 @@ def _build_engine(patient: Patient, config: SimulationConfig) -> SimulationEngin
         or patient.baseline_temp < 29.5
     ):
         return SimulationEngine(patient, config)
+    from anasim.core import monitors as monitor_core
+
     normalized = replace(
         config,
         dt=config.dt if (config.tci_enabled and config.mode == "steady_state") else 0.05,
         maintenance_fluid_ml_hr=None,
+        arterial_line_enabled=True,
+        central_line_enabled=False,
+        tci_enabled=config.tci_enabled if config.mode == "steady_state" else False,
+        maint_type=config.maint_type if config.mode == "steady_state" else "tiva",
+        fluid_warmer_enabled=config.fluid_warmer_enabled if config.mode == "steady_state" else False,
         rng_seed=0,
     )
     key = (
@@ -67,8 +74,16 @@ def _build_engine(patient: Patient, config: SimulationConfig) -> SimulationEngin
         _STEADY_STATE_CACHE[key] = template
     clone = copy.deepcopy(template)
     clone.config = copy.deepcopy(config)
+    clone._initial_config_fields = (
+        bool(config.arterial_line_enabled),
+        bool(config.central_line_enabled),
+        str(config.arterial_transducer_level),
+        config.disturbance_profile,
+    )
+    clone.state.fluid_warmer = bool(config.fluid_warmer_enabled)
     clone.set_continuous_fluid_rate(config.maintenance_fluid_ml_hr)
     _reseed_engine_rngs(clone, config.rng_seed)
+    monitor_core.refresh_instant_alarms(clone)
     return clone
 
 
@@ -205,7 +220,12 @@ def anesthetized_engine(patient):
 
 @pytest.fixture
 def advance_time():
-    """Helper to advance simulations using consistent step handling."""
+    """Helper to advance simulations using consistent step handling.
+
+    Note: ``monitors=False`` calls ``step_simulation`` directly, bypassing
+    ``SimulationEngine.step()`` (so CSV recorder logging and the 12-hour limit
+    only run when ``monitors=True`` or ``engine.step()`` is called).
+    """
     from anasim.core import runtime as runtime_core
 
     def _step(engine: SimulationEngine, step_dt: float, monitors: bool) -> None:
@@ -250,7 +270,9 @@ def advance_web_session():
         session.command("speed", json.dumps({"value": 50}))
         session.command("run", json.dumps({"running": True}))
         remaining = float(seconds)
-        snap = json.loads(session.advance(0.0))
+        if remaining <= 0.0:
+            return json.loads(session.advance(0.0))
+        snap: dict[str, Any] = {}
         while remaining > 0.0:
             chunk = min(10.0, remaining)
             snap = json.loads(session.advance(chunk / 50.0))

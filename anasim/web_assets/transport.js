@@ -126,3 +126,61 @@ class NativeTransport {
     }
   }
 }
+
+// Export or confirm discarding any active or pending recording before replacing a session.
+export async function exportRecordingBeforeNewSession({
+  snap,
+  getCurrentSnap = () => snap,
+  send,
+  downloadRecording,
+  confirmDialog,
+  retainRecordings = false,
+  onExportFailed = () => {},
+}) {
+  if (!snap?.recording && !snap?.pending_download) return true;
+  let result;
+  try {
+    result = await send("record", { active: false });
+  } catch (error) {
+    const current = getCurrentSnap();
+    if (current === snap) {
+      snap.recording = false;
+      snap.pending_download = true;
+      onExportFailed(snap);
+    }
+    const message = String(error?.message || error || "Recording export failed.");
+    const choice = await confirmDialog(
+      "Recording export failed",
+      `${message}\n\nKeep this session open so you can retry downloading the recording, or discard the recording and start a new session.`,
+      [["Keep session", "primary"], ["Discard recording", "danger outlined"]],
+    );
+    return choice === 1;
+  }
+  if (result && (result.chunks || result.bytes || result.csv)) {
+    downloadRecording(result);
+    if (getCurrentSnap() === snap) {
+      snap.recording = false;
+      snap.pending_download = false;
+    }
+    return true;
+  }
+  if (retainRecordings) {
+    if (getCurrentSnap() === snap) {
+      snap.recording = false;
+      snap.pending_download = false;
+    }
+    return true;
+  }
+  const current = getCurrentSnap();
+  if (current === snap) {
+    snap.recording = false;
+    snap.pending_download = true;
+    onExportFailed(snap);
+  }
+  const choice = await confirmDialog(
+    "Recording export failed",
+    "No recording data was returned.\n\nKeep this session open so you can retry downloading the recording, or discard the recording and start a new session.",
+    [["Keep session", "primary"], ["Discard recording", "danger outlined"]],
+  );
+  return choice === 1;
+}

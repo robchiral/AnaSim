@@ -38,7 +38,7 @@ from tests.intubation_replays import (  # noqa: E402
     SJOEN_2023_ARMS,
     SJOEN_ARMS,
     PlasmaTCI,
-    SjoenArm,
+    sjoen_2023_stepdown_delivery,
     sjoen_delivery,
 )
 from validation.comparison.adapters import (  # noqa: E402
@@ -304,34 +304,6 @@ def _find_first_switch(lo: int, hi: int, predicate) -> int:
     if left >= hi:
         raise StopIteration
     return left
-
-
-def sjoen_2023_stepdown_delivery(arm: SjoenArm, switch_s: float, dt: float = 1.0) -> np.ndarray:
-    """Inferred Sjøen 2023 Marsh/Minto TCI schedule: 150 s at 1/1, then propofol target->2 and remi 8->5 at LOC.
-
-    Sjøen 2023 explicitly states reducing propofol to 2 mcg/mL at apnea/LOC and reports
-    5 ng/mL as the maximal remifentanil effect-site concentration without explicitly stating
-    the 8->5 plasma-target stepdown (explicitly documented in Sjøen 2026). Unscaled 1->8->5
-    simultaneously matches both Table 1 sedation (0.21/0.22 vs 0.20/0.22 mcg/kg) and total
-    remifentanil doses (1.85/1.94 vs 1.90/2.00 mcg/kg).
-    """
-    lbm = 1.07 * arm.weight - 148.0 * (arm.weight / arm.height) ** 2
-    v1 = 5.1 - 0.0201 * (arm.age - 40.0) + 0.072 * (lbm - 55.0)
-    v2 = 9.82 - 0.0811 * (arm.age - 40.0) + 0.108 * (lbm - 55.0)
-    cl1 = 2.6 - 0.0162 * (arm.age - 40.0) + 0.0191 * (lbm - 55.0)
-    cl2 = 2.05 - 0.0301 * (arm.age - 40.0)
-    cl3 = 0.076 - 0.00113 * (arm.age - 40.0)
-    prop = PlasmaTCI(0.228 * arm.weight, 0.119, 0.112, 0.0419, 0.055, 0.0033, 1200.0 / 3600.0 * 10.0, dt)
-    remi = PlasmaTCI(v1, cl1 / v1, cl2 / v1, cl3 / v1, cl2 / v2, cl3 / 5.42, 1200.0 / 3600.0 * 50.0, dt)
-    n_steps = round(450.0 / dt)
-    out = np.zeros((n_steps, 2), dtype=float)
-    for index in range(n_steps):
-        t_s = index * dt
-        pt = 1.0 if t_s < 150.0 else (arm.propofol_target if t_s < 150.0 + switch_s else 2.0)
-        rt = 1.0 if t_s < 150.0 else (arm.remifentanil_target if t_s < 150.0 + switch_s else 5.0)
-        out[index, 0] = arm.propofol_factor * prop.step(pt)
-        out[index, 1] = remi.step(rt)
-    return out
 
 
 def sjoen_2026_delivery(age: float, weight: float, height: float, propofol_mg_kg: float = 1.79) -> np.ndarray:
@@ -1306,7 +1278,6 @@ def score_tiva_trace(
     res: dict[str, np.ndarray],
     noise: dict[str, Any],
     *,
-    res_alt: dict[str, np.ndarray] | None = None,
     morley_level_slope: float = 0.0,
     sjoen_bw: str = "art_sbp_pre_bw90",
     sitsen_use_noise: bool = False,
@@ -1568,7 +1539,7 @@ def _replay_tiva_anasim_arm(
     arm: TivaArmSpec,
     *,
     hemo_overrides: dict[str, Any] | None = None,
-) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray] | None]:
+) -> dict[str, np.ndarray]:
     """Run AnaSim for one TivaArmSpec (handling Noseir pre-t0 timed normocapnia)."""
     kwargs: dict[str, Any] = dict(
         hemo_overrides=hemo_overrides,
@@ -1597,10 +1568,9 @@ def _replay_tiva_anasim_arm(
         u_r_pad = np.concatenate([np.zeros(pad), arm.u_remi])
         res_pad = replay_hemo_anasim(arm.spec, u_p_pad, u_r_pad, **kwargs)
         res = {k: v[pad:] for k, v in res_pad.items()}
-        return res, None
+        return res
 
-    res = replay_hemo_anasim(arm.spec, arm.u_prop, arm.u_remi, **kwargs)
-    return res, None
+    return replay_hemo_anasim(arm.spec, arm.u_prop, arm.u_remi, **kwargs)
 
 
 # ---------------------------------------------------------------------------
@@ -2085,10 +2055,9 @@ def summarize_scored_rows(rows: list[dict[str, Any]], *, tau: float = TAU_PRIMAR
 def _score_tiva_row(
     arm: TivaArmSpec,
     res: dict[str, np.ndarray],
-    res_alt: dict[str, np.ndarray] | None,
     noise: dict[str, Any],
 ) -> dict[str, Any]:
-    scored = score_tiva_trace(arm, res, noise, res_alt=res_alt)
+    scored = score_tiva_trace(arm, res, noise)
     row: dict[str, Any] = {
         "arm_id": arm.arm_id,
         "name": arm.name,
@@ -2134,8 +2103,8 @@ def _eval_lit_dispatch_task(task: tuple[str, Any, dict[str, Any] | None, float])
         return f"sevo:{payload}", _run_sevo_study_task((payload, overrides, malan_preload_ml))
     noise = load_vitaldb_noise()
     arm = payload
-    res, res_alt = _replay_tiva_anasim_arm(arm, hemo_overrides=overrides)
-    return f"tiva:{arm.arm_id}", [_score_tiva_row(arm, res, res_alt, noise)]
+    res = _replay_tiva_anasim_arm(arm, hemo_overrides=overrides)
+    return f"tiva:{arm.arm_id}", [_score_tiva_row(arm, res, noise)]
 
 
 def evaluate_anasim_literature(

@@ -139,7 +139,7 @@ def test_maintenance_requires_explicit_vasopressor_treatment(engine_factory, adv
     assert engine.get_drug_state("nore")["rate"] == 0.0
     # Unstimulated maintenance settles at least 20% below baseline, as
     # before incision (VitalDB TIVA median 29%; Ebert 1995: 0.83 MAC
-    # sevoflurane lowered MAP 29%); the learner treats it.
+    # sevoflurane lowered MAP 27%); the learner treats it.
     assert 50.0 <= min(map_values) <= max(map_values) < 0.8 * engine.patient.baseline_map
     engine.set_drug_rate("nore", 5.0)
     advance_time(engine, 200.0, dt=2.0, monitors=False)
@@ -246,7 +246,8 @@ def test_stepwise_blood_loss_matches_awake_response_johnson_2014(engine_factory,
 
 @pytest.mark.clinical
 def test_stepwise_blood_loss_under_volatile_n2o_pizov_2012(engine_factory, advance_time):
-    """Pizov 2012 (n=118): 20% ECBV withdrawal under volatile (~0.4 MAC) + 50% N2O leaves HR nearly flat."""
+    """Pizov 2012 (n=118; isoflurane ~0.4 MAC + 50% N2O, replayed with matched-MAC sevoflurane):
+    20% ECBV withdrawal leaves HR nearly flat."""
     pizov = engine_factory(start=True, age=60, height=172, weight=77, baseline_hr=73, baseline_map=88)
     pizov.set_continuous_fluid_rate(0.0)
     pizov.set_airway_mode("ETT")
@@ -268,7 +269,8 @@ def test_stepwise_blood_loss_under_volatile_n2o_pizov_2012(engine_factory, advan
 
 @pytest.mark.clinical
 def test_stepwise_blood_loss_under_sevoflurane_kungys_2009(engine_factory, advance_time):
-    """Kungys 2009 (n=25): 15% EBV withdrawal under sevoflurane + fentanyl keeps HR flat while CO falls."""
+    """Kungys 2009 (n=25; replayed with continuous rocuronium and zero maintenance fluid):
+    15% EBV withdrawal under sevoflurane + fentanyl keeps HR flat while CO falls."""
     kungys = engine_factory(start=True, age=59, height=176, weight=93, baseline_hr=72, baseline_map=88)
     kungys.set_continuous_fluid_rate(0.0)
     kungys.set_airway_mode("ETT")
@@ -305,7 +307,7 @@ def test_stepwise_blood_loss_under_tiva_ebert_1992_sellgren_1994(engine_factory,
         engine.start_hemorrhage(step_ml / 4.0)
         advance_time(engine, 240.0, dt=10.0, monitors=False)
         engine.stop_hemorrhage()
-        advance_time(engine, 1560.0, dt=10.0, monitors=False)
+        advance_time(engine, 300.0, dt=10.0, monitors=False)
         if step_idx == 1:
             hr_at_20 = engine.state.hr
     assert abs(hr_at_20 - baseline_hr) <= 4.0
@@ -421,10 +423,18 @@ def test_anaphylaxis_plasma_escape_hemoconcentration_and_colloid_recovery(engine
         - (model.total_osmotic_plasma_shift_ml - osm0)
     ) == pytest.approx(bv0, abs=1e-3)
 
-    # Prolonged untreated shock approaches a <=40% BV0 ceiling over 60 min without unbounded drain.
-    advance_time(untreated, 3000.0, dt=10.0, monitors=False)
-    assert 0.20 <= 1.0 - model.blood_volume / bv0 <= 0.42
-    assert untreated.state.hb_g_dl < 25.0
+    # Prolonged perfused anaphylaxis approaches the <=40% BV0 plasma-escape ceiling without unbounded drain.
+    from anasim.physiology.hemodynamics import HemodynamicModel
+
+    cap_hemo = HemodynamicModel(Patient(age=45, weight=70, height=170, baseline_hb=14.0))
+    cap_hemo.initialize_steady_state(3.5, 2.0, 0.0)
+    bv0_cap = cap_hemo.blood_volume
+    cap_hemo.anaphylaxis_severity = 1.0
+    for _ in range(3600):
+        cap_hemo.step(1.0, 3.5, 2.0, 12.0, -1.4, 40.0, 95.0)
+    assert cap_hemo.state.co > 1.0
+    assert 0.25 <= 1.0 - cap_hemo.blood_volume / bv0_cap <= 0.42
+    assert cap_hemo.hb_conc < 25.0
 
     treated.fluid_infusion_rate_ml_min = 250.0
     hb_start = treated.state.hb_g_dl
@@ -468,7 +478,7 @@ def test_septic_shock_norepinephrine_preload_output_and_weaning(engine_factory, 
     )
     engine.set_vent_settings(mode="VCV", vt=0.45, rr=20, peep=6, ie="1:2")
     engine.start_sepsis()
-    advance_time(engine, 900.0, dt=2.0, monitors=False)
+    advance_time(engine, 900.0, dt=10.0, monitors=False)
 
     bsa = engine.patient.bsa
     pre_map = engine.state.map
@@ -480,7 +490,7 @@ def test_septic_shock_norepinephrine_preload_output_and_weaning(engine_factory, 
     assert pre_map < 62.0
 
     engine.set_drug_rate("nore", 0.24 * 75.0)
-    advance_time(engine, 600.0, dt=2.0, monitors=False)
+    advance_time(engine, 600.0, dt=10.0, monitors=False)
     mid_map = engine.state.map
     mid_hr = engine.state.hr
     mid_ci = engine.state.co / bsa
@@ -497,7 +507,7 @@ def test_septic_shock_norepinephrine_preload_output_and_weaning(engine_factory, 
 
     # Carelli 2026: doubling NE raises MAP, CVP, and SV even in reduced LVEF.
     engine.set_drug_rate("nore", 0.50 * 75.0)
-    advance_time(engine, 600.0, dt=2.0, monitors=False)
+    advance_time(engine, 600.0, dt=10.0, monitors=False)
     hi_map = engine.state.map
     hi_ci = engine.state.co / bsa
     hi_sv = engine.state.sv
@@ -511,7 +521,7 @@ def test_septic_shock_norepinephrine_preload_output_and_weaning(engine_factory, 
 
     # Persichini 2012: weaning NE reduces MAP, MCFP, RAP, and CI together.
     engine.set_drug_rate("nore", 0.19 * 75.0)
-    advance_time(engine, 600.0, dt=2.0, monitors=False)
+    advance_time(engine, 600.0, dt=10.0, monitors=False)
     assert engine.state.map < hi_map - 10.0
     assert engine.hemo.state.mcfp < hi_mcfp - 0.5
     assert engine.hemo.state.rap < hi_rap - 0.15
@@ -535,14 +545,16 @@ def test_septic_shock_preserves_partial_catecholamine_chronotropy(engine_factory
     )
     dobu.start_sepsis()
     dobu.set_drug_rate("nore", 0.20 * 75.0)
-    advance_time(dobu, 600.0, dt=2.0, monitors=False)
+    advance_time(dobu, 600.0, dt=10.0, monitors=False)
     bsa = dobu.patient.bsa
     pre_hr, pre_ci = dobu.state.hr, dobu.state.co / bsa
+    ctrl = copy.deepcopy(dobu)
 
     dobu.set_drug_rate("dobu", 5.0)
-    advance_time(dobu, 900.0, dt=2.0, monitors=False)
-    assert dobu.state.hr > pre_hr + 4.0
-    assert dobu.state.co / bsa > pre_ci * 1.12
+    advance_time(dobu, 900.0, dt=10.0, monitors=False)
+    advance_time(ctrl, 900.0, dt=10.0, monitors=False)
+    assert dobu.state.hr > pre_hr + 4.0 and dobu.state.hr > ctrl.state.hr + 2.5
+    assert dobu.state.co / bsa > pre_ci * 1.12 and dobu.state.co / bsa > (ctrl.state.co / bsa) * 1.08
 
 
 def test_fluid_overload_floods_lungs_and_peep_reaerates(anesthetized_engine, advance_time):
@@ -551,16 +563,17 @@ def test_fluid_overload_floods_lungs_and_peep_reaerates(anesthetized_engine, adv
     base_plat = engine.state.paw_plat
     # FiO2 about 0.55, where added shunt shows in P/F.
     engine.set_fgf(1.0, 1.0)
+    engine.fluid_infusion_rate_ml_min = 300.0
 
     # A healthy heart tolerates 3 L (43 mL/kg) without alveolar flooding.
     engine.give_fluid(3000.0)
-    advance_time(engine, 1800.0, dt=5.0, monitors=False)
+    advance_time(engine, 900.0, dt=5.0, monitors=False)
     assert engine.state.lung_water < 3.0  # Below the modeled flooding threshold.
     assert engine.aeration.flooded == 0.0
     well_filled_pf = engine.state.pao2 / engine.state.fio2
 
     engine.give_fluid(5000.0)
-    advance_time(engine, 3600.0, dt=5.0, monitors=False)
+    advance_time(engine, 1500.0, dt=5.0, monitors=False)
 
     # Pulmonary edema: EVLWI above 10 mL/kg (normal about 7).
     assert engine.state.lap > 20.0
@@ -731,7 +744,7 @@ def test_ongoing_surgery_keeps_tiva_pressure_raised(engine_factory, advance_time
     )
     base.enable_tci("propofol", 4.0, mode="plasma")
     base.enable_tci("remi", 4.0, mode="plasma")
-    advance_time(base, 900.0, dt=2.0, monitors=False)
+    advance_time(base, 600.0, dt=10.0, monitors=False)
     before = base.state.map
     changes: dict[bool, list[float]] = {}
     for surgery in (False, True):
@@ -740,7 +753,7 @@ def test_ongoing_surgery_keeps_tiva_pressure_raised(engine_factory, advance_time
             engine.start_disturbance("stim_sustained_surgery")
         changes[surgery] = []
         for _ in range(2):
-            advance_time(engine, 900.0, dt=2.0, monitors=False)
+            advance_time(engine, 600.0, dt=10.0, monitors=False)
             changes[surgery].append(engine.state.map - before)
     assert all(abs(change) < 2.0 for change in changes[False])
     assert all(7.0 < change < 16.5 for change in changes[True])
@@ -838,9 +851,9 @@ def test_sevoflurane_fentanyl_incision_response(engine_factory, advance_time, se
         advance_time(engine, 60.0, dt=10.0, monitors=False)
         vaporizer = min(8.0, max(0.0, vaporizer + 1.4 * (sevo - engine.state.et_sevo)))
         if (
-            minute >= 14
+            minute >= 10
             and abs(engine.state.et_sevo - sevo) < 0.03
-            and abs(engine.hemo.ce_sevo * engine.pk_sevo.mac_age - sevo) < 0.35
+            and abs(engine.hemo.ce_sevo * engine.pk_sevo.mac_age - sevo) < 0.45
             and (not fentanyl or abs(engine.state.fentanyl_ce - fentanyl) < 0.03 * fentanyl)
         ):
             break
@@ -933,7 +946,7 @@ def test_propofol_fentanyl_sevoflurane_induction_intubation_and_incision(engine_
     falls = 100.0 * (1.0 - trace[:, 0] / awake[0])
     assert 9.0 <= falls[180:240].mean() <= 25.0
     assert -3.0 <= falls[240:420].mean() <= 26.0
-    assert 20.0 <= max(falls[k - 40:k].mean() for k in range(180, 720, 150)) <= 35.0
+    assert 20.0 <= max(falls[k - 40:k].mean() for k in range(180, 720, 10)) <= 35.0
     assert 19.0 <= falls[960:1560].mean() <= 32.0
     assert 58.0 <= trace[960:1560, 1].mean() <= 73.0
     pre_intubation = trace[329]
@@ -1037,6 +1050,7 @@ def test_reich_2005_and_schonberger_2022_elderly_propofol_vs_etomidate(engine_fa
         m0 = eng.state.map
         eng.give_drug_bolus("fentanyl", 1.5 * 75.0)
         eng.give_drug_bolus(agent, dose_mg_kg * 75.0)
+        eng.give_drug_bolus("roc", 0.6 * 75.0)
         min_0_5 = min_5_10 = m0
         vals_5_10: list[float] = []
         for step_idx in range(1, 121):

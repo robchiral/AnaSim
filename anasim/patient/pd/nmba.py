@@ -227,6 +227,8 @@ class TOFModel:
         self.nmj_mac_n2o = 0.0
         self._pot_cache_key: tuple[float, float, float, float, float, float, float] | None = None
         self._pot_cache_vals: tuple[float, float] = (1.0, 1.0)
+        self._pot_prev_key: tuple[float, float, float, float, float, float, float] | None = None
+        self._pot_prev_vals: tuple[float, float] = (1.0, 1.0)
 
     def seed_volatile_equilibration(self, mac_sevo: float = 0.0, mac_n2o: float = 0.0) -> None:
         """Initialize equilibrated NMJ volatile exposure (e.g., steady-state anesthesia)."""
@@ -520,8 +522,13 @@ class TOFModel:
         *,
         neostigmine_ce: float | None = None,
         twitch: bool = False,
+        peripheral: bool = True,
     ) -> float:
-        """Relative NMBA EC50 multiplier under volatile, N2O, hypothermia, hypermagnesemia, nicardipine, and neostigmine."""
+        """Relative NMBA EC50 multiplier under volatile, N2O, hypothermia, hypermagnesemia, nicardipine, and neostigmine.
+
+        When ``peripheral=False`` (diaphragm, larynx, pharynx), only core temperature is used so
+        cold post-CPB peripheral hand cooling does not falsely paralyze central respiratory muscles.
+        """
         t = self._temp_c
         eff_mg = self.effective_magnesium_mmol_l
         eff_neo = self.neostigmine_ce if neostigmine_ce is None else neostigmine_ce
@@ -529,15 +536,25 @@ class TOFModel:
         ph_val = self.arterial_ph
         periph = self._peripheral_temp_c
         t_muscle = t
-        if periph is not None and math.isfinite(periph) and periph < 31.4:
+        if peripheral and periph is not None and math.isfinite(periph) and periph < 31.4:
             # Equilibrium peripheral shell sits ~1.2 °C below core at 32.5 °C (periph ~31.3 °C),
             # so mild non-CPB hypothermia (core >= 32.5 °C, Caldwell 2000) stays at C50 = 1.0
             # while cold post-CPB peripheral muscle (periph ~29-30.5 °C after core rewarming;
             # Smeulers 1995) retains lowered adductor pollicis EC50 until the periphery rewarms.
             t_muscle = min(t, max(27.0, 32.5 - 2.5 * (31.4 - periph)))
-        cache_key = (mac_sevo, mac_n2o, t_muscle, eff_mg, eff_neo, nic_ce, ph_val)
+        # Normalize covariates inside their neutral plateau so steady-state calls hit cache.
+        t_key = t_muscle if t_muscle < 32.5 else 32.5
+        mg_key = eff_mg if (eff_mg > 1.05 or math.isnan(eff_mg)) else 0.8
+        neo_key = eff_neo if (eff_neo > 1e-9 or math.isnan(eff_neo)) else 0.0
+        nic_key = nic_ce if (nic_ce > 0.0 or math.isnan(nic_ce)) else 0.0
+        ph_key = ph_val if (ph_val < 7.35 or math.isnan(ph_val)) else 7.4
+        sevo_key = mac_sevo if (mac_sevo > 0.0 or math.isnan(mac_sevo)) else 0.0
+        n2o_key = mac_n2o if (mac_n2o > 0.0 or math.isnan(mac_n2o)) else 0.0
+        cache_key = (sevo_key, n2o_key, t_key, mg_key, neo_key, nic_key, ph_key)
         if cache_key == self._pot_cache_key:
             return self._pot_cache_vals[1] if twitch else self._pot_cache_vals[0]
+        if cache_key == self._pot_prev_key:
+            return self._pot_prev_vals[1] if twitch else self._pot_prev_vals[0]
         # Extrapolated from vecuronium (Caldwell 2000, 34.0-38.0 °C): C50 is unchanged
         # in mild hypothermia (prolongation comes from slower clearance and ke0).
         # Below 32.5 °C, calibrated from 25-28 °C hypothermic CPB data (Smeulers 1995:
@@ -596,6 +613,8 @@ class TOFModel:
         else:
             val_tof = base_tof
             val_t1 = base_t1
+        self._pot_prev_key = self._pot_cache_key
+        self._pot_prev_vals = self._pot_cache_vals
         self._pot_cache_key = cache_key
         self._pot_cache_vals = (val_tof, val_t1)
         return val_t1 if twitch else val_tof
@@ -605,9 +624,13 @@ class TOFModel:
             mac_sevo, mac_n2o, neostigmine_ce=neostigmine_ce, twitch=True,
         )
 
-    def _base_ec50(self, mac_sevo: float, mac_n2o: float, *, twitch: bool = False) -> float:
+    def _base_ec50(
+        self, mac_sevo: float, mac_n2o: float, *, twitch: bool = False, peripheral: bool = True,
+    ) -> float:
         ec50 = ROCURONIUM_T1_EC50 if twitch else ROCURONIUM_TOF_EC50
-        return ec50 * self.potentiation_factor(mac_sevo, mac_n2o, neostigmine_ce=0.0, twitch=twitch)
+        return ec50 * self.potentiation_factor(
+            mac_sevo, mac_n2o, neostigmine_ce=0.0, twitch=twitch, peripheral=peripheral,
+        )
 
     def _unopposed_fraction(
         self, ce: float, mac_sevo: float, mac_n2o: float, *, twitch: bool = False,
@@ -688,14 +711,16 @@ class TOFModel:
         )
 
     def _competitive_tof_fraction(
-        self, ce: float, mac_sevo: float, mac_n2o: float,
+        self, ce: float, mac_sevo: float, mac_n2o: float, *, peripheral: bool = True,
     ) -> float:
         """Competitive rocuronium TOF survival fraction (0-1) including neostigmine EC50 shift."""
         if not math.isfinite(ce):
             return 0.0 if ce > 0.0 else 1.0
         if ce <= 1e-9:
             return 1.0
-        ec50 = ROCURONIUM_TOF_EC50 * self.potentiation_factor(mac_sevo, mac_n2o, twitch=False)
+        ec50 = ROCURONIUM_TOF_EC50 * self.potentiation_factor(
+            mac_sevo, mac_n2o, twitch=False, peripheral=peripheral,
+        )
         return _hill_survive(ce, ec50, ROCURONIUM_TOF_HILL)
 
     def pharyngeal_tone_fraction(
@@ -722,7 +747,7 @@ class TOFModel:
         n2o = max(0.0, float(mac_n2o)) if (math.isfinite(mac_n2o) or mac_n2o > 0.0) else 0.0
         sux = max(0.0, float(sux_ce)) if (math.isfinite(sux_ce) or sux_ce > 0.0) else 0.0
         eff_ce = max(0.0, float(self.ce)) if (math.isfinite(self.ce) or self.ce > 0.0) else 0.0
-        tof = self._competitive_tof_fraction(eff_ce, sevo, n2o)
+        tof = self._competitive_tof_fraction(eff_ce, sevo, n2o, peripheral=False)
         if tof >= 0.98:
             reduction = 0.16 * (1.0 - tof) / 0.02
         elif tof >= 0.79:
@@ -732,7 +757,7 @@ class TOFModel:
         tone = 1.0 - reduction
         if self.neostigmine_ce > 1e-9:
             sux_mask = self._unopposed_sux_mask(sux)
-            base_ec50 = max(1e-9, self._base_ec50(sevo, n2o, twitch=False))
+            base_ec50 = max(1e-9, self._base_ec50(sevo, n2o, twitch=False, peripheral=False))
             excess_avail = (
                 1.0 if eff_ce <= 1e-9 else _hill_survive(eff_ce / base_ec50, 0.72, 6.0)
             ) * sux_mask

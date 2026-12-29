@@ -280,7 +280,7 @@ class CoagulationState:
 
 
 def _thermal_acid_coag_factors(temp_c: float, ph: float) -> tuple[float, float, float, float]:
-    """Dirkmann 2008 (in vitro whole-blood ROTEM, n=10, 30-39 C, alpha-stat pH 7.01-7.36):
+    """Dirkmann 2008 (in vitro whole-blood ROTEM, n=10, 30-39 °C, alpha-stat pH 7.01-7.36):
     normothermic acidemia alone causes minimal ROTEM change, while hypothermia and acidemia
     synergistically prolong CT/CFT and impair platelet-dependent MCF (leaving FIBTEM intact).
     Returns (ct_ex_mult, ct_in_mult, tau_mult, plt_elasticity_scale).
@@ -305,8 +305,8 @@ def _effective_fibrinolysis(
     *,
     include_basal_acid_lysis: bool,
 ) -> float:
-    """Dirkmann 2013 (in vitro EXTEM, 33 vs 37 C, pH 6.91-7.38) and Picetti 2019 (TXA):
-    severe acidemia (<7.12 -> 6.91) amplifies fibrinolysis, hypothermia (<36.5 -> 33 C)
+    """Dirkmann 2013 (in vitro EXTEM, 33 vs 37 °C, pH 6.91-7.38) and Picetti 2019 (TXA):
+    severe acidemia (<7.12 -> 6.91) amplifies fibrinolysis, hypothermia (<36.5 -> 33 °C)
     suppresses tPA-evoked lysis (~70-80%), and TXA (EC50 6.8 mg/L) blocks both.
     """
     lysis = clamp01(raw_lysis)
@@ -416,6 +416,9 @@ class CoagulationModel:
         self._ext_fac_conc: float = self._baseline_factor_activity_pct
         self._spleen_plt_conc: float = self._baseline_platelets_10e9_l
         self._last_capillary_leak_ml: float = 0.0
+        self._last_target_leak_ml: float = 0.0
+        self._leaked_fib_mass_g: float = 0.0
+        self._leaked_fac_mass: float = 0.0
         # Arterial-sample heparin/protamine/TXA concentrations lag central venous plasma during low flow.
         self._arterial_hep_u_ml: float = 0.0
         self._arterial_prot_ug_ml: float = 0.0
@@ -477,6 +480,9 @@ class CoagulationModel:
         self._ext_fac_conc = self.state.factor_activity_pct
         self._spleen_plt_conc = self.state.platelets_10e9_l
         self._last_capillary_leak_ml = 0.0
+        self._last_target_leak_ml = 0.0
+        self._leaked_fib_mass_g = 0.0
+        self._leaked_fac_mass = 0.0
 
     @classmethod
     def neutralize_step_mg(
@@ -580,7 +586,7 @@ class CoagulationModel:
         plt_def = clamp01((80.0 - st.platelets_10e9_l) / 60.0)
         fac_def = clamp01((50.0 - st.factor_activity_pct) / 35.0)
         dil_bleed = 0.35 * fib_def + 0.25 * plt_def + 0.25 * fac_def
-        # Hypothermia (Meng 2003 in vitro Q10 ~2; Martini 2005 swine 32 C +57% BT; Harker 1980 baboon <30 C),
+        # Hypothermia (Meng 2003 in vitro Q10 ~2; Martini 2005 swine 32 °C +57% BT; Harker 1980 baboon <30 °C),
         # acidemia (Martini 2005 pH 7.1 +41% BT; Meng 2003 pH 7.0 -55/-70% enzyme activity), and
         # hypothermia x acidemia x dilution lethal-triad synergy (Dirkmann 2008; Martini 2005).
         cold_norm = clamp01((35.5 - temp_c) / 5.5)
@@ -628,17 +634,40 @@ class CoagulationModel:
         self._bled_blood_ml = 0.0
         self._bled_plasma_ml = 0.0
 
-    def _consume_capillary_leak(self, capillary_leak_ml: float | None) -> None:
-        """Track net plasma-protein capillary leak and lymphatic refill so refill does not dilute factors."""
-        if capillary_leak_ml is None or not math.isfinite(capillary_leak_ml):
-            return
-        leak = max(0.0, float(capillary_leak_ml))
-        d_leak = leak - self._last_capillary_leak_ml
+    def _capillary_leak_mass_delta(self, next_leak_ml: float, pv_ml: float) -> tuple[float, float]:
+        """Compute conserved intravascular (dm_fib_g, dm_fac_pct_ml) for a capillary-leak change.
+
+        Relative sieving fractions follow microvascular two-pore theory (Rippe and Haraldsson 1994:
+        r_S ~43-45 Å, r_L ~225-250 Å, inflammatory gaps 250-500 Å): 340 kDa fibrinogen (~100-108 Å)
+        is partially reflected (~0.55 sieving), smaller 50-150 kDa clotting factors sieve near 0.88,
+        and cellular platelets remain intravascular. Lymphatic refill returns the conserved leaked mass.
+        """
+        prev_leak = self._last_capillary_leak_ml
+        leak = max(0.0, float(next_leak_ml))
+        d_leak = leak - prev_leak
         self._last_capillary_leak_ml = leak
-        if d_leak != 0.0 and self._pv_mix_ml is not None:
-            self._pv_mix_ml = max(500.0, self._pv_mix_ml - d_leak)
-            if self._last_target_pv_ml is not None:
-                self._last_target_pv_ml = max(500.0, self._last_target_pv_ml - d_leak)
+        if d_leak == 0.0 or pv_ml <= 0.0:
+            return 0.0, 0.0
+        pv_l = pv_ml / 1000.0
+        if d_leak > 0.0:
+            fib_loss_frac = -math.expm1(-0.55 * d_leak / pv_ml)
+            fac_loss_frac = -math.expm1(-0.88 * d_leak / pv_ml)
+            dm_fib = self.state.fibrinogen_g_l * pv_l * fib_loss_frac
+            dm_fac = self.state.factor_activity_pct * pv_ml * fac_loss_frac
+            self._leaked_fib_mass_g += dm_fib
+            self._leaked_fac_mass += dm_fac
+            return -dm_fib, -dm_fac
+        if prev_leak > 1e-6:
+            ret_frac = clamp01(-d_leak / prev_leak)
+            dm_fib = self._leaked_fib_mass_g * ret_frac
+            dm_fac = self._leaked_fac_mass * ret_frac
+            self._leaked_fib_mass_g = max(0.0, self._leaked_fib_mass_g - dm_fib)
+            self._leaked_fac_mass = max(0.0, self._leaked_fac_mass - dm_fac)
+            if self._last_capillary_leak_ml <= 1e-6:
+                self._leaked_fib_mass_g = 0.0
+                self._leaked_fac_mass = 0.0
+            return dm_fib, dm_fac
+        return 0.0, 0.0
 
     def _reflected_volumes(self, pv_pre: float, bv_pre: float) -> tuple[float, float]:
         """Return plasma and whole-blood volumes currently reflected in circulating concentrations."""
@@ -681,9 +710,8 @@ class CoagulationModel:
         self,
         plasma_volume_ml: float,
         blood_volume_ml: float | None,
-        capillary_leak_ml: float | None,
     ) -> tuple[float, float, float, float]:
-        """Anchor/consume bleed and leak and return (pv_eff, bv_eff, prev_target_pv, prev_target_bv)."""
+        """Anchor/consume bleed and return (pv_eff, bv_eff, prev_target_pv, prev_target_bv)."""
         pv_now = (
             max(500.0, float(plasma_volume_ml))
             if math.isfinite(plasma_volume_ml)
@@ -711,8 +739,6 @@ class CoagulationModel:
             self._baseline_bv_ml = self._bv_mix_ml
         if self._bled_plasma_ml > 0.0 or self._bled_blood_ml > 0.0:
             self._consume_pending_bleed()
-        if capillary_leak_ml is not None and capillary_leak_ml != self._last_capillary_leak_ml:
-            self._consume_capillary_leak(capillary_leak_ml)
         prev_pv = self._pv_mix_ml if self._last_target_pv_ml is None else self._last_target_pv_ml
         prev_bv = self._bv_mix_ml if self._last_target_bv_ml is None else self._last_target_bv_ml
         return pv_eff, bv_eff, prev_pv, prev_bv
@@ -773,18 +799,35 @@ class CoagulationModel:
                 dv_b_rep, 10.0, 600.0,
             )
 
-    def _scale_mixing_volumes(self, next_pv: float, next_bv: float) -> bool:
-        """Apply mass-conserving plasma and whole-blood dilution scaling to hemostatic factors."""
+    def _scale_mixing_volumes(
+        self,
+        next_pv: float,
+        next_bv: float,
+        *,
+        next_leak_ml: float | None = None,
+    ) -> bool:
+        """Apply mass-conserving plasma and whole-blood dilution scaling and capillary-leak exchange."""
         changed = False
         pv_mix = self._pv_mix_ml
-        if pv_mix is not None and abs(next_pv - pv_mix) > 1e-6:
-            p_scale = pv_mix / next_pv
-            self.state.fibrinogen_g_l = clamp(self.state.fibrinogen_g_l * p_scale, 0.2, 8.0)
-            self.state.factor_activity_pct = clamp(self.state.factor_activity_pct * p_scale, 8.0, 130.0)
-            if next_pv > pv_mix:
-                self._apply_bleed_reserve_mobilization(pv_post=next_pv, dv_p=next_pv - pv_mix)
-            self._pv_mix_ml = next_pv
-            changed = True
+        if pv_mix is not None:
+            dm_fib = 0.0
+            dm_fac = 0.0
+            if next_leak_ml is not None and abs(next_leak_ml - self._last_capillary_leak_ml) > 1e-9:
+                dm_fib, dm_fac = self._capillary_leak_mass_delta(next_leak_ml, pv_mix)
+                changed = True
+            if abs(next_pv - pv_mix) > 1e-6 or dm_fib != 0.0 or dm_fac != 0.0:
+                pv_mix_l = pv_mix / 1000.0
+                next_pv_l = next_pv / 1000.0
+                self.state.fibrinogen_g_l = clamp(
+                    (self.state.fibrinogen_g_l * pv_mix_l + dm_fib) / next_pv_l, 0.2, 8.0,
+                )
+                self.state.factor_activity_pct = clamp(
+                    (self.state.factor_activity_pct * pv_mix + dm_fac) / next_pv, 8.0, 130.0,
+                )
+                if next_pv > pv_mix:
+                    self._apply_bleed_reserve_mobilization(pv_post=next_pv, dv_p=next_pv - pv_mix)
+                self._pv_mix_ml = next_pv
+                changed = True
         bv_mix = self._bv_mix_ml
         if bv_mix is not None and abs(next_bv - bv_mix) > 1e-6:
             b_scale = bv_mix / next_bv
@@ -803,17 +846,34 @@ class CoagulationModel:
         *,
         capillary_leak_ml: float | None = None,
     ) -> None:
-        """Commit unstepped volume changes under commit_circ and refresh volume targets."""
+        """Commit unstepped volume and capillary-leak changes under commit_circ and refresh targets."""
         pv_eff, bv_eff, last_pv, last_bv = self._prepare_effective_volumes(
-            plasma_volume_ml, blood_volume_ml, capillary_leak_ml,
+            plasma_volume_ml, blood_volume_ml,
+        )
+        leak_target = (
+            max(0.0, float(capillary_leak_ml))
+            if (capillary_leak_ml is not None and math.isfinite(capillary_leak_ml))
+            else None
         )
         changed = False
         if commit_circ > 0.0 and self._pv_mix_ml is not None and self._bv_mix_ml is not None:
             next_pv = max(500.0, commit_arterial_step(self._pv_mix_ml, last_pv, pv_eff, commit_circ))
             next_bv = max(1000.0, commit_arterial_step(self._bv_mix_ml, last_bv, bv_eff, commit_circ))
-            changed = self._scale_mixing_volumes(next_pv, next_bv)
+            next_leak = (
+                max(
+                    0.0,
+                    commit_arterial_step(
+                        self._last_capillary_leak_ml, self._last_target_leak_ml, leak_target, commit_circ,
+                    ),
+                )
+                if leak_target is not None
+                else None
+            )
+            changed = self._scale_mixing_volumes(next_pv, next_bv, next_leak_ml=next_leak)
         self._last_target_pv_ml = pv_eff
         self._last_target_bv_ml = bv_eff
+        if leak_target is not None:
+            self._last_target_leak_ml = leak_target
         if changed:
             self.sync_hemostasis(
                 temp_c=self._last_temp_c, ph=self._last_ph, ionized_calcium_mmol_l=self._last_ica,
@@ -1679,14 +1739,31 @@ class CoagulationModel:
         # Reversible mass-conserving hemodilution across both hypervolemia and post-bleed/
         # post-discard/post-leak resuscitation (Mittermayr 2007; Ruttmann 2002).
         pv_eff, bv_eff, prev_target_pv, prev_target_bv = self._prepare_effective_volumes(
-            plasma_volume_ml, blood_volume_ml, capillary_leak_ml,
+            plasma_volume_ml, blood_volume_ml,
+        )
+        leak_target = (
+            max(0.0, float(capillary_leak_ml))
+            if (capillary_leak_ml is not None and math.isfinite(capillary_leak_ml))
+            else None
         )
         if dt > 0.0 and self._pv_mix_ml is not None and self._bv_mix_ml is not None:
             next_pv = max(500.0, advance_arterial_lag(self._pv_mix_ml, prev_target_pv, pv_eff, dt, circ, 15.0))
             next_bv = max(1000.0, advance_arterial_lag(self._bv_mix_ml, prev_target_bv, bv_eff, dt, circ, 15.0))
-            self._scale_mixing_volumes(next_pv, next_bv)
+            next_leak = (
+                max(
+                    0.0,
+                    advance_arterial_lag(
+                        self._last_capillary_leak_ml, self._last_target_leak_ml, leak_target, dt, circ, 15.0,
+                    ),
+                )
+                if leak_target is not None
+                else None
+            )
+            self._scale_mixing_volumes(next_pv, next_bv, next_leak_ml=next_leak)
             self._last_target_pv_ml = pv_eff
             self._last_target_bv_ml = bv_eff
+            if leak_target is not None:
+                self._last_target_leak_ml = leak_target
 
         if txa_central is not None:
             if dt > 0.0 and (txa_central != 0.0 or self._arterial_txa_mg_l != 0.0 or prev_central_txa != 0.0):
@@ -1958,7 +2035,7 @@ class CoagulationModel:
         self._last_baseline_hct = baseline_hct
         if circ > 0.0 and math.isfinite(plasma_volume_ml):
             pv_eff, bv_eff, prev_t_pv, prev_t_bv = self._prepare_effective_volumes(
-                plasma_volume_ml, blood_volume_ml, capillary_leak_ml,
+                plasma_volume_ml, blood_volume_ml,
             )
             pv_mix = self._pv_mix_ml
             bv_mix = self._bv_mix_ml

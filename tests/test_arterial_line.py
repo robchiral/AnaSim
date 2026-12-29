@@ -65,7 +65,7 @@ def test_waveform_mean_and_pulse_pressure_match_su_targets():
 
 
 @pytest.mark.clinical
-def test_pulse_pressure_rises_with_age_after_45():
+def test_pulse_pressure_rises_with_age_after_40():
     """Fixed-MAP peripheral pulse pressure is flat through age 40, then widens quadratically
     (+4% at 50, +19% at 70, +30% at 80; McEniery 2005; Mitchell 2004)."""
     pulse = {age: np.ptp(_render_beat(age=age, map_value=90.0, hr=70.0, sv=70.0)[0]) for age in (25, 40, 50, 70, 80)}
@@ -637,10 +637,14 @@ def test_arterial_monitor_mid_beat_seed_discards_partial_first_beat():
 
 @pytest.mark.invariant
 def test_beating_heart_cpr_pressure_is_continuous_at_zero_weight(engine_factory):
-    """physical_compression_pressures is continuous at cpr_weight -> 0+ with or without pump flow."""
-    import copy
-
+    """physical_compression_pressures is continuous at cpr_weight -> 0+ with or without pump flow,
+    and ArterialWaveformConfig / ArterialWaveformRenderer reject invalid ref pressure and sanitize NaN MAP."""
     from anasim.core.projection import physical_compression_pressures
+
+    with pytest.raises(ValueError):
+        ArterialWaveformConfig(compliance_pressure_ref_mmhg=0.0)
+    cyc = CardiacCycle().seed(70.0, RhythmType.SINUS)
+    assert ArterialWaveformRenderer(40.0).seed(cyc, math.nan, 70.0).pressure == 0.0
 
     cpr = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=74), start=True)
     hs = copy.copy(cpr.hemo.state)

@@ -55,6 +55,41 @@ def clamp01(value: float) -> float:
     return 0.0  # Includes NaN.
 
 
+def smoothstep01(value: float) -> float:
+    """Cubic Hermite ramp 3t^2 - 2t^3 clamped onto [0, 1]."""
+    t = clamp01(value)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def bounded_saturation_pool(cap: float, *values: float) -> float:
+    """Combine nonnegative effects monotonically toward cap via remaining-headroom saturation."""
+    if cap <= 0.0:
+        return 0.0
+    n = len(values)
+    if n == 0:
+        return 0.0
+    if n == 1:
+        v = values[0]
+        return 0.0 if v <= 0.0 else (cap if v >= cap else v)
+    if n == 2:
+        a, b = values[0], values[1]
+        if a <= 0.0:
+            return 0.0 if b <= 0.0 else (cap if b >= cap else b)
+        if b <= 0.0:
+            return cap if a >= cap else a
+        if a >= cap or b >= cap:
+            return cap
+        return a + b - (a * b) / cap
+    combined = 0.0
+    for v in values:
+        if v <= 0.0:
+            continue
+        if v >= cap:
+            return cap
+        combined += (1.0 - combined / cap) * v
+    return cap if combined > cap else combined
+
+
 _POWERS_600 = np.arange(1, 601, dtype=float)
 _POWERS_600.flags.writeable = False
 

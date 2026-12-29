@@ -196,13 +196,16 @@ MIDAZOLAM_SEVO_SYNERGY_MAC50 = 0.20  # Calibrated MAC at half-maximal volatile-B
 # 38 to 45-46 mmHg while preserving spontaneous breathing; the ceiling is a calibration.
 MIDAZOLAM_RESPIRATORY_MAX_PROPOFOL_EQUIVALENT = 1.25
 # Short 1992: midazolam with propofol needs 37% less than additive doses for
-# hypnosis (u_p = u_m = 0.315 at the 50% isobole). Because midazolam converts
-# through a saturating Hill-1 curve (2 u_m / (1 + u_m) = 0.479 at u_m = 0.315),
-# an interaction coefficient of 1.364 hits P(LOC) = 0.50 at equal shares. The
-# propofol share is capped at loss of response, the endpoint Short measured.
+# hypnosis (u_p = u_m = 0.315 at the 50% isobole). The LOC branch uses a smooth
+# Hill-1.45 saturating transform (2 u^1.45 / (1 + u^1.45) = 0.3155 at u = 0.315,
+# 1.0 at u = 1.0, ceiling 2.0) so sub-C50 residual benzodiazepine concentrations
+# after flumazenil reversal do not super-linearly inflate LOC above BIS, while
+# saturating GABA synergy hits P(LOC) = 0.50 at equal shares (Short 1992).
+# Noxious/airway endpoints retain Hill-1 saturation with sub-1-MAC ceilings (Inagaki 1993).
 # EEG/BIS sparing is smaller than clinical-hypnosis synergy (~20% cumulative propofol
 # ED50 reduction to EEG burst suppression after premedication in Wilder-Smith 2001).
 MIDAZOLAM_PROPOFOL_SYNERGY = 1.364
+MIDAZOLAM_PROPOFOL_LOC_SYNERGY = 2.34
 MIDAZOLAM_PROPOFOL_BIS_SYNERGY = 0.25
 
 # Remimazolam (mcg/mL) acts at the same GABA-A benzodiazepine site with strong
@@ -218,6 +221,7 @@ REMIMAZOLAM_NOXIOUS_MAX_PROPOFOL_EQUIVALENT = 0.80 * PROPOFOL_LOSS_OF_RESPONSE
 REMIMAZOLAM_AIRWAY_MAX_PROPOFOL_EQUIVALENT = 0.55 * PROPOFOL_LOSS_OF_RESPONSE
 REMIMAZOLAM_RESPIRATORY_MAX_PROPOFOL_EQUIVALENT = 1.40
 REMIMAZOLAM_PROPOFOL_SYNERGY = 1.45
+REMIMAZOLAM_PROPOFOL_LOC_SYNERGY = 2.46
 REMIMAZOLAM_PROPOFOL_BIS_SYNERGY = 0.25
 BDZ_RESPIRATORY_SYNERGY = 0.35
 
@@ -368,6 +372,7 @@ def hypnotic_equivalent(
     u_bdz = u_m + u_r
     if u_bdz <= 0.0:
         return ce_prop
+    loc_mode = not ventilation and not airway_reflex and not noxious
     if ventilation:
         max_m, max_r = MIDAZOLAM_RESPIRATORY_MAX_PROPOFOL_EQUIVALENT, REMIMAZOLAM_RESPIRATORY_MAX_PROPOFOL_EQUIVALENT
         syn_m = syn_r = BDZ_RESPIRATORY_SYNERGY
@@ -379,18 +384,36 @@ def hypnotic_equivalent(
         syn_m, syn_r = MIDAZOLAM_PROPOFOL_SYNERGY, REMIMAZOLAM_PROPOFOL_SYNERGY
     else:
         max_m, max_r = MIDAZOLAM_MAX_PROPOFOL_EQUIVALENT, REMIMAZOLAM_MAX_PROPOFOL_EQUIVALENT
-        syn_m, syn_r = MIDAZOLAM_PROPOFOL_SYNERGY, REMIMAZOLAM_PROPOFOL_SYNERGY
+        syn_m, syn_r = MIDAZOLAM_PROPOFOL_LOC_SYNERGY, REMIMAZOLAM_PROPOFOL_LOC_SYNERGY
     propofol_share = min(ce_prop / loss_of_response, 1.0)
     sevo_val = _nonneg_drug_value(mac_sevo)
     sevo_share = sevo_val / (sevo_val + MIDAZOLAM_SEVO_SYNERGY_MAC50) if sevo_val > 0.0 else 0.0
     gaba_share = 1.0 - (1.0 - propofol_share) * (1.0 - sevo_share)
-    eff_m = max_m * age_f * (1.0 + syn_m * gaba_share)
-    eff_r = max_r * age_f * (1.0 + syn_r * gaba_share)
-    bdz_blend = (eff_m * u_m + eff_r * u_r) / (u_bdz + 1.0)
-    if u_m > 0.0 and u_r > 0.0:
-        bdz_eq = max(bdz_blend, eff_m * (u_m / (u_m + 1.0)), eff_r * (u_r / (u_r + 1.0)))
+    syn_drive = (gaba_share / (gaba_share + 0.315)) if (loc_mode and gaba_share > 0.0) else gaba_share
+    eff_m = max_m * age_f * (1.0 + syn_m * syn_drive)
+    eff_r = max_r * age_f * (1.0 + syn_r * syn_drive)
+    if loc_mode:
+        # Smooth Hill-1.45 occupancy prevents sub-C50 residual BDZ from inflating
+        # propofol-equivalent Ce above linear u while keeping f(1)=C50 and ceiling 2*C50.
+        u_pow = u_bdz ** 1.45
+        frac_tot = u_pow / (u_pow + 1.0)
+        bdz_blend = ((eff_m * u_m + eff_r * u_r) / u_bdz) * frac_tot
+        if u_m > 0.0 and u_r > 0.0:
+            um_pow = u_m ** 1.45
+            ur_pow = u_r ** 1.45
+            bdz_eq = max(
+                bdz_blend,
+                eff_m * (um_pow / (um_pow + 1.0)),
+                eff_r * (ur_pow / (ur_pow + 1.0)),
+            )
+        else:
+            bdz_eq = bdz_blend
     else:
-        bdz_eq = bdz_blend
+        bdz_blend = (eff_m * u_m + eff_r * u_r) / (u_bdz + 1.0)
+        if u_m > 0.0 and u_r > 0.0:
+            bdz_eq = max(bdz_blend, eff_m * (u_m / (u_m + 1.0)), eff_r * (u_r / (u_r + 1.0)))
+        else:
+            bdz_eq = bdz_blend
     return ce_prop + bdz_eq
 
 

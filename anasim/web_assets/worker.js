@@ -141,39 +141,50 @@ function closeSession() {
 
 const DOWNLOAD_CHUNK_BYTES = 4 * 1024 * 1024;
 
-function readStagedDownloadFile(path) {
-  const stat = pyodide.FS.stat(path);
-  const fd = pyodide.FS.open(path, "r");
+function readStagedDownloadFile(path, fs = pyodide.FS) {
+  const stat = fs.stat(path);
+  const fd = fs.open(path, "r");
   const chunks = [];
   let offset = 0;
   try {
     while (offset < stat.size) {
       const len = Math.min(DOWNLOAD_CHUNK_BYTES, stat.size - offset);
       const buf = new Uint8Array(len);
-      const n = pyodide.FS.read(fd, buf, 0, len, offset);
+      const n = fs.read(fd, buf, 0, len, offset);
       if (n <= 0) break;
       chunks.push(n === len ? buf : buf.slice(0, n));
       offset += n;
     }
   } finally {
-    pyodide.FS.close(fd);
+    fs.close(fd);
+  }
+  if (offset !== stat.size) {
+    throw new Error(`Incomplete staged CSV read (${offset} of ${stat.size} bytes)`);
   }
   try {
-    pyodide.FS.unlink(path);
+    fs.unlink(path);
   } catch {
     // Cleanup failure must not drop already-read CSV bytes.
   }
   return chunks;
 }
 
-function takeDownloadPayload(meta) {
-  const path = typeof session.take_download_path === "function" ? session.take_download_path() : null;
+export function takeDownloadPayload(meta, activeSession = session, fs = pyodide?.FS) {
+  const path = typeof activeSession.take_download_path === "function" ? activeSession.take_download_path() : null;
   if (path) {
     let chunks;
     try {
-      chunks = readStagedDownloadFile(path);
-    } catch {
-      return null;
+      chunks = readStagedDownloadFile(path, fs);
+    } catch (error) {
+      let pending = true;
+      if (typeof activeSession.release_staged_download === "function") {
+        const res = activeSession.release_staged_download(false, describe(error), false);
+        if (typeof res === "boolean") pending = res;
+      }
+      return { error: describe(error), pending };
+    }
+    if (typeof activeSession.release_staged_download === "function") {
+      activeSession.release_staged_download(true);
     }
     const dl = { filename: meta.filename, chunks };
     if (meta.actions_filename && meta.actions_jsonl) {
@@ -182,7 +193,7 @@ function takeDownloadPayload(meta) {
     }
     return { dl, transfer: chunks.map((chunk) => chunk.buffer) };
   }
-  const proxy = session.take_download_buffer();
+  const proxy = activeSession.take_download_buffer();
   if (!proxy) return null;
   let bytes;
   try {
@@ -210,11 +221,16 @@ function snapshot(realDt) {
     const transfer = [];
     if (snap.download?.binary) {
       const staged = takeDownloadPayload(snap.download);
-      if (staged) {
+      if (staged?.dl) {
         snap.download = staged.dl;
         transfer.push(...staged.transfer);
       } else {
         snap.download = null;
+        if (staged?.error) {
+          snap.pending_download = Boolean(staged.pending ?? true);
+          const note = `Could not export recording: ${staged.error}. Click Retry download to recover the saved file.`;
+          snap.notice = snap.notice ? `${snap.notice} ${note}` : note;
+        }
       }
     }
     const waveProxy = session.take_wave_buffer();
@@ -298,8 +314,14 @@ async function handleMessage(data) {
       let value = JSON.parse(session.command_packed(data.name, JSON.stringify(data.args || {})));
       if (value?.binary) {
         const staged = takeDownloadPayload(value);
-        if (staged) {
+        if (staged?.dl) {
           post({ type: "result", id: data.id, value: staged.dl }, staged.transfer);
+        } else if (staged?.error) {
+          post({
+            type: "result",
+            id: data.id,
+            error: `Could not export recording: ${staged.error}. Retry download to recover the saved file.`,
+          });
         } else {
           post({ type: "result", id: data.id, value: null });
         }
@@ -321,8 +343,10 @@ async function handleMessage(data) {
   }
 }
 
-self.onmessage = ({ data }) => {
-  messageQueue = messageQueue.then(() => handleMessage(data));
-};
+if (typeof self !== "undefined" && typeof self.postMessage === "function") {
+  self.onmessage = ({ data }) => {
+    messageQueue = messageQueue.then(() => handleMessage(data));
+  };
 
-load().catch((error) => post({ type: "load_error", message: describe(error) }));
+  load().catch((error) => post({ type: "load_error", message: describe(error) }));
+}

@@ -81,10 +81,9 @@ finite. If you set `baseline_hct`, it must be within 0.12 of
 `creatinine_clearance_ml_min` rejects grossly inconsistent combinations. During
 pregnancy, hemoglobin and hematocrit are the measured starting values.
 `engine.set_position(...)` and the browser interface both allow switching among
-all seven surgical positions in canonical order, subject to clinical safety
+all seven surgical positions; the browser interface also applies clinical safety
 checks (such as blocking sitting transitions during active chest compressions).
-The
-[model guide](MODELS.md#supported-patient-domain) describes how the models
+The [model guide](MODELS.md#supported-patient-domain) describes how the models
 represent these patient conditions.
 
 ### Initialization and runtime
@@ -109,7 +108,10 @@ represent these patient conditions.
 ## Recordings
 
 `anasim_log_<timestamp>.csv` contains sampled
-[`SimulationState`](../anasim/core/state.py) values. `time` is the elapsed
+[`SimulationState`](../anasim/core/state.py) values plus additional subsystem
+telemetry columns defined in [`recorder.py`](../anasim/core/recorder.py); when
+actions are recorded, a sibling `anasim_log_<timestamp>_actions.jsonl` file is
+written alongside it. `time` is the elapsed
 simulation time in seconds. The default interval is 1 second (must be `0` or a
 finite value of at least `1e-6` seconds), and each engine step records at most
 one row. An interval shorter than `dt` still produces one row per step,
@@ -122,8 +124,10 @@ sensor effects, and `etco2_signal_valid` reports whether it is valid. When
 displayed reading is `0`, as are `pulse_rate` and `perfusion_index` without a
 detected pulse. `apnea_s` is the time since the last detected breath. `NaN` in
 `paw_plat` means that plateau pressure is
-unavailable. The [field groups](ARCHITECTURE.md#simulation-state) and
-[units](../anasim/core/state.py) describe the other columns.
+unavailable. The [field groups](ARCHITECTURE.md#simulation-state),
+[state units](../anasim/core/state.py), and
+[extra recorded columns](../anasim/core/recorder.py) describe the other
+columns.
 
 To reproduce a run, save the configuration, AnaSim version, random seed, `dt`,
 and intervention times.
@@ -167,13 +171,13 @@ on their own intravenous channel rather than multiplying delivery rate.
 | Method | Notes |
 |--------|-------|
 | `set_fgf(o2_l_min, air_l_min, n2o_l_min=0.0)`, `set_vaporizer(percent)`, `refill_vaporizer(level_ml=250.0)` | Sets fresh gas flows (L/min), sevoflurane dial (%), and vaporizer liquid level (0 to 250 mL) |
-| `set_airway_mode(mode_str)`, `set_mask_seal(seal)` | Switches airway mode (`"mask"`, `"sga"`, `"ett"`, `"fona"`) and sets mask seal fraction from 0 (open) to 1 (tight seal; browser shows percent) |
-| `set_vent_settings(rr, vt, peep, ie, mode, ...)`, `set_vent_power(True)` | Configures ventilator mode and settings (`vt` in liters, whereas `Patient.baseline_vt` takes mL) and powers the ventilator on or off |
+| `set_airway_mode(mode_str)`, `set_mask_seal(seal)` | Switches airway mode (`"None"`, `"Mask"`, `"SGA"`, `"ETT"`, `"FONA"`) and sets mask seal fraction from 0 (open) to 1 (tight seal; browser shows percent) |
+| `set_vent_settings(rr, vt, peep, ie, mode, ...)`, `set_vent_power(on)` | Configures ventilator mode and settings (`vt` in liters, whereas `Patient.baseline_vt` takes mL) and powers the ventilator on or off |
 | `set_bag_mask_ventilation(active, ...)`, `deliver_manual_breath()`, `set_apl_valve(cmh2o)`, `trigger_o2_flush(duration_s=1.5)` | Controls continuous or single-squeeze manual bag ventilation, APL valve (0 to 70 cmH₂O; default 0, open), and 45 L/min O₂ flush; see [`engine.py`](../anasim/core/engine.py) for optional limits |
 | `set_pipeline_connected(gas, connected, ...)`, `set_pipeline_pressure(gas, pressure_psig)`, `set_cylinder_valve(gas, open_)`, `replace_cylinder(gas, fraction=1.0)`, `set_ventilator_drive_gas(mode)` | Controls O₂, air, and N₂O wall pipelines, backup E-cylinders, and ventilator drive gas (`"o2"`, `"o2_only"`, `"air"`, or `"electric"`) |
 | `give_drug_bolus(drug_name, amount)`, `give_albuterol(puffs=4.0)` | Gives an IV bolus using registry keys and units in [`drug_registry.py`](../anasim/core/drug_registry.py) (or `"sugammadex"` in mg; `"dobu"` and `"clevidipine"` are infusion-only; `"adenosine"` uses central transit when a central line is placed) or inhaled MDI albuterol (90 mcg/puff) |
 | `set_drug_rate(key, rate_user_unit)` | Sets continuous infusion using exact registry keys and units in [`drug_registry.py`](../anasim/core/drug_registry.py); weight-based keys (`"propofol"`, `"remi"`, `"remimazolam"`, `"dexmedetomidine"`, `"roc"`, `"dobu"`, `"milri"`, `"esmolol"`, `"ketamine"`, `"lidocaine"`) use total body weight |
-| `enable_tci(drug, target, mode="effect_site")`, `set_drug_target(key, target)`, `disable_tci(drug)` | Starts, adjusts (preserving plasma/effect-site mode), or stops TCI (`tci_enabled=True` required; target `0` or `None` stops TCI) |
+| `enable_tci(drug, target, mode="effect_site")`, `set_drug_target(key, target)`, `disable_tci(drug)` | Starts, adjusts (preserving plasma/effect-site mode), or stops TCI (`tci_enabled=True` required; target `0`, or `None` in `set_drug_target`, stops TCI) |
 | `set_continuous_fluid_rate(ml_hr)`, `set_fluid_warmer(enabled)`, `give_fluid(volume_ml)`, `give_plasmalyte(volume_ml=500.0)`, `give_saline(volume_ml)`, `give_albumin(volume_ml)` | Sets maintenance crystalloid rate (mL/hr) and 37 °C fluid warmer, or queues lactated Ringer's, Plasma-Lyte A / 148, 0.9% saline, or 5% albumin on the fluid channel |
 | `give_blood(volume_ml=300.0, hematocrit=0.55)`, `give_ffp(volume_ml=250.0)`, `give_platelets(volume_ml=250.0)`, `give_cryoprecipitate(volume_ml=100.0)` | Queues packed red cells (donor hematocrit 0.01 to 0.70) or citrated plasma blood products on the blood channel |
 | `give_d5w(volume_ml=250.0)`, `give_d10w(volume_ml=100.0)`, `give_d50w(volume_ml=50.0)`, `give_lipid_emulsion(volume_ml)`, `set_lipid_infusion(ml_min)` | Delivers IV dextrose (D5W on the fluid channel; D10W/D50W on the bolus dextrose channel) and 20% lipid emulsion boluses or infusions |

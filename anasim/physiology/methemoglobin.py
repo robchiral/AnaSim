@@ -339,17 +339,19 @@ class MethemoglobinModel:
             if self._rebound_load < 1e-4:
                 self._rebound_load = 0.0
 
-        # Calibrated paradoxical oxidation above the 7 mg/kg clinical ceiling (ceiling in Guay 2009).
+        # Paradoxical oxidation above the 7 mg/kg clinical ceiling (Guay 2009; Whitwam 1979:
+        # 4.76 mg/kg peaked at 7.1% reversible MetHb; Goluboff and Wheaton 1961; Clifton and
+        # Leikin 2003: G6PD-normal overdose causes modest reversible MetHb rather than fatal
+        # 75-85% oxidation). NADPH-reductase benefit tapers smoothly over 7.0 -> 8.5 mg/kg to
+        # a non-zero residual floor (0.35) so peak MetHb stays modest (~7-22%) and clears.
         mb_ce = saturate_nonneg(float(methylene_blue_ce), 1e6)
         excess_mb_mg_kg = max(0.0, self.cumulative_mb_mg_kg - MAX_METHYLENE_BLUE_MG_KG)
         if excess_mb_mg_kg > 0.0 and mb_ce > 0.2:
-            oxidation_rate += 0.022 * clamp(excess_mb_mg_kg / 1.5, 0.0, 2.5) * hill_function(
-                mb_ce - 0.2, 0.6, 1.5,
+            oxidation_rate += 0.0075 * clamp(excess_mb_mg_kg / 1.5, 0.0, 1.2) * hill_function(
+                mb_ce - 0.2, 1.2, 1.4,
             ) * circ
 
-        # Taper NADPH-reductase benefit smoothly over 7.0 -> 8.0 mg/kg so paradoxical oxidation
-        # dominates immediately above the 7 mg/kg clinical ceiling without a step cliff.
-        reductase_keep = 1.0 - clamp01(excess_mb_mg_kg / 1.0)
+        reductase_keep = 0.35 + 0.65 * (1.0 - clamp01(excess_mb_mg_kg / 1.5))
         mb_red = (
             _MB_REDUCTASE_MAX_PER_MIN
             * hill_function(max(0.0, mb_ce), _MB_EC50_UG_ML, 1.4)

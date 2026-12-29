@@ -170,6 +170,7 @@ def test_batched_monitor_updates_preserve_waveforms_readings_and_noise(engine_fa
         assert batched.cardiac_cycle.rng.bit_generator.state == reference.cardiac_cycle.rng.bit_generator.state
 
 
+@pytest.mark.invariant
 def test_pulse_oximeter_blanks_on_dropout_and_reacquires_without_clearing_alarm(
     engine_factory, advance_time,
 ):
@@ -318,8 +319,10 @@ def test_spo2_cpr_invalidation_and_cold_vasoconstriction_dropout(engine_factory,
 
 
 @pytest.mark.clinical
-def test_vasoconstriction_lengthens_spo2_transit_macleod_2005():
-    """Vasoconstriction lengthens lung-to-finger SpO2 transit delay (MacLeod 2005)."""
+def test_vasoconstriction_lengthens_spo2_transit_macleod_2005(engine_factory, advance_time):
+    """Vasoconstriction lengthens lung-to-finger SpO2 transit delay (mild-hypothermia finger
+    vasoconstriction in MacLeod 2005, extended here to phenylephrine), verified both on
+    SpO2Monitor directly and end-to-end in SimulationEngine under phenylephrine vasoconstriction."""
     fast_mon, slow_mon = SpO2Monitor(), SpO2Monitor()
     c_fast, c_slow = CardiacCycle(np.random.default_rng(2)), CardiacCycle(np.random.default_rng(2))
     fast_mon.step(0.1, c_fast.seed(70.0, RhythmType.SINUS), 98.0, 1.0, delay_scale=1.0)
@@ -330,6 +333,21 @@ def test_vasoconstriction_lengthens_spo2_transit_macleod_2005():
         _, v_fast = fast_mon.step(0.1, sf, 75.0, 1.0, delay_scale=1.0)
         _, v_slow = slow_mon.step(0.1, ss, 75.0, 0.4, delay_scale=4.0)
     assert v_fast < v_slow - 6.0
+
+    # Engine-level wiring: phenylephrine vasoconstriction delays display_spo2 drop after SaO2 fall.
+    ctrl = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=2), start=True)
+    vaso = copy.deepcopy(ctrl)
+    vaso.set_drug_rate("phenyl", 200.0)
+    advance_time(ctrl, 60.0, dt=1.0, monitors=False)
+    advance_time(vaso, 60.0, dt=1.0, monitors=False)
+    advance_time(ctrl, 5.0, dt=0.5, monitors=True)
+    advance_time(vaso, 5.0, dt=0.5, monitors=True)
+    for eng in (ctrl, vaso):
+        eng.resp.gas_transport.oxygen[1] *= 0.80
+    advance_time(ctrl, 12.0, dt=0.5, monitors=True)
+    advance_time(vaso, 12.0, dt=0.5, monitors=True)
+    assert ctrl.state.spo2_signal_valid and vaso.state.spo2_signal_valid
+    assert ctrl.state.display_spo2 < vaso.state.display_spo2 - 1.5
 
 
 def test_hyperkalemia_ecg_keeps_upright_t_prolongs_pr_and_improves_with_calcium(engine_factory, advance_time):
@@ -422,23 +440,20 @@ def test_spo2_erlang_dt_invariance():
 
 
 @pytest.mark.invariant
-def test_light_mode_r_on_t_vulnerability():
-    """ECGMonitor.vulnerable_for_state matches T-wave vulnerability without waveform stepping."""
-    cycle = CardiacCycle(np.random.default_rng(5))
-    ecg = ECGMonitor(np.random.default_rng(6))
-    s = cycle.seed(60.0, RhythmType.SINUS)
+def test_ecg_vulnerable_window_invalidates_on_kwargs_and_matches_afib_uncached():
+    """ECGMonitor.vulnerable_for_state matches T-wave vulnerability without waveform stepping,
+    invalidates cached windows when electrolyte/pacing kwargs change, and agrees between cached
+    and uncached paths across irregular AFib beats."""
+    c_sinus = CardiacCycle(np.random.default_rng(5))
+    ecg_sinus = ECGMonitor(np.random.default_rng(6))
+    s0 = c_sinus.seed(60.0, RhythmType.SINUS)
     vuln_hits = 0
     for _ in range(1000):
-        s = cycle.step(0.001, 60.0, RhythmType.SINUS)
-        if ecg.vulnerable_for_state(s):
+        s0 = c_sinus.step(0.001, 60.0, RhythmType.SINUS)
+        if ecg_sinus.vulnerable_for_state(s0):
             vuln_hits += 1
     assert 35 <= vuln_hits <= 130
 
-
-@pytest.mark.invariant
-def test_ecg_vulnerable_window_invalidates_on_kwargs_and_matches_afib_uncached():
-    """ECGMonitor.vulnerable_for_state invalidates cached windows when electrolyte/pacing kwargs
-    change and agrees between cached and uncached paths across irregular AFib beats."""
     ecg_cached = ECGMonitor(np.random.default_rng(11))
     ecg_uncached = ECGMonitor(np.random.default_rng(12))
     cycle = CardiacCycle(np.random.default_rng(13))

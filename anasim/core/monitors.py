@@ -37,7 +37,6 @@ from .projection import (
     arterial_static_pressure,
     arterial_transducer_offset_mmhg,
     beating_heart_cpr_map,
-    bis_effective_hypnotic_ce,
     build_seeded_arterial_sample,
     cached_st_analyzable_scale,
     central_muscle_strength,
@@ -288,6 +287,7 @@ def _advance_capno_samples(
                 breath_index=capno.breath_index, et_gases=et_gases,
                 expected_period_s=expected_period_s,
                 cpr_oscillating=cpr_oscillating, accept_decaying=esophageal,
+                exhaled_l=capno._exhaled_alveolar,
             )
         return [capno.co2] * substeps if emit_waves else []
     return step_capno_batch(
@@ -1328,8 +1328,21 @@ def _compute_alarm_values(
             vte_percent = 0.0
         else:
             scale = ESOPHAGEAL_RETURN_FRACTION if is_esophageal_intubation(engine) else (1.0 - mask_leak(engine))
-            delivered = vent.monitors.tv_exp_mandatory * scale
-            vte_percent = None if not math.isfinite(delivered) else 100.0 * display_int(delivered) / vent.settings.tv
+            if vent.monitors.mandatory_exp_interrupted:
+                insp_delivered = vent.monitors.tv_insp_mandatory * scale
+                if (
+                    math.isfinite(insp_delivered)
+                    and 100.0 * display_int(insp_delivered) / vent.settings.tv < engine.alarms.thresholds["VTe_min"]
+                ):
+                    vte_percent = 100.0 * display_int(insp_delivered) / vent.settings.tv
+                elif vent.monitors.auto_peep_mandatory < 2.5:
+                    vte_percent = None
+                else:
+                    delivered = vent.monitors.tv_exp_mandatory * scale
+                    vte_percent = None if not math.isfinite(delivered) else 100.0 * display_int(delivered) / vent.settings.tv
+            else:
+                delivered = vent.monitors.tv_exp_mandatory * scale
+                vte_percent = None if not math.isfinite(delivered) else 100.0 * display_int(delivered) / vent.settings.tv
     if update_bis_latch:
         if not engine._bis_anesthetized and state.display_bis < 65.0:
             if (
@@ -1350,6 +1363,13 @@ def _compute_alarm_values(
     if bis_int <= engine.alarms.thresholds["BIS_max"]:
         bis_alarm: float | None = bis_int
     else:
+        # Ketamine and benzodiazepines can hold paradoxical beta-EEG BIS plateaus above 60
+        # despite deep clinical unconsciousness (LOC >= 0.85).
+        beta_eeg_plateau = loc_val >= 0.85 and (
+            state.ketamine_ce > 0.3
+            or engine._pk_remimazolam.state.ce > 0.15
+            or engine._pk_midazolam.state.ce > 40.0
+        )
         maintaining = engine._bis_anesthetized and (
             engine.disturbance_active
             or engine.vaporizer.state.setting > 1e-6
@@ -1366,26 +1386,30 @@ def _compute_alarm_values(
                 for k in ("propofol", "midazolam", "remimazolam", "ketamine")
             )
         )
-        if maintaining:
+        if beta_eeg_plateau:
+            bis_alarm = None
+        elif maintaining:
             bis_alarm = bis_int
         else:
             paralyzed = (
                 state.tof < 90.0
                 or nmba_twitch_fraction(engine) < 0.90
-                or central_muscle_strength(engine) < 0.85
+                or central_muscle_strength(engine, include_magnesium=False) < 0.85
             )
             if paralyzed:
-                inducing_lag = (
-                    not engine._bis_anesthetized
-                    and loc_val >= 0.80
-                    and engine.bis.compute_bis(
-                        bis_effective_hypnotic_ce(engine, mac_sevo),
-                        mac_sevo,
-                        state.ketamine_ce,
-                        state.opioid_ce,
-                        temp_c=state.temp_c,
-                    ) < 65.0
-                )
+                if engine._bis_anesthetized:
+                    inducing_lag = False
+                elif loss_of_response(engine, dex_sedation=False) >= 0.60:
+                    inducing_lag = True
+                else:
+                    from .clinical_actions import _time_to_induction_hypnosis
+
+                    t_loc = _time_to_induction_hypnosis(engine, max_horizon_s=45.0)
+                    inducing_lag = (
+                        t_loc is not None
+                        and t_loc <= 45.0
+                        and engine._paralyzed_awake_s < 30.0
+                    )
                 bis_alarm = None if inducing_lag else bis_int
             else:
                 bis_alarm = None

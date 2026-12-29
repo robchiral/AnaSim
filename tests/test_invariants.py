@@ -263,7 +263,19 @@ def test_empty_bellows_zero_fgf_collapses_peep_in_every_mode(engine_factory, adv
     assert eng.state.peep < 0.5, f"mode {mode} bounced PEEP={eng.state.peep} right after collapse"
     if mode == "CPAP":
         assert eng.resp.gas_transport.oxygen_from_air_l <= o2_0 + 1e-6
-        assert eng.state.vt < 50.0, f"mode {mode} delivered phantom VT={eng.state.vt}"
+        # Spontaneously breathing CPAP also cannot deliver phantom VT once the empty bellows has no recoil O2.
+        spont = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True)
+        spont.set_airway_mode("ETT")
+        spont.set_vent_settings(rr=12, vt=0.5, peep=10.0, ie="1:2", mode="CPAP")
+        spont.set_vent_power(True)
+        advance_time(spont, 15.0, dt=1.0, monitors=False)
+        assert spont.state.vt > 200.0
+        spont.set_fgf(0.0, 0.0, 0.0)
+        spont.circuit.reservoir_volume = 0.0
+        o2_spont0 = spont.resp.gas_transport.oxygen_from_air_l
+        advance_time(spont, 15.0, dt=1.0, monitors=False)
+        assert spont.state.peep < 0.5
+        assert spont.resp.gas_transport.oxygen_from_air_l <= o2_spont0 + 1e-6
     if mode == "VCV":
         # Sub-VO2 FGF (0.05 L/min) cannot refill the bellows or restore phantom PEEP.
         eng.set_fgf(0.05, 0.0, 0.0)
@@ -503,16 +515,26 @@ def test_pairwise_condition_crisis_clinical_invariants(
         eng.set_vaporizer(0.0)
         eng.set_fgf(10.0, 0.0)
         eng.give_drug_bolus("dantrolene", 2.5 * eng.patient.weight)
-        advance_time(eng, 600.0, dt=5.0, monitors=False)
+        advance_time(eng, 300.0, dt=5.0, monitors=False)
         _assert_finite_state(eng)
         assert eng.malignant_hyperthermia.severity < 0.15
     elif crisis == "massive_prbc":
-        eng.blood_infusion_rate_ml_min = 300.0
-        eng.hemo.add_volume(-1200.0)
-        eng.give_blood(1800.0)
-        advance_time(eng, 360.0, dt=1.0, monitors=False)
+        ca0 = eng.state.ionized_calcium
+        norm_liver = engine_factory(
+            config=SimulationConfig(mode="steady_state", maint_type="tiva", dt=1.0, rng_seed=42),
+            start=True,
+        )
+        for m in (eng, norm_liver):
+            m.blood_infusion_rate_ml_min = 300.0
+            m.hemo.add_volume(-1200.0)
+            m.give_blood(1800.0)
+            advance_time(m, 360.0, dt=5.0, monitors=False)
         _assert_finite_state(eng)
-        assert eng.state.ionized_calcium < 1.12
+        assert eng.state.ionized_calcium < ca0 - 0.08
+        # Impaired hepatic citrate clearance delays post-transfusion ionized-calcium recovery.
+        advance_time(eng, 600.0, dt=5.0, monitors=False)
+        advance_time(norm_liver, 600.0, dt=5.0, monitors=False)
+        assert eng.state.ionized_calcium < norm_liver.state.ionized_calcium - 0.008
     elif crisis == "sux_esrd":
         k0 = eng.state.potassium
         eng.give_drug_bolus("succinylcholine", 1.5 * eng.patient.weight)
@@ -619,7 +641,7 @@ def test_four_hour_case_stays_stable(engine_factory, advance_time):
 
     samples: dict[str, list[float]] = {name: [] for name in _FOUR_HOUR_MONITORED}
     for minute in range(240):
-        advance_time(engine, 60.0, dt=10.0, monitors=False)
+        advance_time(engine, 60.0, dt=60.0, monitors=False)
         for name in _FOUR_HOUR_MONITORED:
             value = getattr(engine.state, name)
             assert np.isfinite(value), f"{name} is not finite at {(minute + 1) * 60} s"
@@ -637,11 +659,11 @@ def test_four_hour_case_stays_stable(engine_factory, advance_time):
     assert abs(samples["map"][-1] - np.median(samples["map"])) < 20
 
     # Exercise all routine perturbations over 12 minutes, then run a 20 s full-monitor sweep.
-    for step in range(360):
-        event = _FOUR_HOUR_PERTURBATIONS.get(step * 2)
+    for sec in range(0, 720, 10):
+        event = _FOUR_HOUR_PERTURBATIONS.get(sec)
         if event:
             event(engine)
-        advance_time(engine, 2.0, dt=2.0, monitors=False)
+        advance_time(engine, 10.0, dt=10.0, monitors=False)
     engine.output_buffer.clear()
     for _ in range(40):
         engine.step(0.5)
@@ -1065,7 +1087,7 @@ def test_closed_circuit_o2_n2_conservation_and_fast_transient_dt_invariance(engi
             res_start = eng.circuit.reservoir_volume
             eng.set_fgf(0.0, 0.0, 0.0)
             eng.set_airway_obstruction(1.0)
-            advance_time(eng, 120.0, dt=dt, monitors=False)
+            advance_time(eng, 60.0, dt=dt, monitors=False)
             eng.set_airway_obstruction(0.0)
             advance_time(eng, 30.0, dt=dt, monitors=False)
             res_vols.append(eng.circuit.reservoir_volume)
@@ -1179,22 +1201,20 @@ def test_zero_dt_sync_idempotency_and_zero_flow_baro_setpoint(engine_factory, ad
     assert vf.hemo._baro_setpoint == pytest.approx(sp0, abs=1e-4)
 
 
-@pytest.mark.invariant
 def test_positions_zeroing_and_phenotypes_invariants(engine_factory, advance_time):
     """Positions round-trip symmetrically back to supine, steady_state starts stay settled
     across all 4 phenotypes and non-supine positions, and dt-invariance holds for remimazolam,
     clevidipine, sitting + brain zeroing, and arrest continuity."""
     # 1. Position round-trip symmetry (supine -> pos -> supine matches an undisturbed supine control).
     base_pos = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=91), start=True)
-    advance_time(base_pos, 60.0, dt=2.0, monitors=False)
     ctrl_pos = copy.deepcopy(base_pos)
-    advance_time(ctrl_pos, 720.0, dt=5.0, monitors=False)
+    advance_time(ctrl_pos, 420.0, dt=5.0, monitors=False)
     for pos in ("reverse_trendelenburg", "prone", "sitting"):
         eng = copy.deepcopy(base_pos)
         eng.set_position(pos)
-        advance_time(eng, 120.0, dt=2.0, monitors=False)
+        advance_time(eng, 120.0, dt=5.0, monitors=False)
         eng.set_position("supine")
-        advance_time(eng, 600.0, dt=5.0, monitors=False)
+        advance_time(eng, 300.0, dt=5.0, monitors=False)
         assert eng.hemo._reverse_trend_level == 0.0
         assert eng.hemo._prone_level == 0.0
         assert eng.hemo._sitting_level == 0.0
@@ -1216,7 +1236,7 @@ def test_positions_zeroing_and_phenotypes_invariants(engine_factory, advance_tim
     ):
         ss = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=92), start=True, **kw)
         m0, hr0, co0 = ss.state.map, ss.state.hr, ss.state.co
-        advance_time(ss, 120.0, dt=2.0, monitors=False)
+        advance_time(ss, 60.0, dt=5.0, monitors=False)
         assert ss.state.map == pytest.approx(m0, abs=1.5)
         assert ss.state.hr == pytest.approx(hr0, abs=1.5)
         assert ss.state.co == pytest.approx(co0, rel=0.04)
@@ -1229,6 +1249,7 @@ def test_positions_zeroing_and_phenotypes_invariants(engine_factory, advance_tim
             config=SimulationConfig(mode="awake", dt=dt, rng_seed=93, arterial_line_enabled=True),
             start=True, chronic_acei_arb=True,
         )
+        e.give_drug_bolus("roc", 0.6 * e.patient.weight)
         e.set_airway_mode("ETT")
         e.set_vent_settings(mode="VCV", vt=0.50, rr=12, peep=5.0, ie="1:2")
         e.set_vent_power(True)

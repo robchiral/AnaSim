@@ -18,11 +18,12 @@ from anasim.core import runtime as runtime_core
 from anasim.core.engine import SimulationEngine
 from anasim.core.enums import RhythmType
 from anasim.core.state import SimulationConfig
+from anasim.core.tci import TCIController
 from anasim.monitors.arterial import ArterialWaveformRenderer
 from anasim.monitors.cardiac_cycle import CardiacCycle
 from anasim.patient.patient import Patient
 from anasim.patient.pd.anesthesia import ClinicalResponseModel, opioid_equivalent
-from anasim.patient.pk_models import FentanylPK, PropofolPKEleveld
+from anasim.patient.pk_models import FentanylPK, MammillaryPK, PropofolPKEleveld
 from anasim.physiology.disturbances import Disturbances
 from anasim.physiology.hemodynamics import HemodynamicModel
 
@@ -117,6 +118,8 @@ class SjoenArm:
     height: float
     sap_change: float  # Mean relative change, baseline to minimum (%)
     hr_change: float
+    start_sbp: float = 138.0  # Table 2 awake start SAP (mmHg)
+    start_hr: float = 68.0  # Table 2 awake start HR (bpm)
     propofol_factor: float = 1.0  # Syringe strength relative to the programmed 10 mg/mL
     propofol_target: float = 6.0  # Induction plasma targets, mcg/mL and ng/mL
     remifentanil_target: float = 4.0
@@ -126,9 +129,9 @@ class SjoenArm:
 
 # Sjøen 2024 Tables 1-2: remifentanil doses giving peak effect-site concentrations of 2, 4, and 8 ng/mL.
 SJOEN_ARMS = (
-    SjoenArm(0.5, 36, 72, 169, -30.0, -20.0),
-    SjoenArm(1.0, 36, 74, 169, -32.0, -21.0),
-    SjoenArm(2.0, 35, 67, 166, -32.0, -21.0),
+    SjoenArm(0.5, 36, 72, 169, -30.0, -20.0, start_sbp=138.0, start_hr=68.0),
+    SjoenArm(1.0, 36, 74, 169, -32.0, -21.0, start_sbp=144.0, start_hr=66.0),
+    SjoenArm(2.0, 35, 67, 166, -32.0, -21.0, start_sbp=138.0, start_hr=64.0),
 )
 
 # Sjøen 2023 Tables 1-2: shared 5 mcg/mL propofol and 8 ng/mL remifentanil targets with 10 or 20 mg/mL propofol gave
@@ -136,9 +139,11 @@ SJOEN_ARMS = (
 # (matching both sedation and total Table 1 doses); remifentanil_factor=0.69 is used by
 # sjoen_delivery() for the --sjoen-2023-schedule scaled sensitivity option in literature_runner.py.
 SJOEN_2023_ARMS = (
-    SjoenArm(0.69, 35, 74, 166, -31.0, -24.0, propofol_target=5.0, remifentanil_target=8.0, propofol_mg_kg=1.41,
+    SjoenArm(0.69, 35, 74, 166, -31.0, -24.0, start_sbp=146.0, start_hr=71.0,
+             propofol_target=5.0, remifentanil_target=8.0, propofol_mg_kg=1.41,
              remifentanil_post_loc_target=5.0),
-    SjoenArm(0.69, 36, 69, 166, -36.0, -20.0, propofol_factor=2.0, propofol_target=5.0, remifentanil_target=8.0,
+    SjoenArm(0.69, 36, 69, 166, -36.0, -20.0, start_sbp=139.0, start_hr=64.0,
+             propofol_factor=2.0, propofol_target=5.0, remifentanil_target=8.0,
              propofol_mg_kg=2.74, remifentanil_post_loc_target=5.0),
 )
 
@@ -208,28 +213,44 @@ def sjoen_delivery(arm: SjoenArm, switch_s: float, dt: float) -> np.ndarray:
     return np.array(rates)
 
 
-def _sjoen_stepdown_delivery(arm: SjoenArm, switch_s: float, dt: float) -> np.ndarray:
-    """Marsh/Minto plasma TCI with unscaled remifentanil post-LOC stepdown (e.g., Sjøen 2023 1->8->5)."""
-    assert arm.remifentanil_post_loc_target is not None
+def sjoen_2023_stepdown_delivery(arm: SjoenArm, switch_s: float, dt: float = 1.0) -> np.ndarray:
+    """Marsh/Minto plasma TCI with unscaled remifentanil post-LOC stepdown (Sjøen 2023 1->8->5)."""
+    post_loc_target = 5.0 if arm.remifentanil_post_loc_target is None else arm.remifentanil_post_loc_target
     lbm = 1.07 * arm.weight - 148.0 * (arm.weight / arm.height) ** 2
-    v1 = 5.1 - 0.0201 * (arm.age - 40) + 0.072 * (lbm - 55)
-    v2 = 9.82 - 0.0811 * (arm.age - 40) + 0.108 * (lbm - 55)
-    cl1 = 2.6 - 0.0162 * (arm.age - 40) + 0.0191 * (lbm - 55)
-    cl2 = 2.05 - 0.0301 * (arm.age - 40)
-    cl3 = 0.076 - 0.00113 * (arm.age - 40)
-    propofol = PlasmaTCI(0.228 * arm.weight, 0.119, 0.112, 0.0419, 0.055, 0.0033, 1200 / 3600 * 10.0, dt)
-    remifentanil = PlasmaTCI(v1, cl1 / v1, cl2 / v1, cl3 / v1, cl2 / v2, cl3 / 5.42, 1200 / 3600 * 50.0, dt)
-    rates = []
-    for index in range(round(450.0 / dt)):
-        time = index * dt
-        prop_target = 1.0 if time < 150.0 else (arm.propofol_target if time < 150.0 + switch_s else 2.0)
-        remi_target = (
-            1.0
-            if time < 150.0
-            else (arm.remifentanil_target if time < 150.0 + switch_s else arm.remifentanil_post_loc_target)
+    v1 = 5.1 - 0.0201 * (arm.age - 40.0) + 0.072 * (lbm - 55.0)
+    v2 = 9.82 - 0.0811 * (arm.age - 40.0) + 0.108 * (lbm - 55.0)
+    cl1 = 2.6 - 0.0162 * (arm.age - 40.0) + 0.0191 * (lbm - 55.0)
+    cl2 = 2.05 - 0.0301 * (arm.age - 40.0)
+    cl3 = 0.076 - 0.00113 * (arm.age - 40.0)
+    prop = PlasmaTCI(0.228 * arm.weight, 0.119, 0.112, 0.0419, 0.055, 0.0033, 1200.0 / 3600.0 * 10.0, dt)
+    remi = PlasmaTCI(v1, cl1 / v1, cl2 / v1, cl3 / v1, cl2 / v2, cl3 / 5.42, 1200.0 / 3600.0 * 50.0, dt)
+    n_steps = round(450.0 / dt)
+    out = np.zeros((n_steps, 2), dtype=float)
+    for index in range(n_steps):
+        t_s = index * dt
+        pt = 1.0 if t_s < 150.0 else (arm.propofol_target if t_s < 150.0 + switch_s else 2.0)
+        rt = 1.0 if t_s < 150.0 else (arm.remifentanil_target if t_s < 150.0 + switch_s else post_loc_target)
+        out[index, 0] = arm.propofol_factor * prop.step(pt)
+        out[index, 1] = remi.step(rt)
+    return out
+
+
+def _baseline_map_for_sbp(
+    age: float, height: float, weight: float, sex: str, target_sbp: float, baseline_hr: float,
+) -> float:
+    """Solve awake baseline_map that produces target_sbp at t=0."""
+    guess = target_sbp * 0.72
+    for _ in range(4):
+        eng = SimulationEngine(
+            Patient(age=age, height=height, weight=weight, sex=sex, baseline_map=guess, baseline_hr=baseline_hr),
+            SimulationConfig(mode="awake", dt=1.0, rng_seed=1),
         )
-        rates.append((arm.propofol_factor * propofol.step(prop_target), remifentanil.step(remi_target)))
-    return np.array(rates)
+        eng.start()
+        sbp0 = float(eng.state.sbp)
+        if abs(sbp0 - target_sbp) < 0.15:
+            break
+        guess += 0.75 * (target_sbp - sbp0)
+    return float(guess)
 
 
 def _step_physiology(engine: SimulationEngine, dt: float) -> None:
@@ -238,16 +259,13 @@ def _step_physiology(engine: SimulationEngine, dt: float) -> None:
     engine.state.time = round(engine.state.time + dt, 9)
 
 
-def replay_sjoen(arm: SjoenArm, dt: float = 0.5) -> dict[str, float]:
-    """Relative changes from the 55-5 s pre-bolus mean to the 0-300 s minimum (10-s means).
+def replay_sjoen(arm: SjoenArm, dt: float = 1.0) -> dict[str, float]:
+    """Relative changes from the 55-5 s pre-bolus mean to the 0-300 s minimum (10-s windows, 5-s stride).
 
-    The time of loss of verbal contact is unreported; the propofol target falls
-    (and remifentanil steps down when remifentanil_post_loc_target is set)
-    when the propofol total reaches the reported dose by 450 s. Spontaneous
-    breathing gives way to ventilation 60 s after the bolus. Lithotomy
-    positioning and the laryngeal mask are not replayed.
+    Aligned with validation/calibration/literature_runner.py: Table 2 arm-specific start
+    SAP/HR, zero maintenance fluid, Mask ventilation from 210 s, and 5-s strided 10-s windows.
     """
-    delivery_fn = _sjoen_stepdown_delivery if arm.remifentanil_post_loc_target is not None else sjoen_delivery
+    delivery_fn = sjoen_2023_stepdown_delivery if arm.remifentanil_post_loc_target is not None else sjoen_delivery
     low, high = 5, 299
     while low < high:
         mid = (low + high) // 2
@@ -258,30 +276,34 @@ def replay_sjoen(arm: SjoenArm, dt: float = 0.5) -> dict[str, float]:
     rates = delivery_fn(arm, float(low), dt)
     if rates[:, 0].sum() * dt / arm.weight < arm.propofol_mg_kg:
         raise RuntimeError(f"Sjøen delivery did not reach target propofol dose {arm.propofol_mg_kg} mg/kg")
-    engine = SimulationEngine(Patient(age=arm.age, weight=arm.weight, height=arm.height, sex="female",
-                                      baseline_map=(130.0 + 2.0 * 75.0) / 3.0, baseline_hr=68.0),
-                              SimulationConfig(mode="awake", rng_seed=4))
+    bmap = _baseline_map_for_sbp(arm.age, arm.height, arm.weight, "female", arm.start_sbp, arm.start_hr)
+    engine = SimulationEngine(
+        Patient(age=arm.age, weight=arm.weight, height=arm.height, sex="female",
+                baseline_map=bmap, baseline_hr=arm.start_hr),
+        SimulationConfig(mode="awake", maintenance_fluid_ml_hr=0.0, rng_seed=4),
+    )
     engine.start()
     engine.set_airway_mode("Mask")
     engine.set_fgf(6.0, 0.0)
     samples = []
-    intubated = False
+    vent_on = False
     for index, (propofol, remifentanil) in enumerate(rates):
-        if not intubated and index * dt >= 210.0 - 1e-9:
-            engine.set_airway_mode("ETT")
+        if not vent_on and index * dt >= 210.0 - 1e-9:
             engine.set_vent_settings(rr=12, vt=0.5, peep=0.0, ie="1:2", mode="VCV")
             engine.set_vent_power(True)
-            intubated = True
+            vent_on = True
         engine.infusion_rates["propofol"], engine.infusion_rates["remi"] = propofol, remifentanil
         _step_physiology(engine, dt)
         state = engine.state
         samples.append((state.sbp, state.hr, state.co, state.svr))
     trace = np.array(samples)
     window = round(10.0 / dt)
+    stride = max(1, round(5.0 / dt))
     smooth = np.array([trace[max(0, i - window + 1):i + 1].mean(axis=0) for i in range(len(trace))])
     time = (np.arange(len(trace)) + 1) * dt
-    baseline = smooth[(time >= 95.0) & (time <= 145.0)].mean(axis=0)
-    ind = smooth[(time > 150.0) & (time <= 450.0)]
+    baseline = trace[(time > 95.0) & (time <= 145.0)].mean(axis=0)
+    ind_mask = (time >= 160.0) & (time <= 450.0)
+    ind = smooth[ind_mask][::stride]
     rel = 100.0 * (ind / baseline - 1.0)
     change = rel.min(axis=0)
     sap_nadir_idx = int(np.argmin(rel[:, 0]))
@@ -353,17 +375,53 @@ def replay_billard(case: BillardCase, dt: float = 0.2) -> tuple[Reading, Reading
 
 
 
-def replay_poterman(arm: PotermanArm, dt: float = 1.0) -> tuple[float, float]:
-    """MAP and HR change from induction (T0) to 10 min in Poterman 2017.
+def _ce_tci_schedule(pk: MammillaryPK, target: float, max_rate: float, total_s: int) -> np.ndarray:
+    ctrl = TCIController(
+        pk, target_compartment="effect_site", max_rate=max_rate, sampling_time=1.0, control_time=10.0,
+    )
+    ctrl.set_target(target)
+    rates = np.zeros(total_s, dtype=float)
+    for sec in range(total_s):
+        rate = ctrl.step(sim_time=float(sec))
+        pk.step(1.0, rate)
+        rates[sec] = rate
+    return rates
 
-    Eleveld effect-site TCI stands in for the study's Schnider and Minto
-    targets, and atropine for methylatropine. Sex is unreported by arm; assume
-    male. Intubation after cisatracurium is placed at 4 min; ventilation
-    starts at 90 s.
+
+def replay_poterman(arm: PotermanArm, dt: float = 1.0) -> tuple[float, float]:
+    """MAP and HR change from induction (T0) to 10 min (30-s median) in Poterman 2017.
+
+    Aligned with validation/calibration/literature_runner.py: 500 mL colloid preload,
+    Schnider Ce 2.5 + Minto Ce 8.0 TCI, atropine for methylatropine, rocuronium at 60 s,
+    ETT PEEP 5 at 90 s (40% O2), intubation stimulus at 105 s, and 30-s median over 570-600 s.
     """
-    engine = SimulationEngine(Patient(age=arm.age, height=arm.height, weight=arm.weight, sex="male",
-                                      baseline_map=arm.map_t0, baseline_hr=arm.hr_t0),
-                              SimulationConfig(mode="awake", tci_enabled=True, rng_seed=1))
+    lbm = 1.1 * arm.weight - 128.0 * (arm.weight / arm.height) ** 2
+    pk_schnider = MammillaryPK(
+        v1=4.27,
+        v2=18.9 - 0.391 * (arm.age - 53.0),
+        v3=238.0,
+        cl1=1.89 + 0.0456 * (arm.weight - 77.0) - 0.0681 * (lbm - 59.0) + 0.0264 * (arm.height - 177.0),
+        cl2=1.29 - 0.024 * (arm.age - 53.0),
+        cl3=0.836,
+        ke0=0.456,
+    )
+    pk_minto = MammillaryPK(
+        v1=5.1 - 0.0201 * (arm.age - 40.0) + 0.072 * (lbm - 55.0),
+        v2=9.82 - 0.0811 * (arm.age - 40.0) + 0.108 * (lbm - 55.0),
+        v3=5.42,
+        cl1=2.6 - 0.0162 * (arm.age - 40.0) + 0.0191 * (lbm - 55.0),
+        cl2=2.05 - 0.0301 * (arm.age - 40.0),
+        cl3=0.076 - 0.00113 * (arm.age - 40.0),
+        ke0=0.595 - 0.007 * (arm.age - 40.0),
+    )
+    u_prop = _ce_tci_schedule(pk_schnider, 2.5, 1200.0 * 10.0 / 3600.0, 600)
+    u_remi = _ce_tci_schedule(pk_minto, 8.0, 6.67, 600)
+
+    engine = SimulationEngine(
+        Patient(age=arm.age, height=arm.height, weight=arm.weight, sex="male",
+                baseline_map=arm.map_t0, baseline_hr=arm.hr_t0),
+        SimulationConfig(mode="awake", maintenance_fluid_ml_hr=0.0, rng_seed=1),
+    )
     engine.start()
     engine.set_airway_mode("Mask")
     engine.set_fgf(6.0, 0.0)
@@ -373,22 +431,33 @@ def replay_poterman(arm: PotermanArm, dt: float = 1.0) -> tuple[float, float]:
     map_t0, hr_t0 = engine.state.map, engine.state.hr
     if arm.atropine_mg:
         engine.give_drug_bolus("atropine", arm.atropine_mg)
-    engine.enable_tci("propofol", 2.5)
-    engine.enable_tci("remi", 8.0)
+    roc_given = False
     intubated = False
     stimulated = False
+    tail_maps: list[float] = []
+    tail_hrs: list[float] = []
     for index in range(round(600.0 / dt)):
         time = index * dt
+        sec_idx = min(599, int(time))
+        engine.infusion_rates["propofol"] = float(u_prop[sec_idx])
+        engine.infusion_rates["remi"] = float(u_remi[sec_idx])
+        if not roc_given and time >= 60.0 - 1e-9:
+            engine.give_drug_bolus("roc", 0.6 * arm.weight)
+            roc_given = True
         if not intubated and time >= 90.0 - 1e-9:
             engine.set_airway_mode("ETT")
+            engine.set_fgf(0.48, 1.52)
             engine.set_vent_settings(rr=12, vt=0.008 * arm.weight, peep=5.0, ie="1:2", mode="VCV")
             engine.set_vent_power(True)
             intubated = True
-        if not stimulated and time >= 240.0 - 1e-9:
+        if not stimulated and time >= 105.0 - 1e-9:
             engine.start_disturbance("stim_intubation_pulse")
             stimulated = True
         _step_physiology(engine, dt)
-    return engine.state.map - map_t0, engine.state.hr - hr_t0
+        if time + dt >= 570.0 - 1e-9:
+            tail_maps.append(engine.state.map)
+            tail_hrs.append(engine.state.hr)
+    return float(np.median(tail_maps)) - map_t0, float(np.median(tail_hrs)) - hr_t0
 
 def replay_sawano(
     case: SawanoCase, loading_dose_mg_kg: float = 0.0, dt: float = 0.5,

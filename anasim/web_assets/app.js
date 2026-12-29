@@ -2,7 +2,7 @@
 import { $, clockTime, setHidden, setText } from "./display.js";
 import { MonitorAudio } from "./audio.js";
 import { enableNumberStepping } from "./stepping.js";
-import { connect } from "./transport.js";
+import { connect, exportRecordingBeforeNewSession } from "./transport.js";
 
 // Session UI modules load in parallel with Pyodide worker startup rather than blocking it.
 let sessionUiPromise = null;
@@ -605,7 +605,10 @@ function updateBar(snap) {
 
   const recStr = String(snap.recording);
   if (recordBtn.getAttribute("aria-pressed") !== recStr) recordBtn.setAttribute("aria-pressed", recStr);
-  setText(recordBtn, snap.recording ? "Stop recording" : "Record");
+  const hasPendingDownload = Boolean(snap.pending_download);
+  setText(recordBtn, snap.recording ? "Stop recording" : (hasPendingDownload ? "Retry download" : "Record"));
+  const recDisabled = Boolean(snap.ended && !snap.recording && !hasPendingDownload);
+  if (recordBtn.disabled !== recDisabled) recordBtn.disabled = recDisabled;
 
   const total = Math.floor(snap.time);
   const clockStart = info?.clock_start ?? null;
@@ -691,7 +694,8 @@ for (const preset of speedPresets) {
 $("record").onclick = async () => {
   audioOptions.open = false;
   if (!last) return;
-  const result = await command("record", { active: !last.recording });
+  const active = !(last.recording || last.pending_download);
+  const result = await command("record", { active });
   if (result && (result.chunks || result.bytes || result.csv)) downloadRecording(result);
 };
 $("new-session").onclick = () => {
@@ -774,14 +778,29 @@ document.addEventListener("keydown", (event) => {
   event.preventDefault();
 });
 
+let startingNewSession = false;
+
 async function newSession() {
-  if (last?.recording) {
-    const result = await command("record", { active: false });
-    if (result && (result.chunks || result.bytes || result.csv)) downloadRecording(result);
+  if (startingNewSession) return false;
+  startingNewSession = true;
+  try {
+    const proceed = await exportRecordingBeforeNewSession({
+      snap: last,
+      getCurrentSnap: () => last,
+      send,
+      downloadRecording,
+      confirmDialog,
+      retainRecordings: Boolean(info?.recordings_dir),
+      onExportFailed: (snap) => updateBar(snap),
+    });
+    if (!proceed) return false;
+    // The old session may already have stopped; the next one replaces it either way.
+    await send("run", { running: false }).catch(() => {});
+    show("setup");
+    return true;
+  } finally {
+    startingNewSession = false;
   }
-  // The old session may already have stopped; the next one replaces it either way.
-  await send("run", { running: false }).catch(() => {});
-  show("setup");
 }
 
 function download(filename, data, type = "text/csv;charset=utf-8") {

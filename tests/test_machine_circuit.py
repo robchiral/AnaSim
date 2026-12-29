@@ -629,6 +629,7 @@ def test_gas_supply_switchover_and_drive_failover_dt_invariance():
     assert air_vols[0] == pytest.approx(air_vols[1], abs=0.05)
 
 
+@pytest.mark.invariant
 def test_ventilator_drive_gas_demand_under_obstruction_psv_simv_and_paused_fgf(engine_factory, advance_time):
     """Zero-VT obstructed VCV draws compression-only drive gas, PSV/SIMV spontaneous breaths consume
     drive gas, and paused set_fgf updates projected drive demand immediately."""
@@ -667,11 +668,18 @@ def test_ventilator_drive_gas_demand_under_obstruction_psv_simv_and_paused_fgf(e
 
 @pytest.mark.invariant
 def test_open_y_and_zero_seal_drain_bellows_monotonically(engine_factory, advance_time):
-    """Zero mask seal drains bellows rapidly across VCV and manual bag-mask ventilation."""
+    """Open Y-piece disconnect and zero mask seal drain bellows rapidly across VCV and manual bagging."""
     base = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=11), start=True)
     base.set_airway_mode("Mask")
     base.set_fgf(0.5, 0.0, 0.0)
     base.circuit.reservoir_volume = 1.5
+    open_y = copy.deepcopy(base)
+    open_y.set_airway_mode("None")
+    open_y.set_vent_settings(mode="VCV", rr=12.0, vt=0.50, peep=5.0, ie="1:2")
+    open_y.set_vent_power(True)
+    advance_time(open_y, 15.0, dt=0.5, monitors=False)
+    assert open_y.circuit.reservoir_volume < 0.6
+
     for vent_on in (True, False):
         res_by_seal = {}
         for seal in (1.0, 0.5, 0.0):

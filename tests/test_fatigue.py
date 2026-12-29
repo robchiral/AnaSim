@@ -167,6 +167,7 @@ def test_fifteen_minute_rest_restores_repeat_endurance():
 
 @pytest.mark.invariant
 def test_hypoxia_limits_endurance_and_prevents_recovery_without_supply():
+    """Hypoxia impairs endurance, blocks recovery at zero O2 supply, and raises sustainable load threshold."""
     fatigues = []
     for oxygen in (1.0, 0.5):
         muscle = RespiratoryFatigue()
@@ -179,6 +180,21 @@ def test_hypoxia_limits_endurance_and_prevents_recovery_without_supply():
     before = muscle.fatigue
     _rest(muscle, 600)
     assert muscle.fatigue >= before
+
+    hypoxic = RespiratoryFatigue(max_pressure=80.0)
+    normoxic = RespiratoryFatigue(max_pressure=80.0)
+    for model in (hypoxic, normoxic):
+        model.fast_fatigue = 0.45
+        model.slow_fatigue = 0.30
+    hypoxic.oxygen_fraction = 0.25
+    normoxic.oxygen_fraction = 1.0
+    f0 = hypoxic.fatigue
+    # Load 8 cmH2O (ratio 0.10): below normoxic sustainable (0.15) but above hypoxic sustainable (0.0375).
+    for _ in range(120):
+        hypoxic.step(1.0, 8.0)
+        normoxic.step(1.0, 8.0)
+    assert hypoxic.fatigue >= f0 - 1e-6
+    assert normoxic.fatigue < f0 - 0.04
 
 
 def test_measured_muscle_pressure_drives_fatigue_and_assistance_unloads_it():
@@ -269,7 +285,7 @@ def test_obstructed_breathing_fatigues_and_pressure_support_restores_acute_capac
     advance_time(engine, 60.0, dt=1.0, monitors=False)
 
     engine.set_airway_obstruction(0.62)
-    advance_time(engine, 1500.0, dt=2.0, monitors=False)  # 25 min obstructed hypercapnic effort on O2
+    advance_time(engine, 1500.0, dt=5.0, monitors=False)  # 25 min obstructed hypercapnic effort on O2
     muscle = engine.resp_mech.effort.muscle
     tired = muscle.fatigue
     assert muscle.load > 0.15 and tired > 0.07
@@ -277,7 +293,7 @@ def test_obstructed_breathing_fatigues_and_pressure_support_restores_acute_capac
 
     engine.set_airway_obstruction(0.0)
     engine.set_vent_settings(rr=0.0, vt=0.0, peep=5.0, p_support=12.0, ie="1:2", mode="PSV")
-    advance_time(engine, 900.0, dt=2.0, monitors=False)  # 15 min PSV rescue
+    advance_time(engine, 900.0, dt=5.0, monitors=False)  # 15 min PSV rescue
     assert muscle.load < 0.05
     assert muscle.fast_fatigue < 0.01
     assert 0.01 < muscle.fatigue < 0.4 * tired
@@ -297,29 +313,32 @@ def test_obstructed_breathing_fatigues_and_pressure_support_restores_acute_capac
 
 @pytest.mark.invariant
 def test_seeded_fatigue_does_not_recover_under_severe_obstruction(engine_factory, advance_time):
-    """Seeded acute fatigue under fixed 85% obstruction does not recover while the load persists."""
+    """Seeded acute fatigue under fixed 85% obstruction on 100% O2 does not recover while the load persists."""
     obs = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     obs.set_airway_mode("ETT")
-    obs.set_fgf(0.0, 10.0)
+    obs.set_fgf(10.0, 0.0)
     obs.set_airway_obstruction(0.85)
-    advance_time(obs, 120.0, dt=0.5, monitors=False)
+    advance_time(obs, 120.0, dt=2.0, monitors=False)
+    assert obs.state.sao2 > 95.0
     assert obs.resp_mech.effort.muscle.load > RespiratoryFatigue.SUSTAINABLE_LOAD
     obs.resp_mech.effort.muscle.fast_fatigue = 0.50
-    advance_time(obs, 120.0, dt=0.5, monitors=False)
+    advance_time(obs, 120.0, dt=2.0, monitors=False)
     assert obs.resp_mech.effort.muscle.fast_fatigue >= 0.50
 
 
 def test_partial_nmba_increases_respiratory_muscle_load(engine_factory, advance_time):
-    """Partial neuromuscular blockade raises relative respiratory muscle load under airway resistance."""
+    """Partial neuromuscular blockade raises relative respiratory muscle load vs time-matched control."""
     nmba = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     nmba.set_airway_mode("ETT")
     nmba.set_fgf(10.0, 0.0)
     nmba.set_airway_obstruction(0.45)
-    advance_time(nmba, 30.0, dt=0.5, monitors=False)
-    load_before = nmba.resp_mech.effort.muscle.load
+    advance_time(nmba, 30.0, dt=1.0, monitors=False)
+    ctrl = copy.deepcopy(nmba)
     nmba.give_drug_bolus("rocuronium", 22.0)
-    advance_time(nmba, 120.0, dt=0.5, monitors=False)
-    assert nmba.resp_mech.effort.muscle.load > load_before * 1.4
+    advance_time(nmba, 120.0, dt=1.0, monitors=False)
+    advance_time(ctrl, 120.0, dt=1.0, monitors=False)
+    assert nmba.state.tof < 90.0
+    assert nmba.resp_mech.effort.muscle.load > ctrl.resp_mech.effort.muscle.load * 1.10
 
 
 @pytest.mark.clinical
@@ -356,25 +375,6 @@ def test_baseline_pimax_scales_with_age_sex_and_hfref_and_limits_endurance(patie
         m_young.step(1.0, 20.0)
         m_elder.step(1.0, 20.0)
     assert m_elder.fatigue > m_young.fatigue + 0.15
-
-
-@pytest.mark.invariant
-def test_hypoxic_fatigue_does_not_recover_above_hypoxic_sustainable_load():
-    """Severe hypoxemia blocks fatigue recovery at loads below normoxic sustainable capacity."""
-    hypoxic = RespiratoryFatigue(max_pressure=80.0)
-    normoxic = RespiratoryFatigue(max_pressure=80.0)
-    for model in (hypoxic, normoxic):
-        model.fast_fatigue = 0.45
-        model.slow_fatigue = 0.30
-    hypoxic.oxygen_fraction = 0.25
-    normoxic.oxygen_fraction = 1.0
-    f0 = hypoxic.fatigue
-    # Load 8 cmH2O (ratio 0.10): below normoxic sustainable (0.15) but above hypoxic sustainable (0.0375).
-    for _ in range(120):
-        hypoxic.step(1.0, 8.0)
-        normoxic.step(1.0, 8.0)
-    assert hypoxic.fatigue >= f0 - 1e-6
-    assert normoxic.fatigue < f0 - 0.04
 
 
 @pytest.mark.invariant

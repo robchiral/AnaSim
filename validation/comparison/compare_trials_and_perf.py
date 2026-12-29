@@ -17,7 +17,6 @@ import json
 import os
 import sys
 from concurrent.futures import ProcessPoolExecutor
-from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
 from typing import Any
@@ -49,7 +48,7 @@ from validation.comparison.adapters import (  # noqa: E402
     replay_hemo_ares,
     replay_hemo_pas,
 )
-from validation.stats import sanitize_json  # noqa: E402
+from validation.stats import sanitize_json, utc_date  # noqa: E402
 
 MODEL_ORDER = (
     "AnaSim (default)",
@@ -73,13 +72,13 @@ DISPLAY_LABELS = {
 def _run_six_simulators_arm(task: tuple[TivaArmSpec, dict[str, Any]]) -> dict[str, Any]:
     """Run one TivaArmSpec across all six simulator configurations using identical schedules and operators."""
     arm, noise = task
-    sim_traces: dict[str, tuple[dict[str, np.ndarray], dict[str, np.ndarray] | None]] = {}
+    sim_traces: dict[str, dict[str, np.ndarray]] = {}
 
     sim_traces["AnaSim (default)"] = _replay_tiva_anasim_arm(arm, hemo_overrides=None)
     sim_traces["AnaSim (Su 2023)"] = _replay_tiva_anasim_arm(arm, hemo_overrides=SU_2023_HEMO_OVERRIDES)
 
-    def _run_pas(hemo_model: str, use_dist: bool) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray] | None]:
-        res = replay_hemo_pas(
+    def _run_pas(hemo_model: str, use_dist: bool) -> dict[str, np.ndarray]:
+        return replay_hemo_pas(
             arm.spec,
             arm.u_prop,
             arm.u_remi,
@@ -88,10 +87,9 @@ def _run_six_simulators_arm(task: tuple[TivaArmSpec, dict[str, Any]]) -> dict[st
             dist_profile="VitalDB" if (use_dist and arm.intub_s is not None) else None,
             intub_s=arm.intub_s if use_dist else None,
         )
-        return res, None
 
-    def _run_ares(mode: str) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray] | None]:
-        res = replay_hemo_ares(
+    def _run_ares(mode: str) -> dict[str, np.ndarray]:
+        return replay_hemo_ares(
             arm.spec,
             arm.u_prop,
             arm.u_remi,
@@ -99,7 +97,6 @@ def _run_six_simulators_arm(task: tuple[TivaArmSpec, dict[str, Any]]) -> dict[st
             intub_s=arm.intub_s,
             mode=mode,
         )
-        return res, None
 
     sim_traces["PAS (Su)"] = _run_pas("Su", use_dist=False)
     sim_traces["PAS (VitalDB)"] = _run_pas("VitalDB", use_dist=True)
@@ -108,8 +105,8 @@ def _run_six_simulators_arm(task: tuple[TivaArmSpec, dict[str, Any]]) -> dict[st
 
     results: dict[str, dict[str, float]] = {}
     for model_name in MODEL_ORDER:
-        res, res_alt = sim_traces[model_name]
-        scored = score_tiva_trace(arm, res, noise, res_alt=res_alt)
+        res = sim_traces[model_name]
+        scored = score_tiva_trace(arm, res, noise)
         scored["z_tau3"] = compute_z(scored["model_pct"], arm.observed_pct, arm.se_pct, TAU_PRIMARY)
         scored["z_tau0"] = compute_z(scored["model_pct"], arm.observed_pct, arm.se_pct, 0.0)
         scored["z_tau5"] = compute_z(scored["model_pct"], arm.observed_pct, arm.se_pct, 5.0)
@@ -284,7 +281,7 @@ def _render_report(
     sevo_summaries: dict[str, Any],
     perf_rows: list[dict[str, Any]],
 ) -> tuple[str, dict[str, Any]]:
-    date = datetime.now(UTC).strftime("%Y-%m-%d")
+    date = utc_date()
     n_tiva_studies = len(dict.fromkeys(tr["study"] for tr in trials))
     n_tiva_arms = len(trials)
     map_trials = [tr for tr in trials if tr["metric_channel"].lower() == "map"]

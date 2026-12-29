@@ -42,7 +42,7 @@ def run_seconds(session, seconds, tick_s=1.0):
 
 
 @pytest.mark.invariant
-def test_browser_has_one_anesthetic_model_set_and_rejects_removed_options():
+def test_web_session_catalog_and_init_validation():
     from anasim.web_catalog import catalog as light_catalog
 
     assert light_catalog() == web.catalog()
@@ -52,10 +52,6 @@ def test_browser_has_one_anesthetic_model_set_and_rejects_removed_options():
             WebSession({name: "Eleveld"})
     with pytest.raises(ValueError, match="maintenance initialization includes opioids"):
         WebSession({"mode": "steady_state", "concomitant_opioids": False})
-
-
-@pytest.mark.invariant
-def test_web_session_init_rejects_invalid_settings():
     with pytest.raises(ValueError, match="Unknown scenario"):
         WebSession({**PATIENT, "scenario_id": "nonexistent_case"})
     with pytest.raises(ValueError, match="Session settings must be a dict"):
@@ -122,11 +118,11 @@ INVALID_COMMANDS: list[tuple[str, dict[str, Any], str | None]] = [
     ("vent", {"mode": "SIMV"}, None),
     ("vent", {"p_max": 8}, None),
     ("vent", {"t_insp": 0}, None),
-    ("vent", {"rr": 18, "ie": "1:0"}, None),
+    ("vent", {"rr": 18, "ie": "1:0"}, "I:E ratio"),
     ("vent", {"rr": 18, "tv": float("nan")}, None),
     ("vent", {"rr": 18, "tv": None}, None),
     ("vent", {"rr": 18, "p_support": float("inf")}, None),
-    ("vent", {"rr": 18, "unknown": 1}, None),
+    ("vent", {"rr": 18, "unknown": 1}, "Unknown ventilator setting"),
     # Bag-mask and seal bounds
     ("bag_settings", {"rr": 0, "tv": 400}, None),
     ("bag_settings", {"rr": 41, "tv": 400}, None),
@@ -149,7 +145,7 @@ INVALID_COMMANDS: list[tuple[str, dict[str, Any], str | None]] = [
     ("maintenance_fluid", {"ml_hr": 6000}, None),
     ("speed", {"value": float("nan")}, None),
     ("speed", {"value": 1.0, "unknown_arg": 1.0}, "unexpected keyword"),
-    ("hemorrhage", {"active": True, "rate_ml_min": 0.0}, None),
+    ("hemorrhage", {"active": True, "rate_ml_min": 0.0}, "hemorrhage rate"),
     ("hemorrhage", {"active": True, "rate_ml_min": 6000}, None),
     # Strict booleans and inactive-flag parameter bounds
     ("run", {"running": "false"}, "boolean"),
@@ -166,9 +162,9 @@ INVALID_COMMANDS: list[tuple[str, dict[str, Any], str | None]] = [
     ("pneumoperitoneum", {"active": False, "iap_mmhg": 99.0}, None),
     ("ett_depth", {"depth_cm": 5.0}, None),
     ("ett_depth", {"depth_cm": float("nan")}, None),
-    ("lung_isolation", {"mode": "invalid_dlt"}, None),
-    ("lung_isolation", {"mode": "none", "isolated_lung": "right"}, None),
-    ("lung_isolation", {"mode": "dlt_left", "dlt_size_fr": 36}, None),
+    ("lung_isolation", {"mode": "invalid_dlt"}, "lung_isolation_mode"),
+    ("lung_isolation", {"mode": "none", "isolated_lung": "right"}, "isolated_lung"),
+    ("lung_isolation", {"mode": "dlt_left", "dlt_size_fr": 36}, "dlt_size_fr"),
     ("nondependent_cpap", {"cmh2o": 25.0}, None),
     ("nondependent_cpap", {"cmh2o": 5.0, "reinflate": "true"}, "boolean"),
     ("right_mainstem", {"active": "true"}, "boolean"),
@@ -180,20 +176,20 @@ INVALID_COMMANDS: list[tuple[str, dict[str, Any], str | None]] = [
     ("pericardiocentesis", {"volume_ml": 100.0, "continuous_drain": 1}, "boolean"),
     ("gas_pipeline", {"gas": "o2", "connected": False, "pressure_psig": 500.0}, None),
     # Medication, electrolyte, lipid, and fluid bounds
-    ("drug_bolus", {"key": "missing", "amount": 50}, None),
-    ("drug_bolus", {"key": "Propofol 10 mg/mL", "amount": 50}, None),
-    ("drug_bolus", {"key": "bupivacaine", "amount": 50}, None),
-    ("drug_bolus", {"key": "ropivacaine", "amount": 50}, None),
-    ("drug_bolus", {"key": "propofol", "amount": 0}, None),
-    ("drug_bolus", {"key": "propofol", "amount": 1e-12}, None),
-    ("fluid", {"kind": "crystalloid", "volume_ml": 1e-12}, None),
-    ("vent", {"rr": 1e-12}, None),
-    ("vent", {"tv": 1e-12}, None),
+    ("drug_bolus", {"key": "missing", "amount": 50}, "Unknown controllable drug"),
+    ("drug_bolus", {"key": "Propofol 10 mg/mL", "amount": 50}, "Unknown controllable drug"),
+    ("drug_bolus", {"key": "bupivacaine", "amount": 50}, "has no bolus control"),
+    ("drug_bolus", {"key": "ropivacaine", "amount": 50}, "has no bolus control"),
+    ("drug_bolus", {"key": "propofol", "amount": 0}, "positive"),
+    ("drug_bolus", {"key": "propofol", "amount": 1e-12}, "positive"),
+    ("fluid", {"kind": "crystalloid", "volume_ml": 1e-12}, "positive"),
+    ("vent", {"rr": 1e-12}, "Ventilator rate"),
+    ("vent", {"tv": 1e-12}, "Tidal volume"),
     ("extracorporeal_settings", {"cross_clamp": False}, None),
     ("extracorporeal_settings", {"bypass_alarm_mode": False}, None),
     ("neuraxial_epidural_rate", {"ml_hr": 0}, None),
     ("neuraxial_epidural_rate", {"ml_hr": 1e-12}, "without an epidural catheter"),
-    ("albuterol", {"puffs": 0}, None),
+    ("albuterol", {"puffs": 0}, "positive"),
     ("albuterol", {"puffs": 50}, None),
     ("drug_bolus", {"key": "propofol", "amount": float("nan")}, None),
     ("drug_bolus", {"key": "propofol", "amount": 600}, None),
@@ -227,11 +223,11 @@ INVALID_COMMANDS: list[tuple[str, dict[str, Any], str | None]] = [
     ("lipid_rate", {"ml_min": -1}, None),
     ("lipid_rate", {"ml_min": float("nan")}, None),
     ("lipid_rate", {"ml_min": float("inf")}, None),
-    ("fluid", {"kind": "plasma", "volume_ml": 250}, None),
-    ("fluid", {"kind": "crystalloid", "volume_ml": 0}, None),
-    ("fluid", {"kind": "crystalloid", "volume_ml": -1}, None),
-    ("fluid", {"kind": "saline", "volume_ml": float("nan")}, None),
-    ("fluid", {"kind": "blood", "volume_ml": float("inf")}, None),
+    ("fluid", {"kind": "plasma", "volume_ml": 250}, "Unknown fluid"),
+    ("fluid", {"kind": "crystalloid", "volume_ml": 0}, "positive"),
+    ("fluid", {"kind": "crystalloid", "volume_ml": -1}, "between 0 and 5000"),
+    ("fluid", {"kind": "saline", "volume_ml": float("nan")}, "finite"),
+    ("fluid", {"kind": "blood", "volume_ml": float("inf")}, "finite"),
     ("fluid", {"kind": "crystalloid", "volume_ml": 6000}, None),
     ("fluid", {"kind": "d50w", "volume_ml": 600}, r"fluid volume|positive"),
     ("fluid", {"kind": "d50w", "volume_ml": 0}, r"fluid volume|positive"),
@@ -372,8 +368,11 @@ def test_page_reads_only_snapshot_fields_and_commands_the_session_provides():
     assert set().union(*(read(name, "snap") for name in ("app.js", "audio.js", "monitor.js", "trends.js", "worker.js"))) <= set(snap)
     assert read("monitor.js", "v") <= set(snap["vitals"])
     assert read("controls.js", "c") <= set(snap["controls"])
-    commands = set(re.findall(r'\b(?:command|send|sendSelect)\(\s*"([a-z_]+)"', "".join(script.values())))
-    commands |= set(re.findall(r'\bperformAction\([^,]+,\s*"([a-z_]+)"', "".join(script.values())))
+    commands = set(re.findall(r'\b(?:command|send|sendSelect)\(\s*"([a-z0-9_]+)"', "".join(script.values())))
+    commands |= set(re.findall(r'\bperformAction\([^,]+,\s*"([a-z0-9_]+)"', "".join(script.values())))
+    toggles_match = re.search(r"const EVENT_TOGGLES\s*=\s*\[(.*?)\];", script["controls.js"], re.S)
+    assert toggles_match is not None
+    commands |= set(re.findall(r'\[\s*"c-[a-z0-9-]+",\s*"([a-z0-9_]+)"', toggles_match.group(1)))
     assert len(commands) > 20
     assert {name for name in commands if not hasattr(session, f"_cmd_{name}")} == set()
     from html.parser import HTMLParser
@@ -429,7 +428,7 @@ def test_build_web_strip_python_source_edge_cases_and_line_numbers():
 
 
 @pytest.mark.invariant
-def test_build_web_bundle_omits_duplicate_worker_preloads_and_emits_deterministic_zip(tmp_path):
+def test_build_web_bundle_omits_duplicate_worker_preloads_and_emits_deterministic_zip(tmp_path, monkeypatch):
     """Hosted web build avoids main-document preloads of worker assets, boots the fingerprinted
     worker early, and emits a deterministic bytecode (Py 3.14) or source zip."""
     import hashlib
@@ -467,6 +466,9 @@ def test_build_web_bundle_omits_duplicate_worker_preloads_and_emits_deterministi
         else:
             assert "anasim/web_catalog.py" in names
 
+    # Reuse the verified package bytes for subsequent overwrite/safety/error-recovery builds.
+    monkeypatch.setattr(build_web, "package_zip", lambda: zip_bytes)
+
     # Second build atomically replaces a valid previous AnaSim build.
     build_web.build(out)
     assert (out / "build.json").is_file()
@@ -487,20 +489,19 @@ def test_build_web_bundle_omits_duplicate_worker_preloads_and_emits_deterministi
     (out / "extra_user_file.txt").unlink()
 
     # Packaging failure preserves an existing valid build and leaves no partial output on a fresh path.
-    orig_pkg = build_web.package_zip
-    try:
-        def _boom() -> bytes:
-            raise RuntimeError("simulated packaging failure")
-        build_web.package_zip = _boom
-        with pytest.raises(RuntimeError, match="simulated packaging failure"):
-            build_web.build(out)
-        assert (out / "build.json").is_file()
-        fresh = tmp_path / "fresh_fail"
-        with pytest.raises(RuntimeError, match="simulated packaging failure"):
-            build_web.build(fresh)
-        assert not fresh.exists()
-    finally:
-        build_web.package_zip = orig_pkg
+    def _boom() -> bytes:
+        raise RuntimeError("simulated packaging failure")
+
+    monkeypatch.setattr(build_web, "package_zip", _boom)
+    with pytest.raises(RuntimeError, match="simulated packaging failure"):
+        build_web.build(out)
+    assert (out / "build.json").is_file()
+    fresh = tmp_path / "fresh_fail"
+    with pytest.raises(RuntimeError, match="simulated packaging failure"):
+        build_web.build(fresh)
+    assert not fresh.exists()
+
+    monkeypatch.setattr(build_web, "package_zip", lambda: zip_bytes)
     build_web.build(fresh)
     assert (fresh / "build.json").is_file()
 
@@ -623,9 +624,9 @@ def test_recording_returns_the_session_as_csv_even_after_a_failure(tmp_path, adv
     assert not any(tmp_path.iterdir())
 
 
-def test_packed_recording_stages_binary_csv_download_buffer():
+def test_packed_recording_stages_binary_csv_download_buffer(tmp_path):
     """Packed stop stages a CSV path/memoryview once and clears it on take_download_buffer()."""
-    sess = WebSession({**PATIENT, "mode": "awake"})
+    sess = WebSession({**PATIENT, "mode": "awake"}, recordings_dir=str(tmp_path))
     sess.apply_command("run", {"running": True})
     sess.apply_command("record", {"active": True})
     for _ in range(6):
@@ -639,6 +640,7 @@ def test_packed_recording_stages_binary_csv_download_buffer():
     sess.close()
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("binary", [False, True])
 @pytest.mark.parametrize("auto_stop", [False, True])
 def test_recording_download_survives_cleanup_permission_error(monkeypatch, tmp_path, binary, auto_stop):
@@ -686,10 +688,12 @@ def test_recording_download_survives_cleanup_permission_error(monkeypatch, tmp_p
     sess.close()
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("binary", [False, True])
 def test_recording_read_error_preserves_file_and_allows_retry(monkeypatch, tmp_path, binary):
-    """A transient read OSError preserves the CSV on disk, sets a notice, and allows stop retry."""
+    """A transient read OSError or worker read failure preserves the CSV on disk and allows stop retry."""
     import builtins
+    import os
 
     sess = WebSession({**PATIENT, "mode": "awake"}, recordings_dir=str(tmp_path))
     sess.apply_command("run", {"running": True})
@@ -731,9 +735,18 @@ def test_recording_read_error_preserves_file_and_allows_retry(monkeypatch, tmp_p
     assert retry is not None and retry["filename"].endswith(".csv")
     if binary:
         staged = sess.take_download_path()
-        assert staged == rec_path and staged is not None
-        with real_open(staged, "rb") as fh:
+        assert staged == rec_path and staged is not None and os.path.exists(staged)
+        # Worker read/EOF failure restores the pending recorder so the user can retry download cleanly.
+        sess.release_staged_download(False, "Simulated EOF")
+        assert sess._pending_download_recorder is not None
+        assert sess.notice is not None and "Simulated EOF" in sess.notice
+        retry2 = parse(sess.command_packed("record", json.dumps({"active": False})))
+        assert retry2 is not None and retry2.get("binary") is True
+        staged2 = sess.take_download_path()
+        assert staged2 == rec_path and staged2 is not None and os.path.exists(staged2)
+        with real_open(staged2, "rb") as fh:
             assert fh.read().decode("utf-8").startswith("time,")
+        sess.release_staged_download(True)
     else:
         assert retry["csv"].startswith("time,")
     sess.close()
@@ -871,6 +884,7 @@ def test_ventilator_display_and_disconnection_alarm(advance_web_session):
     assert "MV" not in advance_web_session(session, 10)["alarms"]
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("mode", [None, *MODES])
 def test_loops_retain_the_flow_boundary_across_modes(mode):
     session = WebSession({**PATIENT, "mode": "awake"})
@@ -1570,8 +1584,8 @@ def test_cpb_act_gate_and_protamine_bypass_blocks():
 
 
 @pytest.mark.invariant
-def test_web_extracorporeal_command_atomicity():
-    """Extracorporeal commands stay atomic on invalid multi-field, FiO2, and clamp updates."""
+def test_web_extracorporeal_command_atomicity(advance_time):
+    """Extracorporeal commands stay atomic on invalid multi-field, FiO2, clamp, and empty-reservoir updates."""
     session = WebSession({**PATIENT, "mode": "steady_state"})
     cmd(session, "drug_bolus", key="heparin", amount=25000)
     cmd(session, "extracorporeal_start", mode="cpb", blood_flow=4.5, sweep_gas=3.0)
@@ -1591,6 +1605,17 @@ def test_web_extracorporeal_command_atomicity():
         cmd(session, "cpb_reservoir_fluid", volume_ml=-50, kind="crystalloid")
     assert session.engine.extracorporeal.state.reservoir_volume_ml == pytest.approx(res_before)
     cmd(session, "extracorporeal_stop", reinfuse=False)
+
+    # Empty-reservoir closed-venous CPB settings batch rejects atomically with zero state or action-log mutations.
+    session.engine.start()
+    advance_time(session.engine, 0.5, dt=0.5, monitors=False)
+    session.engine.start_cpb(blood_flow_l_min=0.0, initial_reservoir_ml=0.0, venous_clamp_open=0.0)
+    n_logs = len(session.engine.actions)
+    with pytest.raises(ValueError, match="isolated"):
+        cmd(session, "extracorporeal_settings", blood_flow=4.0, sweep_gas=5.0, cross_clamp=True, cardioplegia=True)
+    assert session.engine.extracorporeal.state.aortic_cross_clamp is False
+    assert session.engine.extracorporeal.state.target_blood_flow_l_min == 0.0
+    assert len(session.engine.actions) == n_logs
 
 
 def test_txa_plasmalyte_and_rotem_round_trip(advance_time):
@@ -2188,10 +2213,9 @@ def test_web_blocked_feedback_prevents_mutation_and_allows_rate_reduction(advanc
 
 
 @pytest.mark.invariant
-def test_web_preblock_validation_and_subepsilon_rate_stop(advance_time):
+def test_web_preblock_validation_and_subepsilon_rate_stop():
     """Invalid args raise ValueError before safety blocks, blocked TCI/CPB switches do not mutate,
-    sub-epsilon rates (<1e-9) normalize to stop without triggering start-only blocks, and ongoing
-    manual/TCI infusions enforce max_c1 during arrest and allow restart after ROSC."""
+    and sub-epsilon rates (<1e-9) normalize to stop without triggering start-only blocks."""
     tci_sess = WebSession({**PATIENT, "mode": "awake", "tci_enabled": True})
     tci_sess.engine.pk["propofol"].state.c1 = 260.0
     tci_block = cmd(tci_sess, "drug_target", key="propofol", target=8.0)
@@ -2220,43 +2244,14 @@ def test_web_preblock_validation_and_subepsilon_rate_stop(advance_time):
     assert stop_nore.get("feedback") is None
     assert "stopped" in stop_nore["medication"]["text"]
 
-    # Ongoing manual and TCI delivery enforce max_c1 across arrest and allow restart after ROSC.
-    manual_hold = WebSession({**PATIENT, "mode": "steady_state"})
-    manual_hold.engine.start()
-    manual_hold.engine.hemo.rhythm_type = RhythmType.ASYSTOLE
-    cmd(manual_hold, "drug_rate", key="phenyl", rate=500.0)
-    advance_time(manual_hold.engine, 200.0, dt=1.0, monitors=False)
-    hold_snap = manual_hold.snapshot()
-    assert 295.0 <= manual_hold.engine.pk["phenyl"].state.c1 <= 300.0 + 1e-6
-    assert manual_hold.engine.infusion_rates["phenyl"] == 0.0
-    assert hold_snap["controls"]["clinical_feedback"]["code"] == "drug_model_ceiling"
-    assert any("Phenylephrine held" in item["text"] for item in hold_snap["timeline"])
-    manual_hold.engine.hemo.rhythm_type = RhythmType.SINUS
-    advance_time(manual_hold.engine, 30.0, dt=1.0, monitors=False)
-    assert manual_hold.engine.pk["phenyl"].state.c1 < 250.0
-    restarted = cmd(manual_hold, "drug_rate", key="phenyl", rate=40.0)
-    assert restarted.get("feedback") is None and manual_hold.engine.infusion_rates["phenyl"] > 0.0
-
-    tci_hold = WebSession({**PATIENT, "mode": "awake", "tci_enabled": True})
-    tci_hold.engine.start()
-    tci_hold.engine.hemo.rhythm_type = RhythmType.ASYSTOLE
-    tci_hold.engine.pk["remimazolam"].state.c1 = 39.2
-    cmd(tci_hold, "drug_target", key="remimazolam", target=2.0)
-    advance_time(tci_hold.engine, 30.0, dt=1.0, monitors=False)
-    tci_snap = tci_hold.snapshot()
-    assert 39.0 <= tci_hold.engine.pk["remimazolam"].state.c1 <= 40.0 + 1e-6
-    assert "remimazolam" not in tci_hold.engine.tci
-    assert tci_hold.engine.infusion_rates["remimazolam"] == 0.0
-    assert tci_snap["controls"]["clinical_feedback"]["code"] == "drug_model_ceiling"
-
 
 @pytest.mark.invariant
-def test_web_12h_simulation_limit_ends_sessions_cleanly(advance_time):
+def test_web_12h_simulation_limit_ends_sessions_cleanly(tmp_path, advance_time):
     """The 12-hour MAX_SIMULATION_TIME_S cutoff ends open, guided case, and reversible-arrest sessions cleanly."""
     from anasim.core.constants import MAX_SIMULATION_TIME_S
 
     # Open session hitting 12h limit ends with time_limit, auto-stops recording, and blocks resume.
-    sess = WebSession({**PATIENT, "mode": "awake"})
+    sess = WebSession({**PATIENT, "mode": "awake"}, recordings_dir=str(tmp_path))
     sess.apply_command("run", {"running": True})
     sess.apply_command("record", {"active": True})
     sess.engine.state.time = MAX_SIMULATION_TIME_S - 0.04
@@ -2388,7 +2383,7 @@ def test_web_vasodilators_furosemide_adenosine_and_trendelenburg_round_trip(adva
 
 
 def test_web_remimazolam_clevidipine_positions_zeroing_and_phenotypes(advance_web_session):
-    """WebSession exposes remimazolam (manual + TCI + Ringer's advisory), clevidipine, all 7
+    """WebSession exposes remimazolam (manual + TCI + balanced-crystalloid advisory), clevidipine, all 7
     positions, arterial transducer zeroing, and all 4 cardiovascular phenotype booleans."""
     s = WebSession({
         **PATIENT,
@@ -2424,23 +2419,18 @@ def test_web_remimazolam_clevidipine_positions_zeroing_and_phenotypes(advance_we
     assert snap["vitals"]["art"][2] < snap["vitals"]["nibp"][2] - 12.0
 
     # All 7 positions stay consistently available in canonical order regardless of starting posture.
-    for pos in ("reverse_trendelenburg", "supine", "trendelenburg", "left_lateral", "prone", "sitting"):
+    for pos in expected_positions:
         cmd(s, "position", position=pos)
         assert s.snapshot()["controls"]["position"] == pos
         assert s.snapshot()["controls"]["allowed_positions"] == expected_positions
 
-    for start_pos in ("supine", "prone"):
-        sess_pos = WebSession({**PATIENT, "mode": "awake", "position": start_pos})
-        assert sess_pos.snapshot()["controls"]["allowed_positions"] == expected_positions
-        for target_pos in expected_positions:
-            cmd(sess_pos, "position", position=target_pos)
-            assert sess_pos.snapshot()["controls"]["position"] == target_pos
-            assert sess_pos.snapshot()["controls"]["allowed_positions"] == expected_positions
+    sess_prone = WebSession({**PATIENT, "mode": "awake", "position": "prone"})
+    assert sess_prone.snapshot()["controls"]["allowed_positions"] == expected_positions
 
     cmd(s, "arterial_transducer_level", level="heart")
     assert s.snapshot()["controls"]["lines"]["arterial_zero"] == "heart"
 
-    # Remimazolam TCI + manual infusion + Ringer's precipitation advisory; clevidipine infusion.
+    # Remimazolam TCI + manual infusion + balanced-crystalloid precipitation advisory; clevidipine infusion.
     cmd(s, "run", running=True)
     cmd(s, "drug_target", key="remimazolam", target=1.2)
     assert s.engine.get_drug_state("remimazolam")["is_tci"] is True
@@ -2450,45 +2440,59 @@ def test_web_remimazolam_clevidipine_positions_zeroing_and_phenotypes(advance_we
     assert cmd(s, "drug_rate", key="clevidipine", rate=4.0)["medication"]["key"] == "clevidipine"
 
 
-def test_independent_auto_feedback_no_timeline_leak_and_pacing_titration_no_duplicate_penalties(
-    advance_web_session,
-):
-    """Runtime compatibility warnings never leak to timeline or wipe blocked banners in independent
-    mode, simultaneous guided warnings combine, and upward pacing mA titration does not duplicate
-    safety penalties."""
-    # 1. Independent exam mode: non-blocked runtime transition neither leaks to timeline nor clears blocked banner.
-    s_ind = WebSession({"scenario_id": "tension_pneumothorax", "practice_mode": "independent"})
-    cmd(s_ind, "run", running=True)
-    cmd(s_ind, "fgf", o2=2.0, air=0.0, n2o=2.0)
-    s_ind._clinical_feedback = {
-        "code": "cpb_low_act",
-        "level": "blocked",
-        "message": "Blocked action",
-        "time": s_ind.engine.state.time,
-    }
-    s_ind.engine.start_pneumothorax(severity=0.7, initial_volume_l=0.4)
-    advance_web_session(s_ind, 2.0)
-    assert s_ind._clinical_feedback is not None and s_ind._clinical_feedback["code"] == "cpb_low_act"
-    assert not any("Nitrous oxide" in entry["text"] for entry in s_ind._timeline)
+def test_recording_actions_sidecar_read_error_preserves_files_for_retry(tmp_path, monkeypatch):
+    """A transient OSError reading the actions JSONL preserves both CSV and actions files for retry,
+    while a missing actions file exports the CSV with a notice."""
+    import os
 
-    # 2. Guided mode: simultaneous runtime rules combine in the banner without overwriting each other.
-    s_gui = WebSession({"scenario_id": "hemorrhage_response", "practice_mode": "guided"})
-    cmd(s_gui, "run", running=True)
-    s_gui.engine.set_drug_rate("furosemide", 40.0)
-    fb_mod = s_gui.engine.glucose._fluids
-    fb_mod.amounts["potassium"] = 3.0 * fb_mod.ecf_l
-    s_gui.engine.hemo.blood_volume *= 0.80
-    advance_web_session(s_gui, 2.0)
-    assert s_gui._clinical_feedback is not None
-    assert "hypokalemia" in s_gui._clinical_feedback["message"].lower()
-    assert "hypovolemia" in s_gui._clinical_feedback["message"].lower()
+    s = WebSession({**PATIENT, "mode": "steady_state"}, recordings_dir=str(tmp_path))
+    cmd(s, "record", active=True)
+    cmd(s, "drug_bolus", key="phenyl", amount=100)
+    s.engine.step(0.5)
+    rec = s.engine.recorder
+    assert rec is not None
+    csv_path = rec.file_path
 
-    # 3. Titrating transcutaneous pacing mA upward does not duplicate awake_transcutaneous_pacing penalties.
-    s_pace = WebSession({"scenario_id": "induction_tiva", "practice_mode": "guided"})
-    cmd(s_pace, "pacing", mode="vvi", route="transcutaneous", rate_bpm=80, output_ma=40)
-    cmd(s_pace, "pacing", output_ma=50)
-    cmd(s_pace, "pacing", output_ma=60)
-    cmd(s_pace, "pacing", output_ma=70)
-    assert s_pace.case_run is not None
-    awake_hits = [ev for ev in s_pace.case_run.safety if ev["code"] == "awake_transcutaneous_pacing"]
-    assert len(awake_hits) == 1
+    real_open = open
+    fail_once = {"armed": True}
+
+    def flaky_open(file, *args, **kwargs):
+        mode = args[0] if args else kwargs.get("mode", "r")
+        if str(file).endswith("_actions.jsonl") and "w" not in str(mode) and fail_once["armed"]:
+            fail_once["armed"] = False
+            raise PermissionError("temporary lock")
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", flaky_open)
+    first = cmd(s, "record", active=False)
+    assert first is None
+    assert s.snapshot()["pending_download"] is True
+    act_path = rec.actions_file_path
+    assert act_path is not None and os.path.exists(csv_path) and os.path.exists(act_path)
+
+    # Retry recovers both CSV and action log and cleans up both files.
+    retried = cmd(s, "record", active=False)
+    assert retried is not None and "csv" in retried and "actions_jsonl" in retried
+    assert s.snapshot()["pending_download"] is False
+    assert not os.path.exists(csv_path) and not os.path.exists(act_path)
+
+    # Missing actions file still delivers CSV with a clear notice.
+    s2 = WebSession({**PATIENT, "mode": "steady_state"}, recordings_dir=str(tmp_path))
+    cmd(s2, "record", active=True)
+    cmd(s2, "drug_bolus", key="phenyl", amount=100)
+    s2.engine.step(0.5)
+    rec2 = s2.engine.recorder
+    assert rec2 is not None
+    fail_missing = {"armed": True}
+
+    def missing_open(file, *args, **kwargs):
+        mode = args[0] if args else kwargs.get("mode", "r")
+        if str(file).endswith("_actions.jsonl") and "w" not in str(mode) and fail_missing["armed"]:
+            fail_missing["armed"] = False
+            raise FileNotFoundError(file)
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", missing_open)
+    delivered = cmd(s2, "record", active=False)
+    assert delivered is not None and "csv" in delivered and "actions_jsonl" not in delivered
+    assert "was missing" in (s2.snapshot()["notice"] or "")

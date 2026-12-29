@@ -382,8 +382,8 @@ class CoronaryModel:
                 target = clamp01(1.0 - self.supply_demand_ratio)
             elif cardioplegia_arrest:
                 # Cold diastolic cardioplegic arrest suppresses metabolic demand (including
-                # unclamped zero-flow DHCA); ischemia stays low while protection holds and
-                # blends smoothly into perfused recovery as unclamped coronary supply returns.
+                # unclamped zero-flow DHCA); ischemia stays bounded by arrest protection
+                # and decreases monotonically as unclamped aortic-root supply returns.
                 unprotected = 1.0 - cardioplegia_protection
                 exhaustion = clamp01((0.75 - self.energy_reserve) / 0.75)
                 arrest_target = clamp01(0.10 + 0.55 * unprotected + 0.55 * exhaustion)
@@ -394,7 +394,7 @@ class CoronaryModel:
                     self.supply_demand_ratio = self._supply_scale * pressure * diastolic_fraction * oxygen / demand
                     cpg_unclamped_blend = clamp01(self.supply_demand_ratio / 0.15)
                     perf_target = clamp01(1.0 - self.supply_demand_ratio)
-                    target = arrest_target + cpg_unclamped_blend * (perf_target - arrest_target)
+                    target = min(arrest_target, perf_target)
             else:
                 self.supply_demand_ratio = self._supply_scale * pressure * diastolic_fraction * oxygen / demand
                 target = clamp01(1.0 - self.supply_demand_ratio)

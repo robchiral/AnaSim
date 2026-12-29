@@ -231,10 +231,10 @@ class _DriftingOscillator:
         self._noise_sd = 0.0
         self._omega_dt = 0.0
 
-    def step(self, dt: float, rng: np.random.Generator) -> float:
+    def step(self, dt: float, rng: np.random.Generator, _sin=math.sin) -> float:
         if dt != self._last_dt:
             if not (0.0 < dt < _INF):
-                return math.sin(self.phase)
+                return _sin(self.phase)
             self._last_dt = dt
             a = dt / self.tau_s
             if a > 1.0:
@@ -245,7 +245,7 @@ class _DriftingOscillator:
         self.freq_hz += self._a * (self.mean_hz - self.freq_hz) + self._noise_sd * rng.standard_normal()
         f = self.freq_hz
         self.phase += (f if f > 0.1 else 0.1) * self._omega_dt
-        return math.sin(self.phase)
+        return _sin(self.phase)
 
 
 class ECGMonitor:

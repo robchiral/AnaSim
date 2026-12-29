@@ -39,6 +39,7 @@ from anasim.core.utils import (
     clamp_finite,
     hill_function,
     saturate_nonneg,
+    smoothstep01,
 )
 from anasim.patient.conditions import pregnancy_factors
 
@@ -69,7 +70,7 @@ _ROPI_CONDUCTION_POTENCY = 3.2   # ~2x wider electrophysiologic margin vs bupi (
 _ROPI_ARRHYTHMIA_POTENCY = 3.4   # Lower malignant arrhythmia propensity vs bupi (Feldman 1989)
 
 # Two-site human serum protein binding (site 1: saturable AAG; site 2: high-capacity HSA)
-# at 37 C, pH 7.40: (mw_g_mol, pka_37c, n1p1_uM, k1_per_uM, n2p2_uM, k2_per_uM).
+# at 37 °C, pH 7.40: (mw_g_mol, pka_37c, n1p1_uM, k1_per_uM, n2p2_uM, k2_per_uM).
 # - Lidocaine: McNamara 1981 (n1P1 17 uM, K1 0.13 /uM, n2P2*K2 0.442, pKa 7.87).
 # - Bupivacaine: Denson 1984 / Coyle 1984 (n1P1 15.6 uM, K1 1.69 /uM, b2 1.56) reconciled with
 #   Mazoit 1996 serum capacity (~20-25 uM).
@@ -170,6 +171,69 @@ def french_2011_lipid_extraction(drug: str) -> float:
     return _LIPOPHILIC_EXTRACTION.get(drug.strip().lower(), 0.0)
 
 
+def _free_fraction_with_params(
+    conc_ug_ml: float,
+    mw: float,
+    n1p1: float,
+    k1: float,
+    n2p2: float,
+    k2: float,
+) -> float:
+    if not math.isfinite(conc_ug_ml) or conc_ug_ml > 1e100:
+        if math.isnan(conc_ug_ml) or conc_ug_ml <= 0.0:
+            return 1.0 / (1.0 + n1p1 * k1 + n2p2 * k2)
+        return 1.0
+    c_uM = max(0.0, float(conc_ug_ml)) * 1000.0 / mw
+    if c_uM <= 1e-9:
+        return 1.0 / (1.0 + n1p1 * k1 + n2p2 * k2)
+    return _solve_two_site_free_uM(c_uM, n1p1, k1, n2p2, k2) / c_uM
+
+
+def _binding_params_for_state(
+    drug: str,
+    ph_eff: float,
+    alb_scale: float,
+    aag_s: float,
+) -> tuple[float, float, float, float, float, float, float, float, float] | None:
+    params = _LA_BINDING_PARAMS.get(drug)
+    if params is None:
+        return None
+    mw, pka, n1p1_ref, k1_ref, n2p2_ref, k2_ref = params
+    n1p1 = n1p1_ref * aag_s
+    n2p2 = n2p2_ref * alb_scale
+    if ph_eff == 7.4:
+        k1 = k1_ref
+        k2 = k2_ref
+    else:
+        k1 = k1_ref * _hh_affinity_scale(ph_eff, pka, _AAG_CATION_RATIO, _AAG_PROTEIN_PH_SLOPE)
+        k2 = k2_ref * _hh_affinity_scale(ph_eff, pka, _HSA_CATION_RATIO, 0.0)
+    return mw, n1p1_ref, k1_ref, n2p2_ref, k2_ref, n1p1, k1, n2p2, k2
+
+
+def _multiplier_from_binding(
+    conc_ug_ml: float,
+    binding: tuple[float, float, float, float, float, float, float, float, float] | None,
+) -> float:
+    if binding is None:
+        return 1.0
+    mw, n1p1_ref, k1_ref, n2p2_ref, k2_ref, n1p1, k1, n2p2, k2 = binding
+    fu_ref = _free_fraction_with_params(conc_ug_ml, mw, n1p1_ref, k1_ref, n2p2_ref, k2_ref)
+    fu_now = _free_fraction_with_params(conc_ug_ml, mw, n1p1, k1, n2p2, k2)
+    return clamp(fu_now / max(1e-9, fu_ref), 0.65, 2.8)
+
+
+def _effective_la_exposure(
+    conc_ug_ml: float,
+    binding: tuple[float, float, float, float, float, float, float, float, float] | None,
+    *,
+    scale: float = 1.0,
+) -> float:
+    """Return protein-binding-adjusted effective local anesthetic concentration."""
+    if conc_ug_ml <= 0.0:
+        return 0.0
+    return conc_ug_ml * _multiplier_from_binding(conc_ug_ml, binding) * scale
+
+
 def la_free_fraction(
     drug: str,
     conc_ug_ml: float,
@@ -179,25 +243,14 @@ def la_free_fraction(
     aag_scale: float = 1.0,
 ) -> float:
     """Human serum unbound fraction fu(C, pH, albumin, AAG) from two-site Henderson-Hasselbalch binding."""
-    params = _LA_BINDING_PARAMS.get(drug)
-    if params is None:
-        return 1.0
-    mw, pka, n1p1_ref, k1_ref, n2p2_ref, k2_ref = params
     alb_scale = clamp_finite(float(albumin_g_l) / 42.0, 0.25, 1.5, 1.0)
     aag_s = clamp_finite(float(aag_scale), 0.25, 2.5, 1.0)
-    n1p1 = n1p1_ref * aag_s
-    n2p2 = n2p2_ref * alb_scale
     ph_safe = clamp_finite(float(ph), 6.6, 7.8, 7.4)
-    k1 = k1_ref * _hh_affinity_scale(ph_safe, pka, _AAG_CATION_RATIO, _AAG_PROTEIN_PH_SLOPE)
-    k2 = k2_ref * _hh_affinity_scale(ph_safe, pka, _HSA_CATION_RATIO, 0.0)
-    if not math.isfinite(conc_ug_ml) or conc_ug_ml > 1e100:
-        if math.isnan(conc_ug_ml) or conc_ug_ml <= 0.0:
-            return 1.0 / (1.0 + n1p1 * k1 + n2p2 * k2)
+    binding = _binding_params_for_state(drug, ph_safe, alb_scale, aag_s)
+    if binding is None:
         return 1.0
-    c_uM = max(0.0, float(conc_ug_ml)) * 1000.0 / mw
-    if c_uM <= 1e-9:
-        return 1.0 / (1.0 + n1p1 * k1 + n2p2 * k2)
-    return _solve_two_site_free_uM(c_uM, n1p1, k1, n2p2, k2) / c_uM
+    mw, _n1p1_ref, _k1_ref, _n2p2_ref, _k2_ref, n1p1, k1, n2p2, k2 = binding
+    return _free_fraction_with_params(conc_ug_ml, mw, n1p1, k1, n2p2, k2)
 
 
 def la_acidemia_free_multiplier(
@@ -214,14 +267,12 @@ def la_acidemia_free_multiplier(
     aag_eff = clamp_finite(float(aag_scale), 0.25, 2.5, 1.0)
     if ph_eff >= 7.40 and abs(alb_eff - 42.0) < 1e-6 and abs(aag_eff - 1.0) < 1e-6:
         return 1.0
-    fu_ref = la_free_fraction(drug, conc_ug_ml, 7.40)
-    fu_now = la_free_fraction(drug, conc_ug_ml, ph_eff, albumin_g_l=alb_eff, aag_scale=aag_eff)
-    return clamp(fu_now / max(1e-9, fu_ref), 0.65, 2.8)
+    binding = _binding_params_for_state(drug, ph_eff, alb_eff / 42.0, aag_eff)
+    return _multiplier_from_binding(conc_ug_ml, binding)
 
 
 def _response(concentration: float, onset: float, full: float) -> float:
-    fraction = clamp01((concentration - onset) / (full - onset))
-    return fraction * fraction * (3.0 - 2.0 * fraction)
+    return smoothstep01((concentration - onset) / (full - onset))
 
 
 def _diastolic_block_rate_factor(hr_bpm: float, tau_recovery_s: float) -> float:
@@ -318,10 +369,14 @@ class LocalAnestheticToxicity:
         circ = clamp01(circulation)
         # Lipid acts and clears only as blood circulates.
         self.lipid_ml *= math.exp(-math.log(2.0) * dt * circ / self.LIPID_HALF_TIME_S)
-        target = self.lipid_ml / (self.lipid_ml + 1.5 * self.weight)
+        if self.lipid_ml < 1e-4:
+            self.lipid_ml = 0.0
+        target = self.lipid_ml / (self.lipid_ml + 1.5 * self.weight) if self.lipid_ml > 0.0 else 0.0
         self.lipid_effect += (target - self.lipid_effect) * -math.expm1(
             -dt * circ / self.LIPID_DELIVERY_TAU_S,
         )
+        if self.lipid_ml == 0.0 and self.lipid_effect < 1e-5:
+            self.lipid_effect = 0.0
 
     @property
     def effect_input_fraction(self) -> float:
@@ -520,21 +575,30 @@ class LocalAnestheticToxicity:
             + 0.20 * clamp01((88.0 - sao2_val) / 25.0)
         )
 
-        lido_neuro_eff = (
-            lido_neuro * la_acidemia_free_multiplier("lidocaine", lido_neuro, ph, albumin_g_l=alb_val, aag_scale=aag_val)
-            if lido_neuro > 0.0
-            else 0.0
+        ph_bind = min(7.40, clamp_finite(float(ph), 6.6, 7.8, 7.40))
+        neutral_binding = (
+            ph_bind >= 7.40 and abs(alb_val - 42.0) < 1e-6 and abs(aag_val - 1.0) < 1e-6
         )
-        bupi_neuro_eff = (
-            bupi_neuro * la_acidemia_free_multiplier("bupivacaine", bupi_neuro, ph, albumin_g_l=alb_val, aag_scale=aag_val)
-            if bupi_neuro > 0.0
-            else 0.0
+        alb_bind_scale = alb_val / 42.0
+        lido_bind = (
+            None
+            if neutral_binding or (lido_neuro <= 0.0 and lido_cv <= 0.0)
+            else _binding_params_for_state("lidocaine", ph_bind, alb_bind_scale, aag_val)
         )
-        ropi_neuro_eff = (
-            ropi_neuro * la_acidemia_free_multiplier("ropivacaine", ropi_neuro, ph, albumin_g_l=alb_val, aag_scale=aag_val)
-            if ropi_neuro > 0.0
-            else 0.0
+        bupi_bind = (
+            None
+            if neutral_binding or (bupi_neuro <= 0.0 and bupi_cv <= 0.0 and self._bupi_channel_ce <= 0.0)
+            else _binding_params_for_state("bupivacaine", ph_bind, alb_bind_scale, aag_val)
         )
+        ropi_bind = (
+            None
+            if neutral_binding or (ropi_neuro <= 0.0 and ropi_cv <= 0.0 and self._ropi_channel_ce <= 0.0)
+            else _binding_params_for_state("ropivacaine", ph_bind, alb_bind_scale, aag_val)
+        )
+
+        lido_neuro_eff = _effective_la_exposure(lido_neuro, lido_bind)
+        bupi_neuro_eff = _effective_la_exposure(bupi_neuro, bupi_bind)
+        ropi_neuro_eff = _effective_la_exposure(ropi_neuro, ropi_bind)
         neural_raw = (
             lido_neuro_eff
             + _BUPI_CNS_POTENCY * bupi_neuro_eff
@@ -548,13 +612,7 @@ class LocalAnestheticToxicity:
             else 1.0
         )
         neural = neural_raw * flum_proconvulsant
-        lido_cardiac = (
-            lido_cv
-            * la_acidemia_free_multiplier("lidocaine", lido_cv, ph, albumin_g_l=alb_val, aag_scale=aag_val)
-            * metabolic_cv_synergy
-            if lido_cv > 0.0
-            else 0.0
-        )
+        lido_cardiac = _effective_la_exposure(lido_cv, lido_bind, scale=metabolic_cv_synergy)
 
         # CNS targets depend only on step-constant inputs; integrate alongside cardiac states.
         self.neural_depression = _response(neural_raw, 10.5, 20.0)
@@ -624,20 +682,8 @@ class LocalAnestheticToxicity:
                 ropi_cv_base = max(ropi_cv, self._ropi_channel_ce)
                 bupi_rate_mult = _diastolic_block_rate_factor(rate_hr, 1.56) if bupi_cv_base > 0.0 else 1.0
                 ropi_rate_mult = _diastolic_block_rate_factor(rate_hr, 0.55) if ropi_cv_base > 0.0 else 1.0
-                bupi_eff_cv = (
-                    bupi_cv_base
-                    * la_acidemia_free_multiplier("bupivacaine", bupi_cv_base, ph, albumin_g_l=alb_val, aag_scale=aag_val)
-                    * metabolic_cv_synergy
-                    if bupi_cv_base > 0.0
-                    else 0.0
-                )
-                ropi_eff_cv = (
-                    ropi_cv_base
-                    * la_acidemia_free_multiplier("ropivacaine", ropi_cv_base, ph, albumin_g_l=alb_val, aag_scale=aag_val)
-                    * metabolic_cv_synergy
-                    if ropi_cv_base > 0.0
-                    else 0.0
-                )
+                bupi_eff_cv = _effective_la_exposure(bupi_cv_base, bupi_bind, scale=metabolic_cv_synergy)
+                ropi_eff_cv = _effective_la_exposure(ropi_cv_base, ropi_bind, scale=metabolic_cv_synergy)
                 bupi_cond = _BUPI_CONDUCTION_POTENCY * bupi_eff_cv * bupi_rate_mult
                 ropi_cond = _ROPI_CONDUCTION_POTENCY * ropi_eff_cv * ropi_rate_mult
                 cardiac_contract = (

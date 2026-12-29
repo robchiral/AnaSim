@@ -762,10 +762,10 @@ def test_capno_sub_deadspace_washout_and_obstructive_phase_ii_batch_parity():
 @pytest.fixture(scope="module")
 def _cos_base_engine():
     from anasim.core import runtime as runtime_core
-    from anasim.core.engine import SimulationEngine
     from anasim.patient.patient import Patient
+    from tests.conftest import _build_engine
 
-    eng = SimulationEngine(
+    eng = _build_engine(
         Patient(age=40, weight=70, height=170, sex="male"),
         SimulationConfig(mode="steady_state", dt=0.01, rng_seed=21),
     )
@@ -835,6 +835,7 @@ def test_cardiogenic_oscillations_match_tusman_2009_and_vanish_in_vfib(_cos_base
         eng.step(0.1)
         if not eng.vent.inspiring and eng.vent._since_exhalation > 4.2:
             arrest_flows.append(eng.state.flow)
+    assert len(arrest_flows) >= 5
     assert all(arrest_flows[i + 1] >= arrest_flows[i] - 1e-7 for i in range(len(arrest_flows) - 1))
 
 

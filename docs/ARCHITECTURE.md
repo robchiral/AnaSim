@@ -23,7 +23,7 @@ configuration, units, and scripted runs.
 | [`extracorporeal/`](../anasim/extracorporeal/) | Models VV ECMO, VA ECMO, cardiopulmonary bypass circuits, and cardioplegia delivery |
 | [`machine/`](../anasim/machine/) | Models medical gas supply (pipelines and backup cylinders), breathing circuit, vaporizer, and ventilator |
 | [`monitors/`](../anasim/monitors/) and [`core/monitors.py`](../anasim/core/monitors.py) | Produce measurements, waveforms, arterial and circuit blood gases (`blood_gas.py`), and alarms |
-| [`scenarios/`](../anasim/scenarios/) | Defines cases, derived lazy registry exports, events, pre-case setup, guided steps, and debrief outcomes |
+| [`scenarios/`](../anasim/scenarios/) | Defines cases, events, pre-case setup, guided steps, and debrief outcomes |
 | [`web.py`](../anasim/web.py), [`web_catalog.py`](../anasim/web_catalog.py), and [`web_assets/`](../anasim/web_assets/) | Connect the engine, setup catalog, and cases to the browser interface |
 | [`cli.py`](../anasim/cli.py) and [`local.py`](../anasim/local.py) | Run headless simulations and the local web server |
 
@@ -34,8 +34,8 @@ configuration, units, and scripted runs.
 Each call to `SimulationEngine.step()` runs these stages in order:
 
 1. Synchronize extracorporeal drainage limits, CPB reservoir volume, and
-   pending prime mixing. Update shivering, regional and electrolyte infusions,
-   thermal depth, and stimulation tolerance.
+   pending prime mixing. Update shivering, neuraxial block progression,
+   epidural and magnesium infusions, thermal depth, and stimulation tolerance.
 2. Advance stimulation, hemorrhage, fluid infusions, anaphylaxis, and sepsis.
 3. Update pharmacokinetic (PK) covariates for blood volume, cardiac output,
    renal perfusion, core temperature, and drug interactions, then step
@@ -46,8 +46,8 @@ Each call to `SimulationEngine.step()` runs these stages in order:
    and apply their metabolic, mechanical, and shunt effects.
 6. Advance respiratory mechanics, lung and oxygenator gas exchange, metabolic
    models, and extracorporeal myocardial/vascular states. Apply temporary
-   pacing, step cardiac tamponade and coupled hemodynamics (with coronary
-   perfusion) and fluid balance, update regional arterial ECMO/CPB gas mixing,
+   pacing, step cardiac tamponade, coupled hemodynamics with coronary
+   perfusion, and fluid balance, update regional arterial ECMO/CPB gas mixing,
    and refresh pacing and cardiac rhythm.
 7. Update core temperature, refresh post-temperature respiratory gases and
    coagulation state, copy physiology outputs into `SimulationState`, and
@@ -81,7 +81,9 @@ Monitors derive displayed readings from physiological values by applying sensor
 dynamics, sampling intervals, and averaging. Pressure displays and case
 objectives follow whichever blood pressure monitor is in use, arterial line
 or noninvasive cuff (NIBP). CSV recordings capture both underlying physiology
-and monitor measurements. Every field and its units are defined in `state.py`.
+and monitor measurements. Every `SimulationState` field and its units are
+defined in `state.py`, and additional recorded device and crisis columns live
+in `recorder.py`.
 
 ### Initialization
 
@@ -153,11 +155,11 @@ immediately while NumPy, `anasim.web`, and the lazy-loaded session UI modules in
 
 During playback, the worker calls `advance_packed()`, `command_packed()`,
 `take_wave_buffer()`, and `take_download_path()` to transfer the seven waveform
-channels as a contiguous `float32` `ArrayBuffer` and stream CSV and action-log
-exports directly from the Pyodide filesystem in 4 MiB transferable `Uint8Array`
-chunks instead of JSON strings (retaining `take_download_buffer()` for
-compatibility). `monitor.js` renders waveform sweeps incrementally on the canvas
-on the main UI thread.
+channels as a contiguous `float32` `ArrayBuffer` and stream CSV exports
+directly from the Pyodide filesystem in 4 MiB transferable `Uint8Array` chunks
+instead of JSON strings (passing the small companion JSONL action log as text,
+and retaining `take_download_buffer()` for compatibility). `monitor.js` renders
+waveform sweeps incrementally on the canvas on the main UI thread.
 [`build_web.py`](../scripts/build_web.py) assembles the hosted bundle, and
 [pages.yml](../.github/workflows/pages.yml) publishes it.
 

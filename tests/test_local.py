@@ -84,28 +84,36 @@ def test_native_session_recovers_waveforms_controls_and_recording(server, tmp_pa
     assert not server.session.engine.recorder.is_recording
 
 
-def test_disconnect_timeout_and_shutdown_finish_recordings(server, tmp_path):
+def test_disconnect_timeout_and_shutdown_finish_recordings(tmp_path):
     assert DISCONNECT_SECONDS >= 60
-    request(server, "init")
-    request(server, "create", params={})
-    request(server, "cmd", id=1, name="record", args={"active": True})
-    with server.lock:
-        # Background-tab timer throttling (~30 s gap) must not drop the active session.
-        server.last_seen -= 30
-        server.last_tick -= 1
-        server.service_actions()
-        assert server.client == "browser"
-        assert server.session.engine.recorder.is_recording
+    with LocalServer(recordings_dir=tmp_path) as server:
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        try:
+            request(server, "init")
+            request(server, "create", params={})
+            request(server, "cmd", id=1, name="record", args={"active": True})
+            with server.lock:
+                # Background-tab timer throttling (~30 s gap) must not drop the active session.
+                server.last_seen -= 30
+                server.last_tick -= 1
+                server.service_actions()
+                assert server.client == "browser"
+                assert server.session is not None
+                assert server.session.engine.recorder.is_recording
 
-        server.last_seen -= DISCONNECT_SECONDS
-        server.last_tick -= 1
-        server.service_actions()
-        assert server.client is None
-        assert not server.session.engine.recorder.is_recording
-    request(server, "init")
-    request(server, "cmd", id=2, name="record", args={"active": True})
-    server.shutdown()
-    server.server_close()
+                server.last_seen -= DISCONNECT_SECONDS
+                server.last_tick -= 1
+                server.service_actions()
+                assert server.client is None
+                assert not server.session.engine.recorder.is_recording
+            request(server, "init")
+            request(server, "cmd", id=2, name="record", args={"active": True})
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+            assert not thread.is_alive()
+    assert server.session is not None
     assert not server.session.engine.recorder.is_recording
     assert len(list(tmp_path.glob("*.csv"))) == 2
 

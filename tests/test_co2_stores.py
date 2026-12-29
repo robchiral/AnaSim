@@ -421,7 +421,7 @@ def test_in_vivo_alveolar_co2_mass_balance_across_temperature(patient_factory):
                 temp_c=temp_c, unconscious=1.0,
             )
         expected_in_vivo = model.co2_constant * model.vco2 * met / va
-        expected_37 = expected_in_vivo / model._temperature_pco2_scale(temp_c)
+        expected_37 = expected_in_vivo / (10.0 ** (0.019 * (temp_c - 37.0)))
         assert st.p_alveolar_co2 == pytest.approx(expected_in_vivo, abs=0.8)
         assert st.pa_co2_37 == pytest.approx(expected_37, abs=1.0)
         assert st.etco2 <= st.p_alveolar_co2 + 0.1

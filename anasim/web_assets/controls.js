@@ -453,6 +453,7 @@ export class Controls {
     this.history = [...info.medication_history];
     this.bloodGases = [...info.blood_gases];
     this.shownBloodGases = null;
+    this.abgLayoutKey = null;
     this.acts = [...(info.acts ?? [])];
     this.shownActs = null;
     this.coagPanels = [...(info.coag_panels ?? [])];
@@ -461,8 +462,10 @@ export class Controls {
     this.rotemRenderKey = null;
     this.rotemTableKey = null;
     this.rotemTraceViews = null;
+    this.rotemCompleteCursor = 0;
     this.glucoses = [...(info.glucoses ?? [])];
     this.shownGlucoses = null;
+    this._lastDrugValues = new Map();
     this.examFindings = [...(info.exam_findings ?? [])];
     this._paceModeIsEpicardial = null;
     this.time = 0;
@@ -973,10 +976,15 @@ export class Controls {
       }
       if (infusion) {
         const fields = tci ? [w.mode, w.rate, w.target] : [w.rate];
-        w.editor = this.editSettings(fields, () => w.mode?.value === "tci"
-          ? this.send("drug_target", { key, target: readNumber(w.target) })
-          : this.send("drug_rate", { key, rate: readNumber(w.rate) }),
-          card.querySelector(".infusion-actions"), () => this.syncDrugInputs(w));
+        w.editor = this.editSettings(fields, () => {
+          this._lastDrugValues.delete(key);
+          return w.mode?.value === "tci"
+            ? this.send("drug_target", { key, target: readNumber(w.target) })
+            : this.send("drug_rate", { key, rate: readNumber(w.rate) });
+        }, card.querySelector(".infusion-actions"), () => {
+          this._lastDrugValues.delete(key);
+          this.syncDrugInputs(w);
+        });
         if (w.mode) w.mode.setAttribute("aria-label", `${spec.name} infusion mode`);
       }
       if (allowBolus) {
@@ -2324,7 +2332,12 @@ export class Controls {
     }
   }
 
-  renderLabResults(name, rows, newest, { columnTag = () => "", unflagged = () => false } = {}) {
+  renderLabResults(
+    name,
+    rows,
+    newest,
+    { columnTag = () => "", unflagged = () => false, appendCount = 0 } = {},
+  ) {
     const container = this.el(`${name}-results`);
     setHidden(container, newest.length === 0);
     const columnTitle = (result) => `${minutesSeconds(result.drawn_at)}${columnTag(result)}`;
@@ -2336,6 +2349,30 @@ export class Controls {
       element.textContent = text;
       return element;
     };
+    const existingHead = table.tHead.children[0];
+    const existingRows = table.tBodies[0].children;
+    if (
+      appendCount > 0
+      && appendCount < newest.length
+      && existingHead
+      && existingHead.children.length >= 2
+      && existingRows.length === rows.length
+      && typeof existingHead.insertBefore === "function"
+    ) {
+      const refHead = existingHead.children[2] ?? null;
+      for (let i = 0; i < appendCount; i += 1) {
+        existingHead.insertBefore(cell("th", columnTitle(newest[i]), "col"), refHead);
+      }
+      for (let r = 0; r < rows.length; r += 1) {
+        const spec = rows[r];
+        const row = existingRows[r];
+        const refCell = row.children[2] ?? null;
+        for (let i = 0; i < appendCount; i += 1) {
+          row.insertBefore(this.makeFlaggedCell(...labValue(spec, newest[i], unflagged)), refCell);
+        }
+      }
+      return;
+    }
     const header = document.createElement("tr");
     header.append(
       cell("th", "Analyte", "col"),
@@ -2392,20 +2429,33 @@ export class Controls {
     return td;
   }
 
+  _countReadyLabs(items, prevShown) {
+    let cursor = prevShown != null && prevShown > 0 && prevShown <= items.length
+      && items[prevShown - 1].ready_at <= this.time
+      ? prevShown
+      : 0;
+    while (cursor < items.length && items[cursor].ready_at <= this.time) {
+      cursor += 1;
+    }
+    return cursor;
+  }
+
   showLabSeries(listKey, shownKey, name, rows, syncVisibility = true) {
     const items = this[listKey];
     if (!items) return;
     if (syncVisibility) this.syncLabsVisibility();
-    if (items.length === 0 && this[shownKey] === 0) return;
-    let readyCount = 0;
-    for (let i = 0; i < items.length; i++) {
-      if (items[i].ready_at <= this.time) readyCount += 1;
-    }
+    const prevShown = this[shownKey];
+    if (items.length === 0 && prevShown === 0) return;
+    const readyCount = this._countReadyLabs(items, prevShown);
     this.syncPendingLabStatus(this.el(`${name}-pending`), items, readyCount);
-    if (readyCount === this[shownKey]) return;
+    if (readyCount === prevShown) return;
     this[shownKey] = readyCount;
-    const ready = items.filter((result) => result.ready_at <= this.time);
-    this.renderLabResults(name, rows, ready.reverse());
+    const newest = [];
+    for (let i = readyCount - 1; i >= 0; i -= 1) newest.push(items[i]);
+    const appendCount = prevShown != null && prevShown > 0 && readyCount > prevShown
+      ? readyCount - prevShown
+      : 0;
+    this.renderLabResults(name, rows, newest, { appendCount });
   }
 
   showCoagPanels(syncVisibility = true) {
@@ -2633,20 +2683,30 @@ export class Controls {
   // Results post at their ready time on the simulation clock.
   showBloodGases(syncVisibility = true) {
     if (syncVisibility) this.syncLabsVisibility();
-    if (this.bloodGases.length === 0 && this.shownBloodGases === 0) return;
-    let readyCount = 0;
-    for (let i = 0; i < this.bloodGases.length; i++) {
-      if (this.bloodGases[i].ready_at <= this.time) readyCount += 1;
-    }
+    const prevShown = this.shownBloodGases;
+    if (this.bloodGases.length === 0 && prevShown === 0) return;
+    const readyCount = this._countReadyLabs(this.bloodGases, prevShown);
     this.syncPendingLabStatus(this.el("abg-pending"), this.bloodGases, readyCount);
-    if (readyCount === this.shownBloodGases) return;
+    if (readyCount === prevShown) return;
     this.shownBloodGases = readyCount;
-    const ready = this.bloodGases.filter((result) => result.ready_at <= this.time);
-    const newest = ready.reverse();
-    const hasNonArterial = newest.some((r) => r.site === "pre_oxy" || r.site === "post_oxy");
-    const hasVenous = newest.some((r) => r.site === "pre_oxy");
+    const newest = [];
+    let hasNonArterial = false;
+    let hasVenous = false;
+    for (let i = readyCount - 1; i >= 0; i -= 1) {
+      const r = this.bloodGases[i];
+      newest.push(r);
+      if (r.site === "pre_oxy") {
+        hasVenous = true;
+        hasNonArterial = true;
+      } else if (r.site === "post_oxy") {
+        hasNonArterial = true;
+      }
+    }
     const abgTitle = $("abg-title");
     if (abgTitle) setText(abgTitle, hasNonArterial ? "Blood gas" : "Arterial blood gas");
+    const layoutKey = `${hasVenous ? 1 : 0}:${this.gestationalAgeWeeks}`;
+    const canAppend = prevShown != null && prevShown > 0 && readyCount > prevShown && layoutKey === this.abgLayoutKey;
+    this.abgLayoutKey = layoutKey;
     const pregGas = this.gestationalAgeWeeks >= 12;
     const pregOverrides = this.gestationalAgeWeeks > 0 ? {
       ...(pregGas ? {
@@ -2680,6 +2740,7 @@ export class Controls {
         return site + temp;
       },
       unflagged: (result, key) => result.site === "pre_oxy" && VENOUS_UNFLAGGED_KEYS.has(key),
+      appendCount: canAppend ? readyCount - prevShown : 0,
     });
   }
 
@@ -2939,14 +3000,27 @@ export class Controls {
       if (compStatus) setText(compStatus, `Compressing for ${minutesSeconds(time - c.compressions.since)}`);
       this.syncResusSummary(c, time);
     }
-    const hasPending = (list) => list?.some?.((item) => item.ready_at > prevTime - 1e-6) ?? false;
+    const rewound = time < prevTime - 1e-9;
+    const hasPending = (list, shown) => Boolean(
+      list && list.length > 0 && (rewound || (shown ?? 0) < list.length),
+    );
     const rotemCompleteOf = (r) => r.complete_at ?? ((r.started_at ?? r.ready_at ?? ((r.drawn_at ?? 0) + 60)) + ROTEM_RUN_DURATION_S);
-    const hasStreamingRotem = this.rotems?.some?.((item) => rotemCompleteOf(item) >= prevTime - 1e-6) ?? false;
-    if (hasPending(this.bloodGases)) this.showBloodGases(false);
-    if (hasPending(this.acts)) this.showActs(false);
-    if (hasPending(this.coagPanels)) this.showCoagPanels(false);
+    if (rewound) this.rotemCompleteCursor = 0;
+    const rotems = this.rotems;
+    let hasStreamingRotem = false;
+    if (rotems && rotems.length > 0) {
+      let cur = Math.min(this.rotemCompleteCursor, rotems.length);
+      while (cur < rotems.length && rotemCompleteOf(rotems[cur]) < prevTime - 1e-6) {
+        cur += 1;
+      }
+      this.rotemCompleteCursor = cur;
+      hasStreamingRotem = cur < rotems.length;
+    }
+    if (hasPending(this.bloodGases, this.shownBloodGases)) this.showBloodGases(false);
+    if (hasPending(this.acts, this.shownActs)) this.showActs(false);
+    if (hasPending(this.coagPanels, this.shownCoagPanels)) this.showCoagPanels(false);
     if (this.currentTab === "Labs" && hasStreamingRotem) this.showRotems(false);
-    if (hasPending(this.glucoses)) this.showGlucoses(false);
+    if (hasPending(this.glucoses, this.shownGlucoses)) this.showGlucoses(false);
   }
 
   sync(c, time, ended = false, alarms = null) {
@@ -2984,6 +3058,7 @@ export class Controls {
         setText(mgTotalEl, mgParts.join(", "));
       }
     }
+    if (time < this.time - 1e-9) this.rotemCompleteCursor = 0;
     this.time = time;
     this.syncLabsVisibility();
     this.showBloodGases(false);
@@ -3171,8 +3246,28 @@ export class Controls {
 
     let running = false;
     const activeEl = document.activeElement;
+    const lastDrugs = this._lastDrugValues;
     for (const [key, w] of this.drugEntries) {
       const d = c.drugs[key];
+      const active = d.rate > 0 || (d.is_tci && d.target > 0);
+      if (active) running = true;
+      const editorActive = Boolean(w.editor && (w.editor.dirty || w.editor.pending));
+      const prev = lastDrugs.get(key);
+      if (
+        prev
+        && prev.is_tci === d.is_tci
+        && prev.rate === d.rate
+        && prev.target === d.target
+        && prev.ended === this.ended
+        && !editorActive
+      ) {
+        continue;
+      }
+      if (editorActive) {
+        lastDrugs.delete(key);
+      } else {
+        lastDrugs.set(key, { is_tci: d.is_tci, rate: d.rate, target: d.target, ended: this.ended });
+      }
       if (w.mode) {
         const idleMode = w.editor.values?.get(w.mode) ?? w.mode.value;
         setValue(w.mode, d.is_tci ? "tci" : d.rate > 0 ? "rate" : idleMode);
@@ -3181,7 +3276,6 @@ export class Controls {
       if (w.rate) {
         this.syncDrugInputs(w);
         setValue(w.rate, d.is_tci ? shortRate(d.rate) : rateText(d.rate));
-        const active = d.rate > 0 || (d.is_tci && d.target > 0);
         if (!active) {
           if (!w.runningRow.hidden) {
             if (activeEl && w.runningRow.contains(activeEl)) this.el("drug-search").focus();
@@ -3193,7 +3287,6 @@ export class Controls {
           setText(w.runningValue, d.is_tci && w.spec.tci_unit
             ? `${w.spec.target_label}: ${round(d.target, 2)} ${w.spec.tci_unit}, rate ${shortRate(d.rate)} ${w.spec.rate_unit}`
             : `${rateText(d.rate)} ${w.spec.rate_unit}`);
-          running = true;
         }
       }
     }

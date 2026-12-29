@@ -12,7 +12,7 @@ from anasim.core.action_log import (
     ACTION_INFUSION_RATE,
     ACTION_SHOCK,
 )
-from anasim.core.drug_registry import DRUGS_BY_KEY
+from anasim.core.drug_registry import DRUGS_BY_KEY, resolve_bolus_drug
 from anasim.core.enums import PULSELESS_RHYTHMS, RhythmType
 from anasim.core.runtime import is_perfusing
 from anasim.core.state import AirwayType
@@ -22,7 +22,10 @@ from anasim.patient.pd.anesthesia import (
     PROPOFOL_LOC_TRANSFER,
     hypothermia_narcosis_fraction,
 )
-from anasim.patient.pd.nmba import magnesium_muscle_strength
+from anasim.patient.pd.nmba import (
+    magnesium_muscle_strength,
+    succinylcholine_twitch_fraction,
+)
 from anasim.physiology.methemoglobin import methylene_blue_propofol_ec50_scale
 
 from .projection import (
@@ -34,6 +37,7 @@ from .projection import (
     cardiovascular_hypnotic_ce,
     cardiovascular_propofol_ce,
     central_muscle_strength,
+    effective_upper_sao2,
     extubation_tolerance,
     is_arterial_mechanical_perfusing,
     loss_of_response,
@@ -46,6 +50,8 @@ from .projection import (
 )
 
 if TYPE_CHECKING:
+    import numpy as np
+
     from .engine import SimulationEngine
 
 
@@ -91,6 +97,29 @@ def combine_feedback(*feedbacks: ActionFeedback | None) -> ActionFeedback | None
     )
 
 
+def _normalize_drug_key(key: str) -> str:
+    """Resolve user/clinical drug aliases to canonical registry keys while preserving non-registry labels."""
+    if not isinstance(key, str):
+        return key
+    if key in DRUGS_BY_KEY:
+        return key
+    norm = key.strip().lower()
+    if norm in DRUGS_BY_KEY:
+        return norm
+    try:
+        return resolve_bolus_drug(norm).key
+    except ValueError:
+        return norm
+
+
+def last_dosing_weight_kg(engine: SimulationEngine) -> float:
+    """ASRA LAST weight basis: actual body weight when non-obese, lean-scaled weight when BMI > 30."""
+    w = float(engine.patient.weight)
+    if engine.patient.bmi > 30.0:
+        w = min(w, float(engine.toxicity.weight))
+    return max(1.0, w)
+
+
 def is_large_propofol_in_last(
     engine: SimulationEngine,
     *,
@@ -99,7 +128,7 @@ def is_large_propofol_in_last(
     target_ug_ml: float | None = None,
 ) -> bool:
     """Return whether a propofol dose exceeds conservative cardiovascular limits during LAST."""
-    weight = max(1.0, float(engine.patient.weight))
+    weight = last_dosing_weight_kg(engine)
     c50 = max(0.5, float(engine.bis.c50))
     if bolus_mg is not None and not math.isnan(bolus_mg) and bolus_mg >= 0.70 * weight - 1e-9:
         return True
@@ -117,8 +146,22 @@ def _responsiveness(engine: SimulationEngine) -> tuple[float, float]:
     return loss_of_response(engine, dex_sedation=False), stimulus_tolerance(engine)
 
 
+def _is_adenosine_pause_active(engine: SimulationEngine) -> bool:
+    hemo = engine.hemo
+    return (
+        not engine.state.cardiac_arrest
+        and hemo.adenosine_av_block >= hemo.config.adenosine_pause_threshold
+        and hemo.rhythm_type not in PULSELESS_RHYTHMS
+        and hemo.rhythm_type is not RhythmType.VTACH
+        and not hemo._electrically_silent
+        and not hemo._cardioplegia_arrest
+    )
+
+
 def _in_arrest(engine: SimulationEngine) -> bool:
     if is_arterial_mechanical_perfusing(engine):
+        return False
+    if _is_adenosine_pause_active(engine):
         return False
     hemo = engine.hemo.state
     return (
@@ -279,11 +322,7 @@ def check_fona(engine: SimulationEngine) -> ActionFeedback | None:
     in_arrest = _in_arrest(engine)
     sustained_hypnosis = _has_sustained_hypnosis(engine, drug_unconscious, drug_tolerance)
     crisis = engine.airway_crisis
-    sao2_eff = (
-        engine.state.upper_sao2
-        if (engine.extracorporeal.is_arterial_support or engine.resp.has_regional_arterial_pools)
-        else engine.state.sao2
-    )
+    sao2_eff = effective_upper_sao2(engine)
     is_emergency = not (
         crisis.difficult_profile == "none"
         and crisis.trauma_obstruction < 0.05
@@ -318,6 +357,29 @@ def check_fona(engine: SimulationEngine) -> ActionFeedback | None:
     return combine_feedback(*warnings)
 
 
+def developing_neuromuscular_block(engine: SimulationEngine) -> bool:
+    """Return whether an active NMBA infusion or un-equilibrated plasma bolus is driving block onset."""
+    if engine.infusion_rates.get("roc", 0.0) > 1e-9:
+        return True
+    roc_model = engine._pk_roc
+    roc_pk = roc_model.state
+    nmj = engine.tof_pd
+    if roc_pk.c1 > max(roc_pk.ce, nmj.ce_t1):
+        proj_roc_ce = _projected_peak_ce(roc_model)
+        if (
+            nmj.twitch_block(proj_roc_ce, nmj.nmj_mac_sevo, nmj.nmj_mac_n2o) > 0.10
+            or nmj.compute_tof_from_ce(proj_roc_ce, nmj.nmj_mac_sevo, nmj.nmj_mac_n2o) < 90.0
+        ):
+            return True
+    sux_model = engine._pk_succinylcholine
+    sux_pk = sux_model.state
+    if max(sux_pk.c1, sux_pk.ce_transit) > max(sux_pk.ce, engine.state.succinylcholine_ce):
+        proj_sux_ce = _projected_peak_ce(sux_model)
+        if succinylcholine_twitch_fraction(proj_sux_ce) < 0.90:
+            return True
+    return False
+
+
 def check_airway_removal(engine: SimulationEngine) -> ActionFeedback | None:
     # Removing an esophageal tube is always appropriate and never penalized.
     if engine.airway_crisis.esophageal_intubation:
@@ -337,7 +399,10 @@ def check_airway_removal(engine: SimulationEngine) -> ActionFeedback | None:
     if engine.resp.state.apnea:
         reasons.append("the patient is apneic")
     mg_strength = magnesium_muscle_strength(engine.hemo.effective_magnesium)
-    if min(engine.state.tof, 100.0 * nmba_twitch_fraction(engine), 100.0 * mg_strength) < 90.0:
+    if (
+        min(engine.state.tof, 100.0 * nmba_twitch_fraction(engine), 100.0 * mg_strength) < 90.0
+        or developing_neuromuscular_block(engine)
+    ):
         reasons.append("neuromuscular recovery is incomplete")
     if unconscious >= 0.20 and extub_tol < 0.65:
         reasons.append("airway reflexes are reactive (Stage II)")
@@ -399,30 +464,40 @@ def check_pacing(
     *,
     mode: str | None = None,
     route: str | None = None,
+    rate_bpm: float | None = None,
     output_ma: float | None = None,
 ) -> ActionFeedback | None:
     """Warn on unsafe temporary pacing modes or awake transcutaneous capture."""
     pacer = engine.pacemaker
     eff_mode = (pacer.mode if mode is None else str(mode)).strip().lower()
     eff_route = (pacer.route if route is None else str(route)).strip().lower()
+    eff_rate = pacer.rate_bpm if rate_bpm is None else float(rate_bpm)
     eff_output = pacer.output_ma if output_ma is None else float(output_ma)
     if eff_mode == "off" or not math.isfinite(eff_output) or eff_output <= 0.0:
         return None
+    hemo_state = engine.hemo.state
+    rhythm_now = hemo_state.rhythm_type
     warnings: list[ActionFeedback] = []
-    if engine.hemo.rhythm_type == RhythmType.VFIB:
+    if rhythm_now == RhythmType.VFIB:
         warnings.append(ActionFeedback(
             "pacing_in_vfib",
             "Temporary pacing cannot capture ventricular fibrillation; prioritize immediate defibrillation and CPR.",
         ))
     if not _in_arrest(engine):
-        if eff_route == "transcutaneous" and eff_output >= 20.0:
+        demand_inhibited = (
+            eff_mode == "vvi"
+            and rhythm_now not in PULSELESS_RHYTHMS
+            and math.isfinite(eff_rate)
+            and engine.hemo.intrinsic_rhythm_hr() >= eff_rate
+        )
+        if eff_route == "transcutaneous" and eff_output >= 20.0 and not demand_inhibited:
             unconscious, _ = _responsiveness(engine)
             if unconscious < 0.5:
                 warnings.append(ActionFeedback(
                     "awake_transcutaneous_pacing",
                     "Transcutaneous pacing is painful in a responsive patient; provide analgesia and sedation unless emergent.",
                 ))
-        if eff_mode in ("voo", "doo") and engine.hemo.rhythm_type in (
+        if eff_mode in ("voo", "doo") and rhythm_now in (
             RhythmType.SINUS, RhythmType.SINUS_BRADY, RhythmType.SVT, RhythmType.AFIB,
         ):
             warnings.append(ActionFeedback(
@@ -504,35 +579,58 @@ def check_ventilation_withdrawal(engine: SimulationEngine) -> ActionFeedback | N
 
 
 def check_shock(engine: SimulationEngine, *, synchronized: bool = False) -> ActionFeedback | None:
-    if _in_arrest(engine):
-        rhythm_now = engine.hemo.rhythm_type
-        if rhythm_now not in (RhythmType.VFIB, RhythmType.VTACH):
-            return ActionFeedback(
-                "shock_nonshockable_rhythm",
-                "Non-shockable arrest rhythm (asystole or PEA); continue high-quality CPR and treat reversible causes rather than defibrillating.",
-            )
+    hemo_state = engine.hemo.state
+    rhythm_now = hemo_state.rhythm_type
+    in_arrest = _in_arrest(engine)
+    mech_perfusing = is_arterial_mechanical_perfusing(engine, hemo_state)
+    native_perfusing = is_perfusing(engine, hemo_state)
+    # Non-shockable rhythms (asystole/PEA) remain non-shockable even when mechanical
+    # VA-ECMO/CPB flow sustains systemic perfusion.
+    if rhythm_now == RhythmType.ASYSTOLE or (in_arrest and rhythm_now not in (RhythmType.VFIB, RhythmType.VTACH)):
+        warnings: list[ActionFeedback] = []
+        if mech_perfusing:
+            unconscious, _ = _responsiveness(engine)
+            if unconscious < 0.5:
+                warnings.append(ActionFeedback(
+                    "shock_while_responsive",
+                    "Shock delivered to a responsive patient.",
+                ))
+        warnings.append(ActionFeedback(
+            "shock_nonshockable_rhythm",
+            "Non-shockable arrest rhythm (asystole or PEA); continue high-quality CPR and treat reversible causes rather than defibrillating.",
+        ))
+        return combine_feedback(*warnings)
+    if in_arrest or rhythm_now == RhythmType.VFIB or (rhythm_now == RhythmType.VTACH and not native_perfusing):
+        warnings = []
+        if mech_perfusing:
+            unconscious, _ = _responsiveness(engine)
+            if unconscious < 0.5:
+                warnings.append(ActionFeedback(
+                    "shock_while_responsive",
+                    "Shock delivered to a responsive patient.",
+                ))
         if not synchronized:
+            rosc_idx = engine._last_rosc_action_index
             shocks = [
-                r for r in engine.actions.since_case(ACTION_SHOCK, labels=("unsynchronized",))
-                if engine._last_rosc_time < r.time <= engine.state.time
+                r for idx, r in engine.actions.since_case_indexed(ACTION_SHOCK, labels=("unsynchronized",))
+                if idx > rosc_idx and r.time <= engine.state.time
             ]
             if shocks and (engine.state.time - shocks[-1].time) < 60.0:
-                return ActionFeedback(
+                warnings.append(ActionFeedback(
                     "stacked_shocks",
                     "Resume chest compressions for a full 2-minute CPR cycle between shocks rather than stacking defibrillation attempts.",
-                )
-        return None
+                ))
+        return combine_feedback(*warnings)
     unconscious, _ = _responsiveness(engine)
-    warnings: list[ActionFeedback] = []
+    warnings = []
     if unconscious < 0.5:
         warnings.append(ActionFeedback(
             "shock_while_responsive",
             "Shock delivered to a responsive patient.",
         ))
-    hemo_rhythm = engine.hemo.state.rhythm_type
     organized_perfusing = (
-        hemo_rhythm in (RhythmType.SINUS, RhythmType.SINUS_BRADY, RhythmType.AFIB, RhythmType.SVT)
-        or (hemo_rhythm == RhythmType.VTACH and is_perfusing(engine))
+        rhythm_now in (RhythmType.SINUS, RhythmType.SINUS_BRADY, RhythmType.AFIB, RhythmType.SVT)
+        or (rhythm_now == RhythmType.VTACH and native_perfusing)
     )
     if not synchronized and organized_perfusing:
         warnings.append(ActionFeedback(
@@ -584,7 +682,7 @@ def _exceeds_ceiling(
 def _rocuronium_block_status(engine: SimulationEngine) -> tuple[bool, float, float, int, bool]:
     """Sync PK state and return (exposed, nmba_t1_pct, roc_tof, tof_count, developing)."""
     sync_pk_state(engine)
-    roc_pk = engine.pk["roc"].state
+    roc_pk = engine._pk_roc.state
     roc_exposed = (
         roc_pk.c1 > 1e-4
         or roc_pk.ce > 1e-4
@@ -616,10 +714,9 @@ def _rocuronium_block_status(engine: SimulationEngine) -> tuple[bool, float, flo
     t1 = max(0.0, min(1.0, float(roc_t1)))
     ratio = max(0.0, min(1.0, float(roc_tof) / 100.0))
     tof_count = sum(1 for i in range(4) if t1 * (ratio ** (i / 3.0)) >= DETECTION_THRESHOLD)
-    # During onset, plasma rocuronium can still drive T1 below the recovery threshold.
-    developing = (
-        roc_pk.c1 > ce_t1
-        and nmj.twitch_block(roc_pk.c1, muscle_sevo, muscle_n2o) > 0.10
+    # During onset, plasma rocuronium can still drive T1/TOF below the recovery threshold.
+    developing = roc_pk.c1 > max(roc_pk.ce, ce_t1) and (
+        nmj.twitch_block(_projected_peak_ce(engine._pk_roc), muscle_sevo, muscle_n2o) > 0.10
     )
     return True, 100.0 * t1, roc_tof, tof_count, developing
 
@@ -759,9 +856,6 @@ def _build_drug_hazard_rules() -> tuple[_DrugHazardRule, ...]:
             keys=("labetalol",),
             condition=lambda e: e.patient.copd_severity >= 0.6 or e.state.bronchospasm >= 0.25,
             message="Non-selective beta-2 blockade with labetalol can worsen bronchospasm in severe COPD or active reactive airways; prefer a beta-1-selective agent (esmolol) or a calcium channel blocker.",
-            ongoing_message="Labetalol infusion is running during active bronchospasm; consider stopping non-selective beta-2 blockade.",
-            ongoing_condition=lambda e: e.state.bronchospasm >= 0.25,
-            clear_condition=lambda e: e.state.bronchospasm < 0.18,
         ),
         _DrugHazardRule(
             code="magnesium_in_renal_impairment",
@@ -788,9 +882,10 @@ def _build_drug_hazard_rules() -> tuple[_DrugHazardRule, ...]:
             condition=lambda e: (
                 not e.extracorporeal.is_active
                 and e.state.heparin_u_ml < 0.05
-                and e.pk["heparin"].state.c1 < 50.0
+                and e.pk.peek("heparin").state.c1 < 50.0
             ),
             message="Protamine given with minimal circulating heparin can paradoxically prolong ACT, impair platelet function, and increase bleeding; use ROTEM INTEM vs HEPTEM to distinguish excess protamine from residual heparin.",
+            ongoing_message="Protamine infusion is running after circulating heparin has cleared; stop protamine to avoid paradoxical anticoagulation and bleeding.",
         ),
         _DrugHazardRule(
             code="lipid_on_extracorporeal",
@@ -850,7 +945,7 @@ def _build_drug_hazard_rules() -> tuple[_DrugHazardRule, ...]:
         _DrugHazardRule(
             code="adenosine_in_vtach",
             keys=("adenosine",),
-            condition=lambda e: e.hemo.rhythm_type == RhythmType.VTACH,
+            condition=lambda e: e.hemo.state.rhythm_type == RhythmType.VTACH,
             message="Adenosine does not terminate ventricular tachycardia and can destabilize irregular wide-complex rhythms.",
         ),
         _DrugHazardRule(
@@ -915,6 +1010,19 @@ _DRUG_HAZARDS_BY_KEY = _index_drug_hazards()
 _REMIM_YSITE_INCOMPAT = frozenset({"sodium_bicarbonate", "furosemide", "txa", "heparin", "insulin"})
 
 
+def _remimazolam_ringers_overlap(engine: SimulationEngine) -> bool:
+    return any(inf.label in {"crystalloid", "plasmalyte"} for inf in engine.pending_infusions) or (
+        engine._maintenance_fluid_explicit and engine.maintenance_fluid_rate_ml_min > 1e-9
+    )
+
+
+def _remimazolam_ysite_overlap(engine: SimulationEngine) -> bool:
+    return any(
+        engine.infusion_rates.get(drug_k, 0.0) > 0.0 or drug_k in engine.tci
+        for drug_k in _REMIM_YSITE_INCOMPAT
+    ) or any(inf.label == "bicarbonate" for inf in engine.pending_infusions)
+
+
 def check_drug_administration(
     engine: SimulationEngine,
     key: str,
@@ -929,14 +1037,36 @@ def check_drug_administration(
         or (target is not None and (not math.isfinite(target) or target <= 0.0))
     ):
         return None
+    key = _normalize_drug_key(key)
     warnings: list[ActionFeedback] = [
         ActionFeedback(rule.code, rule.message, blocked=rule.blocked)
         for rule in _DRUG_HAZARDS_BY_KEY.get(key, ())
         if rule.condition(engine)
     ]
+    if key == "heparin":
+        nx = engine.neuraxial
+        recent_neuraxial = (
+            nx.last_procedure_time_s is not None
+            and 0.0 <= engine.state.time - nx.last_procedure_time_s < 3600.0
+        )
+        full_cpb_heparin = (nx.epidural_catheter or nx.active) and (
+            engine.extracorporeal.is_cpb
+            or (amount is not None and amount >= 150.0 * max(1.0, float(engine.patient.weight)))
+        )
+        if recent_neuraxial:
+            warnings.append(ActionFeedback(
+                "heparin_after_neuraxial",
+                "IV heparin given within 1 hour of neuraxial needle placement or catheter removal carries elevated spinal/epidural hematoma risk (ASRA 5th ed. recommends waiting ≥ 1 hour).",
+            ))
+        elif full_cpb_heparin:
+            warnings.append(ActionFeedback(
+                "heparin_after_neuraxial",
+                "Full cardiopulmonary-bypass heparinization with an active neuraxial block or indwelling epidural catheter carries high risk of spinal/epidural hematoma (ASRA guidelines).",
+            ))
     if engine.event_active("last_crisis"):
+        last_w = last_dosing_weight_kg(engine)
         if key == "epi" and is_high_dose_epi_in_last(
-            engine.patient.weight,
+            last_w,
             bolus_mcg=amount,
             rate_mcg_min=(rate_per_s * 60.0) if rate_per_s is not None else None,
         ):
@@ -953,7 +1083,7 @@ def check_drug_administration(
                     engine,
                     bolus_mg=amount,
                     rate_mcg_kg_min=(
-                        (rate_per_s * 60000.0 / max(1.0, float(engine.patient.weight)))
+                        (rate_per_s * 60000.0 / last_w)
                         if rate_per_s is not None
                         else None
                     ),
@@ -1035,17 +1165,15 @@ def check_drug_administration(
             "adenosine_central_line",
             "Central venous adenosine delivery increases cardiac potency and AV-block duration; consider a reduced 3 mg initial bolus.",
         ))
-    # Hofmann 2024: alkaline/neutral IV drugs precipitate on simulated Y-site mixing with acidic remimazolam (pH 3.44).
+    # Sasaki 2021 (Ringer's lactate/acetate) and Hofmann 2024 (alkaline/neutral IV drugs;
+    # acidic remimazolam pH 3.44): Y-site precipitation on simulated co-infusion.
     if key == "remimazolam":
-        if any(inf.label in {"crystalloid", "plasmalyte"} for inf in engine.pending_infusions):
+        if _remimazolam_ringers_overlap(engine):
             warnings.append(ActionFeedback(
                 "remimazolam_ringers_precipitation",
                 "Remimazolam precipitates on Y-site co-infusion with lactated or acetate-buffered balanced crystalloids; flush the line or administer via 0.9% NaCl or a dedicated lumen.",
             ))
-        if any(
-            engine.infusion_rates.get(drug_k, 0.0) > 0.0 or drug_k in engine.tci
-            for drug_k in _REMIM_YSITE_INCOMPAT
-        ):
+        if _remimazolam_ysite_overlap(engine):
             warnings.append(ActionFeedback(
                 "remimazolam_ysite_precipitation",
                 "Remimazolam precipitates on Y-site co-infusion with neutral or alkaline IV drugs (furosemide, sodium bicarbonate, tranexamic acid, heparin, insulin); flush with 0.9% NaCl or use a dedicated lumen.",
@@ -1066,7 +1194,7 @@ def check_drug_administration(
             ))
     spec = DRUGS_BY_KEY.get(key)
     if spec is not None and spec.max_c1 is not None and key in engine.pk:
-        pk_model = engine.pk[key]
+        pk_model = engine.pk.peek(key)
         if key == "adenosine":
             adeno_pk = engine._pk_adenosine
             c1_now = adeno_pk.total_bolus_concentration
@@ -1141,13 +1269,14 @@ def check_fluid_administration(
             "remimazolam_ringers_precipitation",
             "Remimazolam precipitates on Y-site co-infusion with lactated or acetate-buffered balanced crystalloids; flush the line or administer via 0.9% NaCl or a dedicated lumen.",
         ))
-    if engine.glucose.arterial_glucose_mg_dl >= 250.0 and (
-        kind == "d50w" or (kind == "d10w" and (volume_ml is None or volume_ml >= 250.0))
-    ):
-        warnings.append(ActionFeedback(
-            "dextrose_in_hyperglycemia",
-            "Concentrated dextrose given during severe hyperglycemia (glucose ≥ 250 mg/dL) worsens hyperosmolarity and osmotic diuresis.",
-        ))
+    if engine.glucose.arterial_glucose_mg_dl >= 250.0:
+        dextrose_g_per_ml = {"d50w": 0.5, "d10w": 0.1, "d5w": 0.05}.get(kind, 0.0)
+        dextrose_g = dextrose_g_per_ml * volume_ml if (dextrose_g_per_ml > 0.0 and volume_ml is not None) else 0.0
+        if kind == "d50w" or (kind == "d10w" and volume_ml is None) or dextrose_g >= 25.0 - 1e-6:
+            warnings.append(ActionFeedback(
+                "dextrose_in_hyperglycemia",
+                "Concentrated dextrose given during severe hyperglycemia (glucose ≥ 250 mg/dL) worsens hyperosmolarity and osmotic diuresis.",
+            ))
     return combine_feedback(*warnings)
 
 
@@ -1160,7 +1289,7 @@ def check_extracorporeal_start(engine: SimulationEngine, mode: str) -> ActionFee
             "Perfusionist holds bypass: ACT is below 400 s. Give heparin and confirm therapeutic anticoagulation before going on CPB.",
             blocked=True,
         ))
-    if engine.infusion_rates.get("protamine", 0.0) > 1e-9:
+    if engine.infusion_rates.get("protamine", 0.0) > 1e-9 or engine.coagulation.state.protamine_ug_ml > 2.0:
         warnings.append(ActionFeedback(
             "protamine_on_bypass",
             "Perfusionist holds bypass: stop the active protamine infusion before starting extracorporeal circulation.",
@@ -1168,6 +1297,7 @@ def check_extracorporeal_start(engine: SimulationEngine, mode: str) -> ActionFee
         ))
     if (
         engine.lipid_infusion_ml_min > 1e-9
+        or engine.toxicity.lipid_ml >= 50.0
         or any(inf.label == "lipid" for inf in engine.pending_infusions)
         or engine.infusion_rates.get("clevidipine", 0.0) > 1e-9
     ):
@@ -1206,7 +1336,11 @@ def check_neuraxial_coagulation(
     reasons = []
     if emb.thrombolysis_active or emb._thrombolysis_bleed_level > 0.05 or emb._pending_thrombolysis_bleed > 0.05:
         reasons.append("active systemic thrombolysis")
-    if engine.state.heparin_u_ml > 0.10 or (engine.state.heparin_u_ml > 0.02 and coag.act_s >= 160.0):
+    if (
+        engine.state.heparin_u_ml > 0.10
+        or (engine.state.heparin_u_ml > 0.02 and coag.act_s >= 160.0)
+        or engine.infusion_rates.get("heparin", 0.0) > 1e-9
+    ):
         reasons.append(f"active unfractionated heparin (ACT {coag.act_s:.0f} s)")
     if coag.inr >= 1.5:
         reasons.append(f"elevated INR ({coag.inr:.2f})")
@@ -1257,71 +1391,349 @@ def check_ecmo_volatile(engine: SimulationEngine, sweep_sevo_percent: float) -> 
     return combine_feedback(mh_fb, pmp_fb)
 
 
-def _induction_in_progress(engine: SimulationEngine) -> bool:
-    """Recognize an induction bolus or active induction TCI onset before effect-site concentration rises.
+def note_nmba_administration(engine: SimulationEngine) -> None:
+    """Arm deferred awake-block reassessment when an NMBA is given before adequate hypnosis.
 
-    Used only to delay the awake-block warning; intubation checks ignore it.
+    Covers both clearly awake induction sequences (P(LOC) < 0.10 with ongoing hypnotic
+    onset) and intermediate sedation (0.10 <= P(LOC) < 0.50) so developing paralysis
+    without adequate hypnosis is always caught on reassessment.
     """
-    circ_ok = engine.hemo.circulation_fraction() > 0.0
-    flum_eff = max(0.0, engine.state.flumazenil_ce, engine.pk["flumazenil"].state.c1)
+    if not _in_arrest(engine):
+        unconscious, _ = _responsiveness(engine)
+        if unconscious < 0.50 and (unconscious >= 0.1 or _induction_in_progress(engine)):
+            engine._deferred_nmb_check = True
+
+
+def _pk_projection_prep(
+    model, site: str,
+) -> tuple[np.ndarray | None, np.ndarray, int, int | None, float, bool]:
+    """Extract state-space matrix and rising status from MammillaryPK without mutating state."""
+    import numpy as np
+
+    site_idx = model.state_fields.index(site)
+    tr_idx = (
+        model.state_fields.index("ce_transit")
+        if (site == "ce" and "ce_transit" in model.state_fields)
+        else None
+    )
+    x = model.state_vector().astype(float, copy=True)
+    x = np.maximum(x, 0.0)
+    eff_frac = max(0.0, float(getattr(model, "effect_input_fraction", 1.0)))
+    circ = float(getattr(model, "circulation", 1.0))
+    if not math.isfinite(circ) or circ <= 0.0:
+        return None, x, site_idx, tr_idx, eff_frac, False
+    A, _ = model.get_ss_matrices()
+    dx0 = A @ x
+    is_rising = float(dx0[site_idx]) > 1e-12 or (
+        tr_idx is not None and float(dx0[tr_idx]) > 1e-12
+    )
+    return A, x, site_idx, tr_idx, eff_frac, is_rising
+
+
+def _projected_peak_ce(model, *, use_response: bool = False) -> float:
+    """Project peak effect-site concentration over the next 6 minutes using MammillaryPK matrices."""
+    site = "ce_response" if (use_response and "ce_response" in model.state_fields) else "ce"
+    cur_val = max(0.0, float(getattr(model.state, site, 0.0)))
+    if not model.has_mass():
+        return cur_val
+    A, x, site_idx, tr_idx, eff_frac, is_rising = _pk_projection_prep(model, site)
+    if A is None or not is_rising:
+        return float(x[site_idx])
+    from anasim.core.numerics import expm
+
+    dt_min = 2.0 / 60.0
+    F = expm(A * dt_min)
+    peak = float(x[site_idx])
+    for _ in range(180):
+        x = F @ x
+        val = max(0.0, float(x[site_idx]))
+        if val > peak:
+            peak = val
+        elif val < peak - 1e-9 and (
+            tr_idx is None
+            or (float(x[tr_idx]) <= val + 1e-12 and float(x[0]) * eff_frac <= float(x[tr_idx]) + 1e-12)
+        ):
+            break
+    return peak
+
+
+def _time_to_induction_hypnosis(
+    engine: SimulationEngine, *, max_horizon_s: float = 360.0,
+) -> float | None:
+    """Project seconds until concurrent hypnotic exposure reaches P(LOC) > 0.60, or None.
+
+    Evaluates concurrent future concentrations across active hypnotic PK models on a
+    shared 2-second grid (inheriting effect_input_fraction, transport, and binding).
+    Uses a time-bounded cache during smooth stepping while invalidating immediately on
+    dosing, TCI, hemodynamic, or binding changes.
+    """
+    sim_time = float(engine.state.time)
+    req_horizon = max(2.0, min(360.0, float(max_horizon_s)))
+    pk_prop = engine._pk_propofol
+    pk_eto = engine._pk_etomidate
+    pk_midaz = engine._pk_midazolam
+    pk_remim = engine._pk_remimazolam
+    pk_ket = engine._pk_ketamine
+    tci_prop = engine.tci.get("propofol")
+    tci_remim = engine.tci.get("remimazolam")
+    tci_sig = (
+        0.0 if tci_prop is None else float(tci_prop.target),
+        0.0 if tci_remim is None else float(tci_remim.target),
+    )
+    action_len = len(engine.actions.records)
+    circ_now = float(engine.hemo.circulation_fraction())
+    circ_ok = circ_now > 0.0
+    flum_eff = max(0.0, engine.state.flumazenil_ce, engine.pk.peek("flumazenil").state.c1)
+    nal_eff = max(0.0, engine.state.naloxone_ce, engine.pk.peek("naloxone").state.c1)
+    mb_ce = float(engine.state.methylene_blue_ce)
+    remim_tol = float(pk_remim.moaas_tolerance_factor)
+    cached = getattr(engine, "_induction_proj_cache", None)
+    if cached is not None and tci_sig == (0.0, 0.0) and circ_ok:
+        (
+            c_time, c_horizon, c_action_len, c_tci_sig, c_fast_sig,
+            c_param_sig, c_state_sig, c_c1_sig, c_t_loc,
+        ) = cached
+        dt_elapsed = sim_time - c_time
+        if (
+            0.0 < dt_elapsed < 2.0
+            and c_action_len == action_len
+            and c_tci_sig == tci_sig
+            and c_horizon >= req_horizon + dt_elapsed - 1e-9
+            and 0.30 * c_c1_sig[0] - 1e-6 <= pk_prop.state.c1 <= c_c1_sig[0] + 1e-6
+            and 0.30 * c_c1_sig[1] - 1e-6 <= pk_eto.state.c1 <= c_c1_sig[1] + 1e-6
+            and 0.30 * c_c1_sig[2] - 1e-6 <= pk_midaz.state.c1 <= c_c1_sig[2] + 1e-6
+            and 0.30 * c_c1_sig[3] - 1e-6 <= pk_remim.state.c1 <= c_c1_sig[3] + 1e-6
+            and 0.30 * c_c1_sig[4] - 1e-6 <= pk_ket.state.c1 <= c_c1_sig[4] + 1e-6
+            and abs(pk_prop.effect_input_fraction - c_fast_sig[0]) < 0.02
+            and abs(pk_remim.effect_input_fraction - c_fast_sig[1]) < 0.02
+            and abs(pk_midaz.effect_input_fraction - c_fast_sig[2]) < 0.02
+            and abs(circ_now - c_fast_sig[3]) < 0.05
+            and abs(engine.state.mac_sevo - c_fast_sig[4]) < 0.05
+            and abs(engine.state.mac_n2o - c_fast_sig[5]) < 0.05
+            and abs(engine.state.opioid_ce - c_fast_sig[6]) < 0.10
+            and abs(flum_eff - c_fast_sig[7]) < 0.05
+            and abs(nal_eff - c_fast_sig[8]) < 0.05
+            and abs(mb_ce - c_fast_sig[9]) < 0.05
+            and abs(remim_tol - c_fast_sig[10]) < 0.02
+            and (
+                pk_prop._v1, pk_prop.v1_scale, pk_prop.cl1_scale, pk_prop._temp_dist_scale,
+                pk_midaz._v1, pk_midaz.v1_scale, pk_midaz.cl1_scale,
+                pk_remim._v1, pk_remim.v1_scale, pk_remim.cl1_scale,
+            ) == c_fast_sig[11]
+        ):
+            if c_t_loc is None:
+                return None
+            shifted = max(0.0, c_t_loc - dt_elapsed)
+            return shifted if shifted <= req_horizon + 1e-9 else None
+
     mb_prop_scale = (
-        methylene_blue_propofol_ec50_scale(engine.state.methylene_blue_ce)
-        if engine.state.methylene_blue_ce > 0.0
+        methylene_blue_propofol_ec50_scale(mb_ce)
+        if mb_ce > 0.0
         else 1.0
     )
-    remim_denom = engine._pk_remimazolam.moaas_tolerance_factor
+    prop_div = max(0.5, mb_prop_scale) * engine.patient.pregnancy.propofol_c50_factor
+    remim_denom = remim_tol
     if flum_eff > 0.0:
         remim_denom *= 1.0 + flum_eff / FLUMAZENIL_REMIMAZOLAM_KB_NG_ML
 
+    tci_t_loc: float | None = None
     # Limit the TCI onset exception to active upward equilibration toward an
-    # induction-level target after accounting for antagonism and tolerance.
-    if circ_ok and "propofol" in engine.tci:
-        prop_target = max(0.0, float(engine.tci["propofol"].target))
-        prop_ce_resp = max(0.0, float(engine._pk_propofol.state.ce_response))
-        eff_prop_target = prop_target / max(0.5, mb_prop_scale)
+    # induction-level target after accounting for unbound fraction, pregnancy,
+    # antagonism, and tolerance.
+    if circ_ok and tci_prop is not None:
+        prop_target = max(0.0, float(tci_prop.target))
+        prop_eff_frac = max(0.0, float(pk_prop.effect_input_fraction))
+        prop_ce_resp = max(0.0, float(pk_prop.state.ce_response))
+        eff_prop_target = (prop_target * prop_eff_frac) / prop_div
+        c50_prop = max(0.5, float(engine.bis.c50))
         if (
             prop_target > 0.0
-            and prop_ce_resp < 0.85 * prop_target
-            and eff_prop_target >= 0.95 * max(0.5, float(engine.bis.c50))
+            and prop_ce_resp < 0.85 * prop_target * prop_eff_frac
+            and eff_prop_target >= 0.95 * c50_prop
         ):
-            return True
-    if circ_ok and "remimazolam" in engine.tci:
-        remim_target = max(0.0, float(engine.tci["remimazolam"].target))
-        remim_ce = max(0.0, float(engine._pk_remimazolam.state.ce))
-        eff_remim_target = remim_target / max(1.0, remim_denom)
+            frac_rem = max(0.0, 1.0 - (prop_ce_resp / max(1e-6, prop_div * 0.95 * c50_prop)))
+            tci_t_loc = 45.0 * frac_rem
+    if circ_ok and tci_remim is not None:
+        remim_target = max(0.0, float(tci_remim.target))
+        remim_eff_frac = max(0.0, float(pk_remim.effect_input_fraction))
+        remim_ce = max(0.0, float(pk_remim.state.ce))
+        eff_remim_target = (remim_target * remim_eff_frac) / max(1.0, remim_denom)
+        c50_remim = max(0.15, float(engine.remimazolam_c50))
         if (
             remim_target > 0.0
-            and remim_ce < 0.85 * remim_target
-            and eff_remim_target >= 0.95 * max(0.15, float(engine.remimazolam_c50))
+            and remim_ce < 0.85 * remim_target * remim_eff_frac
+            and eff_remim_target >= 0.95 * c50_remim
         ):
-            return True
+            frac_rem = max(0.0, 1.0 - (remim_ce / max(1e-6, max(1.0, remim_denom) * 0.95 * c50_remim)))
+            est_remim = 60.0 * frac_rem
+            tci_t_loc = est_remim if tci_t_loc is None else min(tci_t_loc, est_remim)
 
-    prop_c1 = max(0.0, engine.pk["propofol"].state.c1) / max(0.5, mb_prop_scale)
-    midaz_c1 = max(0.0, engine.pk["midazolam"].state.c1)
-    remim_c1 = max(0.0, engine.pk["remimazolam"].state.c1)
-    if midaz_c1 > 0.0 and flum_eff > 0.0:
-        midaz_c1 /= 1.0 + flum_eff / FLUMAZENIL_KB_NG_ML
-    if remim_c1 > 0.0 and remim_denom > 1.0:
-        remim_c1 /= remim_denom
     opioid_eff = engine.state.opioid_ce
-    nal_eff = max(0.0, engine.state.naloxone_ce, engine.pk["naloxone"].state.c1)
     if opioid_eff > 0.0 and nal_eff > engine.state.naloxone_ce:
         opioid_eff *= naloxone_dose_ratio(engine) / (1.0 + nal_eff / NALOXONE_KB_NG_ML)
-    hypnotic = hypnotic_equivalent(
-        PROPOFOL_LOC_TRANSFER * prop_c1,
-        engine.pk["etomidate"].state.c1,
-        midaz_c1,
-        engine.midazolam_c50,
-        engine.response.age_factor,
-        mac_sevo=engine.state.mac_sevo,
-        ce_remimazolam=remim_c1,
-        remimazolam_c50=engine.remimazolam_c50,
+    midaz_div = (1.0 + flum_eff / FLUMAZENIL_KB_NG_ML) if flum_eff > 0.0 else 1.0
+    remim_div = max(1.0, remim_denom)
+    mac_sevo = engine.state.mac_sevo
+    mac_n2o = engine.state.mac_n2o
+    midaz_c50 = engine.midazolam_c50
+    remim_c50 = engine.remimazolam_c50
+    age_factor = engine.response.age_factor
+
+    def _loc_at(prop_v: float, eto_v: float, midaz_v: float, remim_v: float, ket_v: float) -> float:
+        hypnotic = hypnotic_equivalent(
+            PROPOFOL_LOC_TRANSFER * (prop_v / prop_div),
+            eto_v,
+            midaz_v / midaz_div,
+            midaz_c50,
+            age_factor,
+            mac_sevo=mac_sevo,
+            ce_remimazolam=remim_v / remim_div,
+            remimazolam_c50=remim_c50,
+        )
+        return engine.response.loss_of_response(
+            hypnotic, opioid_eff,
+            mac_sevo=mac_sevo, mac_n2o=mac_n2o,
+            ce_ketamine=ket_v,
+        )
+
+    hyp_specs = (
+        (pk_prop, "ce_response"),
+        (pk_eto, "ce"),
+        (pk_midaz, "ce"),
+        (pk_remim, "ce"),
+        (pk_ket, "ce"),
     )
-    return engine.response.loss_of_response(
-        hypnotic, opioid_eff,
-        mac_sevo=engine.state.mac_sevo, mac_n2o=engine.state.mac_n2o,
-        ce_ketamine=engine.pk["ketamine"].state.c1,
-    ) > 0.9
+    vals = [max(0.0, float(getattr(m.state, site, 0.0))) for m, site in hyp_specs]
+    if _loc_at(*vals) > 0.60:
+        return 0.0
+    if not circ_ok:
+        return None
+    if tci_t_loc is not None and tci_t_loc <= req_horizon:
+        return tci_t_loc
+
+    fast_sig = (
+        float(pk_prop.effect_input_fraction),
+        float(pk_remim.effect_input_fraction),
+        float(pk_midaz.effect_input_fraction),
+        circ_now,
+        float(mac_sevo),
+        float(mac_n2o),
+        float(engine.state.opioid_ce),
+        flum_eff,
+        nal_eff,
+        mb_ce,
+        remim_tol,
+        (
+            pk_prop._v1, pk_prop.v1_scale, pk_prop.cl1_scale, pk_prop._temp_dist_scale,
+            pk_midaz._v1, pk_midaz.v1_scale, pk_midaz.cl1_scale,
+            pk_remim._v1, pk_remim.v1_scale, pk_remim.cl1_scale,
+        ),
+    )
+    param_sig = (
+        round(prop_div, 4),
+        round(midaz_div, 4),
+        round(remim_div, 4),
+        midaz_c50,
+        remim_c50,
+        round(opioid_eff, 3),
+        round(mac_sevo, 3),
+        round(mac_n2o, 3),
+        action_len,
+        tuple(
+            (
+                round(float(m.effect_input_fraction), 4),
+                round(float(m.circulation), 3),
+                m._v1,
+                m._cl1,
+                m._cl2,
+                m._cl3,
+                m.v1_scale,
+                m.cl1_scale,
+                m._temp_dist_scale,
+                m._pending_hemo,
+            )
+            for m, _site in hyp_specs
+        ),
+    )
+    c1_sig = (
+        float(pk_prop.state.c1),
+        float(pk_eto.state.c1),
+        float(pk_midaz.state.c1),
+        float(pk_remim.state.c1),
+        float(pk_ket.state.c1),
+    )
+    state_sig = tuple(m._state_values(m.state) for m, _site in hyp_specs)
+    if cached is not None:
+        (
+            _c_time, c_horizon, _c_action_len, c_tci_sig, _c_fast_sig,
+            c_param_sig, c_state_sig, _c_c1_sig, c_t_loc,
+        ) = cached
+        if c_tci_sig == tci_sig and c_param_sig == param_sig and c_state_sig == state_sig and c_horizon >= req_horizon - 1e-9:
+            return c_t_loc if (c_t_loc is not None and c_t_loc <= req_horizon + 1e-9) else None
+
+    prepared: list[tuple[int, np.ndarray, np.ndarray, int, int | None, float]] = []
+    any_rising = False
+    for slot, (model, site) in enumerate(hyp_specs):
+        if not model.has_mass():
+            continue
+        A, x, site_idx, tr_idx, eff_frac, rising = _pk_projection_prep(model, site)
+        if A is None:
+            continue
+        if rising:
+            any_rising = True
+        prepared.append((slot, A, x, site_idx, tr_idx, eff_frac))
+    # Pad short horizons slightly so 2 s time-advance cache reuse covers monitor ticks.
+    eval_horizon = min(360.0, req_horizon + 4.0)
+    if not any_rising:
+        engine._induction_proj_cache = (
+            sim_time, 360.0, action_len, tci_sig, fast_sig, param_sig, state_sig, c1_sig, None,
+        )
+        return None
+
+    from anasim.core.numerics import expm
+
+    dt_s = 2.0
+    dt_min = dt_s / 60.0
+    n_steps = max(1, min(180, math.ceil(eval_horizon / dt_s)))
+    active: list[tuple[int, np.ndarray, np.ndarray, int, int | None, float]] = [
+        (slot, expm(A * dt_min), x, site_idx, tr_idx, eff_frac)
+        for slot, A, x, site_idx, tr_idx, eff_frac in prepared
+    ]
+    t_loc: float | None = None
+    exhausted = False
+    for step_idx in range(1, n_steps + 1):
+        still_rising = False
+        next_active: list[tuple[int, np.ndarray, np.ndarray, int, int | None, float]] = []
+        for slot, F, x, site_idx, tr_idx, eff_frac in active:
+            x = F @ x
+            v = max(0.0, float(x[site_idx]))
+            prev_v = vals[slot]
+            if v > prev_v + 1e-12 or (
+                tr_idx is not None
+                and (float(x[tr_idx]) > v + 1e-12 or float(x[0]) * eff_frac > float(x[tr_idx]) + 1e-12)
+            ):
+                still_rising = True
+            vals[slot] = v
+            next_active.append((slot, F, x, site_idx, tr_idx, eff_frac))
+        active = next_active
+        if _loc_at(*vals) > 0.60:
+            t_loc = step_idx * dt_s
+            break
+        if not still_rising:
+            exhausted = True
+            break
+    cached_horizon = 360.0 if (t_loc is not None or exhausted) else n_steps * dt_s
+    engine._induction_proj_cache = (
+        sim_time, cached_horizon, action_len, tci_sig, fast_sig, param_sig, state_sig, c1_sig, t_loc,
+    )
+    if t_loc is not None and t_loc <= req_horizon + 1e-9:
+        return t_loc
+    return None
+
+
+def _induction_in_progress(engine: SimulationEngine) -> bool:
+    """Return whether active hypnotic bolus or TCI onset is projected to reach P(LOC) > 0.60."""
+    return _time_to_induction_hypnosis(engine, max_horizon_s=360.0) is not None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1364,18 +1776,19 @@ def _volatile_flowing(engine: SimulationEngine) -> bool:
 
 def _high_dose_epi_infusing(engine: SimulationEngine) -> bool:
     rate_s = engine.infusion_rates.get("epi", 0.0)
-    return rate_s > 1e-9 and is_high_dose_epi_in_last(engine.patient.weight, rate_mcg_min=rate_s * 60.0)
+    return rate_s > 1e-9 and is_high_dose_epi_in_last(last_dosing_weight_kg(engine), rate_mcg_min=rate_s * 60.0)
 
 
 def _large_propofol_infusing_in_last(engine: SimulationEngine) -> bool:
     if not (engine.toxicity.conduction_block >= 0.15 or engine.toxicity.contractility_loss >= 0.15):
         return False
-    rate_s = engine.infusion_rates.get("propofol", 0.0)
     prop_tci = engine.tci.get("propofol")
+    if prop_tci is not None and prop_tci.target > 1e-9:
+        return is_large_propofol_in_last(engine, target_ug_ml=prop_tci.target)
+    rate_s = engine.infusion_rates.get("propofol", 0.0)
     return is_large_propofol_in_last(
         engine,
-        rate_mcg_kg_min=(rate_s * 60000.0 / max(1.0, float(engine.patient.weight))) if rate_s > 1e-9 else None,
-        target_ug_ml=(prop_tci.target if prop_tci is not None and prop_tci.target > 1e-9 else None),
+        rate_mcg_kg_min=(rate_s * 60000.0 / last_dosing_weight_kg(engine)) if rate_s > 1e-9 else None,
     )
 
 
@@ -1390,7 +1803,7 @@ def _compatibility_rule_from_hazard(rule: _DrugHazardRule) -> CompatibilityRule:
         return _drug_infusing(engine, *keys) or (extra is not None and extra(engine))
 
     def _pred(engine: SimulationEngine) -> bool:
-        return cond(engine) and _infusing(engine)
+        return _infusing(engine) and cond(engine)
 
     clear_pred: Callable[[SimulationEngine], bool] | None = None
     if clear_cond is not None:
@@ -1439,7 +1852,7 @@ def _antimuscarinic_covers_neostigmine(e: SimulationEngine) -> bool:
     return (
         e.hemo._vagal_block >= 0.15
         or e._pk_atropine.state.c1 >= 0.5
-        or e.pk["glyco"].state.c1 >= 0.5
+        or e.pk.peek("glyco").state.c1 >= 0.5
         or (e._pk_neostigmine.state.c1 < 5.0 and e.state.neostigmine_ce < 5.0)
     )
 
@@ -1460,6 +1873,96 @@ def _clear_neostigmine_unopposed(e: SimulationEngine) -> bool:
         e._unopposed_neo_since = None
         return True
     return False
+
+
+def _pred_cpr_on_perfusing(e: SimulationEngine) -> bool:
+    if not e.hemo.compressions or _in_arrest(e):
+        e._cpr_perfusing_since = None
+        return False
+    eval_time = e.state.time if e._compat_eval_time is None else e._compat_eval_time
+    if e._cpr_perfusing_since is None:
+        e._cpr_perfusing_since = eval_time
+        return False
+    return (eval_time - e._cpr_perfusing_since) >= 10.0 - 1e-9
+
+
+def _clear_cpr_on_perfusing(e: SimulationEngine) -> bool:
+    if not e.hemo.compressions or _in_arrest(e):
+        e._cpr_perfusing_since = None
+        return True
+    return False
+
+
+def _pred_deferred_awake_nmb(e: SimulationEngine) -> bool:
+    if not e._deferred_nmb_check:
+        return False
+    if _in_arrest(e) or loss_of_response(e, dex_sedation=False) >= 0.50:
+        e._deferred_nmb_check = False
+        return False
+    twitch = nmba_twitch_fraction(e)
+    if twitch >= 0.90 and not developing_neuromuscular_block(e):
+        e._deferred_nmb_check = False
+        return False
+    if twitch < 0.80:
+        t_loc = _time_to_induction_hypnosis(e, max_horizon_s=360.0)
+        if t_loc is None:
+            e._deferred_nmb_check = False
+            return True
+        deep_block = twitch < 0.50 or central_muscle_strength(e, include_magnesium=False) < 0.50
+        if deep_block and (t_loc > 45.0 or e._paralyzed_awake_s >= 35.0):
+            e._deferred_nmb_check = False
+            return True
+    return False
+
+
+def _pred_cpb_low_act(e: SimulationEngine) -> bool:
+    return e.extracorporeal.is_cpb and e.coagulation.state.act_s < 400.0
+
+
+def _clear_cpb_low_act(e: SimulationEngine) -> bool:
+    return not e.extracorporeal.is_cpb or e.coagulation.state.act_s >= 420.0
+
+
+def _pred_neuraxial_in_tamponade(e: SimulationEngine) -> bool:
+    return e.tamponade.pericardial_pressure_mmhg >= 10.0 and e.neuraxial.epidural_infusion_ml_hr > 0.0
+
+
+def _clear_neuraxial_in_tamponade(e: SimulationEngine) -> bool:
+    return e.tamponade.pericardial_pressure_mmhg < 8.0 or e.neuraxial.epidural_infusion_ml_hr <= 0.0
+
+
+def _pred_async_pacing_competing(e: SimulationEngine) -> bool:
+    return e.pacemaker.is_on and e.pacemaker.mode in ("voo", "doo") and e.pacemaker.status.async_competition
+
+
+def _pred_awake_transcutaneous_pacing(e: SimulationEngine) -> bool:
+    return (
+        e.pacemaker.is_on
+        and e.pacemaker.route == "transcutaneous"
+        and e.pacemaker.status.delivering_spikes
+        and e.pacemaker.output_ma >= 20.0
+        and not _in_arrest(e)
+        and loss_of_response(e, dex_sedation=False) < 0.5
+    )
+
+
+def _pred_pacing_in_vfib(e: SimulationEngine) -> bool:
+    return e.pacemaker.is_on and e.pacemaker.output_ma > 0.0 and e.hemo.state.rhythm_type == RhythmType.VFIB
+
+
+def _clear_deferred_awake_nmb(e: SimulationEngine) -> bool:
+    return not e._deferred_nmb_check
+
+
+def _pred_heparin_after_neuraxial(e: SimulationEngine) -> bool:
+    if e.infusion_rates.get("heparin", 0.0) <= 1e-9:
+        return False
+    nx = e.neuraxial
+    recent_neuraxial = (
+        nx.last_procedure_time_s is not None
+        and 0.0 <= e.state.time - nx.last_procedure_time_s < 3600.0
+    )
+    return recent_neuraxial or ((nx.epidural_catheter or nx.active) and e.extracorporeal.is_cpb)
 
 
 COMPATIBILITY_RULES: tuple[CompatibilityRule, ...] = (
@@ -1500,18 +2003,72 @@ COMPATIBILITY_RULES: tuple[CompatibilityRule, ...] = (
         score_on_transition=True,
         clear_predicate=_clear_neostigmine_unopposed,
     ),
+    CompatibilityRule(
+        code="cpb_low_act",
+        message="ACT has fallen below 400 s during active cardiopulmonary bypass; administer additional IV heparin immediately to prevent oxygenator thrombosis.",
+        predicate=_pred_cpb_low_act,
+        clear_predicate=_clear_cpb_low_act,
+        score_on_transition=True,
+    ),
+    CompatibilityRule(
+        code="neuraxial_in_tamponade",
+        message="Epidural local anesthetic infusion is running during cardiac tamponade; stop the infusion to preserve compensatory venoconstriction and SVR.",
+        predicate=_pred_neuraxial_in_tamponade,
+        clear_predicate=_clear_neuraxial_in_tamponade,
+    ),
+    CompatibilityRule(
+        code="cpr_on_perfusing_patient",
+        message="Chest compressions are continuing after return of perfusing circulation; pause compressions and reassess rhythm and pulse.",
+        predicate=_pred_cpr_on_perfusing,
+        clear_predicate=_clear_cpr_on_perfusing,
+    ),
+    CompatibilityRule(
+        code="async_pacing_competing",
+        message="Asynchronous pacing (VOO/DOO) is competing with organized intrinsic beats (R-on-T VF risk); switch to demand pacing (VVI/DDD).",
+        predicate=_pred_async_pacing_competing,
+    ),
+    CompatibilityRule(
+        code="awake_transcutaneous_pacing",
+        message="Transcutaneous pacing is delivering shocks to a responsive patient; provide analgesia/sedation or turn pacing off if no longer needed.",
+        predicate=_pred_awake_transcutaneous_pacing,
+    ),
+    CompatibilityRule(
+        code="pacing_in_vfib",
+        message="Temporary pacing cannot capture ventricular fibrillation; turn off pacing and defibrillate immediately.",
+        predicate=_pred_pacing_in_vfib,
+    ),
+    CompatibilityRule(
+        code="heparin_after_neuraxial",
+        message="IV heparin infusion is running within 1 hour of neuraxial needle/catheter procedure or during CPB with an active neuraxial block/catheter (ASRA guidelines).",
+        predicate=_pred_heparin_after_neuraxial,
+    ),
+    CompatibilityRule(
+        code="awake_neuromuscular_block",
+        message="Neuromuscular blockade developed without adequate hypnosis; deepen anesthesia immediately.",
+        predicate=_pred_deferred_awake_nmb,
+        clear_predicate=_clear_deferred_awake_nmb,
+        score_on_transition=True,
+    ),
 )
 
 _MONITORED_OVERLAP_INFUSIONS: tuple[str, ...] = tuple(dict.fromkeys((
     *(key for rule in _DRUG_HAZARD_RULES if rule.ongoing_message is not None for key in rule.keys),
     "epi",
+    "heparin",
     "propofol",
 )))
 
 
 def has_monitored_overlap_inputs(engine: SimulationEngine) -> bool:
-    """Fast O(1) gate skipping compatibility scans when no monitored infusion, volatile, or N2O is active."""
-    if engine._unopposed_neo_since is not None:
+    """Fast O(1) gate skipping compatibility scans when no monitored infusion, volatile, N2O, CPB, CPR, or pacing is active."""
+    if (
+        engine._unopposed_neo_since is not None
+        or engine._cpr_perfusing_since is not None
+        or engine._deferred_nmb_check
+        or engine.hemo.compressions
+        or engine.pacemaker.is_on
+        or engine.extracorporeal.is_cpb
+    ):
         return True
     if engine.circuit.fgf_n2o > 1e-6 or engine.neuraxial.epidural_infusion_ml_hr > 0.0:
         return True

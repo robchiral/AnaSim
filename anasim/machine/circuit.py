@@ -206,15 +206,36 @@ class CircleSystem:
         uptake_agent = min(uptake_agent, vapor_flow + comp.fi_agent * inv_dt_vol) if uptake_agent > 0.0 else uptake_agent
         uptake_n2o = min(uptake_n2o, delivered_n2o + comp.fin2o * inv_dt_vol) if uptake_n2o > 0.0 else uptake_n2o
         uptake_n2 = min(uptake_n2, n2_flow + comp.fin2 * inv_dt_vol) if uptake_n2 > 0.0 else uptake_n2
-        uptakes = (uptake_o2, uptake_agent, uptake_n2o, uptake_n2)
-        avail = self.deliverable_flow_l_min - sum(u for u in uptakes if u < 0.0)
-        pos_demand = sum(u for u in uptakes if u > 0.0) + leak_l_min
+        neg_sum = 0.0
+        pos_demand = leak_l_min
+        if uptake_o2 < 0.0:
+            neg_sum += uptake_o2
+        elif uptake_o2 > 0.0:
+            pos_demand += uptake_o2
+        if uptake_agent < 0.0:
+            neg_sum += uptake_agent
+        elif uptake_agent > 0.0:
+            pos_demand += uptake_agent
+        if uptake_n2o < 0.0:
+            neg_sum += uptake_n2o
+        elif uptake_n2o > 0.0:
+            pos_demand += uptake_n2o
+        if uptake_n2 < 0.0:
+            neg_sum += uptake_n2
+        elif uptake_n2 > 0.0:
+            pos_demand += uptake_n2
+        avail = self.deliverable_flow_l_min - neg_sum
         uptake_scale = 1.0
         if pos_demand > avail and pos_demand > 1e-12:
             uptake_scale = max(0.0, avail) / pos_demand
-            uptake_o2, uptake_agent, uptake_n2o, uptake_n2 = (
-                u * uptake_scale if u > 0.0 else u for u in uptakes
-            )
+            if uptake_o2 > 0.0:
+                uptake_o2 *= uptake_scale
+            if uptake_agent > 0.0:
+                uptake_agent *= uptake_scale
+            if uptake_n2o > 0.0:
+                uptake_n2o *= uptake_scale
+            if uptake_n2 > 0.0:
+                uptake_n2 *= uptake_scale
             leak_l_min *= uptake_scale
         self.last_uptake_scale = uptake_scale
         bag_flow = (

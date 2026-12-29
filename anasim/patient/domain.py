@@ -57,3 +57,12 @@ def bounded_number(
             f"{name} must be between {minimum:g} and {maximum:g}{unit_suffix}"
         )
     return number
+
+
+def janmahasatian_ffm(weight: float, height: float, male: bool) -> float:
+    """Adult fat-free mass, kg; height is in cm (Janmahasatian formula)."""
+    if not (math.isfinite(weight) and math.isfinite(height)) or weight <= 0.0 or height <= 0.0:
+        raise ValueError("weight and height must be positive and finite")
+    bmi = weight / (height / 100.0) ** 2
+    denominator = 6680.0 + 216.0 * bmi if male else 8780.0 + 244.0 * bmi
+    return 9270.0 * weight / denominator

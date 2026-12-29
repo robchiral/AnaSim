@@ -542,11 +542,12 @@ def test_nitrous_oxide_preserves_map_with_sevoflurane_and_unmasks_depression_wit
         )
         if high_fent:
             eng.give_drug_bolus("fentanyl", 1500.0)
-        advance_time(eng, 300.0, dt=2.0, monitors=False)
-        m0, svr0 = eng.state.map, eng.state.svr
+        advance_time(eng, 300.0, dt=5.0, monitors=False)
+        ctrl = copy.deepcopy(eng)
         eng.set_fgf(1.5, 0.0, 2.8)
-        advance_time(eng, 600.0, dt=2.0, monitors=False)
-        return eng.state.map - m0, eng.state.svr - svr0
+        advance_time(eng, 600.0, dt=5.0, monitors=False)
+        advance_time(ctrl, 600.0, dt=5.0, monitors=False)
+        return eng.state.map - ctrl.state.map, eng.state.svr - ctrl.state.svr
 
     bal_dmap, bal_dsvr = _n2o_delta(high_fent=False)
     fent_dmap, fent_dsvr = _n2o_delta(high_fent=True)

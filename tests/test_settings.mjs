@@ -63,6 +63,13 @@ test("drafts survive snapshots and blur; Escape restores the latest accepted set
   await Promise.resolve();
   assert.equal(commands, 1);
   assert.equal(editor.dirty, false);
+  // While caseFrozen is set, Apply and Cancel remain disabled even on dirty edits.
+  rate.dataset.caseFrozen = "true";
+  rate.edit("19");
+  assert.equal(editor.dirty, true);
+  assert.equal(editor.applyButton.disabled, true);
+  assert.equal(editor.cancelButton.disabled, true);
+  delete rate.dataset.caseFrozen;
   editor.destroy();
   rate.edit("20");
   rate.key("Enter");
@@ -242,19 +249,6 @@ test("NativeTransport does not leak poll timer on 409 or network create failure 
   }
 });
 
-test("SettingsEditor refresh keeps Apply and Cancel disabled while caseFrozen is true", (t) => {
-  const container = setupDom(t);
-  const target = makeField();
-  target.dataset.caseFrozen = "true";
-  const editor = new SettingsEditor(container, [target], async () => true);
-  editor.sync(target, 3);
-  target.edit("4");
-  assert.equal(editor.dirty, true);
-  assert.equal(editor.applyButton.disabled, true);
-  assert.equal(editor.cancelButton.disabled, true);
-  editor.destroy();
-});
-
 test("arrow keys and the wheel step number fields by their own increment, snap to it, and respect limits", async () => {
   const { enableNumberStepping, nudgeNumber } = await import("../anasim/web_assets/stepping.js");
   const field = makeField({ min: "0", max: "15", dataStep: "0.5" });
@@ -377,4 +371,170 @@ test("connect in pyodide mode adopts an early-booted worker and replays queued m
   await Promise.resolve();
   await Promise.resolve();
   assert.deepEqual(failedMsgs.map((m) => m.type), ["load_error"]);
+});
+
+test("worker staged CSV download retains file on partial EOF or read failure and unlinks only after complete read", async () => {
+  const { takeDownloadPayload } = await import("../anasim/web_assets/worker.js");
+  const fullBytes = new TextEncoder().encode("time,hr,map\n");
+
+  function makeMockFs({ shortBytes = null, throwOnRead = false } = {}) {
+    const state = { unlinked: [], closed: 0 };
+    const fs = {
+      stat: () => ({ size: fullBytes.length }),
+      open: () => 42,
+      close: () => { state.closed += 1; },
+      read: (_fd, buf, _pos, len, offset) => {
+        if (throwOnRead) throw new Error("EIO read fault");
+        if (shortBytes !== null) {
+          if (offset >= shortBytes) return 0;
+          const n = Math.min(len, shortBytes - offset);
+          buf.set(fullBytes.subarray(offset, offset + n));
+          return n;
+        }
+        const n = Math.min(len, fullBytes.length - offset);
+        buf.set(fullBytes.subarray(offset, offset + n));
+        return n;
+      },
+      unlink: (path) => { state.unlinked.push(path); },
+    };
+    return { fs, state };
+  }
+
+  // 1. Early EOF (4 of 12 bytes): must not unlink, must report failure to session.
+  {
+    const { fs, state } = makeMockFs({ shortBytes: 4 });
+    const releases = [];
+    const sess = {
+      take_download_path: () => "/tmp/rec.csv",
+      release_staged_download: (ok, err, notify) => {
+        releases.push({ ok, err, notify });
+        return !ok;
+      },
+    };
+    const res = takeDownloadPayload({ filename: "rec.csv", binary: true }, sess, fs);
+    assert.equal(res.dl, undefined);
+    assert.equal(res.pending, true);
+    assert.match(res.error, /Incomplete staged CSV read \(4 of 12 bytes\)/);
+    assert.deepEqual(state.unlinked, []);
+    assert.equal(state.closed, 1);
+    assert.equal(releases.length, 1);
+    assert.equal(releases[0].ok, false);
+    assert.equal(releases[0].notify, false);
+  }
+
+  // 2. Read exception: must close fd, preserve file, and release with succeeded=false.
+  {
+    const { fs, state } = makeMockFs({ throwOnRead: true });
+    const releases = [];
+    const sess = {
+      take_download_path: () => "/tmp/rec.csv",
+      release_staged_download: (ok, err, notify) => releases.push({ ok, err, notify }),
+    };
+    const res = takeDownloadPayload({ filename: "rec.csv", binary: true }, sess, fs);
+    assert.equal(res.dl, undefined);
+    assert.match(res.error, /EIO read fault/);
+    assert.deepEqual(state.unlinked, []);
+    assert.equal(state.closed, 1);
+    assert.equal(releases[0].ok, false);
+    assert.equal(releases[0].notify, false);
+  }
+
+  // 3. Complete read: unlinks file, returns transferred chunks, and releases with succeeded=true.
+  {
+    const { fs, state } = makeMockFs();
+    const releases = [];
+    const sess = {
+      take_download_path: () => "/tmp/rec.csv",
+      release_staged_download: (ok, err) => releases.push({ ok, err }),
+    };
+    const res = takeDownloadPayload({ filename: "rec.csv", binary: true }, sess, fs);
+    assert.equal(res.error, undefined);
+    assert.equal(res.dl.filename, "rec.csv");
+    assert.equal(new TextDecoder().decode(res.dl.chunks[0]), "time,hr,map\n");
+    assert.deepEqual(state.unlinked, ["/tmp/rec.csv"]);
+    assert.equal(state.closed, 1);
+    assert.deepEqual(releases, [{ ok: true, err: undefined }]);
+  }
+});
+
+test("exportRecordingBeforeNewSession preserves recoverable recordings until exported or explicitly discarded", async () => {
+  const { exportRecordingBeforeNewSession } = await import("../anasim/web_assets/transport.js");
+
+  // 1. Active recording export failure: Keep session (0) blocks replacement and arms pending_download.
+  {
+    const snap = { recording: true, pending_download: false };
+    const failedCalls = [];
+    const dialogs = [];
+    const ok = await exportRecordingBeforeNewSession({
+      snap,
+      send: async () => { throw new Error("Incomplete staged CSV read"); },
+      downloadRecording: () => { throw new Error("should not download"); },
+      confirmDialog: async (title, text, buttons) => { dialogs.push({ title, text, buttons }); return 0; },
+      onExportFailed: (s) => failedCalls.push({ recording: s.recording, pending_download: s.pending_download }),
+    });
+    assert.equal(ok, false);
+    assert.equal(snap.recording, false);
+    assert.equal(snap.pending_download, true);
+    assert.deepEqual(failedCalls, [{ recording: false, pending_download: true }]);
+    assert.equal(dialogs.length, 1);
+  }
+
+  // 2. Active recording export failure: explicit Discard (1) allows replacing the session.
+  {
+    const snap = { recording: true, pending_download: false };
+    const ok = await exportRecordingBeforeNewSession({
+      snap,
+      send: async () => { throw new Error("EIO"); },
+      downloadRecording: () => {},
+      confirmDialog: async () => 1,
+    });
+    assert.equal(ok, true);
+  }
+
+  // 3. Previously failed download (pending_download=true): retries export and proceeds once downloaded.
+  {
+    const snap = { recording: false, pending_download: true };
+    const downloaded = [];
+    const ok = await exportRecordingBeforeNewSession({
+      snap,
+      send: async (name, args) => {
+        assert.equal(name, "record");
+        assert.deepEqual(args, { active: false });
+        return { filename: "rec.csv", chunks: [new Uint8Array([1, 2])] };
+      },
+      downloadRecording: (payload) => downloaded.push(payload.filename),
+      confirmDialog: async () => { throw new Error("should not confirm on successful retry"); },
+    });
+    assert.equal(ok, true);
+    assert.equal(snap.pending_download, false);
+    assert.deepEqual(downloaded, ["rec.csv"]);
+  }
+
+  // 4. Previously failed download whose retry fails again: blocks replacement when Keep session chosen.
+  {
+    const snap = { recording: false, pending_download: true };
+    const ok = await exportRecordingBeforeNewSession({
+      snap,
+      send: async () => { throw new Error("Still unreadable"); },
+      downloadRecording: () => {},
+      confirmDialog: async () => 0,
+    });
+    assert.equal(ok, false);
+    assert.equal(snap.pending_download, true);
+  }
+
+  // 5. Local/native mode (retainRecordings=true): server writes recording to disk and returns null.
+  {
+    const snap = { recording: true, pending_download: false };
+    const ok = await exportRecordingBeforeNewSession({
+      snap,
+      send: async () => null,
+      downloadRecording: () => { throw new Error("should not trigger browser download"); },
+      confirmDialog: async () => { throw new Error("should not prompt on local disk save"); },
+      retainRecordings: true,
+    });
+    assert.equal(ok, true);
+    assert.equal(snap.recording, false);
+    assert.equal(snap.pending_download, false);
+  }
 });

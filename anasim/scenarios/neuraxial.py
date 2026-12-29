@@ -23,6 +23,7 @@ from .base import (
     action_taken_in_case,
     create_observe_step,
     drug_given_since_event,
+    effective_assisted_ventilation,
     format_unmet_int,
     monitor_value,
     patient_stable,
@@ -54,6 +55,16 @@ def _vasoactive_given(engine) -> bool:
         "high_spinal",
         bolus_labels=("atropine", "glyco", "ephedrine", "epi", "nore", "vaso"),
         infusion_labels=("nore", "epi", "vaso"),
+        min_bolus_amounts={
+            "atropine": 0.1,
+            "glyco": 0.1,
+            "ephedrine": 2.5,
+            "epi": 1.0,
+            "nore": 1.0,
+            "vaso": 0.2,
+        },
+        min_infusion_amounts={"nore": 0.5, "epi": 0.5, "vaso": 0.005},
+        min_active_rates={"nore": 1.0, "epi": 1.0, "vaso": 0.01},
     )
 
 
@@ -73,8 +84,7 @@ def _airway_supported(engine) -> bool:
     s = engine.state
     return (
         s.airway_mode in (AirwayType.ETT, AirwayType.SGA, AirwayType.FONA)
-        and not s.esophageal_intubation
-        and assisted_positive_pressure(engine)
+        and effective_assisted_ventilation(engine)
     )
 
 
@@ -155,13 +165,21 @@ def create_high_spinal() -> Scenario:
         return not missing, "; ".join(missing)
 
     def check_airway(engine) -> tuple[bool, str]:
-        met = _airway_supported(engine)
-        return met, "" if met else "Secure airway (Tracheal tube preferred, or rescue SGA) and start ventilation"
+        if _airway_supported(engine):
+            return True, ""
+        s = engine.state
+        if (
+            s.airway_mode in (AirwayType.ETT, AirwayType.SGA, AirwayType.FONA)
+            and not s.esophageal_intubation
+            and assisted_positive_pressure(engine)
+        ):
+            return False, "Deliver effective assisted breaths through the secured airway"
+        return False, "Secure airway (Tracheal tube preferred, or rescue SGA) and start ventilation"
 
     def check_stable(engine) -> tuple[bool, str]:
-        if not _airway_supported(engine):
-            return False, "Maintain controlled ventilation"
         missing = []
+        if not _airway_supported(engine):
+            missing.append("Maintain controlled ventilation")
         map_ok, map_msg = require_map_at_least(65.0)(engine)
         if not map_ok:
             missing.append(map_msg)

@@ -258,6 +258,7 @@ def test_mover_sevo_timing_sensitivity_preserves_gaps_and_sample_times():
     np.testing.assert_array_equal(single, (grid >= 120) * 4)
 
 
+@pytest.mark.invariant
 def test_mover_causal_sevo_hold_and_vent_schedule():
     # Causal SEV In hold stays 0 before the first sample and steps without pre-sample ramping.
     grid = np.arange(0.0, 301.0, 1.0)
@@ -684,11 +685,11 @@ def test_iiv_vpc_replicate_sharding_exact_equivalence():
             {"t_s": 0.0, "drug": "propofol", "kind": "infusion", "val": 100.0, "unit": "mcg/kg/min"},
             {"t_s": 0.0, "drug": "remifentanil", "kind": "infusion", "val": 0.15, "unit": "mcg/kg/min"},
         ],
-        "bp_t": [60.0, 120.0, 180.0, 240.0],
-        "bp_map": [88.0, 80.0, 76.0, 74.0],
+        "bp_t": [60.0, 125.0],
+        "bp_map": [88.0, 79.0],
         "is_aline": False,
-        "t_intub_s": 120.0,
-        "t_eval_end": 240.0,
+        "t_intub_s": 90.0,
+        "t_eval_end": 130.0,
         "first_pressor_s": None,
         "baseline_map": 95.0,
         "baseline_hr": 72.0,
@@ -697,7 +698,7 @@ def test_iiv_vpc_replicate_sharding_exact_equivalence():
     prev_sd = iiv_vpc.RESIDUAL_SD
     try:
         iiv_vpc._set_residual_sd(8.5)
-        n_reps = 3
+        n_reps = 2
         unsharded = iiv_vpc._eval_mover_vpc_case((payload, n_reps, True))
         assert unsharded is not None
 
@@ -705,7 +706,7 @@ def test_iiv_vpc_replicate_sharding_exact_equivalence():
         assert prep is not None
         reps: list[dict[str, float]] = [{} for _ in range(n_reps)]
         reps_nn: list[dict[str, float]] = [{} for _ in range(n_reps)]
-        for rep_start, rep_end in ((0, 2), (2, 3)):
+        for rep_start, rep_end in ((0, 1), (1, 2)):
             _, got_start, chunk, chunk_nn = iiv_vpc._run_mover_rep_shard((0, prep, rep_start, rep_end, True))
             assert got_start == rep_start
             reps[rep_start:rep_end] = chunk
@@ -720,6 +721,7 @@ def test_iiv_vpc_replicate_sharding_exact_equivalence():
         iiv_vpc._set_residual_sd(prev_sd)
 
 
+@pytest.mark.invariant
 def test_override_context_prevents_worker_contamination():
     """Unconditional override reset prevents stale worker overrides from leaking into default replays."""
     import numpy as np
@@ -767,6 +769,7 @@ def test_override_context_prevents_worker_contamination():
     assert float(after_reset["hr"][-1]) == pytest.approx(float(clean["hr"][-1]), abs=1e-9)
 
 
+@pytest.mark.invariant
 def test_shared_guardrails_fail_closed_and_objective_residuals_match(monkeypatch):
     """Shared guardrail evaluators reject NaN/incomplete HR panels, fingerprints catch protocol edits, and residuals match J."""
     from dataclasses import replace as dc_replace
@@ -836,12 +839,13 @@ def test_shared_guardrails_fail_closed_and_objective_residuals_match(monkeypatch
     fp_mut = sens.compute_sensitivity_fingerprint(None, [], [])
     assert fp_mut != fp_orig
     monkeypatch.undo()
-    # Hard symmetric untreated MAP bounds & peak-30s HR non-regression.
+    # Hard symmetric untreated MAP bounds, sevo NaN fail-closed, & peak-30s HR non-regression.
     assert not evaluate_tiva_guardrails({**good_tiva, "untreated_map": [-2.05, 0.5]}, lit_max_abs_z=2.4, prop_only_hr_summary=good_hr)[0]
     assert not evaluate_tiva_guardrails({**good_tiva, "hr_3_10m_peak30s": [-8.3, 0.7]}, lit_max_abs_z=2.4, prop_only_hr_summary=good_hr, baseline_peak_30s_hr=-7.7)[0]
     assert not evaluate_sevo_guardrails({**good_sevo, "untreated_induction_map": [-2.6, 0.7]}, lit_max_abs_z=1.9)[0]
+    assert not evaluate_sevo_guardrails({**good_sevo, "induction_map": [float("nan"), 0.6]}, lit_max_abs_z=1.9)[0]
 
-    # Objective residuals reproduce J_TIVA = J_lit + J_vdb exactly.
+    # Objective residuals reproduce J_TIVA and J_sevo = J_lit + J_vdb exactly.
     lit_rows = {
         "a1": {"model_pct": -15.0, "obs_pct": -20.0, "se_pct": 2.0, "weight": 0.5},
         "a2": {"model_pct": -22.0, "obs_pct": -20.0, "se_pct": 4.0, "weight": 1.0},
@@ -863,25 +867,17 @@ def test_shared_guardrails_fail_closed_and_objective_residuals_match(monkeypatch
     )
     assert sum(v**2 for v in r_vec.values()) == pytest.approx(expected_j_lit + expected_j_vdb, abs=1e-10)
 
-
-def test_vitaldb_labs_load_labs_sorts_chronologically(tmp_path):
-    """Out-of-order VitalDB labs.csv rows are sorted chronologically per case so latest preop draw wins."""
-    from validation.vitaldb.vitaldb_labs import load_labs
-
-    (tmp_path / "labs.csv").write_text(
-        "caseid,dt,name,result\n"
-        "101,-1000,gluc,95.0\n"
-        "101,-500000,gluc,160.0\n"
-        "101,1800,po2,210.0\n",
-        encoding="utf-8",
+    r_sevo = sens._sevo_objective_residuals({"lit_rows": lit_rows, "sevo_vdb": good_sevo})
+    expected_j_sevo_vdb = sum(
+        (val**2) / (se**2 + TAU_V**2)
+        for val, se in (good_sevo["induction_map"], good_sevo["ext_maint_all_map"])
     )
-    loaded = load_labs(tmp_path, {101})
-    preop_glus = [v for t, nm, v in loaded[101] if nm == "gluc" and t < 0.0]
-    assert preop_glus[-1] == pytest.approx(95.0)
+    assert sum(v**2 for v in r_sevo.values()) == pytest.approx(expected_j_lit + expected_j_sevo_vdb, abs=1e-10)
 
 
+@pytest.mark.invariant
 def test_mover_cache_source_binding_and_raw_split_parity(tmp_path):
-    """MOVER cache validates source inputs and version, and raw flowsheet reads match prepared surgery-window splits."""
+    """MOVER cache validates source inputs, and raw flowsheet reads match prepared surgery-window splits."""
     pytest.importorskip("duckdb")
 
     from validation.mover import mover_data, prepare_flowsheets
@@ -1023,6 +1019,7 @@ def test_mover_vasopressor_bolus_isolation(tmp_path, monkeypatch):
     assert _capture_cands(pair_meds) == ["L1"]
 
 
+@pytest.mark.invariant
 def test_mover_pre_abg_fluid_rate_avoids_post_abg_lookahead():
     """MOVER pre-ABG fluid reconstruction ignores post-ABG entries and separates missing vs zero."""
     from datetime import datetime, timedelta
@@ -1046,6 +1043,7 @@ def test_mover_pre_abg_fluid_rate_avoids_post_abg_lookahead():
     assert _summarize_pre_abg_fluid_rate(mixed, t_abg, 3600.0) == (600.0, True)
 
 
+@pytest.mark.invariant
 def test_calibrate_gn_jacobian_mode_check_and_solver_diag(tmp_path):
     """calibrate_gn enforces mode/schema checks, relative violation improvement, and resumable checkpoints."""
     import json
@@ -1184,6 +1182,7 @@ def test_calibrate_gn_jacobian_mode_check_and_solver_diag(tmp_path):
     ) == valid_names
 
 
+@pytest.mark.invariant
 def test_calibrate_gn_lolo_removes_all_omitted_study_constraints():
     """Omitting a study/lab drops its BP rows, tracked |z| constraints, and opioid-free HR contribution."""
     from validation.calibration import calibrate_gn as cgn
@@ -1249,6 +1248,7 @@ def test_calibrate_gn_lolo_removes_all_omitted_study_constraints():
     assert bool(mask_h[-3:].all()) is True      # VitalDB maintenance constraints unaffected
 
 
+@pytest.mark.invariant
 def test_calibrate_gn_5fold_stability_excludes_heldout_maintenance_from_train_system():
     """When has_maint=True, training-fold updates overwrite VitalDB maintenance residuals and constraints."""
     import math

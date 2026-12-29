@@ -29,6 +29,7 @@ from .base import (
     action_taken_in_case,
     create_observe_step,
     drug_given_since_event,
+    effective_assisted_ventilation,
     effective_sao2,
     equilibrate_maintenance_fio2,
     equilibrate_routine_fio2,
@@ -145,6 +146,8 @@ def _ventilated_airway(engine) -> tuple[bool, str]:
         return False, "Maintain a patent airway (ETT, SGA, or eFONA)"
     if not assisted_positive_pressure(engine):
         return False, "Maintain ventilation"
+    if not effective_assisted_ventilation(engine):
+        return False, "Deliver effective ventilation (check airway patency and breath delivery)"
     return True, ""
 
 
@@ -162,6 +165,25 @@ def _pressor_used(engine, event_name: str) -> bool:
         event_name,
         bolus_labels=("nore", "epi", "phenyl", "ephedrine", "vaso"),
         infusion_labels=("nore", "epi", "phenyl", "vaso"),
+        min_bolus_amounts={
+            "nore": 1.0,
+            "epi": 1.0,
+            "phenyl": 20.0,
+            "ephedrine": 2.5,
+            "vaso": 0.2,
+        },
+        min_infusion_amounts={
+            "nore": 0.5,
+            "epi": 0.5,
+            "phenyl": 15.0,
+            "vaso": 0.005,
+        },
+        min_active_rates={
+            "nore": 1.0,
+            "epi": 1.0,
+            "phenyl": 10.0,
+            "vaso": 0.01,
+        },
     )
 
 
@@ -528,12 +550,18 @@ def create_venous_air_embolism() -> Scenario:
 
 
 def _pe_anticoagulated(engine) -> bool:
-    return drug_given_since_event(
+    if not action_taken_in_case(engine, ACTION_EVENT_START, "pulmonary_embolism"):
+        return False
+    min_heparin_u = max(1000.0, 25.0 * engine.patient.weight)
+    if drug_given_since_event(
         engine,
         "pulmonary_embolism",
         bolus_labels=("heparin",),
         infusion_labels=("heparin",),
-    )
+        min_total_amounts={"heparin": min_heparin_u},
+    ):
+        return True
+    return engine.coagulation.state.act_s >= 180.0 or engine.state.heparin_u_ml >= 0.40
 
 
 def _pe_reperfused(engine) -> bool:
@@ -847,7 +875,7 @@ def create_olv_hypoxemia() -> Scenario:
         id="olv_hypoxemia",
         name="One-lung ventilation (OLV) hypoxemia",
         briefing=(
-            "Right thoracotomy in left lateral decubitus under high-MAC sevoflurane (~1.3 MAC) and remifentanil "
+            "Right thoracotomy in left lateral decubitus under high-MAC sevoflurane (~1.3 MAC) and fentanyl "
             "via a left-sided double-lumen tube (left lung dependent, FiO₂ 60%, PEEP 2 cmH₂O). "
             "Four minutes into one-lung ventilation, oxygenation is falling."
         ),
@@ -984,9 +1012,9 @@ def create_cardiac_tamponade() -> Scenario:
             engine._sync_tamponade_state()
             preroll_scenario(engine, 10.0, dt=0.5, settle_s=5.0)
 
-    def _first_drain_time(engine) -> float:
-        drains = engine.actions.since_case(ACTION_PERICARDIOCENTESIS, labels=_DRAIN_LABELS)
-        return drains[0].time if drains else math.inf
+    def _first_drain_info(engine) -> tuple[int, float]:
+        drains = engine.actions.since_case_indexed(ACTION_PERICARDIOCENTESIS, labels=_DRAIN_LABELS)
+        return (drains[0][0], drains[0][1].time) if drains else (len(engine.actions), math.inf)
 
     def _tamponade_drained(engine) -> bool:
         return engine.tamponade.drained and bool(
@@ -994,21 +1022,21 @@ def create_cardiac_tamponade() -> Scenario:
         )
 
     def _echo_confirmed(engine) -> bool:
-        drain_t = _first_drain_time(engine)
+        drain_idx, _ = _first_drain_info(engine)
         return any(
-            r.label.startswith("cardiac:")
-            and r.time <= drain_t + 1e-9
+            idx < drain_idx
+            and r.label.startswith("cardiac:")
             and "pericardial effusion" in r.label.lower()
-            for r in engine.actions.since_case(ACTION_EXAM)
+            for idx, r in engine.actions.since_case_indexed(ACTION_EXAM)
         )
 
     def _hemo_supported(engine) -> bool:
-        drain_t = _first_drain_time(engine)
+        drain_idx, drain_t = _first_drain_info(engine)
         now = engine.state.time
         cutoff = min(now, drain_t)
         fluids = [
-            r for r in engine.actions.since_case(ACTION_FLUID, labels=_BRIDGE_FLUIDS)
-            if r.time < cutoff - 1e-9
+            r for idx, r in engine.actions.since_case_indexed(ACTION_FLUID, labels=_BRIDGE_FLUIDS)
+            if idx < drain_idx and r.time < cutoff - 1e-9
         ]
         ordered_ml = sum(r.amount for r in fluids if r.amount > 0.0)
         pending_ml = sum(
@@ -1020,14 +1048,14 @@ def create_cardiac_tamponade() -> Scenario:
         fluid_delivered = ordered_ml >= 200.0 and (ordered_ml - pending_ml) > 1e-3
 
         bolus_given = any(
-            r.amount > 0.0 and r.time <= drain_t + 1e-9
-            for r in engine.actions.since_case(ACTION_DRUG_BOLUS, labels=_BRIDGE_DRUGS)
+            r.amount > 0.0 and idx < drain_idx
+            for idx, r in engine.actions.since_case_indexed(ACTION_DRUG_BOLUS, labels=_BRIDGE_DRUGS)
         )
         infusion_given = any(
             infusion_delivered(
                 tuple(
-                    r for r in engine.actions.since_case(ACTION_INFUSION_RATE, labels=(drug,))
-                    if r.time <= drain_t + 1e-9
+                    r for idx, r in engine.actions.since_case_indexed(ACTION_INFUSION_RATE, labels=(drug,))
+                    if idx < drain_idx
                 ),
                 cutoff,
                 1e-6,

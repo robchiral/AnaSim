@@ -1,5 +1,7 @@
 """Drug infusion and TCI controls for SimulationEngine."""
 
+from __future__ import annotations
+
 from typing import TYPE_CHECKING, cast
 
 from anasim.patient.domain import bounded_number, finite_number
@@ -119,6 +121,7 @@ class DrugControllerMixin:
             self.pump_pk[spec.key].update_hemodynamics(1.0, population_tci_reference_co(spec.key))
         self._activate_pk_key(spec.key)
         pk_model = self.prediction_model(spec.key)
+        was_manual = spec.key not in self.tci and self.infusion_rates.get(spec.key, 0.0) > 0.0
         if controller is None or controller.target_compartment != target_compartment:
             # Waveform-rate controller updates add cost without improving control.
             sampling_time = max(self.config.dt, 0.1)
@@ -135,8 +138,8 @@ class DrugControllerMixin:
         controller.sync_state_estimate(pk_model)
         controller.set_target(target)
         self._recompute_tci(spec.key)
-        if spec.key == "propofol":
-            self._note_last_propofol_exposure(target_ug_ml=target)
+        if was_manual:
+            self.actions.record(self.state.time, ACTION_INFUSION_RATE, label=spec.key, amount=0.0)
         self.actions.record(self.state.time, ACTION_TCI_TARGET, label=spec.key, amount=target)
         if getattr(self, "_initialized", True):
             monitor_core.refresh_instant_alarms(cast("SimulationEngine", self))
@@ -159,12 +162,18 @@ class DrugControllerMixin:
             raise _unavailable(spec, "target-controlled infusion")
         if not self.config.tci_enabled and spec.key not in self.tci:
             raise ValueError("TCI is disabled for this session")
-        if spec.key not in self.tci and self.infusion_rates.get(spec.key, 0.0) == 0.0:
+        was_tci = spec.key in self.tci
+        if not was_tci and self.infusion_rates.get(spec.key, 0.0) == 0.0:
             return
         self.tci.pop(spec.key, None)
         self._tci_accumulators.pop(spec.key, None)
         self.infusion_rates[spec.key] = 0.0
-        self.actions.record(self.state.time, ACTION_TCI_TARGET, label=spec.key)
+        self.actions.record(
+            self.state.time,
+            ACTION_TCI_TARGET if was_tci else ACTION_INFUSION_RATE,
+            label=spec.key,
+            amount=0.0,
+        )
         if getattr(self, "_initialized", True):
             monitor_core.refresh_instant_alarms(cast("SimulationEngine", self))
 
@@ -197,8 +206,10 @@ class DrugControllerMixin:
         if rate > 0.0 and spec.key in self.pump_pk:
             self._pump_needs_reset.add(spec.key)
         self.infusion_rates[spec.key] = internal_rate
-        if spec.key == "propofol" and rate > 0.0:
-            self._note_last_propofol_exposure(rate_mcg_kg_min=rate)
+        if rate > 0.0 and spec.key in ("roc", "succinylcholine"):
+            from .clinical_actions import note_nmba_administration
+
+            note_nmba_administration(cast("SimulationEngine", self))
         if rate > 0.0 or not was_tci:
             self.actions.record(self.state.time, ACTION_INFUSION_RATE, label=spec.key, amount=rate)
         if getattr(self, "_initialized", True):

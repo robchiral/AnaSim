@@ -295,10 +295,11 @@ def step_intravascular_volume(
             0.0,
             (model.fluids.initial_ecf_l - model.fluids.ecf_l) / max(1.0, model.fluids.initial_ecf_l),
         )
-        alb_now = model.fluids.plasma_albumin_g_l if model.fluids.active_plasma_l > 0.0 else 42.0
+        alb_now = model.effective_protein_albumin_g_l if model.fluids.active_plasma_l > 0.0 else 42.0
         eff_depl = max(vol_def, ecf_def)
         onc_brake = 1.0 - 0.25 * clamp01((alb_now - 43.0) / 8.0)
-        isf_ex_frac = max(0.0, (model.fluids.interstitial_l - initial_isf_l) / initial_isf_l)
+        sys_isf_l = model.systemic_interstitial_l
+        isf_ex_frac = max(0.0, (sys_isf_l - initial_isf_l) / initial_isf_l)
         vol_mod = (
             (1.0 - 0.65 * clamp01((eff_depl - 0.025) / 0.115))
             * onc_brake
@@ -421,17 +422,21 @@ def step_intravascular_volume(
     plasma_alb_g_l = (
         model.fluids.plasma_albumin_g_l if model.fluids.active_plasma_l > 0.0 else 42.0
     )
+    eff_alb_g_l = (
+        model.effective_protein_albumin_g_l if model.fluids.active_plasma_l > 0.0 else 42.0
+    )
     if (
         cfg.vol_clearance is None
         and inflam_leak_keep > 0.0
         and circulation > 0.0
         and (vol_deficit_ml > 50.0 or furo_active > 0.0)
     ):
-        interstitial_avail_ml = max(0.0, (model.fluids.interstitial_l - 6.0) * 1000.0)
-        isf_excess_ml = max(0.0, (model.fluids.interstitial_l - initial_isf_l) * 1000.0)
-        isf_frac = (model.fluids.interstitial_l - initial_isf_l) / initial_isf_l
+        sys_isf_l = model.systemic_interstitial_l
+        interstitial_avail_ml = max(0.0, (sys_isf_l - 6.0) * 1000.0)
+        isf_excess_ml = max(0.0, (sys_isf_l - initial_isf_l) * 1000.0)
+        isf_frac = (sys_isf_l - initial_isf_l) / initial_isf_l
         size_scale = model.fluids.lean_mass_kg / 70.0
-        alb_p = plasma_alb_g_l
+        alb_p = eff_alb_g_l
         hemo_rate_ml_min = 0.0
         starling_rate_2a = 0.0
         excess_isf_rate = 0.0
@@ -452,7 +457,7 @@ def step_intravascular_volume(
                 # Protein-free hemoconcentration raises plasma colloid osmotic pressure
                 # against steep non-linear interstitial compliance (Baylis and De Beer 1981;
                 # Perhonen 2001; Zdolsek 2012; Ogawa 2013; Aronson 2022; Noddeland 2025).
-                alb_i = model.fluids.interstitial_albumin_g / max(1e-6, model.fluids.interstitial_l)
+                alb_i = model.fluids.interstitial_albumin_g / max(1e-6, sys_isf_l)
                 d_cop_p = _cop_mmhg(alb_p) - _COP_P0_MMHG
                 d_cop_i = _cop_mmhg(alb_i) - _COP_I0_MMHG
                 d_pi = (
@@ -579,7 +584,7 @@ def step_intravascular_volume(
         pressure_target_ml, inward_target_ml = vasodil_refill_target_ml(
             model, map_prev, ga_gate_now, plasma_alb_g_l, vol_deficit_ml,
         )
-        interstitial_avail_ml = max(0.0, (model.fluids.interstitial_l - 6.0) * 1000.0)
+        interstitial_avail_ml = max(0.0, (model.systemic_interstitial_l - 6.0) * 1000.0)
         if inward_target_ml > model._vasodil_refill_ml:
             alpha_in = -math.expm1(
                 -sub_dt * circulation / max(1.0, cfg.vasodil_refill_tau_in_s)

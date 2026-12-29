@@ -1095,6 +1095,7 @@ def test_unopposed_neostigmine_m3_bronchospasm_and_bronchodilators(engine_factor
     alb = copy.deepcopy(unopposed)
     alb.give_albuterol(4.0)
     advance_time(alb, 240.0, dt=2.0, monitors=False)
+    advance_time(unopposed, 240.0, dt=2.0, monitors=False)
     assert alb.resp_mech.resistance < unopposed.resp_mech.resistance - 1.0
 
     mild = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
@@ -1154,9 +1155,10 @@ def test_albuterol_mdi_requires_patent_ventilated_airway(engine_factory, advance
 
 @pytest.mark.clinical
 def test_emergence_ett_bucking_and_remifentanil_lidocaine_suppression(engine_factory, advance_time):
-    """Lee 2011 / Minogue 2004 / Lee 2009a: emerging intubated patients develop ETT bucking
-    (airway resistance and sympathetic HR/MAP rise) suppressed by remifentanil, IV lidocaine,
-    or extubation, while un-anesthetized awake ETT setup does not trigger bucking."""
+    """Topical lidocaine (Minogue 2004), IV lidocaine (Lee 2011), and remifentanil (Lee 2009a,
+    2011): emerging intubated patients develop ETT bucking (airway resistance and sympathetic
+    HR/MAP rise) suppressed by remifentanil, IV lidocaine, or extubation, while un-anesthetized
+    awake ETT setup does not trigger bucking."""
     awake_setup = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     awake_setup.set_airway_mode("ETT")
     awake_setup.set_vent_power(True)
@@ -1192,10 +1194,10 @@ def test_emergence_ett_bucking_and_remifentanil_lidocaine_suppression(engine_fac
     assert base.resp_mech.resistance < r_before_extub - 5.0
 
 
-@pytest.mark.clinical
+@pytest.mark.invariant
 def test_opioid_free_propofol_maintenance_does_not_spuriously_buck(engine_factory, advance_time):
-    """Robinson 1997 (125 mcg/kg/min opioid-free propofol): surgical maintenance stays free of
-    Stage II emergence bucking while BIS remains in the surgical range."""
+    """Surgical-depth opioid-free propofol maintenance (Sato 2005 protocol: 2.5 mg/kg +
+    125 mcg/kg/min) stays free of Stage II emergence bucking while BIS remains in the surgical range."""
     maint = engine_factory(
         age=22.0,
         weight=74.0,
@@ -1213,7 +1215,7 @@ def test_opioid_free_propofol_maintenance_does_not_spuriously_buck(engine_factor
     maint.set_airway_mode("ETT")
     maint.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
     maint.set_vent_power(True)
-    advance_time(maint, 1170.0, dt=2.0, monitors=False)
+    advance_time(maint, 1170.0, dt=5.0, monitors=False)
     assert maint.state.bis < 58.0
     assert maint._ett_bucking == 0.0
 
@@ -1286,8 +1288,9 @@ def test_right_mainstem_migration_under_pneumoperitoneum_trendelenburg_and_repos
 @pytest.mark.clinical
 def test_olv_cpap_peep_ucurve_and_volatile_vs_tiva_hpv(engine_factory, advance_time):
     """OLV reflects lateral gravity (left vs right thoracotomy), volatile vs propofol TIVA HPV
-    inhibition (Schorer 2023; Cho 2017), dependent PEEP U-curve (Michelet 2005; Domino and Pinsky 1990),
-    and non-dependent O2 CPAP with reinflation advantage (Alfery 1981; Kim 2012b)."""
+    inhibition (Schorer 2023; desflurane in Cho 2017, applied to sevoflurane), dependent PEEP
+    U-curve (Michelet 2005; canine Domino and Pinsky 1990), and non-dependent O2 CPAP with
+    reinflation advantage (canine Alfery 1981; Kim 2012b)."""
     sevo = engine_factory(
         age=60, weight=75.0, height=175.0, sex="male", position="left_lateral",
         config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=1),
@@ -1401,12 +1404,17 @@ def test_one_lung_dt_invariance_extubation_and_teardown(engine_factory, advance_
     ards.start_right_mainstem_intubation()
     assert ards.aeration.shunt_fraction >= shunt_pre - 1e-6
 
-    # Extubation clears lung isolation, closing pressure, and restores full two-lung ventilated fraction.
+    # Extubation clears lung isolation and closing pressure while preserving residual collapse
+    # until ventilation re-expands the previously excluded lung.
     coarse.set_airway_mode("Mask")
     assert not coarse.one_lung.is_active
     assert coarse.state.lung_isolation_mode == "none"
-    assert coarse.aeration.one_lung_ventilated_fraction == 1.0
     assert coarse.aeration.closing_pressure_add == 0.0
+    assert coarse.aeration.one_lung_ventilated_fraction < 1.0
+    coarse.set_mask_seal(1.0)
+    coarse.set_vent_power(True)
+    advance_time(coarse, 45.0, dt=1.0, monitors=False)
+    assert coarse.aeration.one_lung_ventilated_fraction > 0.95
 
     # stop_events tears down right mainstem / OLV cleanly.
     fine.stop_events()
@@ -1605,14 +1613,12 @@ def test_one_lung_seeding_side_switch_blocker_o2_supply_and_ptx_overlap(engine_f
 
 
 @pytest.mark.clinical
-def test_anaphylaxis_laryngeal_edema_olv_cpap_washout_and_direct_esophageal_reset(
+def test_anaphylaxis_laryngeal_edema_responds_to_epinephrine_and_is_bypassed_by_ett(
     engine_factory, advance_time,
 ):
-    """NAP6 (Harper 2018) / Ma 2025 epinephrine-responsive supraglottic/laryngeal edema in severe
-    anaphylaxis (bypassed by ETT), OLV O2-CPAP N2/N2O washout,
-    and direct attempt_intubation esophageal depth reset."""
-    # 1. Anaphylaxis laryngeal edema activates only for severe anaphylaxis (>= 0.50), responds to
-    #    epinephrine, stays modest (<= 0.34), and is bypassed by a tracheal ETT.
+    """NAP6 (Harper 2018) / Ma 2025: epinephrine-responsive supraglottic/laryngeal edema
+    activates in severe anaphylaxis (>=0.50), stays bounded, combines with airway trauma,
+    and is bypassed by a tracheal ETT."""
     from anasim.physiology.airway_crisis import AirwayCrisisModel
 
     ac_mild = AirwayCrisisModel()
@@ -1649,9 +1655,15 @@ def test_anaphylaxis_laryngeal_edema_olv_cpap_washout_and_direct_esophageal_rese
     ac_comb.anaphylaxis_edema = 0.20
     assert ac_comb.evaluate_intubation("vl").placed is False
 
-    # 2. OLV O2-CPAP washes out trapped N2/N2O in the non-dependent lung and scales continuously with O2 supply.
+
+@pytest.mark.invariant
+def test_olv_cpap_washout_continuity_reopening_and_hpv_invariants(engine_factory, advance_time):
+    """OLV CPAP washes out trapped N2/N2O, scales linearly with degraded O2 supply, avoids a
+    3->4 cmH2O cliff without reinflation, preserves volatile p_alv at COPD OLV onset, reopens
+    shunt/PVR smoothly on OLV->TLV return, and passes non_volatile_hpv_keep without distortion."""
     from anasim.physiology.one_lung import OneLungModel
 
+    # 1. OLV O2-CPAP washes out trapped N2/N2O and scales continuously with O2 delivery.
     ol = OneLungModel()
     ol.set_ett_in_trachea(True)
     ol.seed_ventilated_gases(200.0, 0.30, 0.40)
@@ -1678,7 +1690,78 @@ def test_anaphylaxis_laryngeal_edema_olv_cpap_washout_and_direct_esophageal_rese
     advance_time(o2_eng, 2.0, dt=0.5, monitors=False)
     assert o2_eng.circuit.gas_supply.o2.last_flow_l_min == pytest.approx(3.0, abs=0.15)
 
-    # 3. Direct attempt_intubation() resets esophageal tube depth cleanly on re-intubation.
+    # 2. COPD OLV start preserves volatile p_alv without FRC-rebase mass fabrication.
+    copd_vol = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=0.5, rng_seed=43),
+        start=True, copd_severity=0.8,
+    )
+    advance_time(copd_vol, 20.0, dt=0.5, monitors=False)
+    sevo_pre = copd_vol.pk_sevo.state.p_alv
+    copd_vol.set_lung_isolation("dlt_left", isolated_lung="right")
+    advance_time(copd_vol, 0.5, dt=0.5, monitors=False)
+    assert copd_vol.pk_sevo.state.p_alv == pytest.approx(sevo_pre, rel=0.05)
+
+    # 3. OLV CPAP 3->4->5 is continuous without reinflation; reinflation unlocks recruitment.
+    def _run_cpap(cpap_val: float, reinflate: bool = False) -> float:
+        ol_c = OneLungModel()
+        ol_c.set_ett_in_trachea(True)
+        ol_c.set_lung_isolation("dlt_left", isolated_lung="right")
+        for _ in range(180):
+            ol_c.step(10.0, position="left_lateral", p_alv_o2_mmhg=500.0)
+        if reinflate:
+            ol_c.reinflate_nondependent_lung()
+        ol_c.set_nondependent_cpap(cpap_val)
+        for _ in range(60):
+            ol_c.step(5.0, position="left_lateral", p_alv_o2_mmhg=500.0)
+        return ol_c.nondep_open_fraction
+
+    open3, open4, open5, open5_re = _run_cpap(3.0), _run_cpap(4.0), _run_cpap(5.0), _run_cpap(5.0, True)
+    assert abs(open4 - open3) < 0.05 and open5 < 0.35 and open5_re > 0.75
+
+    # 4. OLV->TLV resumption reopens shunt and PVR smoothly rather than snapping on tick 0.
+    ol_tlv = OneLungModel()
+    ol_tlv.set_ett_in_trachea(True)
+    ol_tlv.set_lung_isolation("dlt_left", isolated_lung="right")
+    for _ in range(180):
+        ol_tlv.step(10.0, position="left_lateral", p_alv_o2_mmhg=500.0)
+    ol_tlv.set_lung_isolation("none")
+    ol_tlv.step(0.1, position="left_lateral", p_alv_o2_mmhg=500.0)
+    assert ol_tlv.olv_shunt_fraction > 0.10 and ol_tlv.pvr_factor > 1.20
+    for _ in range(120):
+        ol_tlv.step(5.0, position="left_lateral", p_alv_o2_mmhg=500.0)
+    assert ol_tlv.olv_shunt_fraction < 0.01 and ol_tlv.ventilated_lung_fraction > 0.99
+
+    # 5. Passing non_volatile_hpv_keep directly preserves vasodilator HPV inhibition under high MAC.
+    ol_sevo = OneLungModel()
+    ol_sevo_ntg = OneLungModel()
+    for ol_h in (ol_sevo, ol_sevo_ntg):
+        ol_h.set_ett_in_trachea(True)
+        ol_h.set_lung_isolation("dlt_left", isolated_lung="right")
+    for _ in range(300):
+        ol_sevo.step(2.0, hpv_keep_factor=0.40, non_volatile_hpv_keep=1.0, mac_sevo=2.5)
+        ol_sevo_ntg.step(2.0, hpv_keep_factor=0.25, non_volatile_hpv_keep=0.35, mac_sevo=2.5)
+    assert ol_sevo_ntg.nonvent_perfusion_fraction > ol_sevo.nonvent_perfusion_fraction + 0.04
+    assert ol_sevo_ntg.olv_shunt_fraction > ol_sevo.olv_shunt_fraction + 0.04
+
+
+@pytest.mark.invariant
+def test_esophageal_apl_pressurization_and_direct_intubation_depth_reset(engine_factory, advance_time):
+    """Esophageal manual APL pressurization stays continuous at FGF 0 -> 1e-6 L/min, and direct
+    attempt_intubation() resets esophageal tube depth cleanly on re-intubation."""
+    e0 = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=63), start=True)
+    e0.set_esophageal_intubation(True)
+    e0.set_vent_power(False)
+    e0.set_apl_valve(20.0)
+    e1 = copy.deepcopy(e0)
+    e0.set_fgf(0.0, 0.0, 0.0)
+    e1.set_fgf(1e-6, 0.0, 0.0)
+    advance_time(e0, 5.0, dt=0.5, monitors=False)
+    advance_time(e1, 5.0, dt=0.5, monitors=False)
+    assert abs(e1.state.paw - e0.state.paw) < 0.05
+    e1.set_fgf(2.0, 0.0, 0.0)
+    advance_time(e1, 5.0, dt=0.5, monitors=False)
+    assert e1.state.paw > 5.0
+
     eso = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=43), start=True)
     eso.set_ett_depth(27.5)
     eso.set_esophageal_intubation(True)
@@ -1687,7 +1770,7 @@ def test_anaphylaxis_laryngeal_edema_olv_cpap_washout_and_direct_esophageal_rese
     assert eso.one_lung.ett_depth_cm == pytest.approx(eso.one_lung.optimal_ett_depth_cm)
 
 
-@pytest.mark.clinical
+@pytest.mark.invariant
 def test_right_bronchial_blocker_migration_malposition_and_withdrawal(engine_factory, advance_time):
     """Cephalad carina migration (Trendelenburg + pneumoperitoneum) past an initially tracheal ETT
     with an inflated right bronchial blocker causes explicit blocker malposition: impaired
@@ -1727,3 +1810,106 @@ def test_right_bronchial_blocker_migration_malposition_and_withdrawal(engine_fac
     assert eng.one_lung.ett_tip_to_carina_cm > 2.0
     assert eng.one_lung.blocker_malposition == 0.0
     assert eng.one_lung.isolation_strength == 1.0
+
+
+@pytest.mark.invariant
+def test_olv_residual_collapse_persists_during_apnea_and_paused_extubation(engine_factory, advance_time):
+    """After OLV collapse, turning off ventilation (VA=0) or extubating while paused does not
+    spontaneously re-expand the collapsed lung until breaths are actually delivered."""
+    eng = engine_factory(
+        position="left_lateral",
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=0.5, rng_seed=46),
+        start=True,
+    )
+    eng.set_lung_isolation("dlt_left", isolated_lung="right")
+    advance_time(eng, 360.0, dt=1.0, monitors=False)
+    collapsed_open = eng.one_lung._sides["right"].open_fraction
+    collapsed_shunt = eng.one_lung.olv_shunt_fraction
+    collapsed_vol = eng.resp.gas_volume_l
+    assert collapsed_open < 0.35 and collapsed_shunt > 0.10
+
+    # Release isolation while apneic: lung must remain collapsed during 30 s of VA=0 apnea.
+    apneic = copy.deepcopy(eng)
+    apneic.set_vent_power(False)
+    apneic.set_lung_isolation("none")
+    advance_time(apneic, 30.0, dt=0.5, monitors=False)
+    assert apneic.state.va == 0.0
+    assert apneic.one_lung._sides["right"].open_fraction == pytest.approx(collapsed_open, abs=0.02)
+    assert apneic.one_lung.olv_shunt_fraction > 0.10
+
+    # Paused extubation clears isolation geometry without snapping collapsed alveoli back to full FRC.
+    ext = copy.deepcopy(eng)
+    ext.stop()
+    ext.set_airway_mode("Mask")
+    assert not ext.one_lung.is_active
+    assert ext.one_lung._sides["right"].open_fraction == pytest.approx(collapsed_open, abs=1e-6)
+    assert ext.one_lung.olv_shunt_fraction > 0.10
+    assert ext.resp.gas_volume_l < 1.70
+    assert ext.resp.gas_volume_l < collapsed_vol + 0.35
+
+    # Restoring ventilation re-expands the previously collapsed lung smoothly.
+    vented = copy.deepcopy(eng)
+    vented.set_lung_isolation("none")
+    advance_time(vented, 30.0, dt=0.5, monitors=False)
+    assert vented.one_lung._sides["right"].open_fraction > 0.90
+
+
+@pytest.mark.invariant
+def test_releasing_right_olv_with_ipsilateral_pneumothorax_avoids_double_counting(engine_factory, advance_time):
+    """Releasing right-lung isolation or extubating with a right pneumothorax preserves continuous
+    lung gas volume, shunt, and unaffected left-lung aeration without double-counting right collapse,
+    and right-lung re-expansion remains limited until pleural decompression."""
+    eng = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=0.5, rng_seed=47),
+        start=True,
+    )
+    eng.set_lung_isolation("dlt_left", isolated_lung="right")
+    eng.start_pneumothorax(severity=0.2, initial_volume_l=1.8)
+    eng.pneumothorax.active = False  # Hold 1.8 L closed pleural volume to isolate release continuity.
+    advance_time(eng, 360.0, dt=0.5, monitors=False)
+
+    gas_before = eng.resp.gas_volume_l
+    shunt_before = eng.aeration.shunt_fraction
+    aer_before = eng.aeration.aerated
+    vent_frac_before = eng.aeration.one_lung_ventilated_fraction
+    right_open_before = eng.one_lung._sides["right"].open_fraction
+    assert right_open_before < 0.35
+    assert vent_frac_before == pytest.approx(0.45, abs=1e-6)
+
+    # 1. Releasing right isolation while 1.8 L right PTX remains must not drop gas volume or spike shunt.
+    rel = copy.deepcopy(eng)
+    assert rel.reinflate_nondependent_lung() is False
+    rel.set_lung_isolation("dlt_left", isolated_lung="none")
+    combined_rel = (1.0 - rel.aeration.pleural_collapse) * rel.aeration.one_lung_ventilated_fraction
+    assert combined_rel >= 0.45 - 1e-6
+    assert rel.aeration.aerated >= aer_before - 1e-6
+    assert rel.resp.gas_volume_l >= gas_before - 0.02
+    assert rel.aeration.shunt_fraction <= shunt_before + 0.02
+
+    # 2. Paused extubation also preserves continuous aeration and shunt without double-counting.
+    ext = copy.deepcopy(eng)
+    ext.stop()
+    ext.set_airway_mode("Mask")
+    combined_ext = (1.0 - ext.aeration.pleural_collapse) * ext.aeration.one_lung_ventilated_fraction
+    assert combined_ext >= 0.45 - 1e-6
+    assert ext.resp.gas_volume_l >= gas_before - 0.02
+    assert ext.aeration.shunt_fraction <= shunt_before + 0.02
+
+    # 3. Left OLV with partial right PTX strictly increases shunt rather than inverting via ventilated O2 pool.
+    left_ptx = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=0.5, rng_seed=48),
+        start=True,
+    )
+    left_ptx.start_pneumothorax(severity=0.2, initial_volume_l=0.45)
+    left_ptx.pneumothorax.active = False
+    pure_ptx_shunt = left_ptx.aeration.shunt_fraction
+    left_ptx.set_lung_isolation("dlt_left", isolated_lung="left")
+    assert left_ptx.aeration.shunt_fraction >= pure_ptx_shunt
+
+    # 4. Ventilating behind unvented tension PTX does not re-expand the collapsed right lung until decompressed.
+    advance_time(rel, 30.0, dt=0.5, monitors=False)
+    assert rel.one_lung._sides["right"].open_fraction == pytest.approx(right_open_before, abs=0.02)
+    rel.decompress_pneumothorax()
+    advance_time(rel, 45.0, dt=0.5, monitors=False)
+    assert rel.one_lung._sides["right"].open_fraction > 0.85
+    assert (1.0 - rel.aeration.pleural_collapse) * rel.aeration.one_lung_ventilated_fraction > 0.90

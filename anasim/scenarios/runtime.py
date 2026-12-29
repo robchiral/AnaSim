@@ -111,6 +111,7 @@ SAFETY_REVIEW = {
     "sugammadex_dose_low": "Match sugammadex dose to block depth: use 4 mg/kg for deep block (TOF count < 2) and 2 mg/kg once TOF count ≥ 2.",
     "sugammadex_dose_high": "Match sugammadex dose to block depth: moderate block (TOF count ≥ 2) requires 2 mg/kg rather than urgent-reversal dosing.",
     "neuraxial_coagulopathy": "Confirm hemostasis and guideline-recommended anticoagulant hold intervals before neuraxial needle placement or catheter removal.",
+    "heparin_after_neuraxial": "Wait at least 1 hour after neuraxial needle placement or catheter removal before giving IV heparin, and avoid full CPB heparinization with an active neuraxial catheter.",
     "furosemide_in_hypokalemia": "Check and replete low serum potassium before giving a loop diuretic.",
     "furosemide_in_hypovolemia": "Assess intravascular volume and perfusion before giving furosemide during hypotension or hypovolemia.",
     "furosemide_ototoxicity_dose": "Avoid rapid high-dose IV furosemide boluses (≥160 mg) to reduce reversible or permanent ototoxicity risk.",

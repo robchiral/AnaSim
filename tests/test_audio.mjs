@@ -364,7 +364,7 @@ test("alarm pulses carry harmonics and can be acknowledged with sound off", asyn
   assert.equal(waves, 1, "the harmonic table is built once");
 });
 
-test("semantic alarm escalations break active silence", async (t) => {
+test("semantic alarm escalations break active silence and synthesized O2 disconnect sounds high priority", async (t) => {
   const { audio, notes, advance, snap } = setup(t);
   await audio.setEnabled(true);
 
@@ -393,6 +393,15 @@ test("semantic alarm escalations break active silence", async (t) => {
   audio.update(snap(1.5, { alarms: { O2Supply: "low", O2Pipeline: "low" }, controls: o2Disc }));
   assert.equal(audio.banner.dataset.silenced, "false");
   assert.equal(notes("alarm").length, afterO2Low + 10);
+
+  // Synthesized O2 supply disconnect (controls.o2_connected=false without explicit O2Supply alarm) sounds high priority.
+  audio.resetSession(0.05);
+  await audio.setEnabled(true);
+  const beforeSynth = notes("alarm").length;
+  audio.update(snap(3.0, { alarms: {}, controls: { o2_connected: false } }));
+  assert.equal(audio.alarmsShowing(), true);
+  assert.equal(audio.silence.hidden, false);
+  assert.equal(notes("alarm").length, beforeSynth + 10);
 });
 
 test("muted paused silence clears on timer expiry", async (t) => {
@@ -424,16 +433,6 @@ test("muted paused silence clears on timer expiry", async (t) => {
   }
   assert.equal(audio.banner.dataset.silenced, "false");
   assert.equal(audio.silencedAlarms.size, 0);
-});
-
-test("synthesized O2 supply disconnect sounds high priority", async (t) => {
-  const { audio, notes, snap } = setup(t);
-  await audio.setEnabled(true);
-  const beforeSynth = notes("alarm").length;
-  audio.update(snap(3.0, { alarms: {}, controls: { o2_connected: false } }));
-  assert.equal(audio.alarmsShowing(), true);
-  assert.equal(audio.silence.hidden, false);
-  assert.equal(notes("alarm").length, beforeSynth + 10);
 });
 
 test("suppressed child alarms do not break an active 2-minute silence", async (t) => {

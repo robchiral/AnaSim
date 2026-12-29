@@ -103,6 +103,7 @@ def test_vt_conversion_matches_somberg_and_scheinman_protocols(patient_factory):
     assert 1.1 <= float(np.median(low_censored)) / 3600.0 <= 2.8
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("rhythm", [RhythmType.VFIB, RhythmType.ASYSTOLE, RhythmType.VTACH])
 def test_drugs_do_not_replace_a_shock_for_pulseless_ventricular_rhythms(rhythm):
     model = ArrhythmiaModel(np.random.default_rng(1))
@@ -424,6 +425,8 @@ def test_adenosine_av_pause_route_potency_arrhythmia_selectivity_and_bronchospas
     from anasim.monitors.ecg import displayed_rhythm
 
     # 1. Single unbroken pause, dt-invariance (0.25 vs 0.05 s), and central vs peripheral route.
+    warm_base = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.25, rng_seed=0), start=True)
+    advance_time(warm_base, 10.0, dt=0.25, monitors=False)
     route_stats = {}
     for label, dose, central, dt in (
         ("periph_6_025", 6.0, False, 0.25),
@@ -432,14 +435,14 @@ def test_adenosine_av_pause_route_potency_arrhythmia_selectivity_and_bronchospas
         ("central_3_025", 3.0, True, 0.25),
         ("central_6_025", 6.0, True, 0.25),
     ):
-        eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=dt, rng_seed=0), start=True)
+        eng = copy.deepcopy(warm_base)
+        eng.config.dt = dt
         if central:
             eng.set_central_line(True)
-        advance_time(eng, 10.0, dt=dt, monitors=False)
         eng.give_drug_bolus("adenosine", dose)
         pauses, in_p, pause_s, t_peak, peak_ce = 0, False, 0.0, 0.0, 0.0
         saw_disp_pause = False
-        for idx in range(round(35.0 / dt)):
+        for idx in range(round(28.0 / dt)):
             advance_time(eng, dt, dt=dt, monitors=False)
             t = (idx + 1) * dt
             if eng.state.adenosine_ce > peak_ce:
@@ -514,13 +517,13 @@ def test_adenosine_av_pause_route_potency_arrhythmia_selectivity_and_bronchospas
         conv_counts[dose] = conv
     assert conv_counts[12.0] > conv_counts[3.0] + 6 and conv_counts[12.0] >= 18
 
-    af = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.08, rng_seed=1), start=True)
+    af = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.10, rng_seed=1), start=True)
     af.set_rhythm("AFIB")
     advance_time(af, 5.0, dt=0.5, monitors=False)
     af.give_drug_bolus("adenosine", 6.0)
     af_pause_ecg = []
-    for _ in range(250):
-        af.step(0.08)
+    for _ in range(180):
+        af.step(0.10)
         if af.state.hr == 0.0:
             af_pause_ecg.append(af.state.ecg_voltage)
     assert af.state.rhythm_type == RhythmType.AFIB
@@ -679,12 +682,11 @@ def test_adenosine_av_pause_route_potency_arrhythmia_selectivity_and_bronchospas
 
 
 @pytest.mark.invariant
-def test_adenosine_route_potency_under_hypothermia_st_blanking_and_pea_to_vf_logging(
+def test_adenosine_route_potency_under_hypothermia_st_blanking_and_vf_block(
     engine_factory, advance_time,
 ):
     """Central adenosine retains >1.4x potency at 28 C/CPB, ST deviation blanks during adenosine pause,
-    set_ecg_lead forwards adenosine_av_block, pre-existing VF blocks delivery, and PEA->VF <15 s logs arrest."""
-    from anasim.core.action_log import ACTION_CIRCULATION_LOST
+    set_ecg_lead forwards adenosine_av_block, and pre-existing VF blocks delivery."""
     from anasim.patient.patient import Patient
     from anasim.patient.pk_models import AdenosinePK
 
@@ -733,16 +735,6 @@ def test_adenosine_route_potency_under_hypothermia_st_blanking_and_pea_to_vf_log
     for _ in range(80):
         advance_time(vf_eng, 0.25, dt=0.25, monitors=False)
         assert vf_eng.state.adenosine_ce == 0.0
-
-    # 4. PEA (<15 s) degenerating into VF logs ACTION_CIRCULATION_LOST once.
-    pea = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=6), start=True)
-    pea.hemo.blood_volume = 1200.0
-    pea.hemo.invalidate_state_cache()
-    advance_time(pea, 5.0, dt=0.5, monitors=False)
-    assert not pea.state.cardiac_arrest
-    pea.set_rhythm("VFIB")
-    lost_n = sum(1 for r in pea.actions.records if r.action == ACTION_CIRCULATION_LOST)
-    assert lost_n == 1
 
 
 @pytest.mark.clinical

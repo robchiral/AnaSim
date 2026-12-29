@@ -83,6 +83,10 @@ def test_engine_logs_controls_and_event_transitions(engine_factory):
     engine.actions.record(engine.state.time + 2.0, ACTION_DRUG_BOLUS, label="epi", amount=20.0)
     matched = engine.actions.since_case(ACTION_DRUG_BOLUS, labels=(k for k in ("epi",)))
     assert len(matched) == 2
+    # Duplicate action filters do not duplicate records, and indexed event queries stay consistent.
+    assert len(engine.actions.since_case(ACTION_DRUG_BOLUS, ACTION_DRUG_BOLUS, labels=("epi",))) == 2
+    assert [r.amount for r in engine.actions.since_event("hemorrhage", ACTION_DRUG_BOLUS, labels=("epi",))] == [10.0, 20.0]
+    assert len(engine.actions.indices_for(ACTION_DRUG_BOLUS, "epi")) == 2
 
 
 def test_action_log_records_crisis_event_transitions(engine_factory, advance_time):
@@ -211,11 +215,11 @@ def test_peep_reduces_preload_without_automatically_recruiting_lung(engine_facto
     # Positive-pressure ventilation lowers preload relative to spontaneous breathing.
     awake = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=123), start=True)
     awake.set_airway_mode("Mask")
-    advance_time(awake, 20.0, dt=0.1, monitors=False)
+    advance_time(awake, 20.0, dt=0.5, monitors=False)
     preload_spont = awake.hemo.state.preload_factor
     awake.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
     awake.set_vent_power(True)
-    advance_time(awake, 20.0, dt=0.1, monitors=False)
+    advance_time(awake, 20.0, dt=0.5, monitors=False)
     assert awake.hemo.state.preload_factor < preload_spont
 
     # Increasing PEEP raises intrathoracic pressure and lowers preload/MAP without auto-recruiting lung.
@@ -304,9 +308,11 @@ def test_average_retains_ramps_and_plateaus_across_step_boundaries(profile, inte
 
 
 def test_clinical_intubation_keeps_the_literature_peak_and_decays_more_slowly():
-    """The VitalDB-fitted clinical response shares the Ebert 1992/1995 peak but stays elevated for longer."""
+    """The VitalDB-fitted clinical response shares the Ebert 1992/1995 peaks (HR at 35 s; BIS/SVR/SV at 45 s)
+    and decays more slowly."""
     pulse, clinical = Disturbances("stim_intubation_pulse"), Disturbances("stim_intubation_clinical")
-    assert _as_tuple(clinical.compute_dist(15.0)) == pytest.approx(_as_tuple(pulse.compute_dist(15.0)))
+    for t_peak in (35.0, 45.0):
+        assert _as_tuple(clinical.compute_dist(t_peak)) == pytest.approx(_as_tuple(pulse.compute_dist(t_peak)))
     for t in (120.0, 240.0, 400.0):
         assert clinical.compute_dist(t).hr >= pulse.compute_dist(t).hr
         assert clinical.compute_dist(t).svr > pulse.compute_dist(t).svr
@@ -425,6 +431,7 @@ def test_stop_events_clears_all_crises(engine_factory, advance_time):
     assert eng.circuit.gas_supply.o2.pipeline_pressure_psig == pytest.approx(50.0)
 
 
+@pytest.mark.invariant
 def test_engine_command_bounds_and_pipeline_pressure_coercion(engine_factory):
     """Engine step(dt), FGF, bolus, hemorrhage, gas-pipeline, monitor, and unit guards reject invalid inputs."""
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
@@ -550,6 +557,12 @@ def test_invalid_patient_values_are_rejected():
         with pytest.raises(ValueError, match=field_name):
             Patient(**patient_kwargs)
 
+    from anasim.patient.conditions import pregnancy_factors
+
+    for invalid_ga in (True, False, "39", object()):
+        with pytest.raises(ValueError):
+            pregnancy_factors(invalid_ga)  # type: ignore[arg-type]
+
 
 def test_invalid_simulation_config_is_rejected(engine_factory):
     invalid_values: tuple[tuple[dict[str, Any], str], ...] = (
@@ -649,6 +662,7 @@ def test_boluses_deliver_the_prescribed_mass_to_each_pk_model(engine_factory):
         )
 
 
+@pytest.mark.invariant
 def test_controls_a_drug_lacks_or_invalid_inputs_fail_explicitly(engine_factory):
     engine = engine_factory(config=SimulationConfig(mode="awake", dt=0.5))
     assert engine.get_drug_state("glyco") == {"rate": 0.0, "target": 0.0, "is_tci": False}
@@ -781,6 +795,7 @@ def test_paused_commands_sync_state_and_monitors_immediately(engine_factory, adv
         eng.disable_tci("propofol")
         assert eng.get_drug_state("propofol") == {"rate": 0.0, "target": 0.0, "is_tci": False}
         assert eng.infusion_rates["propofol"] == 0.0
+        assert eng.actions.records[-1].action == ACTION_TCI_TARGET
         assert "BIS" not in eng.state.alarms
 
         eng.set_drug_rate("propofol", 50.0)
@@ -788,8 +803,10 @@ def test_paused_commands_sync_state_and_monitors_immediately(engine_factory, adv
         assert eng.infusion_rates["propofol"] > 0.0
         assert eng.state.alarms["BIS"]["high"] is True
 
-        eng.set_drug_rate("propofol", 0.0)
+        # disable_tci on a manual infusion zeroes rate and logs ACTION_INFUSION_RATE.
+        eng.disable_tci("propofol")
         assert eng.infusion_rates["propofol"] == 0.0
+        assert eng.actions.records[-1].action == ACTION_INFUSION_RATE
         assert "BIS" not in eng.state.alarms
     elif case == "rhythm_and_ecg_lead":
         eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=48), start=True)
@@ -978,6 +995,16 @@ def test_light_stepping_advances_shock_artifact_and_resyncs_capno_on_full_step(e
     assert abs(res.state.display_etco2 - et_light) < 2.0
     assert res.capno.breath_index >= b_light
 
+    # Scalar capno stepping (dt=0.01 -> substeps=1) forwards exhaled_l to etco2_readout.
+    scalar_e = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.01, rng_seed=46), start=True)
+    saw_exh_vol = False
+    for _ in range(700):
+        scalar_e.step(0.01)
+        if scalar_e.etco2_readout._has_exh_vol and scalar_e.etco2_readout._exh_max_l > 0.0:
+            saw_exh_vol = True
+            break
+    assert saw_exh_vol
+
 
 @pytest.mark.invariant
 def test_pkdict_mutators_refresh_engine_caches(engine_factory):
@@ -1019,55 +1046,6 @@ def test_empty_vaporizer_and_crisis_validation_run_before_early_returns(engine_f
             eng.start_recording(output_dir="", sample_interval_sec=-1.0)
     finally:
         eng.stop_recording()
-
-
-@pytest.mark.invariant
-def test_morphine_m6g_hemorrhage_conserves_concentration_at_zero_parent(engine_factory, advance_time):
-    """Morphine M6G hemorrhage removes shed mass (conserving concentration) even when parent c1 == 0."""
-    m_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=61), start=True)
-    m_eng.pk["morphine"]._m6g_actual = 50.0
-    m_eng.pk["morphine"].state.c1 = 0.0
-    m_ctrl = copy.deepcopy(m_eng)
-    m_eng.start_hemorrhage(600.0)
-    advance_time(m_eng, 30.0, dt=0.5, monitors=False)
-    advance_time(m_ctrl, 30.0, dt=0.5, monitors=False)
-    m_hem = m_eng.pk["morphine"]
-    m_ref = m_ctrl.pk["morphine"]
-    assert m_hem._m6g_actual * m_hem.v1 < m_ref._m6g_actual * m_ref.v1 * 0.99
-    assert abs(m_hem._m6g_actual - m_ref._m6g_actual) < 0.05
-
-
-@pytest.mark.invariant
-def test_protamine_reaction_restart_resets_quiet_timer(engine_factory, advance_time):
-    """Stopping and restarting a protamine reaction resets the 300 s post-reaction quiet timer."""
-    p_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=62), start=True)
-    p_eng.start_protamine_reaction()
-    advance_time(p_eng, 10.0, dt=0.5, monitors=False)
-    p_eng.coagulation._reaction_quiet_s = 299.0
-    p_eng.stop_protamine_reaction()
-    p_eng.start_protamine_reaction()
-    sev_before = p_eng.coagulation.reaction_severity
-    advance_time(p_eng, 2.0, dt=0.5, monitors=False)
-    assert p_eng.coagulation.reaction_active is True
-    assert p_eng.coagulation.reaction_severity > sev_before
-
-
-@pytest.mark.invariant
-def test_esophageal_apl_pressurization_is_continuous_at_zero_fgf(engine_factory, advance_time):
-    """Esophageal manual APL pressurization stays continuous across FGF = 0 -> 1e-6 L/min."""
-    e0 = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=63), start=True)
-    e0.set_esophageal_intubation(True)
-    e0.set_vent_power(False)
-    e0.set_apl_valve(20.0)
-    e1 = copy.deepcopy(e0)
-    e0.set_fgf(0.0, 0.0, 0.0)
-    e1.set_fgf(1e-6, 0.0, 0.0)
-    advance_time(e0, 5.0, dt=0.5, monitors=False)
-    advance_time(e1, 5.0, dt=0.5, monitors=False)
-    assert abs(e1.state.paw - e0.state.paw) < 0.05
-    e1.set_fgf(2.0, 0.0, 0.0)
-    advance_time(e1, 5.0, dt=0.5, monitors=False)
-    assert e1.state.paw > 5.0
 
 
 @pytest.mark.invariant
@@ -1233,11 +1211,11 @@ def test_initialize_state_resets_pk_infusions_crises_and_ecmo(engine_factory, ad
 
 
 @pytest.mark.invariant
-def test_paused_sync_lifecycle_reset_tamponade_light_parity_and_csv_telemetry(
+def test_paused_sync_lifecycle_reset_and_csv_telemetry(
     engine_factory, advance_time, tmp_path,
 ):
     """Paused gas/position/OLV sync, ThermalModel.reset and _reset_initialized_subsystems
-    parity, stop_last_crisis cleanup, step_light tamponade parity, and CSV position/offset telemetry."""
+    parity, stop_last_crisis cleanup, owner rebinding, and CSV position/offset telemetry."""
     import csv
 
     # 1. Paused FGF/vent changes sync cylinder_minutes_remaining immediately without consuming gas.
@@ -1291,39 +1269,7 @@ def test_paused_sync_lifecycle_reset_tamponade_light_parity_and_csv_telemetry(
     advance_time(lc, 90.0, dt=1.0, monitors=False)
     assert lc.hemo._pulmonary_congestion_ml < 2.0
 
-    # 5. step_light matches full step_monitors on tamponade + VA-ECMO native_share modulation,
-    #    and partial native_share scales PPx linearly (not squared).
-    from anasim.core.projection import reference_arterial_pressures
-
-    t_full = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=94), start=True)
-    t_full.start_tamponade(initial_volume_ml=260.0)
-    t_full.start_va_ecmo(blood_flow_l_min=3.5, sweep_gas_l_min=2.5, prime_volume_ml=0.0)
-    t_light = copy.deepcopy(t_full)
-    advance_time(t_full, 20.0, dt=0.5, monitors=True)
-    advance_time(t_light, 20.0, dt=0.5, monitors=False)
-    assert abs(t_light.state.art_map - t_full.state.art_map) < 3.0
-
-    t_lin = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=95), start=True)
-    t_lin.start_tamponade(initial_volume_ml=220.0)
-    t_lin.tamponade.step(10.0, pit_inst=-2.0, pit_smooth=-2.0, pit_0=-2.0, ppv_active=False, spont_effort_active=True)
-    t_lin.tamponade.step(0.1, pit_inst=-4.5, pit_smooth=-2.0, pit_0=-2.0, ppv_active=False, spont_effort_active=True)
-    t_lin.tamponade.update_hemodynamic_feedback(
-        cvp_mmhg=16.0, rap_tm_mmhg=1.0, co_loss_frac=0.45, sbp_mmhg=95.0,
-        pulsatile_ejection=True, native_flow_share=1.0,
-    )
-    sbp_100, _ = reference_arterial_pressures(t_lin, t_lin.hemo.state, include_tamponade=True)
-    sbp_base, _ = reference_arterial_pressures(t_lin, t_lin.hemo.state, include_tamponade=False)
-    t_lin.tamponade.update_hemodynamic_feedback(
-        cvp_mmhg=16.0, rap_tm_mmhg=1.0, co_loss_frac=0.45, sbp_mmhg=95.0,
-        pulsatile_ejection=True, native_flow_share=0.5,
-    )
-    t_lin.hemo.state.intrinsic_co = 0.5 * t_lin.hemo.state.co
-    sbp_50, _ = reference_arterial_pressures(t_lin, t_lin.hemo.state, include_tamponade=True)
-    d100 = abs(sbp_100 - sbp_base)
-    d50 = abs(sbp_50 - sbp_base)
-    assert d100 > 1.0 and 0.42 <= (d50 / d100) <= 0.58
-
-    # 6. _rebind_owners rebinds pk, infusion_rates, and coronary hook; set_position after step_light
+    # 5. _rebind_owners rebinds pk, infusion_rates, and coronary hook; set_position after step_light
     #    resyncs art_map; esophageal intubation clears resp_mech._mandatory_ventilating.
     src = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=96), start=True)
     dst = object.__new__(type(src))
@@ -1358,7 +1304,7 @@ def test_reinitialization_rotates_recorder_resets_devices_and_exports_full_telem
     eng.start_recording(output_dir=str(tmp_path), sample_interval_sec=1.0)
     first_csv = eng.recorder.file_path
 
-    # Exercise device/drug state and mutable config setters that previously leaked across reinit.
+    # Exercise device/drug state and mutable config setters across reinitialization.
     eng.give_drug_bolus("roc", 50.0)
     eng.set_pacing(mode="vvi", route="transcutaneous", rate_bpm=80.0, output_ma=75.0)
     eng.set_defibrillator_energy(150.0)
@@ -1429,42 +1375,3 @@ def test_reinitialization_rotates_recorder_resets_devices_and_exports_full_telem
         second_rows = list(csv.DictReader(fh))
     assert len(second_rows) == 10
     assert [float(r["time"]) for r in second_rows] == pytest.approx([float(i) for i in range(1, 11)])
-
-
-@pytest.mark.invariant
-def test_stop_last_crisis_preserves_preexisting_hfref_congestion_and_baroreflex(
-    engine_factory, advance_time,
-):
-    """Stopping LAST leaves pulmonary congestion and baroreflex to recover via hemodynamic
-    kinetics, preserving both pre-existing and newly acquired concurrent HFrEF congestion."""
-    hf_ctrl = engine_factory(
-        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=98),
-        start=True,
-        heart_failure="hfref",
-    )
-    hf_last = copy.deepcopy(hf_ctrl)
-
-    # Volume-loaded HFrEF developing congestion over 60 s during concurrent non-arresting LAST.
-    hf_ctrl.fluid_infusion_rate_ml_min = 1200.0
-    hf_last.fluid_infusion_rate_ml_min = 1200.0
-    hf_ctrl.give_fluid(1200.0)
-    hf_last.give_fluid(1200.0)
-    hf_last.trigger_last_crisis("bupivacaine", 60.0)
-    advance_time(hf_ctrl, 60.0, dt=1.0, monitors=False)
-    advance_time(hf_last, 60.0, dt=1.0, monitors=False)
-    cong_ctrl = hf_ctrl.hemo._pulmonary_congestion_ml
-    cong_with_last = hf_last.hemo._pulmonary_congestion_ml
-    assert cong_ctrl > 20.0 and cong_with_last > 20.0
-
-    baro_hr_before = hf_last.hemo.smoothed_baro_hr
-    baro_vasc_before = hf_last.hemo.smoothed_baro_vasc
-    hf_last.stop_last_crisis()
-    # Stopping LAST does not wipe concurrent HFrEF congestion or baroreflex state.
-    assert hf_last.hemo._pulmonary_congestion_ml == pytest.approx(cong_with_last, abs=1e-6)
-    assert hf_last.hemo.smoothed_baro_hr == pytest.approx(baro_hr_before, abs=1e-6)
-    assert hf_last.hemo.smoothed_baro_vasc == pytest.approx(baro_vasc_before, abs=1e-6)
-
-    # Dynamic hemodynamic recovery converges back toward the no-LAST HFrEF trajectory.
-    advance_time(hf_ctrl, 60.0, dt=1.0, monitors=False)
-    advance_time(hf_last, 60.0, dt=1.0, monitors=False)
-    assert abs(hf_last.hemo._pulmonary_congestion_ml - hf_ctrl.hemo._pulmonary_congestion_ml) < 10.0

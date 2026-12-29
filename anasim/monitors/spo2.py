@@ -249,6 +249,13 @@ class SpO2Monitor:
             t1 = target + c0 * u1 + c1 * u0
             t2 = target + c0 * u2 + c1 * u1 + c2 * u0
             t3 = target + c0 * u3 + c1 * u2 + c2 * u1 + c3 * u0
+        if (
+            abs(t0 - target) <= 1e-10
+            and abs(t1 - target) <= 1e-10
+            and abs(t2 - target) <= 1e-10
+            and abs(t3 - target) <= 1e-10
+        ):
+            t0 = t1 = t2 = t3 = target
         transit[0], transit[1], transit[2], transit[3] = t0, t1, t2, t3
         return t3
 
@@ -508,6 +515,8 @@ class SpO2Monitor:
                 self._resp_tau = tau
                 self._resp_alpha = -math.expm1(-dt / tau)
             disp += self._resp_alpha * (finger_sat - disp)
+            if abs(disp - finger_sat) <= 1e-10:
+                disp = finger_sat
             self.display_saturation = disp
         return pleth_voltage, disp
 

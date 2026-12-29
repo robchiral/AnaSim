@@ -217,9 +217,10 @@ def test_selectable_shock_energy_charge_time_and_dial_disarm():
     assert dev.charge_time_s(200.0) == pytest.approx(CHARGE_TIME_S)
     assert dev.charge_time_s(50.0) < dev.charge_time_s(200.0) < dev.charge_time_s(360.0)
     dev.charge(0.0, energy_j=100.0)
-    assert dev.status(3.9) == "charging" and dev.status(4.05) == "ready"
+    t_100 = dev.charge_time_s(100.0)
+    assert dev.status(t_100 - 0.05) == "charging" and dev.status(t_100 + 0.05) == "ready"
     dev.set_energy(360.0)
-    assert dev.status(4.05) == "idle"  # Changing energy dial disarms an active charge.
+    assert dev.status(t_100 + 0.05) == "idle"  # Changing energy dial disarms an active charge.
 
 
 @pytest.mark.clinical
@@ -285,11 +286,13 @@ def test_r_on_t_upper_limit_of_vulnerability_gallagher_2008():
     assert r_on_t_200 < 0.04 and r_on_t_360 <= r_on_t_200 + 0.015
 
 
-def test_higher_shock_energy_increases_post_shock_stunning(engine_factory, advance_time):
+def test_higher_shock_energy_increases_post_shock_stunning(engine_factory, advance_time, shock_succeeds):
     """Higher delivered biphasic shock energy develops greater post-shock myocardial stunning
     smoothly over seconds (without an instantaneous 0-ms drop) and logs energy."""
     low_e = engine_factory(start=True)
     high_e = engine_factory(start=True)
+    low_e._shock_rng = shock_succeeds
+    high_e._shock_rng = shock_succeeds
     low_e.charge_defibrillator(50.0)
     high_e.charge_defibrillator(360.0)
     advance_time(low_e, 7.0, dt=1.0, monitors=False)

@@ -20,6 +20,7 @@ from .cardioplegia import (
 from .oxygenator import (
     MembraneOxygenator,
     _resolve_oxygenator_contents,
+    recirculation_fraction,
     volatile_membrane_conductance,
 )
 from .sequestration import CircuitSequestration
@@ -144,6 +145,32 @@ class ExtracorporealSystem:
         if not self.is_active:
             return 0.0
         return max(0.0, self.state.primed_volume_ml + self.state.reservoir_volume_ml)
+
+    def exchange_flow_l_min(
+        self,
+        *,
+        native_pulmonary_flow: float | None = None,
+        isolated: bool = False,
+        cpb_flow_override: float | None = None,
+    ) -> float:
+        """Net blood flow (L/min) actively exchanging with systemic circulation (excludes VV recirculation and isolated CPB)."""
+        if not self.is_active:
+            return 0.0
+        st = self.state
+        if self.is_cpb:
+            if isolated:
+                return 0.0
+            q = st.blood_flow_l_min if cpb_flow_override is None else cpb_flow_override
+            return max(0.0, float(q))
+        if self.is_vv:
+            qb = max(0.0, float(st.blood_flow_l_min))
+            if qb <= 1e-9:
+                return 0.0
+            if native_pulmonary_flow is not None:
+                recirc = recirculation_fraction(qb, max(0.0, float(native_pulmonary_flow)), st.cannulation)
+                return qb * (1.0 - recirc)
+            return max(0.0, float(st.effective_blood_flow_l_min))
+        return max(0.0, float(st.blood_flow_l_min))
 
     def _validate_session_params(
         self,

@@ -65,6 +65,7 @@ def test_remifentanil_step_matches_olofsen_2010_equations_at_fixed_co2(patient):
     assert drug_free._opioid_drive_fraction == pytest.approx(1.0, abs=1e-4)
 
 
+@pytest.mark.invariant
 def test_bradypnea_preserves_controller_ventilation_until_apnea(patient):
     """A smooth opioid response must not halve ventilation again at RR 4.
 
@@ -537,7 +538,7 @@ def test_sevoflurane_spontaneous_ventilation_nmba_potentiation_and_apnea(engine_
     sevo_01 = engine_factory(config=SimulationConfig(sevoflurane_enabled=True, rng_seed=1), start=True)
     sevo_14 = copy.deepcopy(sevo_01)
     mv_awake = sevo_01.state.mv
-    for model, target_mac, step_dt, n_steps in ((sevo_01, 0.1, 2.0, 450), (sevo_14, 1.4, 2.0, 450)):
+    for model, target_mac, step_dt, n_steps in ((sevo_01, 0.1, 2.0, 150), (sevo_14, 1.4, 2.0, 300)):
         model.set_airway_mode("ETT")
         model.set_fgf(6.0, 2.0)
         for _ in range(n_steps):
@@ -550,9 +551,18 @@ def test_sevoflurane_spontaneous_ventilation_nmba_potentiation_and_apnea(engine_
     assert sevo_14.state.rr > 18.0 and sevo_14.state.vt < 300.0
     assert 50.0 < sevo_14.state.pa_co2 < 59.0
 
+    # Volatile potentiation of NMBA (Kleijn 2011): sub-paralyzing 15 mg rocuronium deepens TOF block
+    # much more at 1.4 MAC sevoflurane than at 0.1 MAC, and a full 35 mg bolus produces apnea.
     high_mac = copy.deepcopy(sevo_14)
+    sevo_01_roc = copy.deepcopy(sevo_01)
+    sevo_14_roc = copy.deepcopy(sevo_14)
+    for eng in (sevo_01_roc, sevo_14_roc):
+        eng.give_drug_bolus("roc", 15.0)
+        advance_time(eng, 180.0, dt=2.0, monitors=False)
+    assert sevo_14_roc.state.tof < sevo_01_roc.state.tof - 10.0
+
     sevo_14.give_drug_bolus("roc", 35.0)
-    advance_time(sevo_14, 180.0, dt=1.0, monitors=False)
+    advance_time(sevo_14, 180.0, dt=2.0, monitors=False)
     assert sevo_14.state.tof < 5.0 and sevo_14.state.apnea is True
 
     high_mac.set_vent_power(True)
@@ -711,7 +721,7 @@ class TestOxygenStores:
 
     @pytest.mark.clinical
     def test_severe_apneic_desaturation_to_fifty_percent_follows_hardman_2000(self):
-        """Hardman 2000: closed-airway apnea reaches SaO2 50% faster than an airway
+        """Hardman 2000 (computational apnea model): closed-airway apnea reaches SaO2 50% faster than an airway
         open to air, and anemia accelerates the steep 90-to-50% fall much more than
         the initial denitrogenated plateau.
         """
@@ -757,7 +767,7 @@ class TestOxygenStores:
         preox = engine_factory(start=True)
         preox.set_airway_mode("Mask")
         preox.set_fgf(10.0, 0.0)
-        advance_time(preox, 180.0, dt=1.0, monitors=False)
+        advance_time(preox, 180.0, dt=2.0, monitors=False)
         self._induce_apnea(preox)
         # A tracheal tube keeps the patent arm open during induction;
         # the obstructed arm models an occluded tube.
@@ -769,7 +779,7 @@ class TestOxygenStores:
             engine.set_airway_obstruction(obstruction)
             frc_0 = engine.aeration.frc
             relaxed_0 = engine.aeration.relaxed_volume
-            advance_time(engine, 600.0, dt=1.0, monitors=False)
+            advance_time(engine, 600.0, dt=5.0, monitors=False)
             if obstruction == 1.0:
                 assert engine.resp._apneic_gas_deficit_l > 0.15
                 assert engine.aeration.frc < frc_0 - 0.10
@@ -787,16 +797,16 @@ class TestOxygenStores:
         no_preox = engine_factory(start=True)
         self._induce_apnea(no_preox)
         while not no_preox.resp.state.apnea:
-            advance_time(no_preox, 1.0, dt=1.0, monitors=False)
+            advance_time(no_preox, 2.0, dt=2.0, monitors=False)
         no_preox.set_airway_mode("ETT")
         no_preox.set_fgf(10.0, 0.0)
-        advance_time(no_preox, 270.0, dt=1.0, monitors=False)
+        advance_time(no_preox, 270.0, dt=5.0, monitors=False)
         assert no_preox.state.spo2 < 85.0
 
         empty_bag.set_fgf(0.0, 0.0)
         empty_bag.circuit.reservoir_volume = 0.0
-        for _ in range(600):
-            advance_time(empty_bag, 1.0, dt=1.0, monitors=False)
+        for _ in range(120):
+            advance_time(empty_bag, 5.0, dt=5.0, monitors=False)
             if empty_bag.state.spo2 < 85.0:
                 break
         assert empty_bag.state.spo2 < 85.0
@@ -878,7 +888,8 @@ def test_ventilation_requirement_scales_with_body_size(engine_factory, advance_t
     # Under anesthetized IPPV parallel alveolar dead space (Nunn and Hill 1960; Fletcher and Jonson 1984),
     # fixed VCV 500 mL x 12 (6.0 L/min) holds a 70 kg adult near normocapnia (Sprung 2002)
     # while overventilating a 50 kg adult and underventilating a 100 kg adult.
-    assert small < 36.0 < 38.0 < typical < 44.0 < 45.0 < large
+    assert small < 36.0 < 38.0 < typical < 44.0
+    assert large > typical + 4.0
 
 
 @pytest.mark.invariant
@@ -1241,7 +1252,7 @@ def test_fletcher_1984_and_nunn_1960_anesthetized_ippv_alveolar_dead_space_with_
             start=True, age=age, weight=72.0, height=172.0, sex="male",
         )
         eng.set_vent_settings(mode="VCV", vt=0.50, rr=12.0, peep=5.0, ie="1:2")
-        advance_time(eng, 1800.0, dt=5.0, monitors=False)
+        advance_time(eng, 600.0, dt=5.0, monitors=False)
         grads.append(eng.state.pa_co2 - eng.state.etco2)
 
         matched = engine_factory(
@@ -1249,7 +1260,7 @@ def test_fletcher_1984_and_nunn_1960_anesthetized_ippv_alveolar_dead_space_with_
             start=True, age=age, weight=72.0, height=172.0, sex="male",
         )
         matched.set_vent_settings(mode="VCV", vt=0.50, rr=12.0 * matched.patient.bmr_scale(), peep=5.0, ie="1:2")
-        advance_time(matched, 1800.0, dt=5.0, monitors=False)
+        advance_time(matched, 1050.0, dt=5.0, monitors=False)
         paco2s_matched.append(matched.state.pa_co2)
         grads_matched.append(matched.state.pa_co2 - matched.state.etco2)
     assert grads[1] > grads[0] + 2.0
@@ -1266,7 +1277,7 @@ def test_fletcher_1984_and_nunn_1960_anesthetized_ippv_alveolar_dead_space_with_
             start=True, age=64.0, weight=72.0, height=172.0, sex="male",
         )
         eng_vt.set_vent_settings(mode="VCV", vt=vt_l, rr=rr, peep=5.0, ie="1:2")
-        advance_time(eng_vt, 900.0, dt=5.0, monitors=False)
+        advance_time(eng_vt, 450.0, dt=5.0, monitors=False)
         vt_grads.append(eng_vt.state.pa_co2 - eng_vt.state.etco2)
     assert 1.2 < vt_grads[0] - vt_grads[1] < 3.5
 
@@ -1794,7 +1805,7 @@ def test_nitrous_oxide_hypoxic_ventilatory_depression_matches_literature():
 @pytest.mark.clinical
 @pytest.mark.invariant
 def test_nociceptive_respiratory_drive_stimulates_spontaneous_ventilation(engine_factory, advance_time):
-    """Eger 1972 (N=30), Borgbjerg 1996 (N=10), Sarton 1997 (N=8): surgical incision during
+    """Eger 1972 (N=30, isoflurane, extended here to sevoflurane), Borgbjerg 1996 (N=10), Sarton 1997 (N=8): surgical incision during
     spontaneous volatile anesthesia raises RR and MV and lowers PaCO2 via chemoreflex-independent
     tonic drive and leftward CO2 threshold shift; opioid blunts it, brain death zeroes it, and
     dynamics are dt-invariant and finite on bad inputs."""

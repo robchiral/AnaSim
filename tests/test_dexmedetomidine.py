@@ -927,6 +927,76 @@ def test_dexmedetomidine_remimazolam_shared_sympatholysis_and_vagolytic_blunting
     assert dex_only.state.svr * 0.80 < dex_remim.state.svr < dex_only.state.svr
 
 
+def _fast_forward_dex_aquaresis(
+    eng,
+    advance_time,
+    total_s: float,
+    *,
+    lead_s: float = 180.0,
+    tail_s: float = 180.0,
+) -> None:
+    """Run full-engine lead-in and tail around a direct 1 s PK/hemo/fluids fast-forward."""
+    advance_time(eng, lead_s, dt=5.0, monitors=False)
+    mid_steps = round(total_s - lead_s - tail_s)
+    hemo = eng.hemo
+    pk_prop = eng.pk["propofol"]
+    pk_remi = eng.pk["remi"]
+    pk_dex = eng.pk["dexmedetomidine"]
+    pk_vaso = eng.pk["vaso"]
+    prop_rate = eng.infusion_rates["propofol"]
+    remi_rate = eng.infusion_rates["remi"]
+    dex_rate = eng.infusion_rates["dexmedetomidine"]
+    vaso_rate = eng.infusion_rates["vaso"]
+    from anasim.core.runtime import compute_pit_estimates
+
+    maint_ml_s = eng.get_continuous_fluid_rate() / 3600.0
+    _, pit = compute_pit_estimates(eng, 0.0)
+    peep = eng.vent.settings.peep if eng.vent.is_on else 0.0
+    paco2 = eng.resp.state.pa_co2_37
+    pao2 = eng.resp.state.p_arterial_o2
+    sao2 = eng.resp.state.sao2
+    ph_37 = eng.resp.state.ph_37
+    resting_paco2 = eng.resp.paco2_setpoint
+    rf = eng.patient.renal_function
+    rcf = eng.patient.renal_clearance_factor
+    hf = eng.patient.hepatic_function
+    temp_c = eng.state.temp_c
+    for _ in range(mid_steps):
+        if prop_rate > 0.0 or pk_prop.state.c1 > 0.0:
+            pk_prop.step(1.0, prop_rate)
+        if remi_rate > 0.0 or pk_remi.state.c1 > 0.0:
+            pk_remi.step(1.0, remi_rate)
+        dex_st = pk_dex.step(1.0, dex_rate) if (dex_rate > 0.0 or pk_dex.state.c1 > 0.0) else pk_dex.state
+        vaso_ce = pk_vaso.step(1.0, vaso_rate).ce if (vaso_rate > 0.0 or pk_vaso.state.c1 > 0.0) else 0.0
+        if maint_ml_s > 0.0:
+            hemo.add_volume(maint_ml_s, hematocrit=0.0, label="crystalloid")
+        hemo_st = hemo.step(
+            1.0, pk_prop.state.c1, pk_remi.state.c1, 0.0, pit, paco2, pao2,
+            ce_vaso=vaso_ce,
+            ce_dex_cv=dex_st.ce_cv,
+            ce_dex_vasc=dex_st.ce_vasc,
+            ce_dex_hr=dex_st.ce_hr,
+            temp_c=temp_c,
+            peep_cmH2O=peep,
+            sao2=sao2,
+            remifentanil_cp=pk_remi.state.c1,
+            ph=ph_37,
+            ph_37=ph_37,
+        )
+        osm = hemo.fluids.step(
+            1.0, ph=ph_37, paco2=paco2, resting_paco2=resting_paco2,
+            renal_function=rf, renal_clearance_factor=rcf,
+            renal_perfusion=hemo.renal_perfusion, hepatic_function=hf,
+            oxygen_supply=1.0, epinephrine=0.0,
+            circulation=hemo.circulation_fraction(hemo_st.co),
+            temp_c=temp_c, enforce_urine_gate=True,
+        )
+        if osm != 0.0:
+            hemo.apply_osmotic_plasma_shift(osm)
+    eng.resp.sync_fluid_balance_now(hemo.hb_conc, hemo.get_hematocrit(), hemo.blood_volume)
+    advance_time(eng, tail_s, dt=5.0, monitors=False)
+
+
 @pytest.mark.clinical
 def test_dexmedetomidine_aquaresis_and_chronic_beta_blocker_hr_preservation(
     engine_factory, advance_time,
@@ -943,7 +1013,7 @@ def test_dexmedetomidine_aquaresis_and_chronic_beta_blocker_hr_preservation(
     bb_dex.set_drug_rate("dexmedetomidine", 1.5)
     bb_low.set_drug_rate("dexmedetomidine", 0.15)
     for eng in (bb_ctrl, bb_dex, bb_low):
-        advance_time(eng, 3600.0, dt=5.0, monitors=False)
+        _fast_forward_dex_aquaresis(eng, advance_time, 3600.0)
 
     # Jalonen 1997: chronic beta-blocker + dex preserves resting HR near control without collapse.
     assert bb_ctrl.state.hr - bb_dex.state.hr < 7.0
@@ -958,8 +1028,8 @@ def test_dexmedetomidine_aquaresis_and_chronic_beta_blocker_hr_preservation(
     awake_dex.set_drug_rate("dexmedetomidine", 1.2)
     awake_vaso.set_drug_rate("dexmedetomidine", 1.2)
     awake_vaso.set_drug_rate("vaso", 0.04)
-    advance_time(awake_dex, 1800.0, dt=5.0, monitors=False)
-    advance_time(awake_vaso, 1800.0, dt=5.0, monitors=False)
+    _fast_forward_dex_aquaresis(awake_dex, advance_time, 1800.0, lead_s=120.0, tail_s=120.0)
+    _fast_forward_dex_aquaresis(awake_vaso, advance_time, 1800.0, lead_s=120.0, tail_s=120.0)
     assert awake_vaso.hemo.total_urine_out_ml < awake_dex.hemo.total_urine_out_ml * 0.85
 
 

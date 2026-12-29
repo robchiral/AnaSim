@@ -404,7 +404,7 @@ def build_param_specs(
     ht = list(cfg.prop_cv_half_time_by_age)
     ht_low = [[a, round(t * (1.0 - step_rel), 6)] for a, t in ht]
     ht_high = [[a, round(t * (1.0 + step_rel), 6)] for a, t in ht]
-    # Elderly excess above young/middle baseline (10.5 min at age 65 -> 19.8 min at 77.5)
+    # Elderly excess above age-65 baseline half-time (default 11.06 min at age 65 -> 20.86 min at 77.5)
     base_ht = ht[-2][1]
     eld_excess = ht[-1][1] - base_ht
     ht_eld_low = [[a, t] for a, t in ht[:-1]] + [[ht[-1][0], round(base_ht + (1.0 - step_rel) * eld_excess, 6)]]

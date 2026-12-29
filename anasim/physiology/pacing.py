@@ -273,6 +273,7 @@ class CardiacPacemaker:
         *,
         intrinsic_rhythm: RhythmType,
         intrinsic_hr: float,
+        atrial_rate_bpm: float | None = None,
         lap: float = 9.0,
         ischemia: float = 0.0,
         hypoxia: float = 0.0,
@@ -402,8 +403,31 @@ class CardiacPacemaker:
             and not electrically_silent
             and not atrial_standstill
         )
+        p_wave_tracked = bool(
+            mode == "ddd"
+            and av_conduction_block
+            and intrinsic_rhythm in (RhythmType.SINUS, RhythmType.SINUS_BRADY)
+            and not electrically_silent
+            and not atrial_standstill
+            and atrial_rate_bpm is not None
+            and math.isfinite(atrial_rate_bpm)
+            and atrial_rate_bpm > self.rate_bpm
+        )
         if afib_tracked:
             utr_target = max(self.rate_bpm, self.upper_tracking_rate_bpm)
+            if utr_target > max_1to1:
+                capture_div = max(2, math.ceil(utr_target / max_1to1))
+                eff_paced_hr = min(utr_target / capture_div, max_1to1)
+            else:
+                capture_div = 1
+                eff_paced_hr = utr_target
+            self._unpaced_rate_bpm = utr_target
+        elif p_wave_tracked and atrial_rate_bpm is not None:
+            utr_target = clamp(
+                float(atrial_rate_bpm),
+                self.rate_bpm,
+                max(self.rate_bpm, self.upper_tracking_rate_bpm),
+            )
             if utr_target > max_1to1:
                 capture_div = max(2, math.ceil(utr_target / max_1to1))
                 eff_paced_hr = min(utr_target / capture_div, max_1to1)
@@ -417,9 +441,10 @@ class CardiacPacemaker:
         inhibited = (
             mode in DEMAND_MODES
             and not afib_tracked
+            and not p_wave_tracked
             and eff_intrinsic_hr >= self.rate_bpm + inhibit_margin
         ) or (
-            afib_tracked and eff_intrinsic_hr >= utr_target + inhibit_margin
+            (afib_tracked or p_wave_tracked) and eff_intrinsic_hr >= utr_target + inhibit_margin
         )
         delivering_spikes = (not inhibited) and self.output_ma > 0.0
 

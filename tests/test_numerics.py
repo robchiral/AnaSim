@@ -22,6 +22,16 @@ from anasim.patient.pk_models import (
     RemifentanilPKEleveld,
 )
 
+_AST_CACHE: dict[Path, ast.Module] = {}
+
+
+def _parsed_tree(path: Path) -> ast.Module:
+    tree = _AST_CACHE.get(path)
+    if tree is None:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        _AST_CACHE[path] = tree
+    return tree
+
 
 @pytest.mark.invariant
 def test_anasim_runtime_has_no_scipy_imports():
@@ -29,7 +39,7 @@ def test_anasim_runtime_has_no_scipy_imports():
     root = Path(__file__).resolve().parents[1] / "anasim"
     offenders: list[str] = []
     for path in sorted(root.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        tree = _parsed_tree(path)
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
@@ -65,7 +75,7 @@ def test_type_checking_annotations_are_py312_safe():
             rel = path.relative_to(repo)
             if any(part.startswith(".") or part == "__pycache__" for part in rel.parts):
                 continue
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            tree = _parsed_tree(path)
             for node in ast.walk(tree):
                 if isinstance(node, ast.Assign) and isinstance(node.value, ast.IfExp):
                     b, o = node.value.body, node.value.orelse

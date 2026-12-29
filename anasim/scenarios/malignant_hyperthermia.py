@@ -63,7 +63,7 @@ def _require_controlled(engine) -> tuple[bool, str]:
     met = math.isfinite(sev) and sev < 0.05
     if met:
         return True, ""
-    sux_cp = engine.pk["succinylcholine"].state.c1
+    sux_cp = engine.pk.peek("succinylcholine").state.c1
     inhibition = dantrolene_inhibition(engine.pk_sevo.state.mac, sux_cp, engine.state.dantrolene_ce)
     doses = engine.actions.since_event("malignant_hyperthermia", ACTION_DRUG_BOLUS, labels=("dantrolene",))
     given = sum(dose.amount for dose in doses)

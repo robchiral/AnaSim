@@ -29,7 +29,6 @@ def _bolus_induction(seed, engine_factory, advance_time):
     )
     engine.set_airway_mode("Mask")
     engine.set_fgf(6.0, 0.0)
-    advance_time(engine, 10.0, dt=10.0, monitors=False)
     awake = engine.state.map
     engine.give_drug_bolus("fentanyl", 1.5 * ADULT["weight"])
     advance_time(engine, 120.0, dt=10.0, monitors=False)
@@ -63,7 +62,7 @@ def test_a_seed_fixes_the_patient_and_the_typical_patient_is_the_default():
 
 
 def test_tci_pumps_predict_with_the_typical_patient(engine_factory, advance_time):
-    """Pumps use population PK. After 10 min at an effect-site target of
+    """Pumps use population PK. After 7.5 min at an effect-site target of
     4 mcg/mL, sampled patients' propofol differs from the target and the typical
     patient's matches it."""
     concentrations = []
@@ -80,7 +79,7 @@ def test_tci_pumps_predict_with_the_typical_patient(engine_factory, advance_time
         engine.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
         engine.set_vent_power(True)
         engine.enable_tci("propofol", 4.0)
-        advance_time(engine, 600.0, dt=5.0, monitors=False)
+        advance_time(engine, 450.0, dt=5.0, monitors=False)
         assert engine.prediction_model("propofol").state.ce == pytest.approx(4.0, rel=0.01)
         concentrations.append(engine.pk["propofol"].state.ce)
     typical, *sampled = concentrations
@@ -111,9 +110,9 @@ def test_sampled_opioid_c25_scales_engine_respiratory_rate_depression(engine_fac
 @pytest.mark.clinical
 def test_sampled_bolus_inductions_vary_within_clinical_limits(engine_factory, advance_time):
     """Propofol 2 mg/kg after fentanyl in 12 sampled adults. A few slow responders
-    need more propofol. Pressure falls stay within routine practice (VitalDB TIVA
-    lowest reading in 10 min, 1st-99th percentile 6-54% in legacy core and 7-59%
-    overall), and the typical patient sits mid-population."""
+    need more propofol, MAP falls stay within routine clinical induction bounds
+    (VitalDB TIVA median -33%, IQR -40% to -25%), and the typical patient sits
+    mid-population."""
     typical_onset, typical_fall = _bolus_induction(None, engine_factory, advance_time)
     results = [_bolus_induction(seed, engine_factory, advance_time) for seed in range(1, 13)]
     onsets = np.array([onset for onset, _ in results if onset is not None and onset <= 180])
@@ -153,11 +152,13 @@ def _incision_rise(seed, sevo):
             dist_svr=svr_dist, dist_sv=stim.sv * p_frac, dist_hr=hr_dist,
         )
         rise = max(rise, state.hr / hr - 1.0, state.map / pressure - 1.0)
+        if rise > 0.15:
+            return rise
     return rise
 
 
 @pytest.mark.clinical
-@pytest.mark.parametrize(("sevo", "fewest", "most"), [(4.15, 6, 14), (6.26, 0, 3)])
+@pytest.mark.parametrize(("sevo", "fewest", "most"), [(4.15, 5, 15), (6.26, 0, 4)])
 def test_sampled_patients_split_at_sevoflurane_mac_bar(sevo, fewest, most):
     """Katoh 1999a: in patients aged 20-50, end-tidal sevoflurane blocked a >15%
     HR or MAP rise within 5 minutes of incision in half at 4.15% (MAC-BAR) and

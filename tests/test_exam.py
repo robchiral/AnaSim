@@ -72,7 +72,6 @@ def test_neuro_exam_tracks_depth_paralysis_metabolic_and_hypothermia_states(engi
     # Hypothermia depresses consciousness without invoking Stage II, even when paralyzed.
     cold = copy.deepcopy(awake_base)
     cold.state.temp_c = 29.0
-    cold.thermal.core_temp_c = 29.0
     cold_neuro = cold.perform_exam("neuro").summary.lower()
     assert "hypothermia" in cold_neuro
     assert "obtunded" in cold_neuro or "coma" in cold_neuro
@@ -522,7 +521,6 @@ def test_web_session_patient_exam_command_info_and_debrief_timeline(advance_time
     assert any(t.startswith("Neuraxial exam:") for t in texts)
 
 
-@pytest.mark.invariant
 def test_exam_obstruction_effort_stage2_bucking_anaphylaxis_ptx_and_functional_sao2(
     engine_factory, advance_time,
 ):
@@ -608,7 +606,6 @@ def test_exam_obstruction_effort_stage2_bucking_anaphylaxis_ptx_and_functional_s
     assert saw_pause
 
 
-@pytest.mark.clinical
 def test_exam_covers_hfref_copd_hfpef_hemorrhage_iap_ph_pe_bronch_ptx_olv_hypo_and_vvi(
     engine_factory, advance_time,
 ):
@@ -672,3 +669,35 @@ def test_exam_covers_hfref_copd_hfpef_hemorrhage_iap_ph_pe_bronch_ptx_olv_hypo_a
     ga_hypo.set_pacing(mode="vvi", route="epicardial", rate_bpm=85.0, output_ma=15.0)
     advance_time(ga_hypo, 1.0, dt=0.5, monitors=False)
     assert "av dissociation" in ga_hypo.perform_exam("cardiac").summary.lower()
+
+
+def test_exam_cpb_vasoplegia_and_resting_hfpef(engine_factory, advance_time):
+    """Full CPB with drained PE is not labeled EMD or acute RV dilation, CPB vasoplegia reports
+    poor perfusion, and resting euvolemic HFpEF stays normal."""
+    # 1. Full CPB and drained PE do not report EMD or acute RV dilation.
+    cpb = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=91), start=True)
+    cpb.give_drug_bolus("heparin", 25000.0)
+    advance_time(cpb, 1.0, dt=0.5, monitors=False)
+    cpb.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0)
+    cpb.start_pulmonary_embolism(obstruction=0.60)
+    advance_time(cpb, 5.0, dt=0.5, monitors=False)
+    card_cpb = cpb.perform_exam("cardiac")
+    assert card_cpb.status == "normal"
+    assert "decompressed beating ventricles" in card_cpb.summary.lower()
+    assert "rv dilation" not in card_cpb.summary.lower()
+
+    # 2. CPB vasoplegic shock reports vasodilated poor perfusion instead of normal cap refill.
+    cpb.extracorporeal.state.post_cpb_vasoplegia = 0.95
+    cpb.hemo.anaphylaxis_severity = 0.85
+    cpb.hemo.invalidate_state_cache()
+    advance_time(cpb, 2.0, dt=0.5, monitors=False)
+    assert cpb.state.map < 55.0
+    circ_cpb = cpb.perform_exam("circulation")
+    assert "poor perfusion" in circ_cpb.summary.lower()
+
+    # 3. Resting euvolemic HFpEF cardiac exam stays normal (baseline-normalized LAP).
+    hfpef = engine_factory(
+        config=SimulationConfig(mode="awake", dt=0.5, rng_seed=92), start=True, heart_failure="hfpef",
+    )
+    advance_time(hfpef, 5.0, dt=0.5, monitors=False)
+    assert hfpef.perform_exam("cardiac").status == "normal"

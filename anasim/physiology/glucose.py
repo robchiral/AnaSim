@@ -757,7 +757,7 @@ class GlucoseModel:
                 if stress_target != self._surg_stress:
                     tau_s = 12.0 if stress_target > self._surg_stress else 45.0
                     self._surg_stress += (stress_target - self._surg_stress) * -math.expm1(-h_min * circ / tau_s)
-                # Track cold CPB exposure (<32 C) continuously for rewarming glycogenolytic
+                # Track cold CPB exposure (<33 °C) continuously for rewarming glycogenolytic
                 # rebound and post-CPB peripheral insulin resistance (Kuntschen 1985, 1986; Lehot 1992).
                 if cold_cpb_frac > 0.0 or self._cpb_hypo_exposure > 0.0:
                     k_on = cold_cpb_frac / 20.0
@@ -856,8 +856,8 @@ class GlucoseModel:
                 self._k_insulin += (total_plasma_ins - self._k_insulin) * k_alpha
 
             # Metabolic fluxes (mg/kg lean/min) and glycosuria (mg/min).
-            # Cold CPB (<32 C) temporarily suppresses hepatic EGP and counterregulatory surge,
-            # releasing a rewarming glycogenolytic rebound above 31.5 C (Kuntschen 1986; Lehot 1992).
+            # Cold CPB (<33 °C) temporarily suppresses hepatic EGP and counterregulatory surge,
+            # releasing a rewarming glycogenolytic rebound above 31.5 °C (Kuntschen 1986; Lehot 1992).
             rewarm_drive = (
                 self._cpb_hypo_exposure * clamp01((clamped_t - 31.5) / 4.5)
                 if self._cpb_hypo_exposure > 0.0 and clamped_t > 31.5

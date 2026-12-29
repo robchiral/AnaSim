@@ -715,20 +715,23 @@ def test_feneck_1992_milrinone_pvr_reduction_and_rv_septal_shift(engine_factory,
     pvr_pre = eng.hemo.state.pvr
     eng.give_drug_bolus("milri", 50.0 * eng.patient.weight)
     eng.set_drug_rate("milri", 0.5)
-    advance_time(eng, 900.0, dt=2.0, monitors=False)
+    advance_time(eng, 900.0, dt=5.0, monitors=False)
     pvr_post = eng.hemo.state.pvr
     drop_frac = 1.0 - pvr_post / pvr_pre
     assert 0.12 <= drop_frac <= 0.45
 
-    # Volume loading under severe acute PE raises RAP into RV overdistension and lowers SV.
+    # Volume loading under severe acute PE raises RAP into RV overdistension and lowers SV vs untreated control.
     eng_rv = copy.deepcopy(base)
     eng_rv.start_pulmonary_embolism(obstruction=0.72)
-    advance_time(eng_rv, 120.0, dt=1.0, monitors=False)
+    advance_time(eng_rv, 120.0, dt=2.0, monitors=False)
+    eng_rv_ctrl = copy.deepcopy(eng_rv)
     sv_before = eng_rv.state.sv
     eng_rv.hemo.add_volume(2000.0)
     advance_time(eng_rv, 30.0, dt=1.0, monitors=False)
+    advance_time(eng_rv_ctrl, 30.0, dt=1.0, monitors=False)
     assert eng_rv.hemo.state.rap > 12.0
     assert eng_rv.state.sv < sv_before
+    assert eng_rv.state.sv < eng_rv_ctrl.state.sv - 2.0
 
 
 @pytest.mark.clinical
@@ -935,6 +938,7 @@ def test_cardiac_tamponade_ppv_vasodilator_collapse_ketamine_volume_and_drainage
     assert 75.0 <= drain.state.map < rebound_map - 15.0
 
 
+@pytest.mark.clinical
 @pytest.mark.invariant
 def test_cardiac_tamponade_dt_invariance_monitor_parity_and_teardown(engine_factory, advance_time):
     """Tamponade stays dt-invariant (0.05 vs 1.0 s), monitor-parity exact, and tears down cleanly."""
@@ -1032,7 +1036,7 @@ def test_cardiac_tamponade_dt_invariance_monitor_parity_and_teardown(engine_fact
     assert tm._transmit_pleural(8.0, 1e-4) < 0.01
     assert tm._transmit_pleural(8.0, 10.0) == pytest.approx(20.0, abs=0.05)
 
-    # Graded PEEP pleural-to-pericardial transmission (Smiseth 1996; Kingma 1987; Möller 1979):
+    # Graded PEEP pleural-to-pericardial transmission (human Smiseth 1996; canine Kingma 1987; baboon Möller 1979):
     # sub-critical effusion unloads P_tperi under sustained PEEP (net slope ~0.40-0.72), whereas
     # tense fluid tamponade transmits a larger fraction (>0.65) and zero effusion stays 0.
     tm_mod = CardiacTamponadeModel()
@@ -1071,11 +1075,87 @@ def test_cardiac_tamponade_dt_invariance_monitor_parity_and_teardown(engine_fact
 
     # Single-agent etomidate preserves compensatory tamponade sympathetic vasoconstriction.
     tamp_ctrl = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=5), start=True)
-    tamp_etom = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=5), start=True)
-    for e in (tamp_ctrl, tamp_etom):
-        e.start_tamponade(rate_ml_min=0.0, initial_volume_ml=190.0)
-        advance_time(e, 60.0, dt=0.5, monitors=False)
+    tamp_ctrl.start_tamponade(rate_ml_min=0.0, initial_volume_ml=190.0)
+    advance_time(tamp_ctrl, 60.0, dt=1.0, monitors=False)
+    tamp_etom = copy.deepcopy(tamp_ctrl)
     tamp_etom.give_drug_bolus("etomidate", 20.0)
-    advance_time(tamp_ctrl, 60.0, dt=0.5, monitors=False)
-    advance_time(tamp_etom, 60.0, dt=0.5, monitors=False)
+    advance_time(tamp_ctrl, 60.0, dt=1.0, monitors=False)
+    advance_time(tamp_etom, 60.0, dt=1.0, monitors=False)
     assert tamp_etom.state.map >= tamp_ctrl.state.map - 5.0
+
+
+@pytest.mark.invariant
+def test_ptx_closed_circuit_conservation_and_tamponade_light_parity(engine_factory, advance_time):
+    """Closed zero-FGF PTX depletes circle gas rather than creating gas, and tamponade light-mode
+    monitoring matches full monitoring while scaling pulsus paradoxus linearly with native flow share."""
+    from anasim.core.projection import reference_arterial_pressures
+
+    # 1. Zero-FGF PTX depletes circle reservoir relative to matched control instead of creating gas.
+    e_ptx = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=41), start=True)
+    e_ctl = copy.deepcopy(e_ptx)
+    e_ptx.set_fgf(0.0, 0.0, 0.0)
+    e_ctl.set_fgf(0.0, 0.0, 0.0)
+    e_ptx.start_pneumothorax(severity=1.0, initial_volume_l=0.10)
+    advance_time(e_ptx, 120.0, dt=1.0, monitors=False)
+    advance_time(e_ctl, 120.0, dt=1.0, monitors=False)
+    assert e_ptx.circuit.reservoir_volume < e_ctl.circuit.reservoir_volume - 0.05
+
+    # 2. step_light matches full step_monitors on tamponade + VA-ECMO native_share modulation,
+    #    and partial native_share scales PPx linearly (not squared).
+    t_full = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=94), start=True)
+    t_full.start_tamponade(initial_volume_ml=260.0)
+    t_full.start_va_ecmo(blood_flow_l_min=3.5, sweep_gas_l_min=2.5, prime_volume_ml=0.0)
+    t_light = copy.deepcopy(t_full)
+    advance_time(t_full, 20.0, dt=0.5, monitors=True)
+    advance_time(t_light, 20.0, dt=0.5, monitors=False)
+    assert abs(t_light.state.art_map - t_full.state.art_map) < 3.0
+
+    t_lin = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=95), start=True)
+    t_lin.start_tamponade(initial_volume_ml=220.0)
+    t_lin.tamponade.step(10.0, pit_inst=-2.0, pit_smooth=-2.0, pit_0=-2.0, ppv_active=False, spont_effort_active=True)
+    t_lin.tamponade.step(0.1, pit_inst=-4.5, pit_smooth=-2.0, pit_0=-2.0, ppv_active=False, spont_effort_active=True)
+    t_lin.tamponade.update_hemodynamic_feedback(
+        cvp_mmhg=16.0, rap_tm_mmhg=1.0, co_loss_frac=0.45, sbp_mmhg=95.0,
+        pulsatile_ejection=True, native_flow_share=1.0,
+    )
+    sbp_100, _ = reference_arterial_pressures(t_lin, t_lin.hemo.state, include_tamponade=True)
+    sbp_base, _ = reference_arterial_pressures(t_lin, t_lin.hemo.state, include_tamponade=False)
+    t_lin.tamponade.update_hemodynamic_feedback(
+        cvp_mmhg=16.0, rap_tm_mmhg=1.0, co_loss_frac=0.45, sbp_mmhg=95.0,
+        pulsatile_ejection=True, native_flow_share=0.5,
+    )
+    t_lin.hemo.state.intrinsic_co = 0.5 * t_lin.hemo.state.co
+    sbp_50, _ = reference_arterial_pressures(t_lin, t_lin.hemo.state, include_tamponade=True)
+    d100 = abs(sbp_100 - sbp_base)
+    d50 = abs(sbp_50 - sbp_base)
+    assert d100 > 1.0 and 0.42 <= (d50 / d100) <= 0.58
+
+
+@pytest.mark.invariant
+def test_ptx_empty_circuit_rollback_partial_seal_and_n2o_disconnect_conservation(engine_factory, advance_time):
+    """Sealed PTX cannot create pleural gas when the circle reservoir and FGF are empty,
+    partial mask seal rolls back only the unbilled circuit share, and blood-borne N2O diffusion
+    still proceeds independently after airway disconnection."""
+    # 1. Sealed and partial-seal mask circuits with empty reservoir and zero FGF add zero PPV pleural gas.
+    for airway, seal in (("ETT", 1.0), ("Mask", 0.99), ("Mask", 0.80)):
+        empty = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.25, rng_seed=72), start=True)
+        empty.set_airway_mode(airway)
+        if airway == "Mask":
+            empty.set_mask_seal(seal)
+        empty.set_fgf(0.0, 0.0, 0.0)
+        empty.circuit.reservoir_volume = 0.0
+        empty.start_pneumothorax(severity=1.0, initial_volume_l=0.20)
+        v0 = empty.pneumothorax.total_volume_l
+        advance_time(empty, 0.25, dt=0.25, monitors=False)
+        assert empty.pneumothorax.total_volume_l == pytest.approx(v0, abs=1e-9)
+
+    # 2. Disconnecting from the circuit under N2O stops circuit debit while preserving N2O diffusion.
+    n2o_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=73), start=True)
+    n2o_eng.set_fgf(2.0, 0.0, 4.0)
+    advance_time(n2o_eng, 60.0, dt=1.0, monitors=False)
+    n2o_eng.start_pneumothorax(severity=1.0, initial_volume_l=0.30)
+    advance_time(n2o_eng, 2.0, dt=0.5, monitors=False)
+    n2o_before = n2o_eng.pneumothorax.n2o_volume_l
+    n2o_eng.set_airway_mode("None")
+    advance_time(n2o_eng, 10.0, dt=0.5, monitors=False)
+    assert n2o_eng.pneumothorax.n2o_volume_l > n2o_before

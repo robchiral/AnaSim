@@ -451,13 +451,21 @@ class GasSupplySystem:
         o2_avail_before = self.o2.available
         o2_total_flow_req = req_o2_fgf + req_o2_flush + req_aux_o2
 
-        primary_name = "air" if drive_src == "air" else "o2"
-        backup_name = "o2" if primary_name == "air" else "air"
-        flow_reqs = {"o2": o2_total_flow_req, "air": req_air_fgf}
-        primary = self._sources[primary_name]
-        backup = self._sources[backup_name]
-        primary_drive_req = drive_req if drive_src == primary_name else 0.0
-        primary_deliv = primary.consume(dt, flow_reqs[primary_name], primary_drive_req)
+        if drive_src == "air":
+            primary_name = "air"
+            primary = self.air
+            backup = self.o2
+            primary_req = req_air_fgf
+            backup_req = o2_total_flow_req
+            primary_drive_req = drive_req
+        else:
+            primary_name = "o2"
+            primary = self.o2
+            backup = self.air
+            primary_req = o2_total_flow_req
+            backup_req = req_air_fgf
+            primary_drive_req = drive_req if drive_src == "o2" else 0.0
+        primary_deliv = primary.consume(dt, primary_req, primary_drive_req)
         if (
             primary_drive_req > 0.0
             and self.drive_gas_mode == primary_name
@@ -465,13 +473,16 @@ class GasSupplySystem:
             and backup.available
         ):
             backup_deliv = self._consume_with_failover(
-                backup, dt, flow_reqs[backup_name], 1.0 - primary.last_available_fraction, drive_req,
+                backup, dt, backup_req, 1.0 - primary.last_available_fraction, drive_req,
             )
         else:
-            backup_deliv = backup.consume(dt, flow_reqs[backup_name], 0.0)
-        delivered = {primary_name: primary_deliv, backup_name: backup_deliv}
-        deliv_o2_total, deliv_o2_drive = delivered["o2"]
-        deliv_air_fgf, deliv_air_drive = delivered["air"]
+            backup_deliv = backup.consume(dt, backup_req, 0.0)
+        if primary_name == "air":
+            deliv_air_fgf, deliv_air_drive = primary_deliv
+            deliv_o2_total, deliv_o2_drive = backup_deliv
+        else:
+            deliv_o2_total, deliv_o2_drive = primary_deliv
+            deliv_air_fgf, deliv_air_drive = backup_deliv
 
         if o2_total_flow_req > 1e-12:
             o2_ratio = deliv_o2_total / o2_total_flow_req

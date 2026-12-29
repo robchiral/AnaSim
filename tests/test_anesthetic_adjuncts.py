@@ -241,9 +241,10 @@ def test_ketamine_pressor_response_persists_during_pacing_and_beta_block_until_a
     for _ in range(300):
         advance_time(paced, 1.0, dt=1.0, monitors=False)
         traces.append((paced.state.co, paced.state.svr, paced.state.map))
-    assert max(co for co, _, _ in traces) > 1.10 * ctrl_co
-    assert max(svr for _, svr, _ in traces) > 1.10 * ctrl_svr
-    assert 15.0 < max(mp for _, _, mp in traces) - ctrl_map < 30.0
+    peak_co, _, peak_map = max(traces, key=lambda row: row[2])
+    assert max(svr for _, svr, _ in traces[:90]) > 1.10 * ctrl_svr
+    assert peak_co > 1.10 * ctrl_co
+    assert 15.0 < peak_map - ctrl_map < 30.0
 
     early_map_rises = {}
     pt_bovill = Patient(age=30, weight=60, height=165, sex="female", baseline_hr=95, baseline_map=95)
@@ -514,8 +515,9 @@ def test_midazolam_induction_preserves_breathing_bis_and_thermoregulation(engine
     assert midaz.state.rr > 8.0 and not midaz.state.apnea
     assert 42.0 < midaz.state.pa_co2 < 49.0 and midaz.state.spo2 > 90.0
 
-    advance_time(midaz, 1200, dt=2.0, monitors=False)
-    assert 37.0 - midaz.state.temp_c < 0.45
+    t0 = midaz.state.temp_c
+    advance_time(midaz, 1200, dt=5.0, monitors=False)
+    assert t0 - midaz.state.temp_c < 0.45
 
 
 @pytest.mark.clinical
@@ -932,12 +934,14 @@ def test_ketamine_hfref_blunts_pressor_and_drops_stroke_volume(engine_factory, a
 @pytest.mark.clinical
 def test_elderly_etomidate_high_opioid_matches_hao_and_weiss_bloom(engine_factory, advance_time):
     """Hao 2025 (N=25, age 70.2 +/- 3.9, split etomidate 0.15+0.15 mg/kg + remi 6.53 ng/mL):
-    pre-intubation MAP falls ~22-25% without collapse. Weiss-Bloom and Reich 1992 (N=29 CABG, age 64-70,
-    fentanyl 2.5/5/10 mcg/kg + etomidate 0.3 mg/kg): pre-intubation MAP falls 14-27 mmHg."""
+    pre-intubation MAP falls ~22-25% without collapse. Weiss-Bloom and Reich 1992 (N=29 CABG,
+    replayed on an elderly non-CABG proxy, age 64-70, fentanyl 2.5/5/10 mcg/kg + etomidate
+    0.3 mg/kg): pre-intubation MAP falls 14-27 mmHg."""
     hao = engine_factory(
         config=SimulationConfig(mode="awake", tci_enabled=True, maintenance_fluid_ml_hr=0.0, rng_seed=1),
         start=True, age=70.0, weight=65.0, height=165.0, sex="male", baseline_map=105.0,
     )
+    hao_m0 = hao.state.map
     hao.set_airway_mode("ETT")
     hao.set_vent_power(True)
     hao.enable_tci("remi", 6.53)
@@ -946,7 +950,7 @@ def test_elderly_etomidate_high_opioid_matches_hao_and_weiss_bloom(engine_factor
     advance_time(hao, 60.0, dt=2.0, monitors=False)
     hao.give_drug_bolus("etomidate", 0.15 * 65.0)
     advance_time(hao, 90.0, dt=2.0, monitors=False)
-    hao_drop_pct = 100.0 * (hao.state.map - 105.0) / 105.0
+    hao_drop_pct = 100.0 * (hao.state.map - hao_m0) / hao_m0
     assert -28.0 <= hao_drop_pct <= -15.0
     assert hao.state.map > 72.0
 
@@ -956,13 +960,14 @@ def test_elderly_etomidate_high_opioid_matches_hao_and_weiss_bloom(engine_factor
             config=SimulationConfig(mode="awake", maintenance_fluid_ml_hr=0.0, rng_seed=1),
             start=True, age=67.0, weight=75.0, height=172.0, sex="male", baseline_map=95.0,
         )
+        wb_m0 = wb.state.map
         wb.set_airway_mode("ETT")
         wb.set_vent_power(True)
         wb.give_drug_bolus("fentanyl", fent_mcg_kg * 75.0)
         advance_time(wb, 180.0, dt=2.0, monitors=False)
         wb.give_drug_bolus("etomidate", 0.3 * 75.0)
         advance_time(wb, 120.0, dt=2.0, monitors=False)
-        wb_drops.append(wb.state.map - 95.0)
+        wb_drops.append(wb.state.map - wb_m0)
     assert all(-32.0 <= d <= -10.0 for d in wb_drops)
     assert wb_drops[2] <= wb_drops[0]
 
@@ -1160,20 +1165,26 @@ def test_remimazolam_flumazenil_reversal_resedation_and_ringers_advisory(
     engine_factory, advance_time,
 ):
     """Oh 2023 / Li 2026 / Sasaki 2021: flumazenil promptly reverses remimazolam hypnosis,
-    high-dose infusions can partially re-sedate as flumazenil washes out, and Ringer's
-    co-administration triggers a non-blocking precipitation advisory."""
+    high-dose infusions can partially re-sedate as flumazenil washes out, and Ringer's/acetate-buffered
+    crystalloid co-administration (Ringer's acetate in Sasaki 2021, tested via Plasma-Lyte)
+    triggers a non-blocking precipitation advisory."""
     from anasim.core.clinical_actions import check_fluid_administration
+    from anasim.core.projection import loss_of_response
 
     eng = _awake(engine_factory, advance_time, age=45.0, weight=70.0, height=172.0, sex="male")
     eng.set_airway_mode("ETT")
     eng.set_vent_settings(mode="VCV", vt=0.50, rr=12, peep=5.0, ie="1:2")
     eng.set_vent_power(True)
     eng.set_drug_rate("remimazolam", 12.0)
-    advance_time(eng, 90.0, dt=1.0, monitors=False)
+    advance_time(eng, 90.0, dt=5.0, monitors=False)
     eng.set_drug_rate("remimazolam", 2.0)
-    advance_time(eng, 1800.0, dt=10.0, monitors=False)
+    pk_rem = eng.pk["remimazolam"]
+    rem_rate = eng.infusion_rates["remimazolam"]
+    for _ in range(174):
+        pk_rem.step(10.0, rem_rate)
+    advance_time(eng, 60.0, dt=5.0, monitors=False)
     assert eng.state.loc > 0.85
-    # Sasaki 2021 Ringer's precipitation advisory while remimazolam is infusing.
+    # Balanced-crystalloid precipitation advisory (Ringer's acetate in Sasaki 2021, tested via Plasma-Lyte).
     fb_ringers = check_fluid_administration(eng, "plasmalyte")
     assert fb_ringers is not None and fb_ringers.code == "remimazolam_ringers_precipitation"
     assert fb_ringers.blocked is False
@@ -1181,21 +1192,34 @@ def test_remimazolam_flumazenil_reversal_resedation_and_ringers_advisory(
 
     eng.set_drug_rate("remimazolam", 0.0)
     eng.give_drug_bolus("flumazenil", 0.4)
-    advance_time(eng, 180.0, dt=2.0, monitors=False)
+    advance_time(eng, 180.0, dt=5.0, monitors=False)
     awake_loc = eng.state.loc
     awake_bis = eng.state.bis
     assert awake_loc < 0.25 and awake_bis > 75.0
     # After 25-40 min as flumazenil clears faster than residual deep-tissue remimazolam, LOC rises again.
+    pk_flum = eng.pk["flumazenil"]
     peak_resed = awake_loc
+    confirmed_engine_resed = False
     for _ in range(90):
-        advance_time(eng, 30.0, dt=10.0, monitors=False)
-        peak_resed = max(peak_resed, eng.state.loc)
+        pk_rem.step(30.0, 0.0)
+        pk_flum.step(30.0, 0.0)
+        eng.state.remimazolam_ce = pk_rem.state.ce
+        eng.state.flumazenil_ce = pk_flum.state.ce
+        loc_now = loss_of_response(eng, dex_sedation=False)
+        if loc_now > peak_resed:
+            peak_resed = loc_now
+        if not confirmed_engine_resed and loc_now > awake_loc + 0.04:
+            advance_time(eng, 5.0, dt=5.0, monitors=False)
+            confirmed_engine_resed = eng.state.loc > awake_loc + 0.04
+            peak_resed = max(peak_resed, eng.state.loc)
+            break
+    assert confirmed_engine_resed
     assert peak_resed > awake_loc + 0.04
 
 
 @pytest.mark.clinical
 def test_remimazolam_vv_ecmo_sequestration(engine_factory, advance_time):
-    """Nørholt 2026: VV-ECMO circuit sequestration lowers remimazolam Cp vs non-ECMO control."""
+    """Nørholt 2026 (ex vivo ECMO circuit, applied to VV-ECMO): circuit sequestration lowers remimazolam Cp vs non-ECMO control."""
     ctrl = engine_factory(config=SimulationConfig(mode="steady_state", dt=2.0, rng_seed=1), start=True)
     ecmo = copy.deepcopy(ctrl)
     ecmo.start_vv_ecmo(blood_flow_l_min=4.0, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
@@ -1219,6 +1243,12 @@ def test_remimazolam_cns7054_mass_conservation_and_ceiling_dt_invariance(engine_
     rm_pk.update_hemodynamics(1.25, 1.0, blood_volume_l=5.0)
     assert rm_pk._cns7054_c1 * rm_pk._m_v1 == pytest.approx(m0, rel=1e-9)
 
+    rm_hem = RemimazolamPK(Patient())
+    rm_hem.update_hemodynamics(0.45, 0.7, blood_volume_l=3.0)
+    rm_hem._cns7054_c1 = 10.0
+    rm_hem.remove_blood(1000.0, 4000.0)
+    assert rm_hem._cns7054_c1 < 9.5
+
     rem_coarse = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     rem_fine = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     for eng in (rem_coarse, rem_fine):
@@ -1229,4 +1259,29 @@ def test_remimazolam_cns7054_mass_conservation_and_ceiling_dt_invariance(engine_
         rem_fine._advance_step(0.1, update_monitors=False)
     assert rem_coarse._pk_remimazolam._cns7054_depot == pytest.approx(
         rem_fine._pk_remimazolam._cns7054_depot, rel=0.05, abs=0.05,
+    )
+
+
+@pytest.mark.invariant
+def test_flumazenil_opioid_wakefulness_and_pregnancy_remimazolam_isolation(engine_factory, advance_time):
+    """Flumazenil reversal with residual fentanyl recovers LOC alongside BIS, and pregnancy
+    propofol_c50_factor does not alter remimazolam LOC at matched Ce."""
+    from anasim.core.projection import loss_of_response
+
+    flum = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=21), start=True)
+    flum.give_drug_bolus("fentanyl", 100.0)
+    flum.give_drug_bolus("remimazolam", 10.0)
+    advance_time(flum, 180.0, dt=2.0, monitors=False)
+    flum.give_drug_bolus("flumazenil", 0.5)
+    advance_time(flum, 120.0, dt=2.0, monitors=False)
+    assert flum.state.bis > 80.0 and loss_of_response(flum, dex_sedation=False) < 0.25
+
+    np_eng = engine_factory(config=SimulationConfig(mode="awake"), start=True, sex="female", weight=70.0, height=165.0)
+    pr_eng = engine_factory(
+        config=SimulationConfig(mode="awake"), start=True, sex="female", weight=70.0, height=165.0, gestational_age_weeks=40.0,
+    )
+    for eng in (np_eng, pr_eng):
+        eng.pk["remimazolam"].state.ce = 0.45
+    assert loss_of_response(np_eng, dex_sedation=False) == pytest.approx(
+        loss_of_response(pr_eng, dex_sedation=False), abs=1e-6,
     )

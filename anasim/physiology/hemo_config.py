@@ -624,7 +624,7 @@ class HemodynamicConfig:
     labetalol_kb_alpha: float = 276.0
     # Beta-1 HR reduction at full block (Hiatt 1985; Abernethy 1987; Daneshmend and Roberts 1982;
     # Menigaux 2002; Reilly 1985; Gold 1989; Gray 1987). Below the 78 bpm resting cutoff
-    # (age-invariant basal HR in Jose and Collison 1970), anesthesia attenuates resting tone;
+    # (age-invariant basal HR noted in Jose and Collison 1970), anesthesia attenuates resting tone;
     # excess tachycardia above 78 bpm stays beta-1-responsive awake and under GA.
     beta_block_hr: float = 0.24  # Resting HR fraction <= beta_block_hr_ref
     beta_block_hr_excess: float = 0.60  # Excess sympathetic HR fraction > beta_block_hr_ref
@@ -678,7 +678,7 @@ class HemodynamicConfig:
     # intact through BIS 40, with a small non-significant dip near BIS 30) and keeps
     # antimuscarinic HR rises larger than under propofol (isoflurane vs propofol in
     # Kimura 2002 extended to sevoflurane; Yamaguchi 1988). Hill-2 with MAC50 = 2.6
-    # preserves vagal tone at 0.5-1.0 MAC and reaches 75% at 1.5 MAC.
+    # preserves vagal tone at 0.5-1.0 MAC and retains 75% at 1.5 MAC.
     atropine_sevo_mac50: float = 2.6
     unstim_sv_reservoir: float = 0.28
     unstim_sv_unload: float = 0.18

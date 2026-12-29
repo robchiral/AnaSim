@@ -1063,21 +1063,6 @@ def _restore_module_overrides() -> None:
         setattr(anesthesia_pd, attr, orig)
 
 
-_SPECIAL_OVERRIDE_KEYS: frozenset[str] = frozenset({
-    "_clinical_stretch",
-    "_clinical_plateau",
-    "_clinical_intensity",
-    "_tonic_svr_fraction",
-    "_cv_opioid_pressure_c50",
-    "_cv_opioid_pressure_gamma",
-    "_cv_opioid_pressure_prop_alpha",
-    "_cv_opioid_pressure_prop_c50",
-    "_cv_opioid_hr_c50",
-    "_cv_opioid_hr_gamma",
-    "_cv_opioid_hr_prop_alpha",
-    "_cv_opioid_hr_prop_c50",
-    "_cv_opioid_hr_prop_gamma",
-})
 _HEMO_CONFIG_KEYS: frozenset[str] = frozenset(hemodynamics.HemodynamicConfig.__dataclass_fields__)
 
 

@@ -15,7 +15,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from anasim.core.utils import clamp, clamp01, clamp_finite, hill_function
+from anasim.core.utils import clamp, clamp01, clamp_finite, hill_function, smoothstep01
 from anasim.patient.domain import bounded_number, finite_number
 
 LUNG_ISOLATION_MODES: tuple[str, ...] = (
@@ -57,8 +57,7 @@ HPV_HUMAN_HILL = 3.2
 
 
 def _smoothstep01(x: float) -> float:
-    t = clamp01(x)
-    return t * t * (3.0 - 2.0 * t)
+    return smoothstep01(x)
 
 
 @dataclass(slots=True)
@@ -92,30 +91,48 @@ class _LungSideState:
         self.reinflate_boost_s = 0.0
         self.hpv_exposure_s = 0.0
 
-    def step_reopen(self, dt: float, p_alv_o2_mmhg: float, alv_fn2: float, alv_fn2o: float) -> None:
+    def step_reopen(
+        self,
+        dt: float,
+        p_alv_o2_mmhg: float,
+        alv_fn2: float,
+        alv_fn2o: float,
+        *,
+        reopen_drive: float = 1.0,
+        max_open: float = 1.0,
+    ) -> None:
         if self.reinflate_boost_s > 0.0:
             self.reinflate_boost_s = max(0.0, self.reinflate_boost_s - dt)
-        if self.is_settled:
+        max_open_c = clamp01(max_open)
+        if self.is_settled and max_open_c >= 1.0 - 1e-6:
             self.sync_ventilated_gas(p_alv_o2_mmhg, alv_fn2, alv_fn2o)
             return
+        drive = clamp01(reopen_drive) * max_open_c
+        if drive <= 0.0:
+            return
         pao2_v = clamp_finite(p_alv_o2_mmhg, 20.0, 700.0, 100.0)
-        reopen_alpha = -math.expm1(-dt / 8.0)
-        self.gas_fraction += (1.0 - self.gas_fraction) * reopen_alpha
-        self.open_fraction += (1.0 - self.open_fraction) * reopen_alpha
+        fn2_v = clamp_finite(alv_fn2, 0.0, 1.0, 0.75)
+        fn2o_v = clamp_finite(alv_fn2o, 0.0, 0.85, 0.0)
+        reopen_alpha = -math.expm1(-dt * drive / 8.0)
+        target_open = max(self.open_fraction, max_open_c)
+        target_gas = max(self.gas_fraction, max_open_c)
+        self.gas_fraction += (target_gas - self.gas_fraction) * reopen_alpha
+        self.open_fraction += (target_open - self.open_fraction) * reopen_alpha
         self.pao2_mmhg += (pao2_v - self.pao2_mmhg) * reopen_alpha
-        self.fn2 = clamp_finite(alv_fn2, 0.0, 1.0, 0.75)
-        self.fn2o = clamp_finite(alv_fn2o, 0.0, 0.85, 0.0)
-        self.hpv_h1 *= math.exp(-dt / HPV_PHASE1_TAU_S)
-        self.hpv_h2 *= math.exp(-dt / (3.0 * HPV_PHASE1_TAU_S))
-        self.hpv_exposure_s = max(0.0, self.hpv_exposure_s - 2.0 * dt)
+        self.fn2 += (fn2_v - self.fn2) * reopen_alpha
+        self.fn2o += (fn2o_v - self.fn2o) * reopen_alpha
+        self.hpv_h1 *= math.exp(-dt * drive / HPV_PHASE1_TAU_S)
+        self.hpv_h2 *= math.exp(-dt * drive / (3.0 * HPV_PHASE1_TAU_S))
+        self.hpv_exposure_s = max(0.0, self.hpv_exposure_s - 2.0 * dt * drive)
         if self.hpv_h1 < 1e-5:
             self.hpv_h1 = 0.0
         if self.hpv_h2 < 1e-5:
             self.hpv_h2 = 0.0
-        if 1.0 - self.gas_fraction < 1e-5:
-            self.gas_fraction = 1.0
-        if 1.0 - self.open_fraction < 1e-5:
-            self.open_fraction = 1.0
+        if max_open_c >= 1.0 - 1e-6:
+            if 1.0 - self.gas_fraction < 1e-5:
+                self.gas_fraction = 1.0
+            if 1.0 - self.open_fraction < 1e-5:
+                self.open_fraction = 1.0
 
     def reset(self) -> None:
         self.gas_fraction = 1.0
@@ -184,6 +201,7 @@ class OneLungModel:
         # Perfusion and shunt outputs (neutral when inactive)
         self.nonvent_perfusion_fraction: float = 0.0
         self.olv_shunt_fraction: float = 0.0
+        self.right_perfusion_share: float = 0.55
         self.pvr_factor: float = 1.0
         self.dependent_closing_pressure_add: float = 0.0
 
@@ -270,18 +288,40 @@ class OneLungModel:
         """Ventilation fraction reaching the excluded/contralateral lung (0-1)."""
         return clamp01(1.0 - self.isolation_strength)
 
+    def side_exclusions(self, right_ptx_collapse: float = 0.0) -> tuple[float, float]:
+        """Return combined (left_excluded, right_excluded) lung fractions in [0, 1].
+
+        Combines active isolation, residual unrecruited collapse, right upper-lobe
+        exclusion, and right-sided pneumothorax collapse per lung before bilateral
+        aggregation so ipsilateral pathologies do not double-count.
+        """
+        iso = self.isolation_strength if self._ett_in_trachea else 0.0
+        left_unopen = clamp01(1.0 - self._sides["left"].open_fraction) if self.has_residual_state else 0.0
+        right_unopen = clamp01(1.0 - self._sides["right"].open_fraction) if self.has_residual_state else 0.0
+        if iso > 1e-6 and self.active_nonvent_lung == "left":
+            left_excl = max(iso, left_unopen)
+            rul_excl = (0.20 / 0.55) * self.rul_occlusion * iso
+            right_olv = clamp01(right_unopen + (1.0 - right_unopen) * rul_excl)
+        elif iso > 1e-6 and self.active_nonvent_lung == "right":
+            left_excl = left_unopen
+            right_olv = max(iso, right_unopen)
+        else:
+            left_excl = left_unopen
+            right_olv = right_unopen
+        ptx_c = clamp01(clamp_finite(right_ptx_collapse, 0.0, 1.0, 0.0))
+        right_excl = max(right_olv, ptx_c)
+        return left_excl, right_excl
+
+    def combined_ventilated_fraction(self, right_ptx_collapse: float = 0.0) -> float:
+        """Bilateral ventilated anatomical fraction (0.10-1.0) combining OLV, residual collapse, and right PTX."""
+        left_excl, right_excl = self.side_exclusions(right_ptx_collapse)
+        floor = 0.10 if right_ptx_collapse > 1e-6 else 0.35
+        return clamp(1.0 - 0.45 * left_excl - 0.55 * right_excl, floor, 1.0)
+
     @property
     def ventilated_lung_fraction(self) -> float:
-        """Fraction of anatomical bilateral lung volume currently ventilated (0.35-1.0)."""
-        if not self._ett_in_trachea or self.isolation_strength <= 1e-6:
-            return 1.0
-        if self.active_nonvent_lung == "left":
-            single_frac = max(0.35, 0.55 - 0.20 * self.rul_occlusion)
-        elif self.active_nonvent_lung == "right":
-            single_frac = 0.45
-        else:
-            return 1.0
-        return clamp(1.0 - (1.0 - single_frac) * self.isolation_strength, 0.35, 1.0)
+        """Fraction of anatomical bilateral lung volume currently ventilated without PTX (0.35-1.0)."""
+        return self.combined_ventilated_fraction(0.0)
 
     @property
     def is_blocker_malpositioned(self) -> bool:
@@ -349,7 +389,7 @@ class OneLungModel:
             self.lung_isolation_mode = "none"
             self.isolated_lung = "none"
             self.nondep_cpap_cmh2o = 0.0
-            self._clear_isolation_outputs()
+            self._clear_airway_geometry()
             return
         if reset_depth:
             self.ett_depth_cm = self.optimal_ett_depth_cm
@@ -460,6 +500,7 @@ class OneLungModel:
         reinflate: bool = False,
         o2_available: bool = True,
         o2_delivery_scale: float | None = None,
+        ipsilateral_ptx_collapse: float = 0.0,
     ) -> bool:
         """Set O2 CPAP (0-15 cmH2O) on the isolated non-dependent lung; returns whether reinflation succeeded."""
         val = bounded_number("non-dependent CPAP", cmh2o, 0.0, NONDEP_CPAP_MAX_CMH2O, unit="cmH2O")
@@ -471,40 +512,58 @@ class OneLungModel:
             else (1.0 if self._last_o2_available else 0.0)
         )
         if reinflate and self.nondep_cpap_cmh2o > 0.0:
-            return self.reinflate_nondependent_lung(o2_available=o2_available)
+            return self.reinflate_nondependent_lung(
+                o2_available=o2_available,
+                ipsilateral_ptx_collapse=ipsilateral_ptx_collapse,
+            )
         return False
 
-    def reinflate_nondependent_lung(self, *, o2_available: bool = True) -> bool:
+    def reinflate_nondependent_lung(
+        self, *, o2_available: bool = True, ipsilateral_ptx_collapse: float = 0.0,
+    ) -> bool:
         """Perform a brief manual O2 recruitment inflation of the isolated non-dependent lung.
 
-        Requires pressurized O2 supply; returns False without modifying lung aeration when O2 is absent.
+        Requires pressurized O2 supply and fails if severe ipsilateral pneumothorax prevents expansion.
         """
         self._last_o2_available = bool(o2_available)
         if not self._ett_in_trachea or self.isolation_strength <= 1e-4 or self.active_nonvent_lung not in ("left", "right"):
             return False
         if not o2_available:
             return False
+        ptx_c = (
+            clamp01(clamp_finite(ipsilateral_ptx_collapse, 0.0, 1.0, 0.0))
+            if self.active_nonvent_lung == "right"
+            else 0.0
+        )
+        if ptx_c >= 0.50:
+            return False
+        max_open = 1.0 - ptx_c
         side = self._sides[self.active_nonvent_lung]
-        side.open_fraction = 1.0
-        side.gas_fraction = max(side.gas_fraction, 0.90)
+        side.open_fraction = max(side.open_fraction, max_open)
+        side.gas_fraction = max(side.gas_fraction, 0.90 * max_open)
         side.pao2_mmhg = max(side.pao2_mmhg, 620.0)
         side.fn2 = 0.05
         side.fn2o = 0.0
-        side.reinflate_boost_s = 25.0
+        side.reinflate_boost_s = 25.0 * max_open
         return True
 
-    def _clear_isolation_outputs(self) -> None:
+    def _clear_airway_geometry(self) -> None:
+        """Clear intratracheal isolation geometry while preserving residual per-lung collapse/HPV."""
         self.isolation_strength = 0.0
         self.rul_occlusion = 0.0
         self.blocker_malposition = 0.0
         self.active_nonvent_lung = "none"
         self.ventilated_lung = "both"
+        self.dependent_closing_pressure_add = 0.0
+
+    def _clear_isolation_outputs(self) -> None:
+        self._clear_airway_geometry()
         for side in self._sides.values():
             side.reset()
         self.nonvent_perfusion_fraction = 0.0
         self.olv_shunt_fraction = 0.0
+        self.right_perfusion_share = 0.55
         self.pvr_factor = 1.0
-        self.dependent_closing_pressure_add = 0.0
 
     def reset(self) -> None:
         """Reset all endobronchial/OLV state back to neutral two-lung defaults."""
@@ -575,28 +634,6 @@ class OneLungModel:
         self._last_nonvent_side = "left"
         self.ventilated_lung = "right"
 
-    def _baseline_nonvent_perfusion(self, position: str) -> float:
-        """Pre-HPV anatomical + lateral-gravity share of CO to the non-ventilated lung."""
-        if self.active_nonvent_lung == "right":
-            anat = 0.55
-            if position == "left_lateral":
-                grav = -0.10
-            elif position == "right_lateral":
-                grav = 0.10
-            else:
-                grav = 0.0
-        elif self.active_nonvent_lung == "left":
-            anat = 0.45
-            if position == "right_lateral":
-                grav = -0.10
-            elif position == "left_lateral":
-                grav = 0.10
-            else:
-                grav = 0.0
-        else:
-            return 0.0
-        return clamp(anat + grav, 0.25, 0.70)
-
     def _optimal_dependent_peep(self) -> float:
         """Optimal dependent-lung PEEP (cmH2O) minimizing dependent PVR and atelectasis."""
         return clamp(6.5 + 0.20 * max(0.0, self.bmi - 25.0) - 2.5 * self.copd_severity, 4.0, 12.0)
@@ -617,25 +654,24 @@ class OneLungModel:
         ipsilateral_ptx_collapse: float = 0.0,
     ) -> None:
         self._last_o2_available = bool(o2_supply_available)
-        iso = self.isolation_strength
-        if not self._ett_in_trachea or iso <= 1e-6 or self.active_nonvent_lung not in ("left", "right"):
+        active_side_name = self.active_nonvent_lung if self._ett_in_trachea else "none"
+        iso = self.isolation_strength if active_side_name in ("left", "right") else 0.0
+        if iso <= 1e-6 and not self.has_residual_state:
+            self.dependent_closing_pressure_add = 0.0
             self.nonvent_perfusion_fraction = 0.0
             self.olv_shunt_fraction = 0.0
+            self.right_perfusion_share = 0.55
             self.pvr_factor = 1.0
-            self.dependent_closing_pressure_add = 0.0
             return
-
-        side = self._sides[self.active_nonvent_lung]
-        q_nv0 = self._baseline_nonvent_perfusion(position)
-        q_nv0_eff = q_nv0 * iso
 
         # Lateral decubitus mediastinal/abdominal compression adds dependent closing pressure
         # during OLV (Klingstedt 1990; Spadaro 2018).
-        if position in ("left_lateral", "right_lateral"):
-            dep_close = 2.5 * iso
+        if iso > 1e-6:
+            self.dependent_closing_pressure_add = (
+                2.5 * iso if position in ("left_lateral", "right_lateral") else 1.0 * iso
+            )
         else:
-            dep_close = 1.0 * iso
-        self.dependent_closing_pressure_add = dep_close
+            self.dependent_closing_pressure_add = 0.0
 
         # Couple volatile MAC directly to OLV HPV (Lumb and Slinger 2015; desflurane Cho 2017;
         # Schorer 2023) without double-counting hemodynamics.py's sevo_hpv_inhib term.
@@ -652,16 +688,35 @@ class OneLungModel:
         f_ph = clamp(1.0 - 0.45 * clamp01((clamp_finite(ph, 6.8, 7.8, 7.4) - 7.42) / 0.18), 0.55, 1.0)
         f_temp = clamp(1.0 - 0.083 * max(0.0, 37.0 - clamp_finite(temp_c, 24.0, 43.0, 37.0)), 0.45, 1.0)
         f_co = 1.0 / (1.0 + 0.35 * max(0.0, clamp_finite(co_ratio, 0.0, 4.0, 1.0) - 1.0))
+        hpv_env = olv_hpv_keep * f_ph * f_temp * f_co
 
-        eff_hpv = (0.80 * side.hpv_h1 + 0.20 * side.hpv_h2) * olv_hpv_keep * f_ph * f_temp * f_co
-        fd_scale = clamp(1.18 - 0.45 * q_nv0, 0.70, 1.05)
+        if position == "left_lateral":
+            q0_l, q0_r = 0.55, 0.45
+        elif position == "right_lateral":
+            q0_l, q0_r = 0.35, 0.65
+        else:
+            q0_l, q0_r = 0.45, 0.55
 
-        ptx_keep = 1.0 - clamp01(clamp_finite(ipsilateral_ptx_collapse, 0.0, 1.0, 0.0))
-        cpap_eff = self.delivered_nondep_cpap_cmh2o * ptx_keep
-        r_nv_cpap = (
-            0.05 * cpap_eff + (0.06 * (max(0.0, cpap_eff - 8.0) ** 1.3) if cpap_eff > 8.0 else 0.0)
-        ) if cpap_eff > 0.0 else 0.0
-        r_nv_eff = 1.0 + 3.4 * eff_hpv * fd_scale + r_nv_cpap
+        side_l = self._sides["left"]
+        side_r = self._sides["right"]
+        eff_hpv_l = (0.80 * side_l.hpv_h1 + 0.20 * side_l.hpv_h2) * hpv_env
+        eff_hpv_r = (0.80 * side_r.hpv_h1 + 0.20 * side_r.hpv_h2) * hpv_env
+        fd_scale_l = clamp(1.18 - 0.45 * q0_l, 0.70, 1.05)
+        fd_scale_r = clamp(1.18 - 0.45 * q0_r, 0.70, 1.05)
+
+        ptx_c = clamp01(clamp_finite(ipsilateral_ptx_collapse, 0.0, 1.0, 0.0))
+        right_ptx_keep = 1.0 - ptx_c
+        cpap_l = (self.delivered_nondep_cpap_cmh2o * iso) if (iso > 1e-6 and active_side_name == "left") else 0.0
+        cpap_r = (
+            self.delivered_nondep_cpap_cmh2o * right_ptx_keep * iso
+            if (iso > 1e-6 and active_side_name == "right")
+            else 0.0
+        )
+
+        def _cpap_res(cpap_val: float) -> float:
+            if cpap_val <= 0.0:
+                return 0.0
+            return 0.05 * cpap_val + (0.06 * (max(0.0, cpap_val - 8.0) ** 1.3) if cpap_val > 8.0 else 0.0)
 
         # Dependent PEEP U-curve: low PEEP raises extra-alveolar PVR and dependent shunt via
         # lateral mediastinal compression (Spadaro 2018; Fujiwara 2001); excessive total PEEP
@@ -672,37 +727,58 @@ class OneLungModel:
         )
         peep_opt = self._optimal_dependent_peep()
         low_peep_def = clamp01((peep_opt - total_peep) / peep_opt) if total_peep < peep_opt else 0.0
-        r_v_low = 0.25 * (low_peep_def ** 1.5) if low_peep_def > 0.0 else 0.0
+        r_dep_low = 0.25 * (low_peep_def ** 1.5) if low_peep_def > 0.0 else 0.0
         excess_peep = max(0.0, total_peep - (peep_opt + 1.5))
-        r_v_high = 0.060 * (excess_peep ** 1.35) if excess_peep > 0.0 else 0.0
-        r_v_eff = 1.0 + r_v_low + r_v_high
+        r_dep_high = 0.060 * (excess_peep ** 1.35) if excess_peep > 0.0 else 0.0
+        r_dep_peep = (r_dep_low + r_dep_high) * iso
+        r_l_dep = r_dep_peep if (iso > 1e-6 and active_side_name == "right") else 0.0
+        r_r_dep = r_dep_peep if (iso > 1e-6 and active_side_name == "left") else 0.0
 
-        g_nv = q_nv0_eff / r_nv_eff
-        g_v = (1.0 - q_nv0_eff) / r_v_eff
-        g_tot = g_nv + g_v
-        q_nv = clamp(g_nv / max(1e-6, g_tot), 0.0, 0.85)
-        self.nonvent_perfusion_fraction = q_nv
+        r_l_eff = 1.0 + 3.4 * eff_hpv_l * fd_scale_l + _cpap_res(cpap_l) + r_l_dep
+        r_r_eff = 1.0 + 3.4 * eff_hpv_r * fd_scale_r + _cpap_res(cpap_r) + r_r_dep
+
+        g_l = q0_l / r_l_eff
+        g_r = q0_r / r_r_eff
+        g_tot = g_l + g_r
+        q_l_tot = g_l / max(1e-6, g_tot)
+        q_r_tot = g_r / max(1e-6, g_tot)
+        self.right_perfusion_share = q_r_tot
         self.pvr_factor = clamp(1.0 / max(0.35, g_tot), 1.0, 1.85)
 
-        # Combine residual trapped-O2 reservoir (Ko 2009; ovine Pfitzner 2001) smoothly with
-        # active O2 CPAP apneic oxygenation (canine Alfery 1981) so cpap 0 -> 0+ and O2 loss stay continuous.
-        reservoir_eff = clamp01((side.pao2_mmhg - 55.0) / 160.0) * clamp01(side.gas_fraction / 0.45) * ptx_keep
-        if cpap_eff > 0.0:
-            cpap_p_eff = 1.0 - math.exp(-cpap_eff / 3.5)
-            apneic_o2_eff = 0.68 * side.open_fraction * cpap_p_eff
-        else:
-            apneic_o2_eff = 0.0
+        left_olv, right_olv = self.side_exclusions(0.0)
+        q_nv = clamp(q_l_tot * left_olv + q_r_tot * right_olv, 0.0, 0.85)
+        self.nonvent_perfusion_fraction = q_nv
 
-        reinflate_eff = (
-            0.45 * clamp01(side.reinflate_boost_s / 25.0) * ptx_keep
-            if side.reinflate_boost_s > 0.0
+        # Combine residual trapped-O2 reservoir (Ko 2009; ovine Pfitzner 2001) smoothly with
+        # active O2 CPAP apneic oxygenation (canine Alfery 1981) per lung for OLV-excluded regions.
+        reservoir_l = clamp01((side_l.pao2_mmhg - 55.0) / 160.0) * clamp01(side_l.gas_fraction / 0.45)
+        reservoir_r = (
+            clamp01((side_r.pao2_mmhg - 55.0) / 160.0)
+            * clamp01(side_r.gas_fraction / 0.45)
+            * right_ptx_keep
+        )
+        apneic_l = 0.68 * side_l.open_fraction * (1.0 - math.exp(-cpap_l / 3.5)) if cpap_l > 0.0 else 0.0
+        apneic_r = 0.68 * side_r.open_fraction * (1.0 - math.exp(-cpap_r / 3.5)) if cpap_r > 0.0 else 0.0
+        reinflate_l = (
+            0.45 * clamp01(side_l.reinflate_boost_s / 25.0) * iso
+            if (side_l.reinflate_boost_s > 0.0 and iso > 1e-6 and active_side_name == "left")
             else 0.0
         )
-        oxygenated_share = clamp01(1.0 - (1.0 - reservoir_eff) * (1.0 - apneic_o2_eff) * (1.0 - reinflate_eff))
+        reinflate_r = (
+            0.45 * clamp01(side_r.reinflate_boost_s / 25.0) * right_ptx_keep * iso
+            if (side_r.reinflate_boost_s > 0.0 and iso > 1e-6 and active_side_name == "right")
+            else 0.0
+        )
+        oxy_l = clamp01(1.0 - (1.0 - reservoir_l) * (1.0 - apneic_l) * (1.0 - reinflate_l))
+        oxy_r = clamp01(1.0 - (1.0 - reservoir_r) * (1.0 - apneic_r) * (1.0 - reinflate_r))
         # Dependent-lung low-PEEP compression shunt in lateral OLV (reopened by PEEP 6-8 cmH2O).
         lat_weight = 1.0 if position in ("left_lateral", "right_lateral") else 0.45
         dep_zeep_shunt = (1.0 - q_nv) * 0.11 * lat_weight * (low_peep_def ** 1.25) * iso
-        self.olv_shunt_fraction = clamp(q_nv * (1.0 - oxygenated_share) + dep_zeep_shunt, 0.0, 0.80)
+        self.olv_shunt_fraction = clamp(
+            q_l_tot * left_olv * (1.0 - oxy_l) + q_r_tot * right_olv * (1.0 - oxy_r) + dep_zeep_shunt,
+            0.0,
+            0.80,
+        )
 
     def _update_position_and_o2_scale(
         self,
@@ -797,6 +873,7 @@ class OneLungModel:
         o2_supply_available: bool = True,
         o2_delivery_scale: float | None = None,
         ipsilateral_ptx_collapse: float = 0.0,
+        reopen_drive: float = 1.0,
     ) -> None:
         """Advance non-ventilated gas collapse and biphasic HPV over dt seconds."""
         if not math.isfinite(dt) or dt < 0.0:
@@ -807,15 +884,13 @@ class OneLungModel:
         )
 
         # Fast-path zero overhead when standard two-lung ventilation is active and settled.
-        if (
-            not self._ett_in_trachea
-            or (self.isolation_strength <= 1e-6 and not self.has_residual_state)
-        ):
+        if self.isolation_strength <= 1e-6 and not self.has_residual_state:
             self._last_o2_available = bool(o2_supply_available)
             for side in self._sides.values():
                 side.sync_ventilated_gas(p_alv_o2_mmhg, alv_fn2, alv_fn2o)
             self.nonvent_perfusion_fraction = 0.0
             self.olv_shunt_fraction = 0.0
+            self.right_perfusion_share = 0.55
             self.pvr_factor = 1.0
             self.dependent_closing_pressure_add = 0.0
             return
@@ -837,21 +912,42 @@ class OneLungModel:
             )
             return
 
+        drive = clamp01(clamp_finite(reopen_drive, 0.0, 1.0, 0.0))
+        right_ptx_keep = 1.0 - clamp01(clamp_finite(ipsilateral_ptx_collapse, 0.0, 1.0, 0.0))
         iso = self.isolation_strength
         if iso <= 1e-6 or self.active_nonvent_lung not in ("left", "right"):
-            # Re-established two-lung ventilation: both sides re-aerate and wash out HPV.
-            self._last_o2_available = bool(o2_supply_available)
-            for side in self._sides.values():
-                side.step_reopen(dt, p_alv_o2_mmhg, alv_fn2, alv_fn2o)
-            self.nonvent_perfusion_fraction = 0.0
-            self.olv_shunt_fraction = 0.0
-            self.pvr_factor = 1.0
-            self.dependent_closing_pressure_add = 0.0
+            # Re-established two-lung ventilation: both sides re-aerate and wash out HPV
+            # only when ventilation or recruiting distending pressure is delivered, with
+            # right-sided pneumothorax capping ipsilateral re-expansion until vented.
+            self._sides["left"].step_reopen(dt, p_alv_o2_mmhg, alv_fn2, alv_fn2o, reopen_drive=drive)
+            self._sides["right"].step_reopen(
+                dt, p_alv_o2_mmhg, alv_fn2, alv_fn2o, reopen_drive=drive, max_open=right_ptx_keep,
+            )
+            self._compute_perfusion_and_shunt(
+                position=position,
+                hpv_keep_factor=hpv_keep_factor,
+                non_volatile_hpv_keep=non_volatile_hpv_keep,
+                mac_sevo=mac_sevo,
+                ph=ph,
+                temp_c=temp_c,
+                co_ratio=co_ratio,
+                peep_cmh2o=peep_cmh2o,
+                auto_peep_cmh2o=auto_peep_cmh2o,
+                o2_supply_available=o2_supply_available,
+                ipsilateral_ptx_collapse=ipsilateral_ptx_collapse,
+            )
             return
 
         # Re-aerate / track the ventilated lung independently while advancing the excluded lung.
         vent_side_name = "left" if self.active_nonvent_lung == "right" else "right"
-        self._sides[vent_side_name].step_reopen(dt, p_alv_o2_mmhg, alv_fn2, alv_fn2o)
+        self._sides[vent_side_name].step_reopen(
+            dt,
+            p_alv_o2_mmhg,
+            alv_fn2,
+            alv_fn2o,
+            reopen_drive=drive,
+            max_open=(right_ptx_keep if vent_side_name == "right" else 1.0),
+        )
 
         side = self._sides[self.active_nonvent_lung]
         pulm_circ = clamp_finite(pulmonary_circulation, 0.0, 1.0, 0.0)
@@ -860,7 +956,7 @@ class OneLungModel:
             side.reinflate_boost_s = max(0.0, side.reinflate_boost_s - dt)
 
         self._last_o2_available = bool(o2_supply_available)
-        ptx_keep = 1.0 - clamp01(clamp_finite(ipsilateral_ptx_collapse, 0.0, 1.0, 0.0))
+        ptx_keep = right_ptx_keep if self.active_nonvent_lung == "right" else 1.0
         cpap_eff = self.delivered_nondep_cpap_cmh2o * ptx_keep
         cpap_gate = _smoothstep01(cpap_eff / 1.0)
         pao2_vent = clamp_finite(p_alv_o2_mmhg, 20.0, 700.0, 100.0)
@@ -878,8 +974,9 @@ class OneLungModel:
             if cpap_gate > 0.0:
                 open_target_full = clamp01(0.35 + 0.65 * (1.0 - math.exp(-cpap_eff / 3.0)))
                 # Low CPAP applied after collapse without reinflation recruits poorly (Karzai and Schwarzkopf 2009);
-                # blend smoothly across open_fraction 0.35-0.45 and high CPAP 7.5-9.5 cmH2O.
-                open_target_low = min(open_target_full, 0.24 + 0.035 * cpap_eff)
+                # keep open_target_low below the 0.35 recruitment gate across low CPAP (<= 7.5 cmH2O)
+                # so collapsed-lung recruitment requires reinflation or high CPAP without a 3->4 cmH2O cliff.
+                open_target_low = min(open_target_full, 0.20 + 0.016 * min(cpap_eff, 7.5))
                 recruit_blend = max(
                     _smoothstep01((open0 - 0.35) / 0.10),
                     _smoothstep01((cpap_eff - 7.5) / 2.0),
@@ -918,8 +1015,8 @@ class OneLungModel:
                     pao2_p += (pvo2 - pao2_p) * (-math.expm1(-sub_dt * pulm_circ * iso_eff / pao2_tau))
                 open_tau_p = 60.0 if self.is_intentional_olv else 120.0
                 open_p += (gas_p - open_p) * (-math.expm1(-sub_dt * iso_eff / open_tau_p))
-                if iso_eff < 1.0:
-                    vent_alpha = -math.expm1(-sub_dt * (1.0 - iso_eff) / 8.0)
+                if iso_eff < 1.0 and drive > 0.0:
+                    vent_alpha = -math.expm1(-sub_dt * (1.0 - iso_eff) * drive / 8.0)
                     gas_p += (1.0 - gas_p) * vent_alpha
                     open_p += (1.0 - open_p) * vent_alpha
                     pao2_p += (pao2_vent - pao2_p) * vent_alpha

@@ -143,9 +143,9 @@ def test_butterworth_2002_protamine_clearance_and_teoh_2004_heparin_rebound():
 @pytest.mark.clinical
 def test_mochizuki_1998_excess_protamine_prolongs_act(engine_factory, advance_time):
     """Mochizuki 1998 (in vitro P:H 1.3:1 to 7.8:1), Boer 2018 (INTEM CT more sensitive
-    than ACT + excess bleeding), and Hanke 2021 (4:1 ROTEM CT/CFT/MCF reversed by
+    than ACT + excess bleeding), and Hanke 2021 (in vitro 4:1 ROTEM CT/CFT/MCF reversed by
     re-heparinization): excess free protamine prolongs ROTEM INTEM/HEPTEM early, raises
-    bleeding multiplier, and prolongs ACT steeply at higher P:H ratios without a 95 s cap."""
+    bleeding multiplier, and prolongs ACT steeply at higher P:H ratios (exceeding +170 s at 7.8:1)."""
     eng = _steady_engine(engine_factory, dt=2.0)
     eng.give_drug_bolus("heparin", 15000.0)  # 150 mg protamine equivalent
     advance_time(eng, 120.0, dt=2.0, monitors=False)
@@ -354,15 +354,15 @@ def test_hiippala_1995_dilutional_coagulopathy_milestones_and_lethal_triad(engin
 
     # Mass-conserving staged hemorrhage + crystalloid/PRBC resuscitation drives
     # hypofibrinogenemia (< 1.0 g/L) first while platelets remain above 50 x 10^9/L.
-    eng.fluid_infusion_rate_ml_min = 600.0
-    eng.blood_infusion_rate_ml_min = 600.0
-    for _ in range(12):
-        eng.start_hemorrhage(300.0)
-        advance_time(eng, 120.0, dt=2.0, monitors=False)
+    eng.fluid_infusion_rate_ml_min = 1200.0
+    eng.blood_infusion_rate_ml_min = 1200.0
+    for _ in range(10):
+        eng.start_hemorrhage(600.0)
+        advance_time(eng, 60.0, dt=5.0, monitors=False)
         eng.stop_hemorrhage()
         eng.give_blood(300.0)
         eng.give_fluid(600.0)
-        advance_time(eng, 120.0, dt=2.0, monitors=False)
+        advance_time(eng, 60.0, dt=5.0, monitors=False)
         if eng.coagulation.state.fibrinogen_g_l < 1.0:
             break
     assert eng.coagulation.state.fibrinogen_g_l < 1.0
@@ -370,13 +370,13 @@ def test_hiippala_1995_dilutional_coagulopathy_milestones_and_lethal_triad(engin
     assert eng.coagulation.state.inr > 1.50
 
     # Further washout pushes platelets down near the 50 x 10^9/L threshold and worsens INR.
-    for _ in range(14):
-        eng.start_hemorrhage(300.0)
-        advance_time(eng, 120.0, dt=2.0, monitors=False)
+    for _ in range(12):
+        eng.start_hemorrhage(600.0)
+        advance_time(eng, 60.0, dt=5.0, monitors=False)
         eng.stop_hemorrhage()
         eng.give_blood(300.0)
         eng.give_fluid(600.0)
-        advance_time(eng, 120.0, dt=2.0, monitors=False)
+        advance_time(eng, 60.0, dt=5.0, monitors=False)
         if eng.coagulation.state.platelets_10e9_l <= 55.0:
             break
     assert eng.coagulation.state.fibrinogen_g_l < 0.65
@@ -650,6 +650,7 @@ def test_rotem_mcf20_cft_a10_and_heparin_mcf_continuity():
     """ROTEM kinetics stay continuous across MCF=20 mm, CFT/A10 threshold, and INTEM heparin attenuation."""
     cm = CoagulationModel()
     prev_alpha = -1.0
+    saw_cft = False
     for fib in (0.3, 0.4, 0.5, 0.6, 0.8, 1.0, 1.5, 2.0, 3.2):
         cm.state.fibrinogen_g_l = fib
         cm.state.platelets_10e9_l = 45.0
@@ -659,7 +660,9 @@ def test_rotem_mcf20_cft_a10_and_heparin_mcf_continuity():
             assert r.extem.alpha_deg >= prev_alpha - 1e-6
             prev_alpha = r.extem.alpha_deg
         if r.extem.cft_s is not None:
+            saw_cft = True
             assert (r.extem.cft_s < 600.0) == (r.extem.a10_mm > 20.0)
+    assert prev_alpha > 40.0 and saw_cft
     cm.reset()
     prev_mcf = 100.0
     for hep in (0.0, 0.5, 1.0, 1.5, 2.0, 2.3, 2.5, 3.0):
@@ -907,13 +910,25 @@ def test_coagulation_mass_conservation_across_hemodilution_transfusion_and_bleed
     cm_leak = CoagulationModel()
     cm_leak.set_baseline_volumes(3000.0, 5000.0)
     fib0_leak = cm_leak.state.fibrinogen_g_l
+    fac0_leak = cm_leak.state.factor_activity_pct
     cm_leak.step(
         1.0, hep, prot, temp_c=37.0, ph=7.40,
         hematocrit=0.44, baseline_hct=0.41, circulation=1.0,
         ionized_calcium_mmol_l=1.18, plasma_volume_ml=2700.0, blood_volume_ml=4700.0,
         capillary_leak_ml=300.0,
     )
-    assert cm_leak.state.fibrinogen_g_l == pytest.approx(fib0_leak, rel=0.02)
+    # Rippe and Haraldsson 1994: 340 kDa fibrinogen is partially reflected (~0.55 sieving),
+    # mildly concentrating intravascular fibrinogen during capillary leak, and lymphatic refill
+    # conserves the leaked pool exactly.
+    assert fib0_leak * 1.02 < cm_leak.state.fibrinogen_g_l < fib0_leak * 1.08
+    cm_leak.step(
+        1.0, hep, prot, temp_c=37.0, ph=7.40,
+        hematocrit=0.41, baseline_hct=0.41, circulation=1.0,
+        ionized_calcium_mmol_l=1.18, plasma_volume_ml=3000.0, blood_volume_ml=5000.0,
+        capillary_leak_ml=0.0,
+    )
+    assert cm_leak.state.fibrinogen_g_l == pytest.approx(fib0_leak, rel=1e-4)
+    assert cm_leak.state.factor_activity_pct == pytest.approx(fac0_leak, rel=1e-4)
 
 
 @pytest.mark.invariant
@@ -1467,3 +1482,18 @@ def test_cirrhosis_rebalanced_hemostasis_and_rotem(engine_factory):
     assert rotem_cirr.intem.ct_s > rotem_norm.intem.ct_s + 25.0
     assert rotem_cirr.extem.mcf_mm < rotem_norm.extem.mcf_mm - 5.0
     assert rotem_cirr.fibtem.mcf_mm < rotem_norm.fibtem.mcf_mm - 2.0
+
+
+@pytest.mark.invariant
+def test_protamine_reaction_restart_resets_quiet_timer(engine_factory, advance_time):
+    """Stopping and restarting a protamine reaction resets the 300 s post-reaction quiet timer."""
+    p_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=62), start=True)
+    p_eng.start_protamine_reaction()
+    advance_time(p_eng, 10.0, dt=0.5, monitors=False)
+    p_eng.coagulation._reaction_quiet_s = 299.0
+    p_eng.stop_protamine_reaction()
+    p_eng.start_protamine_reaction()
+    sev_before = p_eng.coagulation.reaction_severity
+    advance_time(p_eng, 2.0, dt=0.5, monitors=False)
+    assert p_eng.coagulation.reaction_active is True
+    assert p_eng.coagulation.reaction_severity > sev_before

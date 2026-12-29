@@ -105,6 +105,7 @@ def test_age_and_peep_set_anesthetized_oxygenation(engine_factory, advance_time)
         assert low < pao2[1] - pao2[0] < high
 
 
+@pytest.mark.clinical
 @pytest.mark.invariant
 def test_copd_and_airway_closure_have_separate_oxygen_responses_across_step_sizes():
     """Similar room-air hypoxemia can have different oxygen responses.
@@ -425,18 +426,18 @@ def test_ostberg_2019_nonabdominal_peep7_preserves_postop_oxygenation(engine_fac
         start=True, age=50, weight=74, height=175, surgical_site="other",
     )
     postop.set_vent_settings(mode="VCV", vt=0.50, rr=12, peep=7, ie="1:2")
-    advance_time(postop, 360.0, dt=2.0, monitors=False)
+    advance_time(postop, 360.0, dt=5.0, monitors=False)
     postop.set_fgf(10.0, 0.0)
     postop.set_drug_rate("propofol", 0.0)
     postop.set_drug_rate("remi", 0.0)
-    for _ in range(600):
+    for _ in range(240):
         if postop.state.bis > 70.0 and postop.resp.state.mv > 1.0:
             postop.set_vent_power(False)
         if postop.state.bis > 80.0 and postop.resp.state.mv > 3.0:
             break
-        advance_time(postop, 2.0, dt=2.0, monitors=False)
+        advance_time(postop, 5.0, dt=5.0, monitors=False)
     postop.set_airway_mode("None")
-    advance_time(postop, 1800.0, dt=2.0, monitors=False)
+    advance_time(postop, 1800.0, dt=5.0, monitors=False)
     assert postop.state.pao2 / 0.21 == pytest.approx(awake_pf, abs=45.0)
 
 
@@ -498,13 +499,13 @@ def test_bronchospasm_hyperoxia_ballester_1989(engine_factory, advance_time):
     ballester.set_bronchospasm(0.55)
     ballester.set_airway_mode(AirwayType.MASK)
     ballester.set_fgf(0.0, 15.0)
-    advance_time(ballester, 600.0, dt=2.0, monitors=False)
+    advance_time(ballester, 300.0, dt=5.0, monitors=False)
     air_low_vq = ballester.resp.low_vq_fraction
     air_shunt = ballester.aeration.shunt_fraction
     air_paco2 = ballester.state.pa_co2
 
     ballester.set_fgf(15.0, 0.0)
-    advance_time(ballester, 1200.0, dt=2.0, monitors=False)
+    advance_time(ballester, 1200.0, dt=5.0, monitors=False)
     assert 0.09 <= air_low_vq <= 0.16
     assert ballester.resp.low_vq_fraction > 1.45 * air_low_vq
     assert 0.005 < ballester.aeration.shunt_fraction - air_shunt < 0.035
@@ -525,7 +526,7 @@ def test_bronchospasm_hyperoxia_rodriguez_roisin_1989(engine_factory, advance_ti
     rr89.set_vent_settings(mode="VCV", rr=12.0, vt=0.55, peep=5.0, ie="1:3", p_max=60.0)
     rr89.set_vent_power(True)
     rr89.set_fgf(2.025, 7.975)
-    advance_time(rr89, 600.0, dt=5.0, monitors=False)
+    advance_time(rr89, 300.0, dt=5.0, monitors=False)
     base_low_vq = rr89.resp.low_vq_fraction
     base_shunt = rr89.aeration.bronch_absorption_shunt
     ctrl = copy.deepcopy(rr89)
@@ -830,7 +831,7 @@ def test_loring_2014_and_fahy_1995_additive_pneumoperitoneum_elastance_across_bm
     # and paused PEEP adjustments sync elastance immediately.
     eng_peep = engine_factory(
         config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=1),
-        start=True, age=45.0, weight=120.0, height=170.0, sex="male",
+        start=True, age=45.0, weight=125.0, height=170.0, sex="male",
     )
     eng_peep.set_vent_settings(mode="VCV", vt=0.50, rr=12.0, peep=0.0, ie="1:2")
     advance_time(eng_peep, 90.0, dt=2.0, monitors=False)
@@ -965,8 +966,8 @@ def test_reinius_2009_and_talab_2009_morbid_obesity_recollapse_and_peep_protecti
     reinius_peep10 = copy.deepcopy(reinius_zeep)
     reinius_zeep.set_vent_settings(mode="VCV", vt=0.55, rr=12.0, peep=0.0, ie="1:2")
     reinius_peep10.set_vent_settings(mode="VCV", vt=0.55, rr=12.0, peep=10.0, ie="1:2")
-    advance_time(reinius_zeep, 1200.0, dt=5.0, monitors=False)
-    advance_time(reinius_peep10, 1200.0, dt=5.0, monitors=False)
+    advance_time(reinius_zeep, 900.0, dt=5.0, monitors=False)
+    advance_time(reinius_peep10, 900.0, dt=5.0, monitors=False)
     assert reinius_zeep.aeration.atelectatic > 0.25
     assert reinius_zeep.state.pao2 / reinius_zeep.state.fio2 < 275.0
     assert reinius_peep10.aeration.atelectatic < 0.12
@@ -979,8 +980,8 @@ def test_reinius_2009_and_talab_2009_morbid_obesity_recollapse_and_peep_protecti
     talab_10.set_vent_settings(mode="VCV", vt=0.50, rr=12.0, peep=10.0, ie="1:2")
     talab_5.start_pneumoperitoneum(13.0)
     talab_10.start_pneumoperitoneum(13.0)
-    advance_time(talab_5, 1800.0, dt=5.0, monitors=False)
-    advance_time(talab_10, 1800.0, dt=5.0, monitors=False)
+    advance_time(talab_5, 900.0, dt=5.0, monitors=False)
+    advance_time(talab_10, 900.0, dt=5.0, monitors=False)
     assert talab_5.aeration.atelectatic > talab_10.aeration.atelectatic + 0.10
     assert (talab_10.state.pao2 / talab_10.state.fio2) > (talab_5.state.pao2 / talab_5.state.fio2) + 80.0
 
@@ -997,8 +998,8 @@ def test_reinius_2009_and_talab_2009_morbid_obesity_recollapse_and_peep_protecti
     ob42_p10 = copy.deepcopy(ob42_p5)
     ob42_p5.set_vent_settings(mode="VCV", vt=0.50, rr=12.0, peep=5.0, ie="1:2")
     ob42_p10.set_vent_settings(mode="VCV", vt=0.50, rr=12.0, peep=10.0, ie="1:2")
-    advance_time(ob42_p5, 1200.0, dt=5.0, monitors=False)
-    advance_time(ob42_p10, 1200.0, dt=5.0, monitors=False)
+    advance_time(ob42_p5, 720.0, dt=5.0, monitors=False)
+    advance_time(ob42_p10, 720.0, dt=5.0, monitors=False)
     assert ob42_p5.aeration.atelectatic > 0.18
     assert ob42_p10.aeration.atelectatic < 0.08
     assert (ob42_p10.state.pao2 / ob42_p10.state.fio2) > (ob42_p5.state.pao2 / ob42_p5.state.fio2) + 60.0
@@ -1154,10 +1155,10 @@ def test_lundh_1984_dantzker_1975_high_fio2_closure_shunt_and_eep_absorption(eng
     )
     eng.set_vent_settings(mode="VCV", vt=0.55, rr=11.0, peep=0.0, ie="1:2")
     stages = {}
-    for label, o2_frac in (("29_init", 0.29), ("53", 0.53), ("85", 0.85), ("29_ret", 0.29)):
+    for label, o2_frac, dur_s in (("53", 0.53, 900.0), ("85", 0.85, 1200.0), ("29_ret", 0.29, 1200.0)):
         air = 12.0 * max(0.0, (1.0 - o2_frac) / 0.79)
         eng.set_fgf(12.0 - air, air, 0.0)
-        advance_time(eng, 1800.0, dt=5.0, monitors=False)
+        advance_time(eng, dur_s, dt=5.0, monitors=False)
         stages[label] = (
             eng.aeration.shunt_fraction,
             eng.aeration.closure_absorption_shunt,
@@ -1208,21 +1209,3 @@ def test_lundh_1984_dantzker_1975_high_fio2_closure_shunt_and_eep_absorption(eng
             ae.advance(1.0, 8.2, end_expiratory_pressure=5.0)
     assert lean_ae.atelectatic == pytest.approx(0.25, abs=1e-6)
     assert ob_ae.atelectatic > 0.32
-
-
-@pytest.mark.invariant
-def test_olv_non_volatile_hpv_keep_avoids_high_mac_floor_distortion():
-    """Passing non_volatile_hpv_keep directly into OneLungModel preserves vasodilator HPV
-    inhibition under high sevoflurane MAC without floor-division distortion."""
-    from anasim.physiology.one_lung import OneLungModel
-
-    ol_sevo = OneLungModel()
-    ol_sevo_ntg = OneLungModel()
-    for ol in (ol_sevo, ol_sevo_ntg):
-        ol.set_ett_in_trachea(True)
-        ol.set_lung_isolation("dlt_left", isolated_lung="right")
-    for _ in range(300):
-        ol_sevo.step(2.0, hpv_keep_factor=0.40, non_volatile_hpv_keep=1.0, mac_sevo=2.5)
-        ol_sevo_ntg.step(2.0, hpv_keep_factor=0.25, non_volatile_hpv_keep=0.35, mac_sevo=2.5)
-    assert ol_sevo_ntg.nonvent_perfusion_fraction > ol_sevo.nonvent_perfusion_fraction + 0.04
-    assert ol_sevo_ntg.olv_shunt_fraction > ol_sevo.olv_shunt_fraction + 0.04

@@ -1,5 +1,7 @@
 """Case definitions and the requirement helpers for guided steps."""
 
+from __future__ import annotations
+
 import math
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
@@ -15,6 +17,7 @@ from anasim.core.action_log import (
     ACTION_DRUG_BOLUS,
     ACTION_EVENT_START,
     ACTION_EVENT_STOP,
+    ACTION_EXTRACORPOREAL,
     ACTION_FGF,
     ACTION_FLUID,
     ACTION_INFUSION_RATE,
@@ -28,7 +31,9 @@ from anasim.core.drug_registry import get_drug_spec
 from anasim.core.monitors import build_trend_point, display_int
 from anasim.core.projection import (
     assisted_positive_pressure,
+    circuit_connected,
     is_esophageal_intubation,
+    mask_leak,
     seed_arterial_monitors,
     sync_state_from_models,
 )
@@ -91,7 +96,7 @@ class CaseEvent:
     id: str
     at: float  # Earliest simulated seconds after the case starts
     cue: Instruction  # Empty string for silent physiological onset events
-    apply: Callable[["SimulationEngine"], None]
+    apply: Callable[[SimulationEngine], None]
     when: Condition | None = None  # Optional physiological gate after `at`
 
     def cue_for(self, engine) -> str:
@@ -102,7 +107,7 @@ class CaseEvent:
 class CaseAction:
     id: str
     label: str
-    apply: Callable[["SimulationEngine"], None]
+    apply: Callable[[SimulationEngine], None]
     available: Condition
     completed_label: str
 
@@ -130,12 +135,12 @@ class Scenario:
     id: str
     name: str
     steps: list[ScenarioStep] = field(default_factory=list)
-    setup_engine: Callable[["SimulationEngine"], None] | None = None
+    setup_engine: Callable[[SimulationEngine], None] | None = None
     briefing: str = ""
     outcomes: tuple[CaseOutcome, ...] = ()
     events: tuple[CaseEvent, ...] = ()
     actions: tuple[CaseAction, ...] = ()
-    hint_override: Callable[["SimulationEngine"], str | None] | None = None
+    hint_override: Callable[[SimulationEngine], str | None] | None = None
 
     def __len__(self) -> int:
         return len(self.steps)
@@ -443,11 +448,29 @@ def require_hypotension_or_treatment(
             event_name, ACTION_FLUID,
             labels=("crystalloid", "plasmalyte", "saline", "colloid", "blood", "ffp", "platelets", "cryoprecipitate"),
         )
-        pressor_actions = engine.actions.since_event(
-            event_name, ACTION_INFUSION_RATE, ACTION_TCI_TARGET, ACTION_DRUG_BOLUS, labels=pressors,
+        pressor_boluses = engine.actions.since_event(
+            event_name, ACTION_DRUG_BOLUS, labels=pressors,
         )
+        pressor_treated = any(record.amount > 0 for record in pressor_boluses)
+        if not pressor_treated:
+            event_starts = engine.actions.since_case(ACTION_EVENT_START, labels=(event_name,))
+            event_t = event_starts[-1].time if event_starts else None
+            for drug in pressors:
+                if infusion_running(engine, drug):
+                    pressor_treated = True
+                    break
+                if event_t is not None and (
+                    engine.infusion_delivered_since(drug, event_t)
+                    or engine.tci_delivered_since(drug, event_t, min_target=1e-9)
+                ):
+                    pressor_treated = True
+                    break
         controlled = engine.actions.since_event(event_name, ACTION_EVENT_STOP, labels=(event_name,))
-        treated = any(record.amount > 0 for record in (*fluids, *pressor_actions)) or bool(controlled)
+        treated = (
+            any(record.amount > 0 for record in fluids)
+            or pressor_treated
+            or bool(controlled)
+        )
         failed_cuff_in_shock = (
             not engine.config.arterial_line_enabled
             and engine.state.nibp_measurement_failed
@@ -713,7 +736,7 @@ def preroll_scenario(
     reset_fluid_totals: bool = True,
     preserve_blood_out: bool = False,
     record_trends: bool = True,
-    on_step: Callable[["SimulationEngine", float], None] | None = None,
+    on_step: Callable[[SimulationEngine, float], None] | None = None,
 ) -> None:
     """Advance an engine through pre-case pathology, seed Trends, and reset case time to 0."""
     if duration_s <= 0.0:
@@ -784,6 +807,7 @@ def preroll_scenario(
         engine.defibrillator.ready_at = max(0.0, engine.defibrillator.ready_at - preroll_end_time)
     engine.defibrillator.last_shock = None
     engine._last_rosc_time = -math.inf
+    engine._last_rosc_action_index = -1
     engine._next_nibp_time = 0.0
     engine.nibp.reset()
     monitor_core.seed_nibp_reading(engine)
@@ -795,8 +819,20 @@ def preroll_scenario(
         engine._recompute_tci(key, 0.0)
     engine._tci_accumulators.clear()
     engine._tci_delivery_spans.clear()
+    engine._infusion_delivery_spans.clear()
     engine._pending_auto_feedback.clear()
+    engine._active_overlap_warnings.clear()
+    engine._overlap_check_accum_s = 0.0
+    engine._unopposed_neo_since = None
+    engine._cpr_perfusing_since = None
+    engine._deferred_nmb_check = False
+    engine._paralyzed_awake_s = 0.0
+    engine._induction_proj_cache = None
+    engine._maintenance_fluid_explicit = False
     engine._circulation_lost_logged = False
+    engine._awaiting_native_rosc = False
+    if engine.neuraxial.last_procedure_time_s is not None:
+        engine.neuraxial.last_procedure_time_s -= preroll_end_time
     engine.pk_sevo.cumulative_metabolized_l = 0.0
     spec = engine.disturbances.spec
     if engine.disturbance_active and spec is not None:
@@ -950,7 +986,7 @@ def ordered_action_samples[T](
     samples: Iterable[T],
 ) -> list[tuple[int, T]]:
     """Pair lab samples with their ordered ActionLog indices (oldest to newest)."""
-    indices = [idx for idx, rec in enumerate(engine.actions.records) if rec.action == action]
+    indices = engine.actions.indices_for(action)
     sample_list = list(samples)
     if len(indices) == len(sample_list):
         return list(zip(indices, sample_list, strict=True))
@@ -990,15 +1026,93 @@ def drug_given_since_event(
     *,
     bolus_labels: tuple[str, ...],
     infusion_labels: tuple[str, ...],
+    min_bolus_amounts: dict[str, float] | None = None,
+    min_infusion_amounts: dict[str, float] | None = None,
+    min_total_amounts: dict[str, float] | None = None,
+    min_active_rates: dict[str, float] | None = None,
+    allow_active_post_event_infusion: bool = True,
 ) -> bool:
-    """Return whether a bolus was given or an infusion ran for positive time since event_name."""
-    boluses = engine.actions.since_event(event_name, ACTION_DRUG_BOLUS, labels=bolus_labels)
-    if any(r.amount > 0.0 for r in boluses):
-        return True
-    infusions = engine.actions.since_event(
-        event_name, ACTION_INFUSION_RATE, ACTION_TCI_TARGET, labels=infusion_labels,
+    """Return whether meaningful bolus or delivered infusion exposure occurred since event_name."""
+    starts = engine.actions.since_case(ACTION_EVENT_START, labels=(event_name,))
+    if not starts:
+        return False
+    event_t = starts[-1].time
+    bolus_totals: dict[str, float] = {}
+    for rec in engine.actions.since_event(event_name, ACTION_DRUG_BOLUS, labels=bolus_labels):
+        if rec.amount > 0.0:
+            bolus_totals[rec.label] = bolus_totals.get(rec.label, 0.0) + rec.amount
+    if min_total_amounts is not None:
+        all_keys = dict.fromkeys((*bolus_labels, *infusion_labels))
+        for drug in all_keys:
+            total = bolus_totals.get(drug, 0.0)
+            if drug in infusion_labels:
+                total += engine.infusion_delivered_amount_since(
+                    drug, event_t, include_tci=True, min_tci_target=1e-9,
+                )
+            req = min_total_amounts.get(drug, 0.0)
+            if total > 0.0 and total >= req - 1e-9:
+                return True
+        return False
+    for drug, total in bolus_totals.items():
+        req = 0.0 if min_bolus_amounts is None else min_bolus_amounts.get(drug, 0.0)
+        if total > 0.0 and total >= req - 1e-9:
+            return True
+    for drug in infusion_labels:
+        delivered = engine.infusion_delivered_amount_since(
+            drug, event_t, include_tci=True, min_tci_target=1e-9,
+        )
+        req = 0.0 if min_infusion_amounts is None else min_infusion_amounts.get(drug, 0.0)
+        if delivered > 0.0 and delivered >= req - 1e-9:
+            return True
+        if allow_active_post_event_infusion and delivered > 0.0:
+            min_user_rate = 0.0 if min_active_rates is None else min_active_rates.get(drug, 0.0)
+            min_internal = engine._min_internal_rate(drug, min_user_rate)
+            tci_ctrl = engine.tci.get(drug)
+            running_now = (
+                engine.infusion_rates.get(drug, 0.0) >= max(1e-9, min_internal - 1e-12)
+                or (tci_ctrl is not None and tci_ctrl.target > 1e-9)
+            )
+            if running_now and any(
+                r.amount >= max(1e-9, min_user_rate - 1e-9)
+                for r in engine.actions.since_event(
+                    event_name, ACTION_INFUSION_RATE, ACTION_TCI_TARGET, labels=(drug,),
+                )
+            ):
+                return True
+    return False
+
+
+def effective_assisted_ventilation(
+    engine,
+    *,
+    min_va_l_min: float = 0.8,
+    min_mv_supported_l_min: float = 1.2,
+    min_vte_ml: float = 120.0,
+) -> bool:
+    """Whether positive-pressure ventilation has delivered completed, effective breaths.
+
+    Retains equipment checks while requiring completed supported breath spirometry and
+    positive alveolar ventilation so brief activation before a breath completes, severe
+    airway obstruction, or an unsealed mask cannot satisfy ventilation milestones.
+    Does not require capnography, which may be low in shock or arrest.
+    """
+    if engine.state.esophageal_intubation or not circuit_connected(engine):
+        return False
+    if not assisted_positive_pressure(engine):
+        return False
+    mon = engine.vent.monitors
+    scale = 1.0 - mask_leak(engine)
+    mv_sup = float(mon.mv_supported) * scale
+    tv_exp = float(mon.tv_exp) * scale
+    va = float(engine.resp.state.va)
+    return (
+        math.isfinite(mv_sup)
+        and mv_sup >= min_mv_supported_l_min
+        and math.isfinite(tv_exp)
+        and tv_exp >= min_vte_ml
+        and math.isfinite(va)
+        and va >= min_va_l_min
     )
-    return infusion_delivered(infusions, engine.state.time)
 
 
 def has_arterial_ecmo_support(engine) -> bool:
@@ -1076,18 +1190,25 @@ def require_ecmo_upper_oxygenation(
     *,
     event_name: str | None = None,
 ) -> tuple[bool, str]:
-    """Require upper-body oxygenation >= min_sao2 via arterial/right-radial ABG when nonpulsatile."""
-    since_idx: int | None = None
+    """Require upper-body oxygenation >= min_sao2 via post-support arterial/right-radial ABG when nonpulsatile."""
+    records = engine.actions.records
+    case_start = engine.actions._case_start_index
+    since_idx: int | None = (case_start - 1) if (event_name is None and case_start > 0) else None
     since = 0.0
     if event_name is not None:
-        records = engine.actions.records
-        case_start = engine.actions._case_start_index
         for idx in range(len(records) - 1, case_start - 1, -1):
             rec = records[idx]
             if rec.action == ACTION_EVENT_START and rec.label == event_name:
                 since_idx = idx
                 since = rec.time
                 break
+    for idx in range(len(records) - 1, case_start - 1, -1):
+        rec = records[idx]
+        if rec.action == ACTION_EXTRACORPOREAL and rec.label in ("start_va_ecmo", "start_cpb"):
+            if since_idx is None or idx > since_idx:
+                since_idx = idx
+                since = rec.time
+            break
     latest = latest_blood_gas(
         engine,
         since=since,
@@ -1119,12 +1240,9 @@ def require_perfused_oxygenation(
 
 def effective_sao2(engine) -> float:
     """Return upper-body SaO2 when regional arterial pools are active, otherwise systemic SaO2."""
-    state = engine.state
-    return float(
-        state.upper_sao2
-        if (engine.extracorporeal.is_arterial_support or engine.resp.has_regional_arterial_pools)
-        else state.sao2
-    )
+    from anasim.core.projection import effective_upper_sao2
+
+    return effective_upper_sao2(engine)
 
 
 def patient_stable(
@@ -1151,7 +1269,7 @@ def tracheal_ventilation_confirmed(engine) -> bool:
     return (
         engine.state.airway_mode in (AirwayType.ETT, AirwayType.FONA)
         and not engine.airway_crisis.esophageal_intubation
-        and assisted_positive_pressure(engine)
+        and effective_assisted_ventilation(engine)
         and engine.state.etco2_signal_valid
         and math.isfinite(etco2)
         and etco2 > 20

@@ -151,7 +151,7 @@ def _seed_cerebral_steady_state(
         rs.ph_37,
         venous_pressure=hemo_state.venous_pressure,
         temp_c=temp_c,
-        anesthetic_depth=clamp01(engine.thermal.depth_index),
+        anesthetic_depth=clamp01(engine.thermal.metabolic_depth_index),
         volatile_luxury=volatile_luxury,
         glucose_mg_dl=engine.glucose.arterial_glucose_mg_dl,
         trendelenburg_level=hemo.trendelenburg_level,
@@ -467,22 +467,22 @@ def _seed_steady_state_subsystems(
         else 0.0
     )
     engine.resp.initialize_drug_effects(
-        engine.pk["propofol"].state.ce_resp,
-        engine.pk["remi"].state.ce_resp,
-        engine.pk["fentanyl"].state.ce,
+        engine.pk.peek("propofol").state.ce_resp,
+        engine.pk.peek("remi").state.ce_resp,
+        engine.pk.peek("fentanyl").state.ce,
         unconscious=1.0,
         mac_sevo=initial_mac_sevo,
     )
-    remi_ce_init = engine.pk["remi"].state.ce
-    fent_ce_init = engine.pk["fentanyl"].state.ce
+    remi_ce_init = engine.pk.peek("remi").state.ce
+    fent_ce_init = engine.pk.peek("fentanyl").state.ce
     engine.opioid_toxicity.seed_steady_state(
         fentanyl_ce=fent_ce_init,
         remi_ce=remi_ce_init,
         opioid_ce_raw=remi_ce_init + fent_ce_init * FENTANYL_REMI_POTENCY,
     )
-    prop_cp = engine.pk["propofol"].state.c1
-    remi_cp = engine.pk["remi"].state.c1
-    slow_opioid_ce = engine.pk["fentanyl"].state.ce * FENTANYL_REMI_POTENCY
+    prop_cp = engine.pk.peek("propofol").state.c1
+    remi_cp = engine.pk.peek("remi").state.c1
+    slow_opioid_ce = engine.pk.peek("fentanyl").state.ce * FENTANYL_REMI_POTENCY
     engine.pk_nore.update_propofol(prop_cp)
     engine.pk_nore.equilibrate_endogenous()
     peep_init = engine.vent.settings.peep
@@ -776,10 +776,11 @@ def _run_hidden_settle(
         else:
             for key, target_ce in (("propofol", targets.prop_ce), ("remi", targets.remi_ce)):
                 if target_ce > 0.0:
-                    ref_model = nom_pk.get(key, engine.pk[key])
+                    pk_model = engine.pk.peek(key)
+                    ref_model = nom_pk.get(key, pk_model)
                     rate = _maintenance_rate(ref_model, target_ce)
                     engine.infusion_rates[key] = rate
-                    if ref_model is not engine.pk[key]:
+                    if ref_model is not pk_model:
                         ref_model.step(step_dt, rate)
         fi_sevo, fi_n2o = runtime_core.step_machine(engine, step_dt)
         runtime_core.update_airway_complications(engine, 0.0)
@@ -807,7 +808,7 @@ def _run_hidden_settle(
             physiology.resp_state.ph_37,
             venous_pressure=hemo_state.venous_pressure,
             temp_c=engine.state.temp_c,
-            anesthetic_depth=clamp01(engine.thermal.depth_index),
+            anesthetic_depth=clamp01(engine.thermal.metabolic_depth_index),
             volatile_luxury=clamp01(engine.state.mac_sevo + 0.5 * engine.state.mac_n2o),
             glucose_mg_dl=engine.glucose.arterial_glucose_mg_dl,
             trendelenburg_level=engine.hemo.trendelenburg_level,
@@ -840,7 +841,7 @@ def _run_hidden_settle(
     )
     engine.glucose.reset_to_baseline(
         engine.hemo.fluids,
-        anesthetic_depth=clamp01(engine.thermal.depth_index),
+        anesthetic_depth=clamp01(engine.thermal.metabolic_depth_index),
         temp_c=engine.state.temp_c,
     )
     lac_base = engine.lactate.base_removed_mmol
@@ -856,7 +857,9 @@ def _run_hidden_settle(
     engine.cerebral.reset_injury_state()
     engine._pulseless_s = 0.0
     engine._circulation_lost_logged = False
+    engine._awaiting_native_rosc = False
     engine._tci_delivery_spans.clear()
+    engine._infusion_delivery_spans.clear()
     engine._pending_auto_feedback.clear()
     engine.pk_sevo.cumulative_metabolized_l = 0.0
     engine.hemo.total_osmotic_plasma_shift_ml = 0.0

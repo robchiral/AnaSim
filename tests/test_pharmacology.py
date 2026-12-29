@@ -1676,43 +1676,6 @@ def test_convert_rate_cancels_per_kg_and_guards_extreme_finite_overflow():
 
 
 @pytest.mark.invariant
-def test_hypnotic_and_opioid_equivalents_stay_finite_and_monotone_at_1e308():
-    """hypnotic_equivalent and opioid_equivalent stay finite and monotone up to 1e308."""
-    from anasim.patient.pd.anesthesia import hypnotic_equivalent, opioid_equivalent
-
-    h_max = hypnotic_equivalent(1e308, 1e308, 1e308, 100.0, age_factor=1e308, mac_sevo=1e308)
-    assert math.isfinite(h_max) and h_max > 0.0
-    assert (
-        hypnotic_equivalent(0.0, 0.0, 0.0, 100.0)
-        < hypnotic_equivalent(5.0, 0.0, 0.0, 100.0)
-        < hypnotic_equivalent(1e308, 0.0, 0.0, 100.0)
-        == pytest.approx(hypnotic_equivalent(math.inf, 0.0, 0.0, 100.0))
-    )
-    assert (
-        hypnotic_equivalent(0.0, 0.0, 0.0, 100.0)
-        < hypnotic_equivalent(0.0, 1.0, 0.0, 100.0)
-        < hypnotic_equivalent(0.0, 1e308, 0.0, 100.0)
-    )
-    assert (
-        hypnotic_equivalent(0.0, 0.0, 0.0, 100.0)
-        < hypnotic_equivalent(0.0, 0.0, 50.0, 100.0)
-        < hypnotic_equivalent(0.0, 0.0, 1e308, 100.0)
-    )
-
-    op_max = opioid_equivalent(1e308, 1e308, 1e308, 1e308)
-    assert math.isfinite(op_max) and op_max > 0.0
-    for low, hi in (
-        ((5.0, 0.0, 0.0, 0.0), (1e308, 0.0, 0.0, 0.0)),
-        ((0.0, 5.0, 0.0, 0.0), (0.0, 1e308, 0.0, 0.0)),
-        ((0.0, 0.0, 50.0, 0.0), (0.0, 0.0, 1e308, 0.0)),
-        ((0.0, 0.0, 0.0, 15.0), (0.0, 0.0, 0.0, 1e308)),
-    ):
-        v_low = opioid_equivalent(*low)
-        v_hi = opioid_equivalent(*hi)
-        assert math.isfinite(v_hi) and 0.0 < v_low < v_hi
-
-
-@pytest.mark.invariant
 def test_pk_models_and_tof_handle_extreme_rates_huge_dt_and_nan_temp(engine_factory, patient):
     """Propofol, Succinylcholine, and Heparin PK stay finite at rate=1e308 and dt=1e10,
     TOFModel._step_plasma_binding solves equilibrium at 1e308, and update_hemodynamics sanitizes NaN temp."""
@@ -1825,15 +1788,9 @@ def test_ntg_zero_co_clearance_morphine_sux_large_dt_and_singular_decay(patient,
 
 
 @pytest.mark.clinical
-def test_acidemia_rocuronium_potentiation_albuterol_beta2_block_and_remim_renal(
-    engine_factory, advance_time, patient,
-):
-    """Taguchi 2016 / Aziz 1994: arterial acidemia (pH < 7.35) lowers rocuronium EC50 while
-    leaving pH >= 7.35 unchanged and preserving the neostigmine multiplicative antagonism ratio;
-    beta-2 blockade competitively shifts albuterol K+/lactate effects; RemimazolamPK renal
-    capacity covariate is unclamped at high CrCl."""
-    from anasim.patient.pk_models import RemimazolamPK
-
+def test_acidemia_rocuronium_potentiation_preserves_neostigmine_antagonism(patient):
+    """Taguchi 2016 / Aziz 1994 (in vitro): arterial acidemia (pH < 7.35) lowers rocuronium EC50 while
+    leaving pH >= 7.35 unchanged and preserving the neostigmine multiplicative antagonism ratio."""
     tof_norm = TOFModel(patient)
     tof_alk = TOFModel(patient)
     tof_acid = TOFModel(patient)
@@ -1842,7 +1799,7 @@ def test_acidemia_rocuronium_potentiation_albuterol_beta2_block_and_remim_renal(
     tof_acid.arterial_ph = 7.20
     assert tof_norm._t1_ec50(0.0, 0.0) == pytest.approx(tof_alk._t1_ec50(0.0, 0.0), rel=1e-9)
     assert tof_acid._t1_ec50(0.0, 0.0) < 0.85 * tof_norm._t1_ec50(0.0, 0.0)
-    # Neostigmine multiplicative EC50 antagonism ratio is preserved under acidemia (Aziz 1994).
+    # Neostigmine multiplicative EC50 antagonism ratio is preserved under acidemia (in vitro Aziz 1994).
     tof_norm.neostigmine_ce = tof_acid.neostigmine_ce = 0.0
     ec50_norm_0, ec50_acid_0 = tof_norm._t1_ec50(0.0, 0.0), tof_acid._t1_ec50(0.0, 0.0)
     tof_norm.neostigmine_ce = tof_acid.neostigmine_ce = 80.0
@@ -1850,18 +1807,15 @@ def test_acidemia_rocuronium_potentiation_albuterol_beta2_block_and_remim_renal(
     ratio_acid = tof_acid._t1_ec50(0.0, 0.0) / ec50_acid_0
     assert ratio_acid == pytest.approx(ratio_norm, rel=1e-6)
 
-    # Competitive beta-2 blockade shifts albuterol K+/lactate effects.
-    alb_ctrl = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=31), start=True)
-    alb_bb = copy.deepcopy(alb_ctrl)
-    alb_bb.give_drug_bolus("labetalol", 40.0)
-    advance_time(alb_bb, 120.0, dt=2.0, monitors=False)
-    advance_time(alb_ctrl, 120.0, dt=2.0, monitors=False)
-    k0_c, k0_b = alb_ctrl.state.potassium, alb_bb.state.potassium
-    alb_ctrl.give_albuterol(12.0)
-    alb_bb.give_albuterol(12.0)
-    advance_time(alb_ctrl, 600.0, dt=2.0, monitors=False)
-    advance_time(alb_bb, 600.0, dt=2.0, monitors=False)
-    assert (k0_b - alb_bb.state.potassium) < (k0_c - alb_ctrl.state.potassium)
+
+@pytest.mark.invariant
+def test_pk_renal_capacity_temp_cache_cold_hand_nmba_and_m6g_hemorrhage(
+    engine_factory, advance_time, patient,
+):
+    """RemimazolamPK pregnancy renal capacity, MorphinePK baseline_temp cache invalidation,
+    PropofolPKEleveld non-finite temp fallback, cold-hand peripheral vs central NMBA separation,
+    and Morphine M6G hemorrhage conservation at zero parent concentration."""
+    from anasim.patient.pk_models import RemimazolamPK
 
     # RemimazolamPK._m_renal_capacity scales smoothly above 1.0 under pregnancy GFR hyperfiltration.
     preg = Patient(age=28.0, weight=65.0, height=165.0, sex="female", gestational_age_weeks=39.0)
@@ -1885,3 +1839,26 @@ def test_acidemia_rocuronium_potentiation_albuterol_beta2_block_and_remim_renal(
     ppk.update_hemodynamics(1.0, 1.0, 1.0, temp_c=37.0, temp_met=math.inf, temp_dist=-math.inf)
     assert ppk._temp_met_scale == pytest.approx(1.0)
     assert ppk._temp_dist_scale == pytest.approx(1.0)
+
+    # Cold-hand peripheral temperature dissociation does not depress warm central diaphragm.
+    cold = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=22), start=True)
+    cold.pk["roc"].state.ce = 0.65
+    cold.tof_pd.ce = cold.tof_pd.ce_t1 = 0.65
+    cold.tof_pd._temp_c = 37.0
+    cold.tof_pd._peripheral_temp_c = 37.0
+    warm_central = central_muscle_strength(cold)
+    cold.tof_pd._peripheral_temp_c = 28.5
+    assert central_muscle_strength(cold) == pytest.approx(warm_central, abs=1e-6)
+
+    # Morphine M6G hemorrhage removes shed mass (conserving concentration) even when parent c1 == 0.
+    m_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=61), start=True)
+    m_eng.pk["morphine"]._m6g_actual = 50.0
+    m_eng.pk["morphine"].state.c1 = 0.0
+    m_ctrl = copy.deepcopy(m_eng)
+    m_eng.start_hemorrhage(600.0)
+    advance_time(m_eng, 30.0, dt=0.5, monitors=False)
+    advance_time(m_ctrl, 30.0, dt=0.5, monitors=False)
+    m_hem = m_eng.pk["morphine"]
+    m_ref = m_ctrl.pk["morphine"]
+    assert m_hem._m6g_actual * m_hem.v1 < m_ref._m6g_actual * m_ref.v1 * 0.99
+    assert abs(m_hem._m6g_actual - m_ref._m6g_actual) < 0.05

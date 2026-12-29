@@ -68,6 +68,7 @@ def _step_glucose_fluids_direct(
     return gs
 
 
+@pytest.mark.invariant
 def test_patient_baseline_glucose_and_type2_diabetes_validation():
     healthy = Patient()
     assert healthy.type2_diabetes is False
@@ -227,16 +228,16 @@ def test_dextrose_fluids_osmotic_sodium_shift_and_d5w_free_water_redistribution(
         hemo = eng.hemo
         fb = hemo.fluids
         gm = eng.glucose
-        for _ in range(minutes * 6):
+        for _ in range(minutes * 60):
             if label is not None:
-                hemo.add_volume(rate_ml_min / 6.0, hematocrit=0.0, label=label)
-            gs = gm.step(10.0, fluids=fb, renal_perfusion=hemo.renal_perfusion)
+                hemo.add_volume(rate_ml_min / 60.0, hematocrit=0.0, label=label)
+            gs = gm.step(1.0, fluids=fb, renal_perfusion=hemo.renal_perfusion)
             hemo.step(
-                10.0, 0.0, 0.0, 0.0, -1.4, 40.0, 95.0, ph=7.40,
+                1.0, 0.0, 0.0, 0.0, -1.4, 40.0, 95.0, ph=7.40,
                 osmotic_diuresis_ml_min=gs.osmotic_diuresis_ml_min,
             )
             fb.step(
-                10.0, ph=7.40, paco2=40.0, resting_paco2=40.0,
+                1.0, ph=7.40, paco2=40.0, resting_paco2=40.0,
                 renal_function=eng.patient.renal_function,
                 renal_clearance_factor=eng.patient.renal_clearance_factor,
                 renal_perfusion=hemo.renal_perfusion,
@@ -633,7 +634,7 @@ def test_glucose_insulin_dextrose_step_size_invariance(engine_factory, advance_t
         eng.give_drug_bolus("insulin", 5.0)
         eng.set_drug_rate("insulin", 3.0)
         eng.give_d50w(25.0)
-        advance_time(eng, 600.0, dt=dt, monitors=False)
+        advance_time(eng, 300.0, dt=dt, monitors=False)
         results.append(eng)
 
     fine, coarse = results

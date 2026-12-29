@@ -258,6 +258,7 @@ def test_rapid_transfusion_of_stored_blood_calcium_replacement_and_alkalosis(eng
             engine.give_calcium_chloride(dose)
 
 
+@pytest.mark.invariant
 def test_renal_response_is_slow_and_requires_function_and_urine():
     outcomes = []
     for renal_function in (0.0, 1.0):
@@ -860,17 +861,19 @@ def test_calcium_chloride_standard_iv_pushes_peak_smoothly(engine_factory, advan
     """Standard 1 g and 2 g CaCl2 IV pushes peak within physiological ionized calcium bands."""
     e1 = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     e2 = copy.deepcopy(e1)
+    ica0 = e1.state.ionized_calcium
     e1.give_calcium_chloride(1000.0)
     e2.give_calcium_chloride(2000.0)
-    peak1 = e1.state.ionized_calcium
-    peak2 = e2.state.ionized_calcium
+    peak1 = ica0
+    peak2 = ica0
     for _ in range(300):
         advance_time(e1, 1.0, dt=1.0, monitors=False)
         advance_time(e2, 1.0, dt=1.0, monitors=False)
         peak1 = max(peak1, e1.state.ionized_calcium)
         peak2 = max(peak2, e2.state.ionized_calcium)
-    assert 1.55 < peak1 < 1.85
-    assert 2.00 < peak2 < 2.45
+    assert 0.35 < peak1 - ica0 < 0.70
+    assert 0.75 < peak2 - ica0 < 1.30
+    assert peak2 > peak1 + 0.35
 
 
 def test_mh_rhabdomyolysis_potassium_elevation_persists_after_resolution():
@@ -915,7 +918,7 @@ def test_acid_base_and_hypoxia_potassium_shifts(ph, oxygen_supply, direction, mi
 def test_labetalol_blunts_epinephrine_hypokalemia_and_lactate(engine_factory, advance_time):
     """Non-selective beta-2 blockade (labetalol) should attenuate epinephrine K+ and lactate shifts."""
     ctrl = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
-    blocked = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
+    blocked = copy.deepcopy(ctrl)
 
     blocked.give_drug_bolus("labetalol", 40.0)
     advance_time(ctrl, 60.0, dt=5.0, monitors=False)
@@ -963,11 +966,11 @@ def test_volume_expansion_drives_natriuresis_while_hyponatremia_suppresses_it(pa
     na0_rest = rest.fluids.amounts["sodium"]
     na0_exp = expanded.fluids.amounts["sodium"]
     expanded.add_volume(2000.0, label="crystalloid")
-    for _ in range(1080):
+    for _ in range(10800):
         for hm in (rest, expanded):
-            hm.step(10.0, 0.0, 0.0, 0.0, -1.4, 40.0, 95.0)
+            hm.step(1.0, 0.0, 0.0, 0.0, -1.4, 40.0, 95.0)
             hm.fluids.step(
-                10.0, ph=7.40, paco2=40.0, resting_paco2=40.0,
+                1.0, ph=7.40, paco2=40.0, resting_paco2=40.0,
                 renal_function=1.0, renal_perfusion=hm.renal_perfusion, hepatic_function=1.0,
                 oxygen_supply=1.0, epinephrine=0.0,
             )
@@ -1085,11 +1088,11 @@ def test_severe_acidemia_blunts_co_and_catecholamines_while_vasopressin_remains_
     outputs: dict[float, tuple[float, ...]] = {}
     for ph in (7.4, 7.0):
         model = HemodynamicModel(patient)
-        for _ in range(600):
-            state = model.step(0.1, 0, 0, 0, pit=-2, paco2=40, pao2=95, ph=ph)
+        for _ in range(60):
+            state = model.step(1.0, 0, 0, 0, pit=-2, paco2=40, pao2=95, ph=ph)
         outputs[ph] = state.co, state.map
-        for _ in range(600):
-            state = model.step(0.1, 0, 0, 25, pit=-2, paco2=40, pao2=95, ph=ph)
+        for _ in range(60):
+            state = model.step(1.0, 0, 0, 25, pit=-2, paco2=40, pao2=95, ph=ph)
         outputs[ph] += (state.map - outputs[ph][1],)
     assert outputs[7.0][0] < 0.8 * outputs[7.4][0]
     assert outputs[7.0][2] < outputs[7.4][2]
@@ -1519,7 +1522,7 @@ def test_awake_saline_is_excreted_more_slowly_than_ringers(fluid, urine_ml, tole
     resp.attach_fluid_balance(hemo.fluids, hemo.config.donor_mchc_g_dl)
     resp.baseline_co_l_min = hemo.base_co_l_min
     lactate = LactateModel(patient.weight, patient.hepatic_function)
-    # 1 h full coupled infusion at dt=10 s, followed by 5 h normocapnic post-infusion excretion at dt=30 s.
+    # 1 h full coupled infusion at dt=10 s, followed by 5 h normocapnic post-infusion excretion at dt=1.0 s.
     rs = resp.state
     for _ in range(360):
         hemo.add_volume(2000.0 / 3600.0 * 10.0, label=fluid)
@@ -1542,16 +1545,17 @@ def test_awake_saline_is_excreted_more_slowly_than_ringers(fluid, urine_ml, tole
             oxygen_supply=resp.oxygen_supply_fraction, epinephrine=0.0,
         )
     paco2_t, pao2_t, ph_t = rs.pa_co2, rs.p_arterial_o2, rs.ph
-    for _ in range(round(5 * 3600 / 30.0)):
+    # Use dt=1.0 s for HemodynamicModel.step to avoid its >1.0 s 0.5-s substepping overhead.
+    for _ in range(5 * 3600):
         lactate.update_fluid_volume(hemo.fluids.lactate_volume_l, hemo.fluids.consume_lactate_loss_l())
         base_removed = lactate.step(
-            30.0, 0.0, 1.0, infused_lactate_mmol=hemo.fluids.infused_l_lactate_mmol,
+            1.0, 0.0, 1.0, infused_lactate_mmol=hemo.fluids.infused_l_lactate_mmol,
         )
         if base_removed != 0.0:
             resp.remove_buffer_base(base_removed)
-        hemo.step(30.0, 0.0, 0.0, 0.0, -2.0, paco2_t, pao2_t, ph=ph_t)
+        hemo.step(1.0, 0.0, 0.0, 0.0, -2.0, paco2_t, pao2_t, ph=ph_t)
         hemo.fluids.step(
-            30.0, ph=ph_t, paco2=paco2_t, resting_paco2=resp.paco2_setpoint,
+            1.0, ph=ph_t, paco2=paco2_t, resting_paco2=resp.paco2_setpoint,
             renal_function=1.0, renal_perfusion=hemo.renal_perfusion, hepatic_function=1.0,
             oxygen_supply=1.0, epinephrine=0.0,
         )
@@ -1929,23 +1933,80 @@ def test_furosemide_dt_invariance_stewart_charge_and_hepatic_pk(engine_factory, 
     )
 
 
+def _step_furo_hemo_direct(
+    eng,
+    seconds: float,
+    *,
+    pit: float = -2.0,
+    ce_prop: float = 0.0,
+    ce_remi: float = 0.0,
+) -> None:
+    """Integrate FurosemidePK + HemodynamicModel + FluidBalance at dt=1.0 s (avoiding >1 s 2x substepping)."""
+    furo_pk = eng._pk_furosemide
+    hemo = eng.hemo
+    fb = hemo.fluids
+    p = eng.patient
+    for _ in range(round(seconds)):
+        furo_pk.step(1.0, 0.0)
+        hemo.step(
+            1.0, ce_prop, ce_remi, 0.0, pit, 40.0, 95.0, ph=7.40,
+            ce_furosemide_veno=furo_pk.state.ce_cv,
+            furosemide_er_mcg_min=furo_pk.urinary_excretion_rate_mcg_min,
+        )
+        fb.step(
+            1.0, ph=7.40, paco2=40.0, resting_paco2=40.0,
+            renal_function=p.renal_function,
+            renal_clearance_factor=p.renal_clearance_factor,
+            renal_perfusion=hemo.renal_perfusion,
+            hepatic_function=p.hepatic_function,
+            oxygen_supply=1.0, epinephrine=0.0,
+        )
+
+
 @pytest.mark.clinical
-def test_furosemide_diuresis_venodilation_electrolytes_ckd_and_evlw(engine_factory, advance_time):
-    """IV furosemide produces luminal-excretion-driven diuresis with hypokalemia and
-    hypochloremic contraction alkalosis (Hammarlund 1985), blunted in CKD (Brater 1986),
-    early pre-diuretic LAP unloading in HFrEF (Dikshit 1973), and accelerated EVLW clearance
-    in pulmonary edema (Biddle and Yu 1979; experimental hydrostatic edema in Wickerts 1991)."""
+def test_furosemide_diuresis_starling_refill_ckd_and_evlw(engine_factory, advance_time):
+    """IV furosemide produces luminal-excretion-driven diuresis with hypokalemia,
+    hypochloremic contraction alkalosis (Hammarlund 1985), and plasma-oncotic Starling refill
+    (Baylis and De Beer 1981; Perhonen 2001; Zdolsek 2012; Ogawa 2013; Noddeland 2025),
+    blunted in CKD (Brater 1986), with early pre-diuretic LAP unloading in HFrEF (Dikshit 1973)
+    and accelerated EVLW clearance in pulmonary edema (human Biddle and Yu 1979; canine Wickerts 1991)."""
     eng = engine_factory(
         config=SimulationConfig(mode="awake", maintenance_fluid_ml_hr=0.0, rng_seed=1), start=True,
     )
+    fb = eng.hemo.fluids
     k0, cl0, be0 = eng.state.potassium, eng.state.chloride, eng.state.base_excess
+    pv0 = fb.active_plasma_l * 1000.0
+    isf0 = fb.interstitial_l * 1000.0
+    tbw0 = (fb.ecf_l + fb.icf_l) * 1000.0
     eng.give_drug_bolus("furosemide", 40.0)
-    advance_time(eng, 3600.0, dt=10.0, monitors=False)
-    norm_urine = eng.state.urine_out_ml
+    # 5 min full-engine to verify wiring, then direct PK+hemo+fluids integration through 1 h, 2 h, and 4 h.
+    advance_time(eng, 300.0, dt=5.0, monitors=False)
+    _step_furo_hemo_direct(eng, 3299.0)
+    eng.resp.sync_fluid_balance_now(eng.hemo.hb_conc, eng.hemo.get_hematocrit(), eng.hemo.blood_volume)
+    advance_time(eng, 1.0, dt=1.0, monitors=False)
+    norm_urine = eng.hemo.total_urine_out_ml
+    dpv_1h = (fb.active_plasma_l * 1000.0 - pv0) / pv0
+    alb_1h = fb.plasma_albumin_g_l
     assert 750.0 < norm_urine < 1400.0
     assert eng.state.potassium < k0 - 0.25
     assert eng.state.chloride < cl0 - 2.0
     assert eng.state.base_excess > be0 + 1.2
+    assert -0.15 < dpv_1h < -0.09
+    assert 46.0 < alb_1h < 51.0
+
+    _step_furo_hemo_direct(eng, 3600.0)
+    uop_2h = eng.hemo.total_urine_out_ml
+    pv_share_2h = (pv0 - fb.active_plasma_l * 1000.0) / uop_2h
+    isf_share_2h = (isf0 - fb.interstitial_l * 1000.0) / uop_2h
+    assert pv_share_2h < 0.35 and isf_share_2h > 0.62
+
+    _step_furo_hemo_direct(eng, 7200.0)
+    uop_4h = eng.hemo.total_urine_out_ml
+    dpv_4h = (fb.active_plasma_l * 1000.0 - pv0) / pv0
+    isf_share_4h = (isf0 - fb.interstitial_l * 1000.0) / uop_4h
+    tbw_4h = (fb.ecf_l + fb.icf_l) * 1000.0
+    assert dpv_4h > dpv_1h + 0.015 and isf_share_4h > 0.68
+    assert tbw_4h + uop_4h == pytest.approx(tbw0, abs=1e-4)
 
     # CKD (renal_function=0.25) markedly blunts diuretic response.
     ckd = engine_factory(
@@ -1953,8 +2014,9 @@ def test_furosemide_diuresis_venodilation_electrolytes_ckd_and_evlw(engine_facto
         start=True, renal_function=0.25,
     )
     ckd.give_drug_bolus("furosemide", 40.0)
-    advance_time(ckd, 3600.0, dt=10.0, monitors=False)
-    assert ckd.state.urine_out_ml < 0.35 * norm_urine
+    advance_time(ckd, 300.0, dt=5.0, monitors=False)
+    _step_furo_hemo_direct(ckd, 3300.0)
+    assert ckd.hemo.total_urine_out_ml < 0.35 * norm_urine
 
     # HFrEF hypervolemic pulmonary edema: early LAP unloading and accelerated EVLW clearance.
     hf_base = engine_factory(
@@ -1972,8 +2034,13 @@ def test_furosemide_diuresis_venodilation_electrolytes_ckd_and_evlw(engine_facto
     advance_time(hf_ctrl, 480.0, dt=5.0, monitors=False)
     assert hf_furo.hemo.state.lap < lap_pre - 2.0
     assert hf_furo.hemo.state.lap < hf_ctrl.hemo.state.lap - 0.5
-    advance_time(hf_furo, 3120.0, dt=10.0, monitors=False)
-    advance_time(hf_ctrl, 3120.0, dt=10.0, monitors=False)
+    for m in (hf_furo, hf_ctrl):
+        _step_furo_hemo_direct(
+            m, 3090.0,
+            pit=m.state.pit, ce_prop=m.state.propofol_ce, ce_remi=m.state.remi_ce,
+        )
+        m.resp.sync_fluid_balance_now(m.hemo.hb_conc, m.hemo.get_hematocrit(), m.hemo.blood_volume)
+        advance_time(m, 30.0, dt=5.0, monitors=False)
     assert hf_furo.hemo.lung_water_ml < hf_ctrl.hemo.lung_water_ml - 120.0
     assert hf_furo.state.sao2 > hf_ctrl.state.sao2 + 0.5
 
@@ -1994,61 +2061,45 @@ def _congested_hfref(engine_factory, rf: float):
 
 
 @pytest.mark.clinical
-def test_furosemide_euvolemic_starling_refill_partitioning(engine_factory, advance_time):
-    """Euvolemic loop diuresis recruits interstitial water via plasma oncotic Starling refill
-    so plasma volume falls ~9-15% at 1-2 h and partially recovers by 4 h with >65% of urine
-    drawn from ISF (Baylis and De Beer 1981; Perhonen 2001; Zdolsek 2012; Ogawa 2013; Noddeland 2025)."""
-    eng = engine_factory(
-        config=SimulationConfig(mode="awake", maintenance_fluid_ml_hr=0.0, rng_seed=1), start=True,
-    )
-    fb = eng.hemo.fluids
-    pv0 = fb.active_plasma_l * 1000.0
-    isf0 = fb.interstitial_l * 1000.0
-    tbw0 = (fb.ecf_l + fb.icf_l) * 1000.0
-    eng.give_drug_bolus("furosemide", 40.0)
-    advance_time(eng, 3600.0, dt=10.0, monitors=False)
-    dpv_1h = (fb.active_plasma_l * 1000.0 - pv0) / pv0
-    alb_1h = fb.plasma_albumin_g_l
-    advance_time(eng, 3600.0, dt=10.0, monitors=False)
-    uop_2h = eng.hemo.total_urine_out_ml
-    pv_share_2h = (pv0 - fb.active_plasma_l * 1000.0) / uop_2h
-    isf_share_2h = (isf0 - fb.interstitial_l * 1000.0) / uop_2h
-    advance_time(eng, 7200.0, dt=10.0, monitors=False)
-    uop_4h = eng.hemo.total_urine_out_ml
-    dpv_4h = (fb.active_plasma_l * 1000.0 - pv0) / pv0
-    isf_share_4h = (isf0 - fb.interstitial_l * 1000.0) / uop_4h
-    tbw_4h = (fb.ecf_l + fb.icf_l) * 1000.0
-    assert -0.15 < dpv_1h < -0.09
-    assert 46.0 < alb_1h < 51.0
-    assert pv_share_2h < 0.35 and isf_share_2h > 0.62
-    assert dpv_4h > dpv_1h + 0.015 and isf_share_4h > 0.68
-    assert tbw_4h + uop_4h == pytest.approx(tbw0, abs=1e-4)
-
-
-@pytest.mark.clinical
 def test_furosemide_congested_hfref_preserves_pv_and_clears_evlw(engine_factory, advance_time):
     """Congested HFrEF loop diuresis draws >80% of urine from ISF with near-preserved plasma volume
-    and clears extravascular lung water (Schuster 1984; Miller and Mullan 2014; Miller 2021)."""
-    hf_diur = _congested_hfref(engine_factory, 1.0)
+    and clears extravascular lung water well beyond untreated drift (Schuster 1984; Miller and
+    Mullan 2014; Miller 2021)."""
+    hf_ctrl = _congested_hfref(engine_factory, 1.0)
+    hf_diur = copy.deepcopy(hf_ctrl)
     pv_d0 = hf_diur.hemo.fluids.active_plasma_l * 1000.0
     isf_d0 = hf_diur.hemo.fluids.interstitial_l * 1000.0
     hf_diur.give_drug_bolus("furosemide", 60.0)
-    advance_time(hf_diur, 14400.0, dt=10.0, monitors=False)
+    advance_time(hf_diur, 300.0, dt=5.0, monitors=False)
+    advance_time(hf_ctrl, 300.0, dt=5.0, monitors=False)
+    _step_furo_hemo_direct(hf_diur, 14100.0)
+    _step_furo_hemo_direct(hf_ctrl, 14100.0)
     dpv_d = (hf_diur.hemo.fluids.active_plasma_l * 1000.0 - pv_d0) / pv_d0
-    isf_share_d = (isf_d0 - hf_diur.hemo.fluids.interstitial_l * 1000.0) / hf_diur.hemo.total_urine_out_ml
-    assert abs(dpv_d) < 0.05 and isf_share_d > 0.80 and hf_diur.hemo.lung_water_ml < 100.0
+    uop_d = hf_diur.hemo.total_urine_out_ml
+    isf_share_d = (isf_d0 - hf_diur.hemo.fluids.interstitial_l * 1000.0) / uop_d
+    assert uop_d > hf_ctrl.hemo.total_urine_out_ml + 1000.0
+    assert abs(dpv_d) < 0.05 and isf_share_d > 0.80
+    assert hf_diur.hemo.lung_water_ml < 100.0
+    assert hf_diur.hemo.lung_water_ml < hf_ctrl.hemo.lung_water_ml - 100.0
 
 
 @pytest.mark.clinical
 def test_furosemide_nondiuretic_ckd_hfref_hemodilutes_and_clears_evlw(engine_factory, advance_time):
-    """Nondiuretic CKD HFrEF hemodilutes mildly via Starling refill while still clearing EVLW
-    (Schuster 1984; Miller and Mullan 2014; Miller 2021)."""
-    hf_ckd = _congested_hfref(engine_factory, 0.15)
+    """Nondiuretic CKD HFrEF hemodilutes and clears EVLW beyond untreated baseline drift via
+    extrarenal venodilation and Starling refill (Schuster 1984; Miller and Mullan 2014; Miller 2021)."""
+    hf_ctrl = _congested_hfref(engine_factory, 0.15)
+    hf_ckd = copy.deepcopy(hf_ctrl)
     pv_c0 = hf_ckd.hemo.fluids.active_plasma_l * 1000.0
     hf_ckd.give_drug_bolus("furosemide", 40.0)
-    advance_time(hf_ckd, 14400.0, dt=10.0, monitors=False)
+    advance_time(hf_ckd, 300.0, dt=5.0, monitors=False)
+    advance_time(hf_ctrl, 300.0, dt=5.0, monitors=False)
+    _step_furo_hemo_direct(hf_ckd, 14100.0)
+    _step_furo_hemo_direct(hf_ctrl, 14100.0)
     dpv_c = (hf_ckd.hemo.fluids.active_plasma_l * 1000.0 - pv_c0) / pv_c0
-    assert 0.02 < dpv_c < 0.10 and hf_ckd.hemo.lung_water_ml < 280.0
+    dpv_ctrl = (hf_ctrl.hemo.fluids.active_plasma_l * 1000.0 - pv_c0) / pv_c0
+    assert 0.02 < dpv_c < 0.10 and dpv_c > dpv_ctrl + 0.015
+    assert hf_ckd.hemo.lung_water_ml < 280.0
+    assert hf_ckd.hemo.lung_water_ml < hf_ctrl.hemo.lung_water_ml - 30.0
 
 
 @pytest.mark.clinical
@@ -2136,68 +2187,67 @@ def test_vasodilatory_refill_hemorrhage_handoff_tamponade_and_conservation():
     hemorrhage/transfusion cycles do not pump ISF into BV, high-RAP tamponade blocks refill,
     and plasma/RBC volume accounting and initialize_steady_state stay consistent."""
     pat = Patient(age=45.0, sex="male", weight=75.0, height=175.0, baseline_map=92.0, baseline_hr=70.0)
-    m_on = HemodynamicModel(pat)
+    m_ga = HemodynamicModel(pat)
+    m_ga.initialize_steady_state(3.5, 2.0, 0.0, pit=-1.4)
+    m_on = copy.deepcopy(m_ga)
     m_off = HemodynamicModel(pat, replace(HemodynamicConfig(), vasodil_refill_pv_per_mmhg=0.0))
-    m_on.initialize_steady_state(3.5, 2.0, 0.0, pit=-1.4)
     m_off.initialize_steady_state(3.5, 2.0, 0.0, pit=-1.4)
     vr0 = m_on._vasodil_refill_ml
     assert vr0 > 150.0
     m_on.add_volume(-1000.0)
     m_off.add_volume(-1000.0)
     assert m_on._vasodil_refill_ml == pytest.approx(vr0, abs=1e-6)
-    for _ in range(90):  # 15 min unreplaced hemorrhage under GA
-        st_on = m_on.step(10.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0)
-        st_off = m_off.step(10.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0)
+    for _ in range(900):  # 15 min unreplaced hemorrhage under GA (dt=1.0 avoids >1 s 2x substepping)
+        st_on = m_on.step(1.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0)
+        st_off = m_off.step(1.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0)
     # Hypovolemia freezes inward recruitment while preserving exact 1:1 preload deficit.
     assert m_on._vasodil_refill_ml == pytest.approx(vr0, abs=1.0)
     assert st_on.map >= st_off.map - 0.5
     # Norepinephrine rescue during hypovolemia must not dump plasma back into ISF.
     bv_before_ne = m_on.blood_volume
-    for _ in range(60):
-        m_on.step(10.0, 3.5, 2.0, 4.0, -1.4, 40.0, 150.0)
+    for _ in range(600):
+        m_on.step(1.0, 3.5, 2.0, 4.0, -1.4, 40.0, 150.0)
     assert m_on.blood_volume >= bv_before_ne - 15.0
     # Resuscitate and emerge (70 min allows ce_prop_cv washout + tau_out reversal);
     # verify BV matches FluidBalance mass accounting.
     m_on.add_volume(1000.0, hematocrit=0.38, label="blood")
-    for _ in range(420):
-        m_on.step(10.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
+    for _ in range(4200):
+        m_on.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
     assert m_on._vasodil_refill_ml < 15.0
     fb_bv = (m_on.fluids.plasma_l + m_on.fluids.red_cells_l) * 1000.0
     assert m_on.blood_volume == pytest.approx(fb_bv, abs=1e-3)
 
     # Open CPB drainage freezes refill tag (no second recruitment on weaning or emergence hypertension).
-    m_cpb = HemodynamicModel(pat)
-    m_cpb.initialize_steady_state(3.5, 2.0, 0.0, pit=-1.4)
+    m_cpb = copy.deepcopy(m_ga)
     vr_pre_cpb = m_cpb._vasodil_refill_ml
-    for _ in range(360):
-        m_cpb.step(10.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0, cpb_open_drainage=True)
+    for _ in range(3600):
+        m_cpb.step(1.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0, cpb_open_drainage=True)
     assert m_cpb._vasodil_refill_ml == pytest.approx(vr_pre_cpb, abs=1e-6)
-    for _ in range(180):
-        m_cpb.step(10.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0, cpb_open_drainage=False)
+    for _ in range(1800):
+        m_cpb.step(1.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0, cpb_open_drainage=False)
     assert m_cpb._vasodil_refill_ml <= vr_pre_cpb + 15.0
-    for _ in range(420):
-        st_em = m_cpb.step(10.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
+    for _ in range(4200):
+        st_em = m_cpb.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
     assert abs(st_em.map - pat.baseline_map) < 4.0
     assert m_cpb.blood_volume <= m_cpb.blood_volume_0 + 25.0
 
     # Repeated hemorrhage/transfusion cycles under GA must not pump ISF infinitely into BV.
-    m_cyc = HemodynamicModel(pat)
-    m_cyc.initialize_steady_state(3.5, 2.0, 0.0, pit=-1.4)
+    m_cyc = copy.deepcopy(m_ga)
     bv_cyc0 = m_cyc.blood_volume
     for _ in range(3):
         m_cyc.add_volume(-600.0)
-        for _ in range(180):
-            m_cyc.step(10.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0)
+        for _ in range(1800):
+            m_cyc.step(1.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0)
         m_cyc.add_volume(600.0, hematocrit=0.40, label="blood")
-        for _ in range(180):
-            m_cyc.step(10.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0)
+        for _ in range(1800):
+            m_cyc.step(1.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0)
     assert m_cyc.blood_volume <= bv_cyc0 + 30.0
 
     # High-RAP obstructive shock (tamponade) blocks inward vasodilatory refill.
     m_tamp = HemodynamicModel(pat)
     m_tamp.initialize_steady_state(0.0, 0.0, 0.0)
-    for _ in range(180):
-        m_tamp.step(10.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0, tamponade_p_peri_mmhg=16.0)
+    for _ in range(1800):
+        m_tamp.step(1.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0, tamponade_p_peri_mmhg=16.0)
     assert m_tamp._last_rap > 12.0
     assert m_tamp._vasodil_refill_ml < 1.0
 
@@ -2230,3 +2280,70 @@ def test_vasodilatory_refill_hemorrhage_handoff_tamponade_and_conservation():
     m_aw.initialize_steady_state(0.0, 0.0, 0.0, pit=4.0)
     assert m_aw._vasodil_refill_ml == 0.0
     assert m_aw._vasodil_ga_gate == 0.0
+
+
+@pytest.mark.invariant
+def test_stored_blood_k_disequilibrium_and_hypothermic_k_shift():
+    """Stored-blood rapid K+ disequilibrium and reversible hypothermic K+ shift/rebound."""
+    # 1. Rapid stored-blood transfusion produces transient central hyperkalemic disequilibrium.
+    fb = FluidBalance(70.0, 4900.0, 2000.0)
+    fb.infuse(1000.0, 1000.0, 0.55, "blood")
+    assert fb.arterial_potassium > fb.amounts["potassium"] / fb.ecf_l + 0.30
+
+    # 2. Hypothermia sequesters K+ intracellularly and rebounds on rewarming.
+    fb_t = FluidBalance(70.0, 4900.0, 2000.0)
+    k0 = fb_t.concentration("potassium")
+    for _ in range(90):
+        fb_t.step(
+            60.0, temp_c=29.0, ph=7.4, paco2=40.0, resting_paco2=40.0,
+            renal_function=1.0, renal_perfusion=1.0, hepatic_function=1.0,
+            oxygen_supply=1.0, epinephrine=0.0,
+        )
+    k_cold = fb_t.concentration("potassium")
+    for _ in range(120):
+        fb_t.step(
+            60.0, temp_c=37.0, ph=7.4, paco2=40.0, resting_paco2=40.0,
+            renal_function=1.0, renal_perfusion=1.0, hepatic_function=1.0,
+            oxygen_supply=1.0, epinephrine=0.0,
+        )
+    assert k_cold < k0 - 0.50
+    assert abs(fb_t.concentration("potassium") - k0) < 0.25
+
+
+@pytest.mark.clinical
+def test_drobin_1999_hemorrhage_suppresses_crystalloid_diuresis():
+    """Drobin and Hahn 1999 (n=10 crossover men, 25 mL/kg Ringer's acetate over 30 min after 0/450/900 mL bleed;
+    modeled with balanced crystalloid): renal elimination k_r fell -59% at 450 mL and -68% at 900 mL despite modest MAP reduction."""
+    patient = Patient(age=28.0, weight=76.0, height=178.0, sex="male")
+    uops = []
+    for bleed_ml in (0.0, 450.0, 900.0):
+        hemo = HemodynamicModel(patient)
+        hemo.step(0.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
+        if bleed_ml > 0.0:
+            hemo.add_volume(-bleed_ml)
+            for _ in range(60):
+                hemo.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
+        u0 = hemo.total_urine_out_ml
+        bolus_ml = 25.0 * 76.0
+        for _ in range(30):
+            hemo.add_volume(bolus_ml / 30.0, label="crystalloid")
+            for _ in range(60):
+                hemo.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
+        for _ in range(150 * 60):
+            hemo.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
+        uops.append(hemo.total_urine_out_ml - u0)
+    assert uops[0] > uops[1] > uops[2]
+    assert uops[2] < 0.68 * uops[0]
+
+
+@pytest.mark.invariant
+def test_furosemide_pk_scales_clearance_and_crcl_by_lean_body_size():
+    """FurosemidePK clearance scales with lean body size and fixed CrCl implies higher renal_function in smaller patients."""
+    from anasim.patient.pk_models import FurosemidePK
+
+    f_small = FurosemidePK(Patient(sex="female", weight=50.0, height=155.0))
+    f_large = FurosemidePK(Patient(sex="male", weight=100.0, height=185.0))
+    assert f_small.cl1 < f_large.cl1
+    small_85 = Patient(sex="female", weight=50.0, height=155.0, creatinine_clearance_ml_min=85.0)
+    large_85 = Patient(sex="male", weight=100.0, height=185.0, creatinine_clearance_ml_min=85.0)
+    assert small_85.renal_function > large_85.renal_function + 0.15

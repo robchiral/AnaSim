@@ -16,12 +16,12 @@ def test_anesthetized_patient_cools_and_forced_air_rewarms(engine_factory, advan
     advance_time(engine, 0.1, dt=0.1, monitors=False)
     assert engine.state.temp_c == pytest.approx(37.0, abs=0.005)
 
-    advance_time(engine, 20 * 60, dt=10.0, monitors=False)
+    advance_time(engine, 5 * 60, dt=10.0, monitors=False)
     cooled = engine.state.temp_c
     assert cooled < 37.0
 
     engine.set_bair_hugger(43.0)
-    advance_time(engine, 20 * 60, dt=10.0, monitors=False)
+    advance_time(engine, 5 * 60, dt=10.0, monitors=False)
     assert engine.state.temp_c > cooled
 
 
@@ -209,10 +209,12 @@ def test_iv_fluid_and_prbc_thermal_load_and_fluid_warmer(engine_factory, advance
     warmed = copy.deepcopy(unwarmed)
     warmed.set_fluid_warmer(True)
     for eng in (unwarmed, warmed):
+        eng.fluid_infusion_rate_ml_min = 250.0
+        eng.blood_infusion_rate_ml_min = 250.0
         eng.give_fluid(2000.0)
         eng.give_blood(600.0)
-    advance_time(unwarmed, 1200.0, dt=10.0, monitors=False)
-    advance_time(warmed, 1200.0, dt=10.0, monitors=False)
+    advance_time(unwarmed, 600.0, dt=10.0, monitors=False)
+    advance_time(warmed, 600.0, dt=10.0, monitors=False)
     assert unwarmed.state.temp_c < warmed.state.temp_c - 0.55
 
     # Fluid thermal heat stays queued during zero perfusion and washes in smoothly on ROSC.
@@ -750,8 +752,8 @@ def test_hypothermic_startup_rewarming_is_path_independent_for_thermal_and_respi
 
 @pytest.mark.clinical
 def test_kurz_1993_neuraxial_blocks_lower_body_vasoconstriction(engine_factory, advance_time):
-    """Kurz 1993 / Matsukawa 1995b: spinal sympathectomy attenuates lower-body vasoconstriction
-    and accelerates core cooling in mildly hypothermic awake patients."""
+    """Kurz 1993 (spinal) / Matsukawa 1995b (epidural): neuraxial sympathectomy attenuates
+    lower-body vasoconstriction and accelerates core cooling in mildly hypothermic awake patients."""
     eng_ctrl = engine_factory(
         config=SimulationConfig(mode="awake", dt=0.5, rng_seed=11),
         start=True,

@@ -121,7 +121,8 @@ class ArrhythmiaModel:
              magnesium_mmol_l: float = 0.85,
              potassium_mmol_l: float = 4.2,
              ionized_calcium_mmol_l: float = 1.2,
-             adenosine_av_block: float = 0.0) -> RhythmType:
+             adenosine_av_block: float = 0.0,
+             ventricular_paced: bool = False) -> RhythmType:
         if not math.isfinite(dt) or dt <= 0.0:
             return rhythm
         if rhythm != self._rhythm:
@@ -145,7 +146,9 @@ class ArrhythmiaModel:
                 self._recovering_brady = False
                 rhythm = RhythmType.SINUS
                 self._rhythm = rhythm
-        if rhythm == RhythmType.VFIB or (rhythm == RhythmType.ASYSTOLE and not self._post_shock_asystole):
+        if rhythm == RhythmType.VFIB or (
+            rhythm == RhythmType.ASYSTOLE and not self._post_shock_asystole and not ventricular_paced
+        ):
             return rhythm
         # Hypokalemia (<3.2 mmol/L; Nordrehaug 1985; Goyal 2012) and severe hypocalcemia
         # (<0.75 mmol/L calibrated threshold; citrate QTc prolongation in Laspina 2002)
@@ -185,7 +188,7 @@ class ArrhythmiaModel:
             else 0.0
         )
         drug_delivery = clamp01(coronary_perfusion) if coronary_perfusion is not None else (1.0 if perfusing else 0.0)
-        if rhythm == RhythmType.ASYSTOLE:
+        if rhythm == RhythmType.ASYSTOLE and self._post_shock_asystole:
             pacemaker = (
                 clamp01(1.0 - 1.15 * energy_failure)
                 * (1.0 - 0.90 * hypotherm)

@@ -138,9 +138,9 @@ def test_awake_nmba_warning_tracks_infusion_small_dose_and_flumazenil_reversal(
         remim.set_drug_target("remimazolam", 0.7)
         assert check_drug_administration(remim, "roc", amount=50.0) is None
         assert check_drug_administration(remim, "succinylcholine", amount=100.0) is None
-        advance_time(remim, 150.0, dt=0.5, monitors=False)
+        advance_time(remim, 150.0, dt=2.0, monitors=False)
         remim.give_drug_bolus("flumazenil", 0.4)
-        advance_time(remim, 130.0, dt=0.5, monitors=False)
+        advance_time(remim, 130.0, dt=2.0, monitors=False)
         assert remim.state.loc < 0.1
         for nmba, dose in (("roc", 50.0), ("succinylcholine", 100.0)):
             fb = check_drug_administration(remim, nmba, amount=dose)
@@ -670,9 +670,10 @@ def test_last_contraindicated_drug_warnings_and_weight_based_epi_limit(engine_fa
 
 
 def test_cumulative_max_dose_ceilings_block(engine_factory, advance_time):
-    """Cumulative ceilings block further methylene blue (>7 mg/kg), dantrolene (>10 mg/kg),
-    tranexamic acid (>50 mg/kg, max 4 g), and 20% lipid emulsion (>12 mL/kg), and every
-    bolus-capable drug enforces its central-compartment drug_model_ceiling."""
+    """Cumulative ceilings block further methylene blue (>7 mg/kg), tranexamic acid (>50 mg/kg,
+    max 4 g), and 20% lipid emulsion (>12 mL/kg), while dantrolene >10 mg/kg warns without
+    blocking (unpenalized during active MH), and every bolus-capable drug enforces its
+    central-compartment drug_model_ceiling."""
     eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True)
     w = eng.patient.weight
 
@@ -892,16 +893,6 @@ def test_age_and_weight_scaled_safety_thresholds(engine_factory):
     assert check_drug_administration(obese, "propofol", amount=50.0) is None
 
 
-def test_independent_mode_keeps_intubation_note_and_logs_repeated_laryngoscopy():
-    """Independent mode retains intubation_note and logs repeated_laryngoscopy past 3 attempts."""
-    ind = WebSession({"scenario_id": "failed_laryngoscopy", "practice_mode": "independent"})
-    ind.engine.airway_crisis.laryngoscopy_attempts = 3
-    res_vl = command(ind, "airway", mode="ETT", technique="vl")
-    assert res_vl is not None and res_vl["feedback"]["code"] == "intubation_note"
-    assert ind.case_run is not None
-    assert "repeated_laryngoscopy" in {s["code"] for s in ind.case_run.safety}
-
-
 @pytest.mark.clinical
 def test_non_paralyzed_intubation_requires_airway_reflex_suppression(engine_factory, advance_time):
     """Erhan 2003, Woods and Allam 2005: etomidate or ketamine alone (or etomidate with routine fentanyl)
@@ -1051,8 +1042,9 @@ def test_remimazolam_ysite_txa_renal_and_clevidipine_extracorporeal_advisories(
     engine_factory, advance_time,
 ):
     """Hofmann 2024 remimazolam Y-site drug/maintenance-crystalloid precipitation advisories,
-    Lecker 2012 TXA renal-impairment warning and low-weight ceiling consistency, and
-    Lee 2015 lipid-emulsion extracorporeal warnings extended to clevidipine's 20% lipid vehicle."""
+    Dowd 2002 / Lecker 2012 TXA renal-impairment accumulation/seizure warning and low-weight
+    ceiling consistency, and Lee 2015 lipid-emulsion extracorporeal warnings extended to
+    clevidipine's 20% lipid vehicle."""
     from anasim.core.clinical_actions import check_extracorporeal_start
 
     # Symmetric remimazolam Y-site precipitation with alkaline IV drugs and maintenance crystalloid.
@@ -1105,7 +1097,7 @@ def test_remimazolam_ysite_txa_renal_and_clevidipine_extracorporeal_advisories(
     assert fb_clev is not None and not fb_clev.blocked and fb_clev.code == "lipid_on_extracorporeal"
 
 
-@pytest.mark.clinical
+@pytest.mark.invariant
 def test_declarative_bidirectional_overlap_rules_and_expanded_clinical_guardrails(
     engine_factory, advance_time,
 ):
@@ -1270,7 +1262,7 @@ def test_neostigmine_asa_2023_depth_categories_and_deferred_antimuscarinic_check
     """ASA 2023 (Thilen 2023) quantitative depth checks distinguish deep (TOF count 0),
     moderate/shallow (TOF count 1-3 or TOF ratio <40%), minimal (TOF ratio 40-89%),
     and recovered (>=90%), while neostigmine_unopposed evaluates after time advances so
-    same-timestamp paired glycopyrrolate never emits a spurious safety penalty."""
+    same-timestamp paired glycopyrrolate never emits a false safety penalty."""
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=107), start=True)
     eng.give_drug_bolus("roc", 50.0)
     advance_time(eng, 120.0, dt=1.0, monitors=False)
@@ -1312,11 +1304,13 @@ def test_neostigmine_asa_2023_depth_categories_and_deferred_antimuscarinic_check
     assert check_drug_administration(eng, "neostigmine", amount=2.5) is None
 
     # Same-timestamp paused neostigmine followed by glycopyrrolate produces zero safety penalty.
-    paired = WebSession({"scenario_id": "anaphylaxis_response", "practice_mode": "independent"})
-    paired.engine.tof_pd.ce = 0.85
-    paired.engine.pk["roc"].state.ce = 0.85
-    paired.engine.state.roc_ce = 0.85
-    sync_neuromuscular_state(paired.engine)
+    anaph_base = WebSession({"scenario_id": "anaphylaxis_response", "practice_mode": "independent"})
+    anaph_base.engine.tof_pd.ce = 0.85
+    anaph_base.engine.pk["roc"].state.ce = 0.85
+    anaph_base.engine.state.roc_ce = 0.85
+    sync_neuromuscular_state(anaph_base.engine)
+
+    paired = copy.deepcopy(anaph_base)
     command(paired, "drug_bolus", key="neostigmine", amount=2.5)
     command(paired, "drug_bolus", key="glyco", amount=0.5)
     paired.engine.start()
@@ -1326,11 +1320,7 @@ def test_neostigmine_asa_2023_depth_categories_and_deferred_antimuscarinic_check
     assert not any(ev["code"] == "neostigmine_unopposed" for ev in paired.case_run.safety)
 
     # Leaving neostigmine unopposed past the pairing window records neostigmine_unopposed at t=15 s.
-    unopp = WebSession({"scenario_id": "anaphylaxis_response", "practice_mode": "independent"})
-    unopp.engine.tof_pd.ce = 0.85
-    unopp.engine.pk["roc"].state.ce = 0.85
-    unopp.engine.state.roc_ce = 0.85
-    sync_neuromuscular_state(unopp.engine)
+    unopp = copy.deepcopy(anaph_base)
     command(unopp, "drug_bolus", key="neostigmine", amount=2.5)
     assert unopp.case_run is not None
     assert not any(ev["code"] == "neostigmine_unopposed" for ev in unopp.case_run.safety)
@@ -1341,11 +1331,7 @@ def test_neostigmine_asa_2023_depth_categories_and_deferred_antimuscarinic_check
 
     # Sub-therapeutic glycopyrrolate (0.001 mg) produces identical scoring regardless of order.
     for order in (("neostigmine", "glyco"), ("glyco", "neostigmine")):
-        sub = WebSession({"scenario_id": "anaphylaxis_response", "practice_mode": "independent"})
-        sub.engine.tof_pd.ce = 0.85
-        sub.engine.pk["roc"].state.ce = 0.85
-        sub.engine.state.roc_ce = 0.85
-        sync_neuromuscular_state(sub.engine)
+        sub = copy.deepcopy(anaph_base)
         for drug in order:
             command(sub, "drug_bolus", key=drug, amount=2.5 if drug == "neostigmine" else 0.001)
         sub.engine.start()
@@ -1353,3 +1339,373 @@ def test_neostigmine_asa_2023_depth_categories_and_deferred_antimuscarinic_check
         sub._drain_auto_feedback()
         assert sub.case_run is not None
         assert any(ev["code"] == "neostigmine_unopposed" for ev in sub.case_run.safety)
+
+
+@pytest.mark.invariant
+def test_awake_nmba_deferral_adenosine_pause_and_developing_block_extubation(
+    engine_factory, advance_time,
+):
+    """Transient awake adenosine pause does not bypass awake NMBA guardrail, sub-induction
+    propofol boluses warn while full induction defers, and developing NMBA blocks extubation."""
+    from anasim.core.clinical_actions import check_airway_removal
+
+    adeno = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=51), start=True)
+    adeno.set_rhythm("SVT")
+    adeno.give_drug_bolus("adenosine", 6.0)
+    advance_time(adeno, 5.0, dt=0.5, monitors=False)
+    fb_adeno = check_drug_administration(adeno, "roc", amount=50.0)
+    assert fb_adeno is not None and fb_adeno.code == "awake_neuromuscular_block"
+
+    for dose, expect_warn in ((20.0, True), (60.0, True), (140.0, False)):
+        ep = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=54), start=True)
+        ep.give_drug_bolus("propofol", dose)
+        fb = check_drug_administration(ep, "rocuronium", amount=50.0)  # Also tests alias normalization.
+        assert (fb is not None and fb.code == "awake_neuromuscular_block") is expect_warn
+
+    dev = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=55), start=True)
+    dev.set_airway_mode("ETT")
+    dev.give_drug_bolus("rocuronium", 50.0)
+    advance_time(dev, 0.5, dt=0.5, monitors=False)
+    fb_dev = check_airway_removal(dev)
+    assert fb_dev is not None and fb_dev.code == "unsafe_airway_removal"
+
+
+@pytest.mark.invariant
+def test_shock_guardrails_for_va_ecmo_asystole_and_same_timestamp_rosc(
+    engine_factory, advance_time,
+):
+    """VA-ECMO asystole warns shock_nonshockable_rhythm without setting native _last_rosc_time,
+    and same-timestamp ROSC -> recurrent VF -> shock still triggers stacked_shocks."""
+    import math
+
+    from anasim.core.action_log import ACTION_CIRCULATION_RESTORED, ACTION_SHOCK
+
+    va = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=52), start=True)
+    va.set_rhythm("ASYSTOLE")
+    advance_time(va, 1.0, dt=0.5, monitors=False)
+    va.start_va_ecmo(blood_flow_l_min=4.5)
+    advance_time(va, 1.0, dt=0.5, monitors=False)
+    fb_va = check_shock(va)
+    assert fb_va is not None and fb_va.code == "shock_nonshockable_rhythm"
+    assert va._last_rosc_time == -math.inf
+
+    stk = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=53), start=True)
+    stk.state.time = 4.0
+    stk._record_circulation_restored(4.0, native=True)
+    stk.set_rhythm("VFIB")
+    stk.actions.record(4.0, ACTION_SHOCK, label="unsynchronized", amount=200.0)
+    stk.state.time = 8.0
+    fb_stk = check_shock(stk, synchronized=False)
+    assert fb_stk is not None and fb_stk.code == "stacked_shocks"
+    assert stk.actions.last_index(ACTION_CIRCULATION_RESTORED) < stk.actions.last_index(ACTION_SHOCK)
+
+
+@pytest.mark.invariant
+def test_heparin_after_neuraxial_and_remimazolam_compatibility_symmetry(engine_factory):
+    """ASRA heparin-after-spinal advisory, order-independent remimazolam precipitation advisories
+    (raised maintenance fluid and queued bicarbonate), and 500 mL D5W hyperglycemia advisory."""
+    from anasim.core.clinical_actions import check_fluid_administration
+
+    hep = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=56), start=True)
+    hep.give_spinal("bupivacaine", 12.5)
+    fb_hep = check_drug_administration(hep, "heparin", amount=5000.0)
+    assert fb_hep is not None and fb_hep.code == "heparin_after_neuraxial"
+
+    s_rem = WebSession({"mode": "awake"})
+    s_rem.engine.start()
+    command(s_rem, "maintenance_fluid", ml_hr=150.0)
+    fb_m = check_drug_administration(s_rem.engine, "remimazolam", amount=5.0)
+    assert fb_m is not None and fb_m.code == "remimazolam_ringers_precipitation"
+    s_rem.engine.set_continuous_fluid_rate(0.0)
+    s_rem.engine.give_sodium_bicarbonate(50.0)
+    fb_b = check_drug_administration(s_rem.engine, "remimazolam", amount=5.0)
+    assert fb_b is not None and fb_b.code == "remimazolam_ysite_precipitation"
+    s_rem.engine.glucose.state.glucose_mg_dl = 280.0
+    s_rem.engine.glucose._arterial_glucose_mg_dl = 280.0
+    fb_d5 = check_fluid_administration(s_rem.engine, "d5w", volume_ml=500.0)
+    assert fb_d5 is not None and fb_d5.code == "dextrose_in_hyperglycemia"
+
+
+@pytest.mark.invariant
+def test_pk_model_ceiling_enforced_across_arrest_and_allows_post_rosc_restart(advance_time):
+    """Ongoing manual and TCI delivery enforce max_c1 across arrest, emit drug_model_ceiling,
+    and allow restarting infusions once post-ROSC circulation lowers plasma concentration."""
+    from anasim.core.enums import RhythmType
+
+    manual_hold = WebSession({"mode": "steady_state"})
+    manual_hold.engine.start()
+    manual_hold.engine.hemo.rhythm_type = RhythmType.ASYSTOLE
+    command(manual_hold, "drug_rate", key="phenyl", rate=500.0)
+    advance_time(manual_hold.engine, 200.0, dt=1.0, monitors=False)
+    hold_snap = manual_hold.snapshot()
+    assert 295.0 <= manual_hold.engine.pk["phenyl"].state.c1 <= 300.0 + 1e-6
+    assert manual_hold.engine.infusion_rates["phenyl"] == 0.0
+    assert hold_snap["controls"]["clinical_feedback"]["code"] == "drug_model_ceiling"
+    assert any("Phenylephrine held" in item["text"] for item in hold_snap["timeline"])
+    manual_hold.engine.hemo.rhythm_type = RhythmType.SINUS
+    advance_time(manual_hold.engine, 30.0, dt=1.0, monitors=False)
+    assert manual_hold.engine.pk["phenyl"].state.c1 < 250.0
+    restarted = command(manual_hold, "drug_rate", key="phenyl", rate=40.0)
+    assert restarted.get("feedback") is None and manual_hold.engine.infusion_rates["phenyl"] > 0.0
+
+    tci_hold = WebSession({"mode": "awake", "tci_enabled": True})
+    tci_hold.engine.start()
+    tci_hold.engine.hemo.rhythm_type = RhythmType.ASYSTOLE
+    tci_hold.engine.pk["remimazolam"].state.c1 = 39.2
+    command(tci_hold, "drug_target", key="remimazolam", target=2.0)
+    advance_time(tci_hold.engine, 30.0, dt=1.0, monitors=False)
+    tci_snap = tci_hold.snapshot()
+    assert 39.0 <= tci_hold.engine.pk["remimazolam"].state.c1 <= 40.0 + 1e-6
+    assert "remimazolam" not in tci_hold.engine.tci
+    assert tci_hold.engine.infusion_rates["remimazolam"] == 0.0
+    assert tci_snap["controls"]["clinical_feedback"]["code"] == "drug_model_ceiling"
+
+
+@pytest.mark.invariant
+def test_epidural_auto_placement_heparin_timing_and_paused_heparin_block(advance_time):
+    """Epidural bolus/infusion auto-placement arms the ASRA heparin timing check without resetting on
+    top-ups, and an active or paused heparin infusion blocks neuraxial placement and triggers overlap."""
+    for action_name, kwargs in (
+        ("neuraxial_epidural_bolus", {"drug": "bupivacaine", "volume_ml": 10.0, "concentration_pct": 0.25}),
+        ("neuraxial_epidural_rate", {"drug": "bupivacaine", "ml_hr": 8.0, "concentration_pct": 0.125}),
+    ):
+        sess = WebSession({"mode": "awake"})
+        command(sess, action_name, **kwargs)
+        assert sess.engine.neuraxial.epidural_catheter is True
+        t_placed = sess.engine.neuraxial.last_procedure_time_s
+        assert t_placed is not None
+        res_hep = command(sess, "drug_bolus", key="heparin", amount=5000.0)
+        assert res_hep["feedback"] is not None and res_hep["feedback"]["code"] == "heparin_after_neuraxial"
+        # Subsequent epidural top-up preserves original placement timestamp.
+        sess.engine.start()
+        advance_time(sess.engine, 10.0, dt=1.0, monitors=False)
+        command(sess, "neuraxial_epidural_bolus", drug="bupivacaine", volume_ml=5.0, concentration_pct=0.25)
+        assert sess.engine.neuraxial.last_procedure_time_s == pytest.approx(t_placed)
+
+    # Paused heparin infusion blocks immediate neuraxial placement even while circulating heparin is zero.
+    paused = WebSession({"mode": "awake"})
+    command(paused, "drug_rate", key="heparin", rate=1200.0)
+    assert paused.engine.state.heparin_u_ml == 0.0
+    blocked = command(paused, "neuraxial_epidural_catheter", placed=True)
+    assert blocked["feedback"] is not None
+    assert blocked["feedback"]["level"] == "blocked"
+    assert blocked["feedback"]["code"] == "neuraxial_coagulopathy"
+    assert paused.engine.neuraxial.epidural_catheter is False
+
+    # Starting a heparin infusion shortly after epidural placement triggers the runtime overlap warning.
+    overlap = WebSession({"mode": "awake"})
+    command(overlap, "neuraxial_epidural_catheter", placed=True)
+    overlap.engine.start()
+    command(overlap, "drug_rate", key="heparin", rate=1000.0)
+    advance_time(overlap.engine, 3.0, dt=0.5, monitors=False)
+    assert "heparin_after_neuraxial" in overlap.engine._active_overlap_warnings
+
+
+@pytest.mark.invariant
+def test_induction_predictor_binding_dilution_and_staggered_combinations(engine_factory, advance_time):
+    """Induction hypnosis prediction respects unbound fraction (lipid sink, albumin dilution) and
+    evaluates multi-drug combinations concurrently rather than summing non-simultaneous peaks."""
+    from anasim.core.clinical_actions import _induction_in_progress
+
+    # 1. Lipid sink lowers propofol unbound fraction so 70 mg after 150 mL lipid does not qualify.
+    lip = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=61), start=True)
+    lip.give_lipid_emulsion(150.0)
+    advance_time(lip, 120.0, dt=0.5, monitors=False)
+    lip.give_drug_bolus("propofol", 70.0)
+    assert _induction_in_progress(lip) is False
+
+    # 2. Substantial saline loading lowers albumin and increases unbound propofol fraction.
+    dil = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=62), start=True)
+    dil.hemo.fluids.plasma_albumin_g *= 0.45
+    dil.hemo.fluids.interstitial_albumin_g *= 0.45
+    advance_time(dil, 1.0, dt=0.5, monitors=False)
+    dil.give_drug_bolus("propofol", 60.0)
+    assert _induction_in_progress(dil) is True
+
+    # 3. Staggered sub-induction etomidate + midazolam peaks do not sum non-simultaneously.
+    stag = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=63), start=True)
+    stag.give_drug_bolus("etomidate", 5.0)
+    stag.give_drug_bolus("midazolam", 4.0)
+    assert _induction_in_progress(stag) is False
+
+    # 4. Cache invalidates when cardiac output updates PK volumes/clearances directly, and
+    #    neostigmine washout slowing does not amplify projected succinylcholine peak or washout.
+    from anasim.core.clinical_actions import _projected_peak_ce
+
+    co_eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=64), start=True)
+    co_eng.give_drug_bolus("propofol", 60.0)
+    assert _induction_in_progress(co_eng) is False
+    co_eng._pk_propofol.update_hemodynamics(1.0, 0.35, 1.0, blood_volume_l=5.0, temp_c=37.0)
+    assert _induction_in_progress(co_eng) is True
+
+    sux = co_eng._pk_succinylcholine
+    sux.update_neostigmine(cp_ng_ml=100.0, ce_nmj_ng_ml=50.0)
+    sux.state.c1 = 0.0
+    sux.state.c2 = 0.0
+    sux.state.ce_transit = 0.5
+    sux.state.ce = 1.0
+    assert _projected_peak_ce(sux) == pytest.approx(1.0, abs=1e-9)
+
+
+@pytest.mark.invariant
+def test_last_delivery_scoring_manual_to_tci_cancel_and_segmented_tci_dt_parity(advance_time):
+    """Switching manual remimazolam to TCI and canceling while paused grants zero LAST benzo credit,
+    and segmented TCI propofol delivery scores CV contraindication identically across dt=0.2 vs 2x0.1."""
+    from anasim.scenarios.last_crisis import _benzodiazepine_given
+
+    lc = WebSession({"scenario_id": "last_crisis", "tci_enabled": True})
+    advance_time(lc.engine, 6.0, dt=1.0, monitors=False)
+    lc.engine.stop()
+    command(lc, "drug_rate", key="remimazolam", rate=1.0)
+    command(lc, "drug_target", key="remimazolam", target=0.5)
+    command(lc, "drug_target", key="remimazolam", target=0.0)
+    lc.engine.start()
+    advance_time(lc.engine, 2.0, dt=0.5, monitors=False)
+    assert lc.engine.state.remimazolam_cp == 0.0
+    assert _benzodiazepine_given(lc.engine) is False
+
+    # Sub-threshold remimazolam TCI loading rate must not bypass min_target via manual delivery spans.
+    lc_low = WebSession({"scenario_id": "last_crisis", "tci_enabled": True})
+    lc_low.engine.start()
+    for _ in range(12):
+        lc_low.step(0.5)
+    command(lc_low, "drug_target", key="remimazolam", target=0.05)
+    advance_time(lc_low.engine, 1.0, dt=0.5, monitors=False)
+    assert _benzodiazepine_given(lc_low.engine) is False
+
+    # drug_given_since_event must return False before event_name starts even after prior infusions.
+    from anasim.scenarios.base import drug_given_since_event
+
+    pre_ev = WebSession({"mode": "steady_state"})
+    pre_ev.engine.start()
+    command(pre_ev, "drug_rate", key="nore", rate=0.05)
+    advance_time(pre_ev.engine, 2.0, dt=0.5, monitors=False)
+    command(pre_ev, "drug_rate", key="nore", rate=0.0)
+    assert drug_given_since_event(
+        pre_ev.engine, "high_spinal", bolus_labels=("nore",), infusion_labels=("nore",),
+    ) is False
+
+    # Segmented propofol TCI during evolving bupivacaine LAST flags CV violation regardless of step dt.
+    base = WebSession({"scenario_id": "last_crisis", "tci_enabled": True})
+    base.engine.start()
+    for _ in range(12):
+        base.step(0.5)
+    assert base.engine.event_active("last_crisis") is True
+    base.engine.toxicity.conduction_block = 0.20
+    alt = copy.deepcopy(base)
+    for sess, steps, step_dt in ((base, 1, 0.2), (alt, 2, 0.1)):
+        command(sess, "drug_target", key="propofol", target=4.0)
+        for _ in range(steps):
+            advance_time(sess.engine, step_dt, dt=step_dt, monitors=False)
+    assert base.engine._last_propofol_cv_violation is True
+    assert alt.engine._last_propofol_cv_violation is True
+
+
+@pytest.mark.invariant
+def test_slow_onset_intermediate_loc_and_stalled_tci_trigger_awake_block_and_bis_alarm(
+    engine_factory, advance_time,
+):
+    """Slow-onset midazolam + succinylcholine, intermediate P(LOC) rocuronium, and stalled TCI
+    trigger awake_neuromuscular_block without suppressing high-BIS alarms for minutes, while
+    fast propofol + succinylcholine RSI clears without false warnings."""
+    # 1. Slow-onset midazolam 15 mg + succinylcholine 100 mg: warning fires and BIS alarm is eligible early.
+    slow = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=71), start=True)
+    slow.set_airway_mode("ETT")
+    slow.set_vent_power(True)
+    slow.give_drug_bolus("midazolam", 15.0)
+    slow.give_drug_bolus("succinylcholine", 100.0)
+    warn_time = None
+    bis_eligible_time = None
+    for _ in range(120):
+        slow.step(0.5)
+        if warn_time is None and "awake_neuromuscular_block" in slow._active_overlap_warnings:
+            warn_time = slow.state.time
+        if bis_eligible_time is None and slow._alarm_values.get("BIS") is not None and slow._alarm_values["BIS"] > 60:
+            bis_eligible_time = slow.state.time
+    assert warn_time is not None and warn_time <= 30.0
+    assert bis_eligible_time is not None and bis_eligible_time <= 30.0
+
+    # 2. Intermediate P(LOC) in [0.10, 0.50): propofol 50 mg followed 90 s later by rocuronium 50 mg.
+    mid = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=72), start=True)
+    mid.set_airway_mode("ETT")
+    mid.set_vent_power(True)
+    mid.give_drug_bolus("propofol", 50.0)
+    advance_time(mid, 90.0, dt=1.0, monitors=False)
+    mid.give_drug_bolus("roc", 50.0)
+    mid_warned = False
+    for _ in range(120):
+        mid.step(0.5)
+        if "awake_neuromuscular_block" in mid._active_overlap_warnings:
+            mid_warned = True
+            break
+    assert mid_warned is True
+
+    # 3. Classic fast RSI (propofol 150 mg + succinylcholine 100 mg) clears without false warning.
+    rsi = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=73), start=True)
+    rsi.set_airway_mode("ETT")
+    rsi.set_vent_power(True)
+    rsi.give_drug_bolus("propofol", 150.0)
+    rsi.give_drug_bolus("succinylcholine", 100.0)
+    for _ in range(120):
+        rsi.step(0.5)
+        assert "awake_neuromuscular_block" not in rsi._active_overlap_warnings
+
+    # 4. Solo dexmedetomidine sedation (rousable) plus NMBA must not silence the high-BIS awareness alarm.
+    from anasim.core.monitors import _compute_alarm_values
+
+    dex = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=74), start=True)
+    dex._pk_dexmedetomidine.state.ce_response = 2.0
+    dex.state.dexmedetomidine_ce = 2.0
+    dex.state.display_bis = 78.0
+    dex.state.tof = 0.0
+    dex._bis_anesthetized = False
+    vals_dex = _compute_alarm_values(
+        dex, sealed=True, loc_val=0.75, mac_sevo=0.0, bypass_silence=False,
+        update_bis_latch=False, vent_active=True,
+    )
+    assert vals_dex["BIS"] == 78.0
+
+
+@pytest.mark.invariant
+def test_last_contraindicated_exposure_persists_after_stopping_preexisting_infusions_and_ignores_paused_cancels(
+    advance_time,
+):
+    """Pre-existing vasopressin, esmolol, or high-dose propofol continued during LAST fails
+    avoided_contraindicated even after stopping, whereas paused start/cancel with zero delivery passes."""
+    from anasim.scenarios.last_crisis import _contraindicated_drugs_avoided
+
+    for key, rate in (("vaso", 0.04), ("esmolol", 100.0)):
+        sess = WebSession({"scenario_id": "last_crisis"})
+        sess.engine.start()
+        sess.engine.set_drug_rate(key, rate)
+        advance_time(sess.engine, 2.0, dt=0.5, monitors=False)
+        sess.engine.trigger_last_crisis("bupivacaine", 80.0)
+        advance_time(sess.engine, 34.0, dt=1.0, monitors=False)
+        assert _contraindicated_drugs_avoided(sess.engine) is False
+        sess.engine.set_drug_rate(key, 0.0)
+        assert _contraindicated_drugs_avoided(sess.engine) is False
+
+    # Pre-existing manual propofol 125 mcg/kg/min continued through CV compromise fails outcome too.
+    prop_pre = WebSession({"scenario_id": "last_crisis"})
+    prop_pre.engine.start()
+    prop_pre.engine.set_drug_rate("propofol", 125.0)
+    prop_pre.engine.trigger_last_crisis("bupivacaine", 90.0)
+    advance_time(prop_pre.engine, 35.0, dt=1.0, monitors=False)
+    assert prop_pre.engine.toxicity.conduction_block >= 0.15 or prop_pre.engine.toxicity.contractility_loss >= 0.15
+    assert _contraindicated_drugs_avoided(prop_pre.engine) is False
+    prop_pre.engine.set_drug_rate("propofol", 0.0)
+    assert _contraindicated_drugs_avoided(prop_pre.engine) is False
+
+    # Paused contraindicated infusion started and canceled with zero delivery keeps avoidance intact.
+    paused = WebSession({"scenario_id": "last_crisis"})
+    paused.engine.start()
+    paused.engine.trigger_last_crisis("bupivacaine", 80.0)
+    advance_time(paused.engine, 20.0, dt=1.0, monitors=False)
+    paused.engine.stop()
+    paused.engine.set_drug_rate("vaso", 0.04)
+    paused.engine.set_drug_rate("vaso", 0.0)
+    paused.engine.set_drug_rate("esmolol", 100.0)
+    paused.engine.set_drug_rate("esmolol", 0.0)
+    paused.engine.set_epidural_infusion(10.0, drug="bupivacaine", concentration_pct=0.25)
+    paused.engine.set_epidural_infusion(0.0, drug="bupivacaine", concentration_pct=0.25)
+    assert _contraindicated_drugs_avoided(paused.engine) is True

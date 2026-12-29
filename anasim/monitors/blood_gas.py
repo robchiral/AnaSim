@@ -77,21 +77,12 @@ def draw_blood_gas(engine: SimulationEngine, site: str = "arterial") -> BloodGas
     st = ecmo.state
     abg_ph = float(engine.resp.state.ph_37)
     abg_paco2 = float(engine.resp.state.pa_co2_37)
-    abg_pao2, abg_sao2 = engine.resp.arterial_po2_and_sat_at_37()
     abg_hco3 = float(state.hco3)
     abg_be = float(state.base_excess)
     eff_sweep_fio2 = min(float(st.sweep_fio2), max(0.0, 1.0 - float(st.sweep_fco2)))
     sweep_w = clamp01(float(st.sweep_gas_l_min) / 0.25)
     oxy_fio2 = (1.0 - sweep_w) * float(state.fio2) + sweep_w * eff_sweep_fio2
-    q_art = (
-        (
-            max(0.0, float(st.blood_flow_l_min))
-            if (ecmo._last_pass is not None or st.blood_flow_l_min > 0.0)
-            else max(0.0, float(st.target_blood_flow_l_min))
-        )
-        if ecmo.is_arterial_support
-        else 0.0
-    )
+    q_art = max(0.0, float(st.blood_flow_l_min)) if ecmo.is_arterial_support else 0.0
     phys_vent = (
         engine.resp.state.va > 0.1
         and engine.airway_status.patency > 0.05
@@ -120,16 +111,15 @@ def draw_blood_gas(engine: SimulationEngine, site: str = "arterial") -> BloodGas
     else:
         abg_fio2 = float(state.fio2)
     is_venous_site = site_norm in ("pre_oxy", "post_oxy")
-    hb_sample = float(engine.hemo.hb_conc if is_venous_site else engine.resp._arterial_hb)
-    methb_sample = float(
-        engine.methemoglobin.methb_fraction if is_venous_site else engine.methemoglobin.arterial_methb_fraction
-    )
-    if not is_venous_site and engine.resp.has_regional_arterial_pools:
-        reg_comp = engine.resp.regional_arterial_composition(
-            "lower" if site_norm == "femoral" else "upper",
-        )
-        if reg_comp is not None:
-            hb_sample, methb_sample = reg_comp
+    art_bed = "lower" if site_norm == "femoral" else "upper"
+    art_blood = None if is_venous_site else projection_core.regional_arterial_blood(engine, art_bed)
+    if is_venous_site:
+        hb_sample = float(engine.hemo.hb_conc)
+        methb_sample = float(engine.methemoglobin.methb_fraction)
+    else:
+        assert art_blood is not None
+        hb_sample = art_blood.hb_g_dl
+        methb_sample = art_blood.methb_fraction
     temp_c = float(state.temp_c)
     ph_stat_report = (
         ecmo.is_cpb
@@ -158,20 +148,32 @@ def draw_blood_gas(engine: SimulationEngine, site: str = "arterial") -> BloodGas
     invivo_po2_override = float(engine.resp.state.p_arterial_o2)
     invivo_sat_override = float(engine.resp.state.sao2)
     has_regional = engine.resp.has_regional_arterial_pools
+    site_values: tuple[float, float, float, float, float] | None = None
     if ecmo.is_active or has_regional:
         last_pass = ecmo._last_pass
-        site_values: tuple[float, float, float, float, float] | None = None
         if site_norm in ("arterial", "right_radial") and (peripheral_va or has_regional):
-            up_sao2, up_pao2, up_paco2, up_ph = projection_core.regional_arterial_gases(engine, "upper")
-            site_values = (up_ph, up_paco2, up_pao2, up_sao2, abg_fio2)
+            assert art_blood is not None
+            site_values = (
+                art_blood.ph_37,
+                art_blood.paco2_37,
+                art_blood.pao2_invivo,
+                art_blood.sao2_pct,
+                abg_fio2,
+            )
         elif site_norm == "femoral" and (peripheral_va or has_regional):
-            lo_sao2, lo_pao2, lo_paco2, lo_ph = projection_core.regional_arterial_gases(engine, "lower")
+            assert art_blood is not None
             if peripheral_va:
                 w_lower = f_lower * pump_w * sweep_w
                 fem_fio2 = (1.0 - w_lower) * float(state.fio2) + w_lower * eff_sweep_fio2
             else:
                 fem_fio2 = abg_fio2
-            site_values = (lo_ph, lo_paco2, lo_pao2, lo_sao2, fem_fio2)
+            site_values = (
+                art_blood.ph_37,
+                art_blood.paco2_37,
+                art_blood.pao2_invivo,
+                art_blood.sao2_pct,
+                fem_fio2,
+            )
         elif ecmo.is_active and site_norm == "pre_oxy":
             if last_pass is not None:
                 site_values = (
@@ -215,9 +217,17 @@ def draw_blood_gas(engine: SimulationEngine, site: str = "arterial") -> BloodGas
             ph_37, pco2_37, po2_invivo, sat_invivo, abg_fio2 = site_values
             abg_ph, abg_paco2 = float(ph_37), float(pco2_37)
             invivo_po2_override, invivo_sat_override = float(po2_invivo), float(sat_invivo)
-            abg_pao2, abg_sao2 = _warm_po2_and_sat_to_37(po2_invivo, abg_ph, abg_paco2)
+            if ph_stat_report:
+                abg_pao2, abg_sao2 = invivo_po2_override, invivo_sat_override
+            else:
+                abg_pao2, abg_sao2 = _warm_po2_and_sat_to_37(po2_invivo, abg_ph, abg_paco2)
             abg_hco3 = float(plasma_bicarbonate(abg_ph, abg_paco2))
             abg_be = float(standard_base_excess(abg_ph, abg_hco3))
+    if site_values is None:
+        if ph_stat_report:
+            abg_pao2, abg_sao2 = invivo_po2_override, invivo_sat_override
+        else:
+            abg_pao2, abg_sao2 = engine.resp.arterial_po2_and_sat_at_37()
 
     abg_ph_37 = abg_ph
     if ph_stat_report:

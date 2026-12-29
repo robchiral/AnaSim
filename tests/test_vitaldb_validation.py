@@ -83,17 +83,20 @@ def test_cv_hemodynamic_grid_selects_best_override_out_of_fold():
         cv_stability_lines,
     )
 
-    def make_rows(offset: float):
+    def make_rows(offset: float, *, spike_subjs: set[int] | None = None):
         rows = []
-        for i in range(30):
-            # 3 readings per patient with small patient-level jitter around offset.
-            err = offset + ((i % 5) - 2) * 0.4
+        for i in range(40):
+            # 2 cases per subject (20 subjects total) to verify subject-grouped OOF evaluation.
+            subj = i // 2
+            err = offset + ((subj % 5) - 2) * 0.4
+            if spike_subjs and subj in spike_subjs:
+                err += 12.0
             rows.append({
                 "caseid": i,
-                "subjectid": i,
-                "age": 35.0 + (i % 4) * 12.0,
-                "treated": bool(i % 2),
-                "hypertensive": bool(i % 3 == 0),
+                "subjectid": subj,
+                "age": 35.0 + (subj % 4) * 12.0,
+                "treated": bool(subj % 2),
+                "hypertensive": bool(subj % 3 == 0),
                 "primary": {
                     "stopped": False,
                     "stats": [[3, 3.0 * err, 3.0 * (err**2 + 1.0)], [0, 0.0, 0.0]],
@@ -105,12 +108,14 @@ def test_cv_hemodynamic_grid_selects_best_override_out_of_fold():
         [
             ({"scale": 0.8}, make_rows(-6.0)),
             ({"scale": 1.0}, make_rows(0.2)),
+            # Fold-asymmetric candidate: low error on most subjects, huge error on a held-out subset.
+            ({"scale": 1.1}, make_rows(0.0, spike_subjs={0, 1, 2, 3})),
             ({"scale": 1.2}, make_rows(5.5)),
         ],
         n_folds=5,
         seed=7,
     )
-    assert res["n_cases"] == 30
+    assert res["n_cases"] == 40
     assert res["best_full"]["override"] == {"scale": 1.0}
     assert all(fc["override"] == {"scale": 1.0} for fc in res["fold_choices"])
     assert abs(res["oof_mean"] - 0.2) < 0.5
@@ -122,6 +127,7 @@ def test_cv_hemodynamic_grid_selects_best_override_out_of_fold():
     assert cv_stability_lines(None) == []
 
 
+@pytest.mark.invariant
 def test_ventilation_capnograph_helper_avoids_class_mutation():
     from validation.vitaldb.vitaldb_ventilation import _make_capnograph
 
@@ -389,6 +395,7 @@ def test_hemodynamic_replay_injects_inspired_sevoflurane():
     assert out[-1, 2] > 1.2  # et_sevo (%) rises cleanly under injected FiSevo 2.5%
 
 
+@pytest.mark.invariant
 def test_step_headless_matches_full_engine_step(engine_factory):
     """Headless stepping matches full-monitor engine.step bit-for-bit on MAP, HR, EtSevo, and BIS."""
     from anasim.core.state import SimulationConfig
@@ -547,6 +554,20 @@ def test_vitaldb_pulse_pressure_pre_induction_bp_helper():
 
 def test_vitaldb_labs_abg_panel_grouping_and_exclusions(tmp_path):
     from validation.vitaldb import vitaldb_labs
+
+    # Out-of-order labs.csv rows are sorted chronologically per case so the latest preop draw wins.
+    order_dir = tmp_path / "order"
+    order_dir.mkdir()
+    (order_dir / "labs.csv").write_text(
+        "caseid,dt,name,result\n"
+        "101,-1000,gluc,95.0\n"
+        "101,-500000,gluc,160.0\n"
+        "101,1800,po2,210.0\n",
+        encoding="utf-8",
+    )
+    loaded = vitaldb_labs.load_labs(order_dir, {101})
+    preop_glus = [v for t, nm, v in loaded[101] if nm == "gluc" and t < 0.0]
+    assert preop_glus[-1] == pytest.approx(95.0)
 
     sevo_case = dict(
         caseid="1", subjectid="1", age="55", weight="70", height="170", sex="M",

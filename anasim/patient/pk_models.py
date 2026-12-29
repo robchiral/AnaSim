@@ -31,6 +31,7 @@ from anasim.core.utils import (
     hill_function,
 )
 
+from .domain import janmahasatian_ffm as janmahasatian_ffm
 from .patient import Patient
 
 
@@ -796,15 +797,6 @@ def hepatic_vd_multiplier(patient: Patient, severe_multiplier: float) -> float:
 ANESTHETIZED_OUTPUT = 0.82
 
 
-def janmahasatian_ffm(weight: float, height: float, male: bool) -> float:
-    """Adult fat-free mass, kg; height is in cm."""
-    if not (math.isfinite(weight) and math.isfinite(height)) or weight <= 0.0 or height <= 0.0:
-        raise ValueError("weight and height must be positive and finite")
-    bmi = weight / (height / 100.0) ** 2
-    denominator = 6680.0 + 216.0 * bmi if male else 8780.0 + 244.0 * bmi
-    return 9270.0 * weight / denominator
-
-
 def _eleveld_ffm(age: float, weight: float, height: float, male: bool) -> float:
     """Al-Sallami maturation of adult fat-free mass for both Eleveld models."""
     if male:
@@ -815,20 +807,8 @@ def _eleveld_ffm(age: float, weight: float, height: float, male: bool) -> float:
 
 
 def _lean_weight_kg(patient: Patient) -> float:
-    """Lean-scaled equivalent body weight (kg) from Janmahasatian FFM (obesity LBW principle: Ingrande and Lemmens 2010).
-
-    Equals actual weight in non-obese adults (BMI <= 27 kg/m^2) so published
-    normal-weight PK parameters match their source cohorts; above BMI 27 it adds
-    only the extra Janmahasatian fat-free mass so central volume and organ
-    clearances do not scale with excess adipose tissue.
-    """
-    ref_w = 27.0 * (patient.height / 100.0) ** 2
-    if patient.weight <= ref_w:
-        return patient.weight
-    male = patient.sex == "male"
-    ref_ffm = janmahasatian_ffm(ref_w, patient.height, male)
-    actual_ffm = janmahasatian_ffm(patient.weight, patient.height, male)
-    return ref_w + max(0.0, actual_ffm - ref_ffm)
+    """Lean-scaled equivalent body weight (kg) from Janmahasatian FFM (obesity LBW principle: Ingrande and Lemmens 2010)."""
+    return patient.lean_weight_kg()
 
 
 def _pregnancy_v1(patient: Patient, v1: float) -> float:
@@ -1697,7 +1677,7 @@ class RemimazolamPK(MammillaryPK):
             and math.isfinite(baseline_blood_volume_l)
             and baseline_blood_volume_l > 0.0
         ):
-            m_vasc = min(self._m_v1, baseline_blood_volume_l) / baseline_blood_volume_l
+            m_vasc = min(self._m_v1_base, baseline_blood_volume_l) / baseline_blood_volume_l
             self._cns7054_c1 *= clamp01(1.0 - volume_l * m_vasc / self._m_v1)
 
     def update_remifentanil(self, remi_cp_ng_ml: float) -> None:
@@ -2643,9 +2623,12 @@ class FurosemidePK(MammillaryPK):
         lean_size = lean_w / 70.0
         lean_flow = lean_size ** 0.75
         # Active proximal tubular secretion scales linearly with creatinine clearance
-        # (normalized to 40-yr healthy adult reference 183 - 1.34*40 = 129.4 mL/min),
-        # while nonrenal clearance stays flat with age (Andreasen 1983; Van Wart 2014).
+        # (normalized to 40-yr 70 kg lean adult reference 183 - 1.34*40 = 129.4 mL/min;
+        # scale imputed age-only CrCl allometrically with lean body size), while nonrenal
+        # clearance stays flat with age (Andreasen 1983; Van Wart 2014).
         crcl_scale = patient.creatinine_clearance() / 129.4
+        if patient.creatinine_clearance_ml_min is None:
+            crcl_scale *= lean_flow
         cl_renal = 0.1134 * crcl_scale
         cl_nonrenal = 0.0486 * lean_flow * patient.hepatic_function
         cl1_total = max(1e-6, cl_renal + cl_nonrenal)

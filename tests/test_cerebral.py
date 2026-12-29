@@ -127,14 +127,14 @@ def test_oxygenated_hypoventilation_impairs_response_and_ventilation_reverses_it
     engine.set_drug_rate("roc", 8)
     engine.set_vent_settings(mode="VCV", rr=6, vt=0.2, peep=5, ie="1:2")
     engine.set_vent_power(True)
-    advance_time(engine, 1200.0, dt=2.0, monitors=False)
+    advance_time(engine, 1200.0, dt=5.0, monitors=False)
     state = engine.state
     assert state.pa_co2 > 90 and state.ph < 7.15
     assert state.sao2 > 98 and state.map > 65 and state.twitch < 1
     assert state.loc > 0.6 and state.bis > 80
     assert engine.cerebral.anoxic_s == 0
     engine.set_vent_settings(mode="VCV", rr=15, vt=0.5, peep=5, ie="1:2")
-    advance_time(engine, 900.0, dt=2.0, monitors=False)
+    advance_time(engine, 900.0, dt=5.0, monitors=False)
     assert state.pa_co2 < 50 and state.loc < 0.01
 
 
@@ -419,6 +419,7 @@ def test_mccullough_1999_dhca_cerebral_protection(engine_factory, advance_time):
     dhca.set_rhythm(RhythmType.ASYSTOLE)
     advance_time(dhca, 900.0, dt=10.0, monitors=False)
     assert dhca.state.temp_c <= 18.5
+    assert dhca.cerebral.anoxic_s > 50.0
     assert dhca.cerebral.cortical_injury < 0.05
 
 

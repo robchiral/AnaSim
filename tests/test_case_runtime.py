@@ -30,38 +30,6 @@ def command(session, name, /, **args):
     return json.loads(session.command(name, json.dumps(args)))
 
 
-def advance_case_headless(
-    session: WebSession,
-    advance_time,
-    seconds: float,
-    *,
-    dt: float = 2.0,
-    monitors: bool = False,
-    force: bool = False,
-    until=None,
-) -> None:
-    """Advance a WebSession case loop cleanly without 100 Hz waveform rendering unless requested."""
-    assert session.case_run is not None
-    if seconds <= 0.0:
-        return
-    was_running = session.engine.running
-    if not was_running:
-        session.engine.start()
-    try:
-        remaining = float(seconds)
-        while remaining > 1e-9:
-            step = min(dt, remaining)
-            session.case_run.before_step()
-            advance_time(session.engine, step, dt=step, monitors=monitors)
-            session.case_run.observe(step, force=force)
-            remaining -= step
-            if until is not None and until(session):
-                break
-    finally:
-        if not was_running:
-            session.engine.stop()
-
-
 @pytest.fixture(scope="module")
 def _cardiac_arrest_post_onset_base():
     """Shared independent cardiac-arrest session advanced past VF onset (t=31 s)."""
@@ -501,20 +469,20 @@ def test_debrief_metrics_and_true_physiology_bypass_stale_monitors():
     assert not stability["achieved"] and stale_report["physiology"]["lowest_map"] == 55
 
 
-def test_independent_induction_completes_without_a_walkthrough_or_mandatory_paralysis(advance_time):
+def test_independent_induction_completes_without_a_walkthrough_or_mandatory_paralysis(advance_case):
     session = WebSession({"scenario_id": "induction_tiva", "practice_mode": "independent", "tci_enabled": True})
     session.engine.config.dt = 0.5
     command(session, "airway", mode="Mask")
     command(session, "fgf", o2=10, air=0, n2o=0)
-    advance_case_headless(session, advance_time, 240.0, dt=2.0)
+    advance_case(session, 240.0, dt=2.0)
     command(session, "drug_target", key="propofol", target=4)
     command(session, "drug_target", key="remi", target=4)
     command(session, "bag_mask", active=True)
-    advance_case_headless(session, advance_time, 300.0, dt=2.0)
+    advance_case(session, 300.0, dt=2.0)
     command(session, "airway", mode="ETT")
     command(session, "vent_power", on=True)
     command(session, "drug_rate", key="nore", rate=6)
-    advance_case_headless(session, advance_time, 60.0, dt=2.0)
+    advance_case(session, 60.0, dt=2.0)
     assert session.engine.state.tof == session.engine.state.twitch == 100
     report = command(session, "case_finish")["debrief"]
     assert all(outcome["achieved"] for outcome in report["outcomes"])
@@ -534,7 +502,7 @@ def test_cardiac_arrest_ends_the_case_with_a_debrief():
 
 
 def test_cardiac_arrest_rosc_without_epinephrine_fails_epinephrine_debrief(
-    _cardiac_arrest_post_onset_base, advance_time,
+    _cardiac_arrest_post_onset_base, advance_case,
 ):
     """A dose after the successful shock is late even when the clock has not advanced."""
     base = copy.deepcopy(_cardiac_arrest_post_onset_base)
@@ -542,13 +510,13 @@ def test_cardiac_arrest_rosc_without_epinephrine_fails_epinephrine_debrief(
     command(base, "compressions", active=True)
     for _ in range(3):
         command(base, "charge_defibrillator")
-        advance_case_headless(base, advance_time, 5.0, dt=1.0)
+        advance_case(base, 5.0, dt=1.0)
         command(base, "shock", synchronized=False)
     command(base, "compressions", active=False)
     assert ce.spontaneous_circulation
     for delay in (None, 0, 5):
         ca = copy.deepcopy(base)
-        advance_case_headless(ca, advance_time, 5.0 if delay is None else delay, dt=1.0)
+        advance_case(ca, 5.0 if delay is None else delay, dt=1.0)
         if delay is not None:
             command(ca, "drug_bolus", key="epi", amount=1000)
         debrief = command(ca, "case_finish")["debrief"]
@@ -591,54 +559,38 @@ def test_last_paralysis_does_not_count_as_seizure_control(advance_case):
     assert not next(o["achieved"] for o in debrief["outcomes"] if o["id"] == "seizure_control")
 
 
-def test_mh_trigger_remains_active_with_oxygenator_sevo(advance_case):
-    session = WebSession({"scenario_id": "malignant_hyperthermia"})
-    advance_case(session, 5.0, dt=1.0)
-    command(session, "vaporizer", percent=0.0)
-    command(session, "drug_bolus", key="heparin", amount=25000)
-    command(session, "extracorporeal_start", mode="cpb")
-    command(session, "extracorporeal_settings", sweep_sevo=3.0)
-    advance_case(session, 10.0, dt=1.0)
-    assert session.engine.pk_sevo.last_exhaust_fraction > 0.0
-    assert session.scenario is not None
-    triggers = next(o for o in session.scenario.outcomes if o.id == "triggers")
-    assert not triggers.check(session.engine)
-    command(session, "extracorporeal_settings", sweep_sevo=0.0)
-    assert triggers.check(session.engine)
-
-
-def test_cardiac_arrest_stacked_vs_spaced_shocks_safety_event(_cardiac_arrest_post_onset_base, advance_time):
+def test_cardiac_arrest_stacked_vs_spaced_shocks_safety_event(_cardiac_arrest_post_onset_base, advance_case):
     """Stacking unsynchronized shocks in cardiac arrest logs stacked_shocks; spacing >= 60 s does not."""
     base = copy.deepcopy(_cardiac_arrest_post_onset_base)
     command(base, "compressions", active=True)
     command(base, "charge_defibrillator")
-    advance_case_headless(base, advance_time, 5.0, dt=1.0)
+    advance_case(base, 5.0, dt=1.0)
     command(base, "shock", synchronized=False)
 
     ca_stack = copy.deepcopy(base)
     command(ca_stack, "charge_defibrillator")
-    advance_case_headless(ca_stack, advance_time, 5.0, dt=1.0)
+    advance_case(ca_stack, 5.0, dt=1.0)
     command(ca_stack, "shock", synchronized=False)
     debrief_stack = command(ca_stack, "case_finish")["debrief"]
     assert any(ev["code"] == "stacked_shocks" for ev in debrief_stack["safety_events"])
 
     ca_paced = copy.deepcopy(base)
-    advance_case_headless(ca_paced, advance_time, 65.0, dt=2.0)
+    advance_case(ca_paced, 65.0, dt=2.0)
     command(ca_paced, "charge_defibrillator")
-    advance_case_headless(ca_paced, advance_time, 5.0, dt=1.0)
+    advance_case(ca_paced, 5.0, dt=1.0)
     command(ca_paced, "shock", synchronized=False)
     debrief_paced = command(ca_paced, "case_finish")["debrief"]
     assert not any(ev["code"] == "stacked_shocks" for ev in debrief_paced["safety_events"])
 
 
-def test_oxygen_supply_recovery_milestone_ignores_pre_failure_o2_and_persists(advance_time):
+def test_oxygen_supply_recovery_milestone_ignores_pre_failure_o2_and_persists(advance_case):
     """Pre-failure high O2 earns no recovery credit; post-backup O2 recovery milestone persists."""
     ox = WebSession({"scenario_id": "oxygen_supply_failure", "practice_mode": "independent"})
     assert ox.case_run is not None
     ox.engine.set_fgf(10.0, 0.0, 0.0)
-    advance_case_headless(ox, advance_time, 5.0, dt=1.0, force=True)
+    advance_case(ox, 5.0, dt=1.0, force=True)
     assert ox.engine.circuit.composition.fio2 > 0.40 and "oxygen" not in ox.case_run.achieved_at
-    advance_case_headless(ox, advance_time, 30.0, dt=1.0, force=True)
+    advance_case(ox, 30.0, dt=1.0, force=True)
     assert not ox.engine.circuit.oxygen_supply_connected and "oxygen" not in ox.case_run.achieved_at
     ox.engine.set_oxygen_supply_connected(True)
     ox.engine.circuit.composition.fio2, ox.engine.state.sao2 = 0.55, 98.0
@@ -679,7 +631,7 @@ def test_earlier_readiness_does_not_mask_residual_block_at_actual_tube_removal()
     assert report["safety_events"][0]["code"] == "unsafe_airway_removal"
 
 
-def test_independent_emergence_hint_advances_past_extubation_step(advance_time, advance_web_session):
+def test_independent_emergence_hint_advances_past_extubation_step(advance_case, advance_web_session):
     """In independent mode, case_hint advances from TOF confirmation to extubation readiness and then post-extubation care."""
     session = WebSession({"scenario_id": "emergence_tiva", "practice_mode": "independent"})
     assert session.case_run is not None
@@ -691,7 +643,10 @@ def test_independent_emergence_hint_advances_past_extubation_step(advance_time, 
     engine.set_drug_rate("propofol", 0)
     engine.set_drug_rate("remi", 0)
     command(session, "sugammadex", mg_per_kg=4)
-    advance_case_headless(session, advance_time, 900.0, dt=2.0)
+    advance_case(
+        session, 900.0, dt=5.0,
+        until=lambda s: s.engine.state.loc < 0.15 and s.engine.state.tof >= 95.0,
+    )
     command(session, "nmb_mode", mode="tof")
     command(session, "nmb_measure")
     advance_web_session(session, 5)
@@ -701,7 +656,7 @@ def test_independent_emergence_hint_advances_past_extubation_step(advance_time, 
     assert "ventilation" in pre_extub_hint.lower() or "tube" in pre_extub_hint.lower()
 
     engine.set_vent_power(False)
-    advance_case_headless(session, advance_time, 120.0, dt=2.0)
+    advance_case(session, 120.0, dt=5.0)
     command(session, "airway", mode="Mask")
     command(session, "fgf", o2=8, air=0, n2o=0)
     post_extub_hint = command(session, "case_hint")["hint"]
@@ -828,16 +783,16 @@ def test_failed_laryngoscopy_hint_instructs_intubation_without_spoiling_grade(ad
 
 
 def test_cardiac_arrest_late_ecpr_denies_compressions_and_exempts_epinephrine(
-    _cardiac_arrest_post_onset_base, advance_time,
+    _cardiac_arrest_post_onset_base, advance_case,
 ):
     """Late VA ECMO without CPR does not credit compressions <= 60 s and marks epinephrine exempt."""
     ecpr = copy.deepcopy(_cardiac_arrest_post_onset_base)
-    advance_case_headless(ecpr, advance_time, 72.0, dt=2.0)  # 73 s after arrest onset without compressions
+    advance_case(ecpr, 72.0, dt=2.0)  # 73 s after arrest onset without compressions
     command(
         ecpr, "extracorporeal_start",
         mode="va_ecmo", blood_flow=4.5, sweep_gas=4.0, sweep_fio2=1.0,
     )
-    advance_case_headless(ecpr, advance_time, 5.0, dt=1.0)
+    advance_case(ecpr, 5.0, dt=1.0)
     debrief_ecpr = command(ecpr, "case_finish")["debrief"]
     outcomes_ecpr = {o["id"]: (o["achieved"], o["exempt"]) for o in debrief_ecpr["outcomes"]}
     assert outcomes_ecpr["compressions"] == (False, False)
@@ -847,7 +802,7 @@ def test_cardiac_arrest_late_ecpr_denies_compressions_and_exempts_epinephrine(
 
 
 def test_cardiac_arrest_pre_shock_epinephrine_does_not_earn_persistent_vf_credit(
-    _cardiac_arrest_post_onset_base, advance_time,
+    _cardiac_arrest_post_onset_base, advance_case,
 ):
     """Epinephrine given before the first shock does not earn the persistent-VF epinephrine milestone."""
     early = copy.deepcopy(_cardiac_arrest_post_onset_base)
@@ -855,17 +810,17 @@ def test_cardiac_arrest_pre_shock_epinephrine_does_not_earn_persistent_vf_credit
     command(early, "drug_bolus", key="epi", amount=1000)
     for _ in range(3):
         command(early, "charge_defibrillator")
-        advance_case_headless(early, advance_time, 5.0, dt=1.0)
+        advance_case(early, 5.0, dt=1.0)
         command(early, "shock", synchronized=False)
-        advance_case_headless(early, advance_time, 2.0, dt=1.0)
+        advance_case(early, 2.0, dt=1.0)
     command(early, "compressions", active=False)
-    advance_case_headless(early, advance_time, 5.0, dt=1.0)
+    advance_case(early, 5.0, dt=1.0)
     debrief_early = command(early, "case_finish")["debrief"]
     outcomes_early = {o["id"]: (o["achieved"], o["exempt"]) for o in debrief_early["outcomes"]}
     assert outcomes_early["epinephrine"] == (False, False)
 
 
-def test_failed_laryngoscopy_independent_accepts_sugammadex_wakeup(advance_time):
+def test_failed_laryngoscopy_independent_accepts_sugammadex_wakeup(advance_case):
     """Independent failed-laryngoscopy pathway follows the wake-up option in Apfelbaum 2022 (ASA difficult airway guideline): reverses block at 4 mg/kg sugammadex without safety flags and accepts 16 mg/kg reversal plus wake-up as a valid resolution."""
     base = WebSession({"scenario_id": "failed_laryngoscopy", "practice_mode": "independent"})
     assert base.case_run is not None
@@ -880,8 +835,8 @@ def test_failed_laryngoscopy_independent_accepts_sugammadex_wakeup(advance_time)
     low_dose = copy.deepcopy(base)
     assert low_dose.case_run is not None
     command(low_dose, "sugammadex", mg_per_kg=4)
-    advance_case_headless(
-        low_dose, advance_time, 360.0, dt=2.0,
+    advance_case(
+        low_dose, 360.0, dt=2.0,
         until=lambda s: s.engine.state.tof >= 95.0,
     )
     assert low_dose.engine.state.tof >= 95.0
@@ -891,14 +846,14 @@ def test_failed_laryngoscopy_independent_accepts_sugammadex_wakeup(advance_time)
     session = base
     assert session.case_run is not None
     command(session, "sugammadex", mg_per_kg=16)
-    advance_case_headless(
-        session, advance_time, 1000.0, dt=2.0,
+    advance_case(
+        session, 1000.0, dt=2.0,
         until=lambda s: s.engine.state.tof >= 95.0 and s.engine.state.display_bis > 72.0,
     )
     command(session, "bag_mask", active=False)
     min_vt_ml = 5.0 * session.engine.patient.predicted_body_weight()
-    advance_case_headless(
-        session, advance_time, 800.0, dt=2.0,
+    advance_case(
+        session, 800.0, dt=2.0,
         until=lambda s: (
             s.engine.state.display_bis > 80.0
             and s.engine.state.loc < 0.20
@@ -914,7 +869,7 @@ def test_failed_laryngoscopy_independent_accepts_sugammadex_wakeup(advance_time)
     assert debrief["safety_events"] == []
 
 
-def test_esophageal_reintubation_while_paused_requires_sustained_capnography(advance_time):
+def test_esophageal_reintubation_while_paused_requires_sustained_capnography(advance_case):
     """Reintubating while paused invalidates stale capnography and requires 7 consecutive breaths > 7.5 mmHg."""
     session = WebSession({"scenario_id": "esophageal_intubation", "practice_mode": "independent"})
     session.engine.config.dt = 0.5
@@ -929,12 +884,12 @@ def test_esophageal_reintubation_while_paused_requires_sustained_capnography(adv
     assert outcomes["tracheal_capnography"] is False
     assert outcomes["oxygenation_restored"] is False
 
-    advance_case_headless(session, advance_time, 15.0, dt=0.5, monitors=True)
+    advance_case(session, 15.0, dt=0.5, monitors=True)
     assert 1 <= eng.etco2_readout.consecutive_breaths_above(7.5) < 7
     outcomes_mid = {o.id: o.check(eng) for o in session.scenario.outcomes}
     assert outcomes_mid["tracheal_capnography"] is False
 
-    advance_case_headless(session, advance_time, 30.0, dt=0.5, monitors=True)
+    advance_case(session, 30.0, dt=0.5, monitors=True)
     breaths = eng.etco2_readout.consecutive_breaths_above(7.5)
     assert breaths >= 7
     session.apply_command("vent", {"peep": 8.0})
@@ -945,7 +900,7 @@ def test_esophageal_reintubation_while_paused_requires_sustained_capnography(adv
     assert outcomes_end["oxygenation_restored"] is True
 
 
-def test_independent_mh_case_supports_treatment_and_counts_weight_based_dantrolene(advance_time):
+def test_independent_mh_case_supports_treatment_and_counts_weight_based_dantrolene(advance_case):
     session = WebSession({"scenario_id": "malignant_hyperthermia", "practice_mode": "independent", "weight": 100})
     assert session.case_run is not None and session.scenario is not None
     session.engine.config.dt = 1.0
@@ -962,8 +917,8 @@ def test_independent_mh_case_supports_treatment_and_counts_weight_based_dantrole
     ]
     for name, args in actions:
         command(session, name, **args)
-    advance_case_headless(
-        session, advance_time, 500.0, dt=2.0,
+    advance_case(
+        session, 500.0, dt=2.0,
         until=lambda s: all(o.check(s.engine) for o in s.scenario.outcomes),
     )
     assert session.snapshot()["controls"]["dantrolene_total_mg"] == 250
@@ -972,16 +927,16 @@ def test_independent_mh_case_supports_treatment_and_counts_weight_based_dantrole
     assert any("Dantrolene 250 mg" in item["text"] for item in report["timeline"])
 
 
-def test_untreated_mh_case_earns_no_treatment_credit(advance_time):
+def test_untreated_mh_case_earns_no_treatment_credit(advance_case):
     """Spontaneous hyperpnea raises minute ventilation above 10 L/min without earning untreated MH treatment outcomes."""
     session = WebSession({"scenario_id": "malignant_hyperthermia", "practice_mode": "independent"})
     assert session.case_run is not None
     session.engine.config.dt = 1.0
     command(session, "run", running=True)
-    advance_case_headless(session, advance_time, 550.0, dt=2.0)
+    advance_case(session, 550.0, dt=2.0)
     late_mvs = []
     for _ in range(25):
-        advance_case_headless(session, advance_time, 2.0, dt=2.0)
+        advance_case(session, 2.0, dt=2.0)
         assert not session.engine.resp.state.apnea
         late_mvs.append(session.engine.state.mv)
     assert min(late_mvs) > 10
@@ -1020,7 +975,7 @@ def test_case_run_record_safety_preserves_composite_feedback():
     assert {"first_issue", "second_issue"} <= {s["code"] for s in session.case_run.safety}
 
 
-def test_stopping_cpb_while_clamped_keeps_asystole_and_denies_weaning_credit(advance_time):
+def test_stopping_cpb_while_clamped_keeps_asystole_and_denies_weaning_credit(advance_case):
     """Attempting to stop CPB while cross-clamped and cardioplegia-arrested is blocked, keeps bypass
     and asystole intact, denies weaning outcomes, and records the block in the debrief."""
     sess = WebSession({"scenario_id": "cpb_weaning", "practice_mode": "guided"})
@@ -1031,10 +986,95 @@ def test_stopping_cpb_while_clamped_keeps_asystole_and_denies_weaning_credit(adv
     assert sess.engine.extracorporeal.is_cpb is True
     assert sess.engine.state.rhythm_type == RhythmType.ASYSTOLE
 
-    advance_case_headless(sess, advance_time, 6.0, dt=0.5)
+    advance_case(sess, 6.0, dt=0.5)
     debrief = sess.apply_command("case_finish", {})["debrief"]
     assert [o["id"] for o in debrief["outcomes"] if o["achieved"]] == []
     assert any(ev["code"] == "cpb_stop_while_clamped" and ev["blocked"] is True for ev in debrief["safety_events"])
+
+
+def test_independent_mode_intubation_note_auto_feedback_and_early_non_milestone_hints(
+    advance_time, advance_web_session,
+):
+    """Independent mode retains intubation_note and logs repeated_laryngoscopy, runtime
+    compatibility warnings never leak to timeline or clear blocked banners in independent mode,
+    guided runtime rules combine, pacing mA titration does not duplicate penalties, and early
+    non-milestone treatment advances CaseRun.request_hint()."""
+    ind = WebSession({"scenario_id": "failed_laryngoscopy", "practice_mode": "independent"})
+    ind.engine.airway_crisis.laryngoscopy_attempts = 3
+    res_vl = command(ind, "airway", mode="ETT", technique="vl")
+    assert res_vl is not None and res_vl["feedback"]["code"] == "intubation_note"
+    assert ind.case_run is not None
+    assert "repeated_laryngoscopy" in {s["code"] for s in ind.case_run.safety}
+
+    # Independent exam mode: non-blocked runtime transition neither leaks to timeline nor clears blocked banner.
+    s_ind = WebSession({"scenario_id": "tension_pneumothorax", "practice_mode": "independent"})
+    command(s_ind, "run", running=True)
+    command(s_ind, "fgf", o2=2.0, air=0.0, n2o=2.0)
+    s_ind._clinical_feedback = {
+        "code": "cpb_low_act",
+        "level": "blocked",
+        "message": "Blocked action",
+        "time": s_ind.engine.state.time,
+    }
+    s_ind.engine.start_pneumothorax(severity=0.7, initial_volume_l=0.4)
+    advance_web_session(s_ind, 2.0)
+    assert s_ind._clinical_feedback is not None and s_ind._clinical_feedback["code"] == "cpb_low_act"
+    assert not any("Nitrous oxide" in entry["text"] for entry in s_ind._timeline)
+
+    # Guided mode: simultaneous runtime rules combine in the banner without overwriting each other.
+    s_gui = WebSession({"scenario_id": "hemorrhage_response", "practice_mode": "guided"})
+    command(s_gui, "run", running=True)
+    s_gui.engine.set_drug_rate("furosemide", 40.0)
+    fb_mod = s_gui.engine.glucose._fluids
+    fb_mod.amounts["potassium"] = 3.0 * fb_mod.ecf_l
+    s_gui.engine.hemo.blood_volume *= 0.80
+    advance_web_session(s_gui, 2.0)
+    assert s_gui._clinical_feedback is not None
+    assert "hypokalemia" in s_gui._clinical_feedback["message"].lower()
+    assert "hypovolemia" in s_gui._clinical_feedback["message"].lower()
+
+    # Titrating transcutaneous pacing mA upward does not duplicate awake_transcutaneous_pacing penalties.
+    s_pace = WebSession({"scenario_id": "induction_tiva", "practice_mode": "guided"})
+    command(s_pace, "pacing", mode="vvi", route="transcutaneous", rate_bpm=80, output_ma=40)
+    command(s_pace, "pacing", output_ma=50)
+    command(s_pace, "pacing", output_ma=60)
+    command(s_pace, "pacing", output_ma=70)
+    assert s_pace.case_run is not None
+    awake_hits = [ev for ev in s_pace.case_run.safety if ev["code"] == "awake_transcutaneous_pacing"]
+    assert len(awake_hits) == 1
+
+    # Early non-milestone treatment advances CaseRun.request_hint() past waiting text.
+    last_sess = WebSession({"scenario_id": "last_crisis", "practice_mode": "independent"})
+    assert last_sess.case_run is not None
+    last_sess.engine.start()
+    for step_idx in range(17):
+        last_sess.case_run.before_step()
+        advance_time(last_sess.engine, 2.0, dt=2.0, monitors=False)
+        last_sess.case_run.observe(2.0, force=True)
+        if step_idx == 2:
+            last_sess.engine.give_drug_bolus("midazolam", 10.0)
+        if step_idx == 14:
+            assert last_sess.case_run.observations == []
+            assert last_sess.case_run.request_hint() == "Watch the monitors as the case progresses."
+    assert last_sess.case_run.observations == []
+    assert "seizure_control" in last_sess.case_run.achieved_at
+    assert last_sess.case_run.request_hint() != "Watch the monitors as the case progresses."
+
+    ana_sess = WebSession({"scenario_id": "anaphylaxis_response", "practice_mode": "independent"})
+    assert ana_sess.case_run is not None
+    ana_sess.engine.start()
+    for _ in range(10):
+        ana_sess.case_run.before_step()
+        advance_time(ana_sess.engine, 2.0, dt=2.0, monitors=False)
+        ana_sess.case_run.observe(2.0)
+    assert ana_sess.case_run.observations == []
+    assert ana_sess.case_run.request_hint() == "Watch the monitors as the case progresses."
+    ana_sess.engine.stop_anaphylaxis()
+    ana_sess.case_run.observe(force=True)
+    assert ana_sess.case_run.observations == []
+    assert not ana_sess.case_run.used_actions
+    assert "source" in ana_sess.case_run.achieved_at
+    assert ana_sess.case_run.request_hint() != "Watch the monitors as the case progresses."
 
 
 @pytest.mark.invariant

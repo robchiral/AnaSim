@@ -196,9 +196,9 @@ export class CasePanel {
     const summaryStrip = node("dl", undefined, "case-summary-strip");
     const metrics = [
       ["Lowest MAP", `${physiology.lowest_map} mmHg`, physiology.lowest_map < 65],
-      ["Lowest SpO₂", `${physiology.lowest_spo2}%`, physiology.lowest_spo2 < 90],
-      ["MAP < 65 mmHg", minutesSeconds(physiology.hypotension_s), physiology.hypotension_s > 0],
-      ["SpO₂ < 90%", minutesSeconds(physiology.hypoxemia_s), physiology.hypoxemia_s > 0],
+      ["Lowest SaO₂", `${physiology.lowest_spo2}%`, physiology.lowest_spo2 < 90],
+      ["MAP < 65 / pulseless", minutesSeconds(physiology.hypotension_s), physiology.hypotension_s > 0],
+      ["SaO₂ < 90%", minutesSeconds(physiology.hypoxemia_s), physiology.hypoxemia_s > 0],
     ];
     for (const [label, value, flagged] of metrics) {
       const cell = node("div", undefined, flagged ? "is-flagged" : undefined);

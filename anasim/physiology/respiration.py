@@ -1185,7 +1185,7 @@ class RespiratoryModel:
         """Update (po2, sat, p50) via implicit Bohr/solubility shift for tiny temperature deltas.
 
         Returns True when the pool was just solved at old_temp and the resulting Haldane
-        saturation shift is small enough that 37 C (pH, PCO2) stay exact within tolerance.
+        saturation shift is small enough that 37 °C (pH, PCO2) stay exact within tolerance.
         """
         old_p50 = self._blood_p50[index]
         if old_p50 <= 0.0 or hb <= 0.0:
@@ -3570,9 +3570,21 @@ class RespiratoryModel:
             emb_alv_ds = clamp(embolic_alveolar_deadspace, 0.0, 0.85)
             hyperoxia_vq = clamp01((state.p_alveolar_o2 - 140.0) / 480.0) if vq_mismatch > 0.0 else 0.0
             bronch_hyperoxic_ds = 0.065 * vq_mismatch * hyperoxia_vq
+            # Hyperoxic HPV release in COPD worsens high-V/Q alveolar dead space (Aubier 1980;
+            # Sassoon 1987; Robinson 2000).
+            hyperoxia_copd = (
+                clamp01((state.p_alveolar_o2 - 140.0) / 480.0)
+                if self.patient.copd_severity > 0.0
+                else 0.0
+            )
+            copd_hyperoxic_ds = 0.09 * self.patient.copd_severity * hyperoxia_copd
             chronic_alv_ds = 1.0 - (1.0 - copd_alv_ds) * (1.0 - ppv_alv_ds)
             total_alv_ds = (
-                1.0 - (1.0 - chronic_alv_ds) * (1.0 - emb_alv_ds) * (1.0 - bronch_hyperoxic_ds)
+                1.0
+                - (1.0 - chronic_alv_ds)
+                * (1.0 - emb_alv_ds)
+                * (1.0 - bronch_hyperoxic_ds)
+                * (1.0 - copd_hyperoxic_ds)
             )
             # Phase III sequential dead space reduces effective VA (mean expired PCO2 < PETCO2;
             # Fletcher 1981; Fletcher and Jonson 1984) without diluting EtCO2 or EtSevo.

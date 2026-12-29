@@ -204,6 +204,7 @@ def test_engine_propagates_recording_failures_and_releases_file(
     awake_engine.step(0.1)  # A caller can continue without recording.
 
 
+@pytest.mark.invariant
 def test_headless_recording_failure_exits_unsuccessfully(tmp_path, inject_file, capsys):
     inject_file("write")
     args = SimpleNamespace(
@@ -263,6 +264,7 @@ def test_data_recorder_rejects_invalid_configuration(tmp_path, output_dir, sampl
         )
 
 
+@pytest.mark.invariant
 def test_cli_headless_writes_final_arrest_row_on_irreversible_arrest(tmp_path, monkeypatch):
     """Headless CLI flushes the final irreversible-arrest row between intervals without duplicating boundary rows."""
     orig_start = SimulationEngine.start
@@ -308,6 +310,7 @@ def test_cli_headless_writes_final_arrest_row_on_irreversible_arrest(tmp_path, m
     assert times_on[-1] == pytest.approx(times[-1])
 
 
+@pytest.mark.invariant
 def test_cli_headless_flushes_csv_row_on_remainder_step_arrest(engine_factory, tmp_path, monkeypatch):
     """CLI run_headless flushes the final CSV row when irreversible arrest confirms on a remainder step."""
     import anasim.cli as cli_mod
@@ -359,8 +362,10 @@ def test_cli_nonfinite_vitals_render_dashes():
     assert _format_status_vitals(st, True) == ("--", "--", "--")
 
 
+@pytest.mark.invariant
 def test_cli_zero_duration_record_logs_initial_row(tmp_path):
-    """CLI --duration 0 --record logs the initial t=0 state row."""
+    """CLI --duration 0 --record logs the initial t=0 state row and enforces the 12-hour cap."""
+    assert MAX_HEADLESS_DURATION_S == MAX_SIMULATION_TIME_S == 43200.0
     run_headless(SimpleNamespace(
         config=None, duration=0.0, record=True, record_dir=str(tmp_path), record_interval=1.0,
     ))
@@ -402,7 +407,6 @@ def test_cli_zero_duration_record_logs_initial_row(tmp_path):
 )
 def test_cli_rejects_invalid_arguments(monkeypatch, capsys, argv, expected_error):
     """CLI main() enforces port, duration (including the 12-hour cap), and record-interval bounds."""
-    assert MAX_HEADLESS_DURATION_S == MAX_SIMULATION_TIME_S == 43200.0
     monkeypatch.setattr(sys, "argv", ["anasim", *argv])
     with pytest.raises(SystemExit) as err:
         main()

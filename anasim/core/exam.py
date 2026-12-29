@@ -12,7 +12,9 @@ from anasim.core.projection import (
     assisted_positive_pressure,
     central_muscle_strength,
     effective_mask_seal,
+    effective_upper_sao2,
     extubation_tolerance,
+    has_regional_arterial_blood,
     is_arterial_mechanical_perfusing,
     is_infraglottic_airway,
     loss_of_response,
@@ -49,13 +51,6 @@ class ExamFinding:
     title: str
     summary: str
     status: ExamStatus = "normal"
-
-
-def _effective_sao2(engine: SimulationEngine) -> float:
-    state = engine.state
-    if engine.extracorporeal.is_arterial_support or engine.resp.has_regional_arterial_pools:
-        return float(state.upper_sao2)
-    return float(state.sao2)
 
 
 def _pulse_pressure(engine: SimulationEngine) -> float:
@@ -685,7 +680,7 @@ def _exam_circulation(engine: SimulationEngine) -> ExamFinding:
         )
 
     harlequin_cyanosis = (
-        (ec.is_arterial_support or engine.resp.has_regional_arterial_pools)
+        has_regional_arterial_blood(engine)
         and (state.lower_sao2 - state.upper_sao2) >= 8.0
     )
     if harlequin_cyanosis:
@@ -699,7 +694,7 @@ def _exam_circulation(engine: SimulationEngine) -> ExamFinding:
     if methb_cyanosis:
         status = "critical"
         parts.append("slate-gray cyanosis; chocolate-brown arterial blood")
-    raw_sao2 = _effective_sao2(engine)
+    raw_sao2 = effective_upper_sao2(engine)
     art_methb = clamp_finite(engine.methemoglobin.arterial_methb_fraction, 0.0, 0.95, 0.0)
     if art_methb <= 0.0:
         art_methb = clamp_finite(state.methb_pct / 100.0, 0.0, 0.95, 0.0)
@@ -735,9 +730,16 @@ def _exam_circulation(engine: SimulationEngine) -> ExamFinding:
             parts.append("cold, vasoconstricted; sluggish cap refill (>3 s)")
         else:
             parts.append("cool skin; prolonged cap refill (2-3 s)")
-    elif svr_ratio < 0.72 and not pump_flow:
+    elif svr_ratio < 0.72 and not adeno_pause:
         if state.map < 55.0:
+            status = _elevate(status, "caution")
             parts.append("poor perfusion" if (anaphylaxis_skin or mh_hot or mh_diaphoretic) else "warm, vasodilated; poor perfusion")
+        elif pump_flow:
+            if febrile:
+                status = _elevate(status, "caution")
+                parts.append("febrile, warm skin; cap refill <2 s")
+            elif not anaphylaxis_skin and not mh_hot and not mh_diaphoretic:
+                parts.append("warm; cap refill <2 s")
         elif engine.sepsis.severity >= 0.30 or ec.state.post_cpb_vasoplegia >= 0.30:
             if mh_hot or mh_diaphoretic:
                 parts.append("flash cap refill (<1 s)")
@@ -778,7 +780,7 @@ def _exam_cardiac(engine: SimulationEngine) -> ExamFinding:
     ec = engine.extracorporeal
     emb = engine.embolism
     ptx = engine.pneumothorax
-    rhythm = hemo.rhythm_type
+    rhythm = hemo_state.rhythm_type
     echo_tag = "TEE" if (state.airway_mode == AirwayType.ETT and not state.esophageal_intubation) else "TTE"
     parts: list[str] = []
     status: ExamStatus = "normal"
@@ -849,7 +851,11 @@ def _exam_cardiac(engine: SimulationEngine) -> ExamFinding:
         status = _elevate(status, "caution")
         has_embolic_or_rv = True
         parts.append(f"intermittent Doppler air signals; small RA bubbles ({echo_tag})")
-    if emb.pe_obstruction >= 0.25 or prot_rxn_phys:
+    cpb_drained = ec.is_cpb and (
+        ec.state.cardioplegia_arrest
+        or (ec.state.blood_flow_l_min >= 1.5 and ec.state.venous_clamp_open >= 0.5)
+    )
+    if (emb.pe_obstruction >= 0.25 or prot_rxn_phys) and not cpb_drained:
         status = "critical"
         has_embolic_or_rv = True
         note = f"acute RV dilation/hypokinesis, D-shaped LV, underfilled LV ({echo_tag})"
@@ -890,9 +896,14 @@ def _exam_cardiac(engine: SimulationEngine) -> ExamFinding:
             )
         elif st.aortic_cross_clamp:
             parts.append("decompressed ventricles on CPB (cross-clamp on)")
-        elif state.cardiac_arrest or not engine.spontaneous_circulation:
+        elif _is_adenosine_pause(engine):
+            status = _elevate(status, "caution")
+            parts.append("transient complete AV block (adenosine pause) on CPB")
+        elif rhythm in PULSELESS_RHYTHMS or rhythm == RhythmType.VTACH or hemo_state.hr <= 0.0:
             status = "critical"
             parts.append(_arrest_motion_clause(f" on CPB ({echo_tag})"))
+        elif st.blood_flow_l_min >= 1.5 and st.venous_clamp_open >= 0.5 and state.intrinsic_co < 0.37 * base_co:
+            parts.append(f"decompressed beating ventricles on full CPB ({echo_tag})")
         else:
             if _pulse_pressure(engine) >= 25.0 and state.intrinsic_co >= 0.37 * base_co and bv_ratio >= 0.85:
                 parts.append(f"de-aired, good biventricular ejection on CPB ({echo_tag})")
@@ -903,11 +914,11 @@ def _exam_cardiac(engine: SimulationEngine) -> ExamFinding:
         if _is_adenosine_pause(engine):
             status = _elevate(status, "caution")
             parts.append("transient complete AV block (adenosine pause) on VA ECMO")
-        elif state.cardiac_arrest or not engine.spontaneous_circulation:
+        elif rhythm in PULSELESS_RHYTHMS or (rhythm == RhythmType.VTACH and not engine.spontaneous_circulation) or hemo_state.hr <= 0.0:
             status = "critical"
             parts.append(_arrest_motion_clause(f" on VA ECMO ({echo_tag})"))
             parts.append(f"aortic valve closed; minimal native ejection, LV distension risk ({echo_tag})")
-        elif _pulse_pressure(engine) < 10.0:
+        elif _pulse_pressure(engine) < 10.0 or state.intrinsic_co < 0.3:
             status = _elevate(status, "caution")
             parts.append(f"aortic valve closed; minimal native ejection, LV distension risk ({echo_tag})")
         else:
@@ -945,7 +956,7 @@ def _exam_cardiac(engine: SimulationEngine) -> ExamFinding:
             or ec.state.post_cpb_vasoplegia >= 0.30
             or prot_rxn_phys
         )
-        if bv_ratio < 0.85 and state.lap < max(7.5, hemo.resting_lap_mmhg - 2.0):
+        if bv_ratio < 0.85 and hemo._last_lap_tm < max(7.5, hemo.resting_lap_mmhg - 2.0):
             status = _elevate(status, "caution")
             cavity_clause = (
                 "small end-diastolic cavity" if assisted_positive_pressure(engine) else "collapsible IVC"
@@ -985,7 +996,7 @@ def _exam_cardiac(engine: SimulationEngine) -> ExamFinding:
             else:
                 rhythm_note = "regular heart sounds"
             if hfpef:
-                if state.lap >= 14.0:
+                if hemo._last_lap_tm >= max(14.0, hemo.resting_lap_mmhg + 2.5):
                     status = _elevate(status, "caution")
                     if rhythm_note != "regular heart sounds":
                         parts.append(rhythm_note)

@@ -72,11 +72,8 @@ class ScreenedWindow:
     """One screened 2-minute passive mechanical ventilation window from a `.vital` session."""
 
     session_stem: str
-    rel_path: str
     mode: str  # "VCV" or "PCV"
-    t0: float
     srate: float
-    n_breaths: int
     rr: float
     ti: float
     t_flow: float
@@ -86,7 +83,6 @@ class ScreenedWindow:
     pplat: float
     p_insp_above_peep: float
     vti_ml: float
-    vte_ml: float
     vol_imbalance_pct: float
     cv_ttot: float
     cv_vte: float
@@ -429,7 +425,6 @@ def _paw_onset_template(
 
 def _screen_candidate_window(
     session_stem: str,
-    rel_path: str,
     t0: float,
     srate: float,
     paw: np.ndarray,
@@ -727,11 +722,8 @@ def _screen_candidate_window(
     return (
         ScreenedWindow(
             session_stem=session_stem,
-            rel_path=rel_path,
             mode=mode,
-            t0=t0,
             srate=srate,
-            n_breaths=len(flow_breaths),
             rr=rr,
             ti=med_ti,
             t_flow=med_tflow,
@@ -741,7 +733,6 @@ def _screen_candidate_window(
             pplat=pplat,
             p_insp_above_peep=p_insp_above_peep,
             vti_ml=vti_tpl,
-            vte_ml=vte_tpl,
             vol_imbalance_pct=100.0 * vol_imb,
             cv_ttot=cv_ttot,
             cv_vte=cv_vte,
@@ -821,7 +812,6 @@ def screen_session(npz_path: Path) -> dict[str, Any]:
             c_sub = co2_seg[start:end] if co2_seg is not None else None
             win, reason = _screen_candidate_window(
                 npz_path.stem,
-                sess["rel_path"],
                 t_seg + start / srate,
                 srate,
                 paw_seg[start:end],

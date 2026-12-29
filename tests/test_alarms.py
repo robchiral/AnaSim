@@ -580,4 +580,4 @@ def test_st_max_threshold_rounding_prevents_ieee754_false_alarm(engine_factory):
         vals_hi = _compute_alarm_values(
             st_eng, sealed=True, loc_val=1.0, mac_sevo=1.0, vent_active=True, bypass_silence=False,
         )
-        assert st_eng.alarms.update(vals_hi, 60.0).get("ST", {}).get("high") is True
+        assert st_eng.alarms.update(vals_hi, 60.0)["ST"]["high"] is True

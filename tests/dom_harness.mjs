@@ -253,6 +253,16 @@ export class MockElement extends EventTarget {
     this.children.unshift(...els);
   }
 
+  insertBefore(node, refNode) {
+    if (!(node instanceof MockElement)) return node;
+    if (node.parentElement) node.remove();
+    node.parentElement = this;
+    const idx = refNode ? this.children.indexOf(refNode) : -1;
+    if (idx < 0) this.children.push(node);
+    else this.children.splice(idx, 0, node);
+    return node;
+  }
+
   replaceChildren(...nodes) {
     for (const child of this.children) child.parentElement = null;
     this.children = [];

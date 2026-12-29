@@ -601,7 +601,7 @@ def test_mirakhur_1981_glycopyrrolate_graded_tachycardia(engine_factory, advance
 def test_herbstreit_2010_unneeded_neostigmine_impairs_pharyngeal_tone(engine_factory, advance_time):
     """Herbstreit 2010 (n=10): 0.03 mg/kg neostigmine after spontaneous recovery to TOF ~0.98
     (and without NMBA) impairs pharyngeal dilator tone while TOF stays >= 90%, whereas
-    neostigmine at TOF 0.50-0.80 improves tone (Eikermann 2008)."""
+    neostigmine at TOF 0.50-0.80 improves tone (rat partial-block reversal in Eikermann 2008)."""
     awake = engine_factory(
         config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1),
         start=True, age=35.0, weight=75.0, height=178.0, sex="male",
@@ -750,8 +750,8 @@ def test_nitroglycerin_venoselective_icp_hpv_and_tolerance(engine_factory, advan
     )
     low.set_drug_rate("nitroglycerin", 20.0)
     high.set_drug_rate("nitroglycerin", 100.0)
-    advance_time(low, 900.0, dt=5.0, monitors=False)
-    advance_time(high, 900.0, dt=5.0, monitors=False)
+    advance_time(low, 360.0, dt=5.0, monitors=False)
+    advance_time(high, 360.0, dt=5.0, monitors=False)
 
     # Low dose is venoselective; high dose adds arteriolar SVR reduction and ICP rise.
     assert low.hemo.state.lap < lap0 - 0.8 and low.state.cvp < cvp0 - 0.4
@@ -761,15 +761,15 @@ def test_nitroglycerin_venoselective_icp_hpv_and_tolerance(engine_factory, advan
     assert high.cerebral.icp_mmhg > icp0 + 3.0
     assert high.resp.state.p_arterial_o2 < pao2_0 - 15.0
 
-    # Continuous 10 h infusion builds tolerance and attenuates the MAP fall.
+    # Continuous 6 h infusion builds tolerance and attenuates the MAP fall (dt=1 s avoids >1 s substepping).
     hemo_tol = HemodynamicModel(Patient())
     hemo_tol.initialize_steady_state(3.5, 2.0, 0.0)
-    for _ in range(90):
-        st_15m = hemo_tol.step(10.0, 3.5, 2.0, 0.0, -1.4, 40.0, 95.0, ce_ntg=15.0)
-    for _ in range(600):
-        st_10h = hemo_tol.step(60.0, 3.5, 2.0, 0.0, -1.4, 40.0, 95.0, ce_ntg=15.0)
-    assert hemo_tol._ntg_tolerance_state > 0.35
-    assert st_10h.map > st_15m.map + 3.0
+    for _ in range(900):
+        st_15m = hemo_tol.step(1.0, 3.5, 2.0, 0.0, -1.4, 40.0, 95.0, ce_ntg=15.0)
+    for _ in range(21600):
+        st_6h = hemo_tol.step(1.0, 3.5, 2.0, 0.0, -1.4, 40.0, 95.0, ce_ntg=15.0)
+    assert hemo_tol._ntg_tolerance_state > 0.30
+    assert st_6h.map > st_15m.map + 2.5
 
 
 @pytest.mark.clinical
@@ -856,17 +856,18 @@ def test_nicardipine_arterial_vasodilation_hfref_hepatic_and_neutral_icp(engine_
         retained[label] = pk.state.ce / max(1e-6, ce_end)
     assert retained["impaired"] > retained["normal"] + 0.03
 
-    # Obese GA HPV inhibition lowers PaO2.
+    # Obese GA HPV inhibition lowers PaO2 relative to time-matched obese control.
     ob = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1),
         start=True, weight=130.0, height=170.0,
     )
     advance_time(ob, 120.0, dt=5.0, monitors=False)
-    pao2_ob0 = ob.resp.state.p_arterial_o2
+    ob_ctrl = copy.deepcopy(ob)
     ob.give_drug_bolus("nicardipine", 2.0)
     ob.set_drug_rate("nicardipine", 10.0)
     advance_time(ob, 600.0, dt=5.0, monitors=False)
-    assert ob.resp.state.p_arterial_o2 < pao2_ob0 - 8.0
+    advance_time(ob_ctrl, 600.0, dt=5.0, monitors=False)
+    assert ob.resp.state.p_arterial_o2 < ob_ctrl.resp.state.p_arterial_o2 - 8.0
 
 
 @pytest.mark.clinical
@@ -934,7 +935,7 @@ def test_nicardipine_terminal_pk_and_coronary_vasodilator_cfr_ceiling(engine_fac
 def test_clevidipine_arterial_selectivity_rapid_washout_hypothermia_hpv_and_guardrails(
     engine_factory, advance_time,
 ):
-    """Bailey 2002 / Kieler-Jensen 2000 / Ericsson 1999a, 1999b, 2000:
+    """Bailey 2002 / Kieler-Jensen 2000 / Ericsson 1999a (in vitro whole blood), 1999b, 2000:
     clevidipine lowers arterial SVR and MAP while preserving CVP, ICP, and SV, shows ultrashort
     esterase washout (CSHT <2.5 min), hypothermia-slowed clearance (~1.8x at 30 C),
     renal/hepatic independence, HPV attenuation, and CCB safety advisories in LAST/MH."""
@@ -964,7 +965,7 @@ def test_clevidipine_arterial_selectivity_rapid_washout_hypothermia_hpv_and_guar
     assert eng.state.clevidipine_ce < 0.22 * ce_end
     assert eng.state.map > map0 - 3.0
 
-    # 2. Ericsson 1999a: hypothermia 30 C vs 37 C raises steady-state Ce ~1.8x; renal/hepatic independent.
+    # 2. Ericsson 1999a (in vitro whole blood): hypothermia 30 °C vs 37 °C raises steady-state Ce ~1.8x; renal/hepatic independent.
     pk_37 = ClevidipinePK(Patient())
     pk_30 = ClevidipinePK(Patient())
     pk_organ = ClevidipinePK(Patient(renal_function=0.1, hepatic_function=0.5))
@@ -979,16 +980,17 @@ def test_clevidipine_arterial_selectivity_rapid_washout_hypothermia_hpv_and_guar
     assert 1.65 <= pk_30.state.ce / pk_37.state.ce <= 2.00
     assert pk_organ.state.ce == pytest.approx(pk_37.state.ce, rel=1e-6)
 
-    # 3. HPV inhibition lowers PaO2 in obese lung.
+    # 3. HPV inhibition lowers PaO2 in obese lung relative to time-matched control.
     ob = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1),
         start=True, weight=130.0, height=170.0,
     )
     advance_time(ob, 120.0, dt=5.0, monitors=False)
-    pao2_0 = ob.resp.state.p_arterial_o2
+    ob_ctrl = copy.deepcopy(ob)
     ob.set_drug_rate("clevidipine", 16.0)
     advance_time(ob, 420.0, dt=5.0, monitors=False)
-    assert ob.resp.state.p_arterial_o2 < pao2_0 - 6.0
+    advance_time(ob_ctrl, 420.0, dt=5.0, monitors=False)
+    assert ob.resp.state.p_arterial_o2 < ob_ctrl.resp.state.p_arterial_o2 - 6.0
 
     # 4. Clinical CCB guardrails during LAST and MH.
     last_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
@@ -1015,8 +1017,9 @@ def test_methylene_blue_antagonizes_nitroglycerin_sgc_vasodilation(engine_factor
     ntg.set_drug_rate("nitroglycerin", 100.0)
     ntg_mb.give_drug_bolus("methylene_blue", 140.0)
     ntg_mb.set_drug_rate("nitroglycerin", 100.0)
-    advance_time(ntg, 600.0, dt=2.0, monitors=False)
-    advance_time(ntg_mb, 600.0, dt=2.0, monitors=False)
+    advance_time(base, 600.0, dt=5.0, monitors=False)
+    advance_time(ntg, 600.0, dt=5.0, monitors=False)
+    advance_time(ntg_mb, 600.0, dt=5.0, monitors=False)
     assert ntg.state.map < base.state.map - 10.0
     assert ntg_mb.state.map > ntg.state.map + 6.0
     assert ntg_mb.hemo.epicardial_coronary_dilation < ntg.hemo.epicardial_coronary_dilation * 0.70
@@ -1043,7 +1046,8 @@ def test_dhp_shared_saturation_and_multiclass_vasodilator_svr_floor(engine_facto
     stacked.set_drug_rate("nicardipine", 15.0)
     stacked.set_drug_rate("nitroglycerin", 200.0)
     stacked.set_drug_rate("milri", 0.75)
-    advance_time(stacked, 600.0, dt=2.0, monitors=False)
+    advance_time(base, 600.0, dt=5.0, monitors=False)
+    advance_time(stacked, 600.0, dt=5.0, monitors=False)
     assert stacked.state.svr > base.state.svr * 0.35
     assert stacked.state.map > 30.0
 

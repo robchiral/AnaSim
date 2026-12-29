@@ -21,8 +21,8 @@
   arrest.
 - Added cardiovascular and thermoregulatory responses to hyperthermia and fever.
 - Added hypokalemia and hypocalcemia ECG and arrhythmia responses.
-- Added tranexamic acid, hyperfibrinolysis, excess-protamine, and
-  hypothermia-acidemia ROTEM coagulation modeling.
+- Added tranexamic acid and improved cirrhosis, hyperfibrinolysis,
+  excess-protamine, and hypothermia-acidemia coagulation modeling.
 - Added inhaled albuterol and expanded anesthetic and reversal bronchomotor
   effects.
 - Added pulmonary vascular resistance and hypoxic pulmonary vasoconstriction
@@ -32,20 +32,22 @@
 - Added tracheal extubation surges and emergence tube bucking, and recalibrated
   airway and surgical stimulation responses.
 - Added vasodilatory transcapillary plasma refill and recalibrated anesthetic
-  hemodynamic responses.
+  hemodynamic and fluid-distribution kinetics.
 - Updated the patient monitor with customizable priority-coded alarms, apnea
   detection, lead V5, and optional CVP.
 - Updated the browser workspace to a single-screen layout with live line
   placement, trends markers, and keyboard shortcuts.
-- Updated neuraxial anesthesia with epidural catheter removal, stronger
-  ropivacaine boluses, and pregnancy- and position-adjusted spread.
+- Updated neuraxial anesthesia with catheter removal, stronger ropivacaine
+  boluses, and updated pregnancy, posture, and dexmedetomidine kinetics.
 - Recalibrated BIS and EMG responses across hypnotics, paralysis, sedation, and
   seizures.
 - Recalibrated basal metabolic scaling, anesthetic thermoregulation, and
   forced-air warming.
-- Recalibrated intraoperative glucose kinetics across anesthesia and pregnancy.
+- Recalibrated intraoperative glucose kinetics across anesthesia, pregnancy,
+  hypothermia, and renal impairment.
 - Recalibrated vasopressor, beta-blocker, and atropine cardiovascular responses.
-- Recalibrated anaphylaxis and perioperative fluid-distribution kinetics.
+- Recalibrated anaphylaxis hemodynamics, airway edema, venous pooling, and
+  epinephrine responses.
 - Improved airway resistance, lung mechanics, and capnogram waveforms across
   ARDS, obesity, and laparoscopy.
 - Improved pulmonary oxygenation, dead-space ventilation, and EtCO₂ gradients.
@@ -53,22 +55,21 @@
   amplification.
 - Improved ECMO and cardiopulmonary bypass perfusion, gas exchange,
   cardioplegia, and thermal alarms.
-- Improved neuromuscular block recovery, magnesium potentiation, and opioid
-  reversal.
+- Improved neuromuscular block recovery, magnesium potentiation, acidemic
+  sensitivity, peripheral cooling dissociation, and opioid reversal.
 - Improved drug-drug interactions and Y-site safety advisories across
   vasoactive, sedative, and antifibrinolytic drugs.
 - Improved pregnancy anesthetic physiology, postural aortocaval compression,
   local-anesthetic binding, and renal potassium handling.
-- Improved cirrhosis hemostasis, renal hypoglycemia, acidemic neuromuscular
-  block, anaphylaxis airway edema, and neuraxial kinetics.
-- Improved anaphylaxis venous pooling and epinephrine response, post-ischemic
-  stunning, and lipid rescue vascular recovery.
-- Improved methylene-blue optical pulse-oximetry interference.
+- Added post-ischemic myocardial stunning, acute right-ventricular ischemia,
+  and hypothermic potassium shifts.
+- Improved lipid-rescue vascular recovery, pleural gas conservation, and
+  sitting venous air embolism mechanics.
+- Improved methylene-blue optical pulse-oximetry interference and high-dose
+  oxidation kinetics.
 - Removed non-clinical setup, TCI, and browser CPR quality options.
 - Sped up simulation stepping, TCI control, monitor rendering, Pyodide
-  startup, and chunked long-session CSV exports.
-- Simplified internal physiology, core runtime, scenario, and browser-control
-  code paths onto shared O(N) pools and single-sourced registries.
+  startup, and long-session CSV exports.
 - Fixed mass-conservation and step-size bugs across fluids, drugs, and
   extracorporeal circuits.
 - Fixed physiology, ventilator, monitor, case, and browser-control bugs.

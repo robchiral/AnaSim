@@ -207,45 +207,14 @@ def test_compressions_perfuse_the_heart_so_a_shock_restores_circulation(
     assert state.display_etco2 > cpr_etco2 + 10
 
 
-def test_compressions_make_fine_vf_coarse_before_a_late_shock(
+def test_compressions_make_fine_vf_coarse_before_late_shock_and_tiva_worsens_post_rosc(
     engine_factory, advance_time, shock_succeeds,
 ):
-    engine = _vf_engine(engine_factory, shock_succeeds)
-    engine.set_rhythm("SINUS")
-    base_sv = engine.state.sv
-    # Standard resuscitation: stop anesthetic infusions at arrest onset.
-    engine.set_drug_rate("propofol", 0.0)
-    engine.set_drug_rate("remi", 0.0)
-    engine.set_rhythm("VFIB")
-    advance_time(engine, 480, dt=1.0, monitors=False)
-    coronary = engine.hemo.coronary
-    assert coronary.energy_failure > 0.85
-    engine.set_chest_compressions(True)
-    advance_time(engine, 120, dt=1.0, monitors=False)
-    # Reperfusion restores excitation but not injured contraction.
-    injury = coronary.injury
-    assert coronary.energy_failure < 0.3 and 0.3 < injury < 0.7
-    engine.charge_defibrillator()
-    advance_time(engine, CHARGE_TIME_S, dt=1.0, monitors=False)
-    engine.defibrillate()
-    advance_time(engine, 10, dt=1.0, monitors=False)
-    engine.set_chest_compressions(False)
-    advance_time(engine, 180, dt=1.0, monitors=False)
-    # Stunned myocardium leaves hypotension and persistent injury over 30 minutes.
-    assert not engine.state.cardiac_arrest and 30 < engine.state.map < 60
-    assert coronary.injury == injury
-    advance_time(engine, 1620, dt=5.0, monitors=False)
-    assert coronary.injury == pytest.approx(injury)
-    assert engine.state.sv < 0.65 * base_sv
-
-
-def test_continued_tiva_through_prolonged_vf_worsens_post_rosc_circulatory_failure(
-    engine_factory, advance_time, shock_succeeds,
-):
-    """Leaving full-dose TIVA infusing across prolonged VF/CPR achieves initial ROSC after shock
-    but worsens subsequent post-ROSC hypotension compared with a matched stopped-TIVA control."""
+    """CPR reperfuses fine VF to enable late-shock ROSC with persistent stunning/injury, while
+    continuing full-dose TIVA through arrest worsens post-ROSC hypotension vs stopped TIVA."""
     base = _vf_engine(engine_factory, shock_succeeds)
     base.set_rhythm("SINUS")
+    base_sv = base.state.sv
 
     stopped = copy.deepcopy(base)
     stopped.set_drug_rate("propofol", 0.0)
@@ -254,10 +223,11 @@ def test_continued_tiva_through_prolonged_vf_worsens_post_rosc_circulatory_failu
 
     for eng in (stopped, continued):
         eng.set_rhythm("VFIB")
-        advance_time(eng, 480, dt=1.0, monitors=False)
+        advance_time(eng, 480, dt=2.0, monitors=False)
         assert eng.hemo.coronary.energy_failure > 0.85
         eng.set_chest_compressions(True)
         advance_time(eng, 120, dt=1.0, monitors=False)
+        assert eng.hemo.coronary.energy_failure < 0.3
         assert 0.3 < eng.hemo.coronary.injury < 0.7
         eng.charge_defibrillator()
         advance_time(eng, CHARGE_TIME_S, dt=1.0, monitors=False)
@@ -265,16 +235,23 @@ def test_continued_tiva_through_prolonged_vf_worsens_post_rosc_circulatory_failu
         advance_time(eng, 10, dt=1.0, monitors=False)
         eng.set_chest_compressions(False)
         advance_time(eng, 1, dt=1.0, monitors=False)
-        # Explicitly confirm shock terminated VF and restored initial circulation before post-ROSC drift.
         assert not eng.state.cardiac_arrest
         assert eng.state.co > 1.0 and eng.state.map > 20.0
         advance_time(eng, 179, dt=1.0, monitors=False)
 
+    assert not stopped.state.cardiac_arrest and 30 < stopped.state.map < 60
     assert continued.state.map < stopped.state.map - 1.0
     assert continued.state.map < 55.0
     assert continued.hemo.coronary.injury > 0.3
 
+    # Persistent myocardial injury keeps SV depressed over 30 minutes on the stopped-TIVA arm.
+    injury = stopped.hemo.coronary.injury
+    advance_time(stopped, 1620, dt=5.0, monitors=False)
+    assert stopped.hemo.coronary.injury == pytest.approx(injury)
+    assert stopped.state.sv < 0.65 * base_sv
 
+
+@pytest.mark.invariant
 def test_coronary_injury_alone_refreshes_cached_cardiac_output(awake_engine):
     hemo = awake_engine.hemo
     coronary = hemo.coronary
@@ -1725,3 +1702,75 @@ def test_beating_heart_cpr_continuity_and_thermal_cerebral_blending(engine_facto
     assert c0.hemo.state.cpr_weight == 0.0
     assert 0.0 < c1.hemo.state.cpr_weight < 0.25
     assert abs(c1.cerebral.last_cbf_ratio - c0.cerebral.last_cbf_ratio) < 0.10
+
+
+@pytest.mark.invariant
+def test_pea_to_vf_logs_circulation_lost_once_and_ddd_tracks_av_block(engine_factory, advance_time):
+    """Brief PEA degenerating into VF logs ACTION_CIRCULATION_LOST once, and DDD epicardial
+    pacing P-tracks elevated atrial rates through severe AV block."""
+    from anasim.core.action_log import ACTION_CIRCULATION_LOST
+
+    pea = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=6), start=True)
+    pea.hemo.blood_volume = 1200.0
+    pea.hemo.invalidate_state_cache()
+    advance_time(pea, 5.0, dt=0.5, monitors=False)
+    assert not pea.state.cardiac_arrest
+    pea.set_rhythm("VFIB")
+    lost_n = sum(1 for r in pea.actions.records if r.action == ACTION_CIRCULATION_LOST)
+    assert lost_n == 1
+
+    ddd = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=58), start=True)
+    ddd.hemo._rhythm_type = RhythmType.SINUS
+    ddd.hemo.dist_hr = 30.0
+    ddd.hemo._adenosine_av_block = 0.95
+    ddd.set_pacing(mode="ddd", route="epicardial", rate_bpm=55.0, output_ma=10.0)
+    assert ddd.pacemaker.status.captured and ddd.pacemaker.status.paced_hr > 65.0
+
+
+@pytest.mark.invariant
+def test_elective_va_ecmo_lv_vent_does_not_log_false_rosc_while_ecpr_does(engine_factory, advance_time):
+    """Elective VA-ECMO + LV venting without prior arrest never logs ACTION_CIRCULATION_RESTORED or
+    arms the post-ROSC epinephrine warning, while true ECPR still records mechanical and native ROSC."""
+    from anasim.core.action_log import (
+        ACTION_CIRCULATION_LOST,
+        ACTION_CIRCULATION_RESTORED,
+    )
+    from anasim.core.clinical_actions import check_drug_administration
+
+    elective = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=74), start=True)
+    elective.start_va_ecmo(blood_flow_l_min=6.0, sweep_gas_l_min=4.0, prime_volume_ml=0.0)
+    elective.set_ecmo_lv_vent(2.0)
+    advance_time(elective, 15.0, dt=0.5, monitors=False)
+    elective.set_ecmo_lv_vent(0.0)
+    advance_time(elective, 10.0, dt=0.5, monitors=False)
+    assert not any(r.action == ACTION_CIRCULATION_LOST for r in elective.actions.records)
+    assert not any(r.action == ACTION_CIRCULATION_RESTORED for r in elective.actions.records)
+    assert elective._last_rosc_time == -math.inf
+    fb = check_drug_administration(elective, "epi", amount=1000.0)
+    assert fb is None or fb.code != "epinephrine_after_rosc"
+
+    # True ECPR: arrest -> mechanical VA-ECMO restoration -> native ROSC.
+    ecpr = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=75), start=True)
+    ecpr.set_rhythm("ASYSTOLE")
+    advance_time(ecpr, 20.0, dt=0.5, monitors=False)
+    assert ecpr.state.cardiac_arrest is True
+    ecpr.start_va_ecmo(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
+    advance_time(ecpr, 2.0, dt=0.5, monitors=False)
+    restored_mech = [r for r in ecpr.actions.records if r.action == ACTION_CIRCULATION_RESTORED]
+    assert len(restored_mech) == 1 and restored_mech[0].label == "mechanical"
+    ecpr.set_rhythm("SINUS")
+    advance_time(ecpr, 2.0, dt=0.5, monitors=False)
+    restored_all = [r for r in ecpr.actions.records if r.action == ACTION_CIRCULATION_RESTORED]
+    assert len(restored_all) == 2 and restored_all[-1].label == ""
+
+    # Native ROSC is also logged if mechanical flow falls below 2.0 L/min as native rhythm recovers.
+    ecpr_wean = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=76), start=True)
+    ecpr_wean.set_rhythm("ASYSTOLE")
+    advance_time(ecpr_wean, 20.0, dt=0.5, monitors=False)
+    ecpr_wean.start_va_ecmo(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
+    advance_time(ecpr_wean, 2.0, dt=0.5, monitors=False)
+    ecpr_wean.set_ecmo_flow(1.0)
+    ecpr_wean.hemo.rhythm_type = RhythmType.SINUS
+    advance_time(ecpr_wean, 1.0, dt=0.5, monitors=False)
+    restored_wean = [r for r in ecpr_wean.actions.records if r.action == ACTION_CIRCULATION_RESTORED]
+    assert len(restored_wean) == 2 and restored_wean[-1].label == "" and not ecpr_wean._awaiting_native_rosc

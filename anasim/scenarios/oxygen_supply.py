@@ -41,7 +41,7 @@ def _o2_failure_occurred(engine) -> bool:
 
 
 def _backup_oxygen_reconnected(engine) -> bool:
-    """Return whether backup oxygen was connected after a supply failure in this case."""
+    """Return whether a backup oxygen source is supplying oxygen after pipeline/supply failure."""
     if not engine.circuit.oxygen_supply_connected:
         return False
     saw_failure = False
@@ -50,7 +50,8 @@ def _backup_oxygen_reconnected(engine) -> bool:
             saw_failure = True
         elif record.label in ("connected", "cylinder_open", "pipeline_connected") and saw_failure:
             return True
-    return False
+    o2_src = engine.circuit.gas_supply.o2
+    return saw_failure and o2_src.cylinder_valve_open and o2_src.available
 
 
 def _oxygen_outcome_recovered(engine) -> bool:
@@ -94,8 +95,8 @@ def create_oxygen_supply_failure() -> Scenario:
         ),
         setup_engine=_prepare_oxygen_supply_failure,
         events=(CaseEvent(
-            "oxygen_supply", CRISIS_ONSET_S, "The workstation reports loss of oxygen supply pressure.",
-            lambda engine: engine.set_oxygen_supply_connected(False),
+            "oxygen_supply", CRISIS_ONSET_S, "The workstation reports loss of oxygen pipeline pressure.",
+            lambda engine: engine.set_pipeline_connected("o2", False),
         ),),
         actions=(CaseAction(
             "backup_oxygen", "Connect backup oxygen",
@@ -122,6 +123,7 @@ def create_oxygen_supply_failure() -> Scenario:
             create_observe_step(
                 "disconnected", ACTION_OXYGEN_SUPPLY,
                 "Watch FiO₂ and SpO₂. FiO₂ drops before pulse oximetry changes.",
+                check=lambda engine: (_o2_failure_occurred(engine), ""),
             ),
             ScenarioStep(
                 id="CONNECT_BACKUP_OXYGEN",

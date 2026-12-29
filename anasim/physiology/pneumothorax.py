@@ -38,6 +38,9 @@ class PneumothoraxModel:
         self.air_volume_l: float = 0.0
         self.n2o_volume_l: float = 0.0
         self.severity_scale: float = 1.0
+        self.last_airway_leak_l: float = 0.0
+        self.last_airway_air_l: float = 0.0
+        self.last_airway_n2o_l: float = 0.0
 
     @property
     def total_volume_l(self) -> float:
@@ -129,6 +132,41 @@ class PneumothoraxModel:
         self.air_volume_l = 0.0
         self.n2o_volume_l = 0.0
         self.severity_scale = 1.0
+        self.last_airway_leak_l = 0.0
+        self.last_airway_air_l = 0.0
+        self.last_airway_n2o_l = 0.0
+
+    def rollback_airway_leak(self, unbilled_fraction: float) -> None:
+        """Remove the unbilled fraction of the most recent airway-driven pleural leak."""
+        frac = clamp01(clamp_finite(float(unbilled_fraction), 0.0, 1.0, 0.0))
+        if frac <= 0.0 or self.last_airway_leak_l <= 0.0:
+            return
+        self.air_volume_l = max(0.0, self.air_volume_l - self.last_airway_air_l * frac)
+        self.n2o_volume_l = max(0.0, self.n2o_volume_l - self.last_airway_n2o_l * frac)
+        keep = 1.0 - frac
+        self.last_airway_air_l *= keep
+        self.last_airway_n2o_l *= keep
+        self.last_airway_leak_l = self.last_airway_air_l + self.last_airway_n2o_l
+
+    def step_n2o_diffusion(
+        self,
+        dt: float,
+        *,
+        p_art_n2o: float = 0.0,
+        circulation: float = 1.0,
+    ) -> None:
+        """Advance blood-borne pleural N2O diffusion independently of airway gas transfer."""
+        if self.decompressed or not math.isfinite(dt) or dt <= 0.0:
+            return
+        if self.air_volume_l <= 1e-5 and self.n2o_volume_l <= 1e-5:
+            return
+        dt = min(dt, 3600.0)
+        circ = clamp_finite(float(circulation), 0.0, 1.0, 0.0)
+        if circ <= 0.0:
+            return
+        f_n2o_blood = clamp_finite(float(p_art_n2o), 0.0, 0.85, 0.0)
+        n2o_ratio = f_n2o_blood / max(0.15, 1.0 - f_n2o_blood)
+        self._step_n2o_diffusion(-math.expm1(-dt * circ / N2O_PLEURAL_TAU_S), n2o_ratio, f_n2o_blood)
 
     def _step_n2o_diffusion(self, alpha: float, n2o_ratio: float, f_n2o_blood: float) -> None:
         """Equilibrate closed-space N2O toward Dalton equilibrium V_n2o_eq = V_air * F_N2O / (1 - F_N2O)."""
@@ -156,8 +194,13 @@ class PneumothoraxModel:
         p_alv_n2o: float = 0.0,
         p_art_n2o: float | None = None,
         circulation: float = 1.0,
+        max_airway_leak_l: float | None = None,
+        include_n2o: bool = True,
     ) -> None:
-        """Advance pleural gas volume and blood-borne N2O diffusion over dt seconds."""
+        """Advance pleural gas volume and (optionally) blood-borne N2O diffusion over dt seconds."""
+        self.last_airway_leak_l = 0.0
+        self.last_airway_air_l = 0.0
+        self.last_airway_n2o_l = 0.0
         if not self.active and self.air_volume_l <= 1e-5 and self.n2o_volume_l <= 1e-5:
             if not self.decompressed or (self.air_volume_l == 0.0 and self.n2o_volume_l == 0.0):
                 return
@@ -188,6 +231,11 @@ class PneumothoraxModel:
         f_n2o_blood = clamp_finite(float(raw_blood_n2o), 0.0, 0.85, 0.0)
         circ = clamp_finite(float(circulation), 0.0, 1.0, 0.0)
         n2o_ratio = f_n2o_blood / max(0.15, 1.0 - f_n2o_blood)
+        airway_budget = (
+            None
+            if max_airway_leak_l is None
+            else max(0.0, clamp_finite(float(max_airway_leak_l), 0.0, MAX_PLEURAL_VOLUME_L, 0.0))
+        )
         if self.active:
             substeps = max(1, math.ceil(dt / 0.5))
             sub_dt = dt / substeps
@@ -198,7 +246,14 @@ class PneumothoraxModel:
                 if peak_paw is None
                 else min(MAX_PLEURAL_PRESSURE_MMHG, max(0.0, peak_paw) * CMH2O_TO_MMHG)
             )
-            n2o_alpha_sub = -math.expm1(-sub_dt * circ / N2O_PLEURAL_TAU_S) if circ > 0.0 else 0.0
+            n2o_alpha_sub = (
+                -math.expm1(-sub_dt * circ / N2O_PLEURAL_TAU_S)
+                if (include_n2o and circ > 0.0)
+                else 0.0
+            )
+            airway_added_total = 0.0
+            airway_added_air = 0.0
+            airway_added_n2o = 0.0
             for _ in range(substeps):
                 p_now = self.pleural_pressure_mmhg
                 driving = max(0.0, mean_paw + 0.5 * max(0.0, peep))
@@ -217,10 +272,22 @@ class PneumothoraxModel:
                     leak_l = max(leak_l, self.severity_scale * 0.0012 * pat_gate * spont_head * sub_dt)
                 if leak_l > 0.0:
                     headroom = max(0.0, MAX_PLEURAL_VOLUME_L - (self.air_volume_l + self.n2o_volume_l))
+                    if airway_budget is not None:
+                        headroom = min(headroom, max(0.0, airway_budget - airway_added_total))
                     added = min(leak_l, headroom)
-                    self.air_volume_l += added * (1.0 - f_n2o_alv)
-                    self.n2o_volume_l += added * f_n2o_alv
-                self._step_n2o_diffusion(n2o_alpha_sub, n2o_ratio, f_n2o_blood)
-        elif circ > 0.0:
-            # Blood-borne N2O diffuses into or out of closed pleural spaces (Eger and Saidman 1965).
+                    if added > 0.0:
+                        add_air = added * (1.0 - f_n2o_alv)
+                        add_n2o = added * f_n2o_alv
+                        self.air_volume_l += add_air
+                        self.n2o_volume_l += add_n2o
+                        airway_added_air += add_air
+                        airway_added_n2o += add_n2o
+                        airway_added_total += added
+                if n2o_alpha_sub > 0.0:
+                    self._step_n2o_diffusion(n2o_alpha_sub, n2o_ratio, f_n2o_blood)
+            self.last_airway_air_l = airway_added_air
+            self.last_airway_n2o_l = airway_added_n2o
+            self.last_airway_leak_l = airway_added_total
+        elif include_n2o and circ > 0.0:
+            # Blood-borne N2O diffuses into or out of closed pleural spaces (canine data in Eger and Saidman 1965).
             self._step_n2o_diffusion(-math.expm1(-dt * circ / N2O_PLEURAL_TAU_S), n2o_ratio, f_n2o_blood)
