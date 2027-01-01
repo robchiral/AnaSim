@@ -3,4 +3,4 @@
 
 """AnaSim anesthesia simulator."""
 
-__version__ = "26.12"
+__version__ = "27.01"

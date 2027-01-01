@@ -34,7 +34,8 @@ Each type of change also needs the checks below.
 
 | Change | Relevant checks |
 |--------|-----------------|
-| Physiology, pharmacology, or ventilation | `python -m pytest -m "invariant or clinical" -q`, `python -m tests.intubation_replays`, relevant `validation/vitaldb/` scripts, and tests of the affected subsystem at several step sizes |
+| Physiology, pharmacology, or ventilation | `python -m pytest -m "invariant or clinical" -q`, `python -m tests.intubation_replays`, relevant `validation/` scripts, and tests of the affected subsystem at several step sizes |
+| Validation or calibration scripts | `tests/test_*_validation.py` with `python -m pip install --group validation` |
 | Browser commands or state fields | `tests/test_web.py`, `tests/test_core_engine.py`, and local and hosted browser previews |
 | Settings controls or monitor display | `node --test tests/test_*.mjs` and browser checks |
 | Cases | `tests/test_scenarios.py`, `tests/test_case_runtime.py`, and complete browser runs of the changed case in guided and independent modes |
@@ -54,7 +55,7 @@ a `ScenarioSpec` in the [registry](anasim/scenarios/__init__.py). Use
 
 Add the browser commands that complete each guided step to
 `SCENARIO_WALKTHROUGHS` in `tests/test_scenarios.py`. The test runs each
-walkthrough in manual mode (and with TCI enabled for TCI-applicable cases) and
+walkthrough in manual mode, plus TCI mode for TCI-applicable cases, and
 requires every debrief outcome.
 
 ## Interface changes
@@ -67,9 +68,9 @@ python scripts/build_web.py --serve
 ```
 
 The hosted preview runs at `http://localhost:8000/` and requires internet access
-to load Pyodide. Re-run `build_web.py` after Python or `web_assets/` changes. In
-both versions, check the changed controls, settings edits, CSV recordings, and
-starting a new session.
+to load Pyodide. Re-run `scripts/build_web.py` after changing Python files or
+`anasim/web_assets/`. In both versions, check the changed controls, settings
+edits, CSV recordings, and starting a new session.
 
 Regenerate the README demo after interface changes that affect it.
 

@@ -1,78 +1,53 @@
 # Changelog
 
-## Unreleased
+## 27.01 - 2027-01-01
 
 - Added endobronchial intubation, one-lung ventilation, and two thoracic airway
   cases.
 - Added cardiac tamponade physiology, pulsus paradoxus, pericardial drainage,
   and a tamponade case.
-- Added Trendelenburg, reverse Trendelenburg, prone, sitting, and right-lateral
-  positioning with consistent repositioning and arterial transducer zeroing.
-- Added intravenous remimazolam with plasma and effect-site TCI.
-- Added intravenous nitroglycerin, nicardipine, and clevidipine vasodilators.
-- Added intravenous furosemide and adenosine.
+- Added five surgical positions and selectable heart- or brain-level arterial
+  transducer zeroing.
+- Added intravenous remimazolam, dexmedetomidine (with TCI), nitroglycerin,
+  nicardipine, clevidipine, furosemide, adenosine, tranexamic acid, and inhaled
+  albuterol.
 - Added severe aortic stenosis, chronic pulmonary hypertension, and chronic
-  ACEi/ARB and beta-blocker patient conditions.
-- Added a 12-hour simulation runtime limit across the engine, CLI, and browser
-  app.
-- Added dexmedetomidine with plasma and effect-site TCI.
+  ACEi/ARB and beta-blocker conditions.
 - Added bedside physical exam and focused ultrasound assessments.
-- Added eCPR support and positive-pressure hemodynamic effects during cardiac
-  arrest.
-- Added cardiovascular and thermoregulatory responses to hyperthermia and fever.
-- Added hypokalemia and hypocalcemia ECG and arrhythmia responses.
-- Added tranexamic acid and improved cirrhosis, hyperfibrinolysis,
-  excess-protamine, and hypothermia-acidemia coagulation modeling.
-- Added inhaled albuterol and expanded anesthetic and reversal bronchomotor
-  effects.
+- Added eCPR support, positive-pressure hemodynamic effects during cardiac
+  arrest, post-ischemic myocardial stunning, and acute right-ventricular
+  ischemia.
+- Added hyperthermia and fever responses, hypokalemia and hypocalcemia
+  arrhythmia responses, and hypothermic potassium shifts.
 - Added pulmonary vascular resistance and hypoxic pulmonary vasoconstriction
   responses to gases, anesthetics, and vasoactive drugs.
-- Added blocking safety guardrails, order-independent clinical warnings, and
-  airway-tool responsiveness checks.
-- Added tracheal extubation surges and emergence tube bucking, and recalibrated
-  airway and surgical stimulation responses.
-- Added vasodilatory transcapillary plasma refill and recalibrated anesthetic
-  hemodynamic and fluid-distribution kinetics.
+- Added blocking safety checks, expanded clinical warnings, airway-placement
+  responsiveness checks, and a 12-hour simulation limit.
+- Added vasodilatory plasma refill, extubation surges, and emergence bucking,
+  and recalibrated anesthetic, opioid, sevoflurane, airway, and surgical
+  stimulation hemodynamics.
 - Updated the patient monitor with customizable priority-coded alarms, apnea
   detection, lead V5, and optional CVP.
 - Updated the browser workspace to a single-screen layout with live line
   placement, trends markers, and keyboard shortcuts.
-- Updated neuraxial anesthesia with catheter removal, stronger ropivacaine
-  boluses, and updated pregnancy, posture, and dexmedetomidine kinetics.
-- Recalibrated BIS and EMG responses across hypnotics, paralysis, sedation, and
-  seizures.
-- Recalibrated basal metabolic scaling, anesthetic thermoregulation, and
-  forced-air warming.
-- Recalibrated intraoperative glucose kinetics across anesthesia, pregnancy,
-  hypothermia, and renal impairment.
-- Recalibrated vasopressor, beta-blocker, and atropine cardiovascular responses.
-- Recalibrated anaphylaxis hemodynamics, airway edema, venous pooling, and
-  epinephrine responses.
-- Improved airway resistance, lung mechanics, and capnogram waveforms across
-  ARDS, obesity, and laparoscopy.
-- Improved pulmonary oxygenation, dead-space ventilation, and EtCO₂ gradients.
-- Improved age- and sex-dependent arterial pulse pressure and waveform
-  amplification.
-- Improved ECMO and cardiopulmonary bypass perfusion, gas exchange,
-  cardioplegia, and thermal alarms.
-- Improved neuromuscular block recovery, magnesium potentiation, acidemic
-  sensitivity, peripheral cooling dissociation, and opioid reversal.
-- Improved drug-drug interactions and Y-site safety advisories across
-  vasoactive, sedative, and antifibrinolytic drugs.
-- Improved pregnancy anesthetic physiology, postural aortocaval compression,
-  local-anesthetic binding, and renal potassium handling.
-- Added post-ischemic myocardial stunning, acute right-ventricular ischemia,
-  and hypothermic potassium shifts.
-- Improved lipid-rescue vascular recovery, pleural gas conservation, and
-  sitting venous air embolism mechanics.
-- Improved methylene-blue optical pulse-oximetry interference and high-dose
-  oxidation kinetics.
-- Removed non-clinical setup, TCI, and browser CPR quality options.
+- Updated neuraxial anesthesia with catheter removal and refined pregnancy,
+  posture, and ropivacaine responses.
+- Recalibrated BIS and EMG, thermoregulation and forced-air warming, glucose
+  kinetics, vasopressors, beta-blockers, atropine, and anaphylaxis.
+- Improved airway resistance, lung mechanics, capnogram waveforms, oxygenation,
+  dead space, and arterial-to-end-tidal CO₂ gradients.
+- Improved arterial pulse pressure scaling, neuromuscular block recovery,
+  peripheral temperature monitoring, coagulopathy, and drug-drug and Y-site
+  interactions.
+- Improved ECMO and cardiopulmonary bypass perfusion and gas exchange,
+  pregnancy physiology, lipid rescue, methylene-blue kinetics, pneumothorax,
+  and venous air embolism.
+- Removed rocuronium TCI, `get_predicted_csht`, and non-clinical setup, CPR,
+  ECMO, and blood-storage options.
 - Sped up simulation stepping, TCI control, monitor rendering, Pyodide
   startup, and long-session CSV exports.
-- Fixed mass-conservation and step-size bugs across fluids, drugs, and
-  extracorporeal circuits.
-- Fixed physiology, ventilator, monitor, case, and browser-control bugs.
+- Fixed conservation, step-size, physiology, monitor, case, CLI, and browser
+  bugs.
 
 ## 26.12 - 2026-12-01
 
