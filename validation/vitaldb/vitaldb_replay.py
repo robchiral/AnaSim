@@ -18,12 +18,16 @@ from typing import Any
 import numpy as np
 
 from anasim.core.engine import SimulationEngine
+from anasim.core.monitors import BIS_DISPLAY_TAU_S
 from anasim.core.state import SimulationConfig
 from anasim.patient.patient import Patient
+from anasim.patient.pd import BISModel
 from anasim.patient.pd import anesthesia as anesthesia_pd
+from anasim.patient.pk_models import PropofolPKEleveld
 from anasim.physiology import disturbances, hemodynamics
 from validation.stats import fmt_mean_ci as _fmt_mean_ci
 from validation.stats import mean_ci as _stats_mean_ci
+from validation.stats import write_json_atomic
 from validation.vitaldb import vitaldb_data
 from validation.vitaldb.vitaldb_data import (
     CACHE,
@@ -56,6 +60,12 @@ INDUCTION_VENT_TRACKS: tuple[str, ...] = (
 )
 
 SAMPLE_SECONDS = 5.0
+SQI_MIN = 90.0
+PHASE_MIN_SECONDS = 60.0
+TIVA_TRACKS = [
+    "Orchestra/PPF20_RATE", "Orchestra/PPF20_VOL", "BIS/BIS",
+    "BIS/SQI", "Primus/MAC", "Primus/FIN2O",
+]
 # Clinical replays use the VitalDB-fitted intubation response.
 INTUBATION_PROFILE = "stim_intubation_clinical"
 CUFF_WINDOW_S = 40.0  # An oscillometric reading posts at the end of cuff deflation
@@ -77,16 +87,20 @@ __all__ = [
     "INDUCTION_VENT_TRACKS",
     "INTUBATION_PROFILE",
     "PERIODS",
+    "PHASE_MIN_SECONDS",
     "REMI_RATES",
     "REMI_UG_PER_ML",
     "SAMPLE_SECONDS",
     "SENSITIVITY",
     "SOURCE",
+    "SQI_MIN",
     "STOP",
+    "TIVA_TRACKS",
     "VASOACTIVE",
     "RecordedSevo",
     "amount",
     "apply_hemo_override",
+    "check_induction_volume_integrity",
     "course",
     "course_table",
     "cuff_model",
@@ -94,10 +108,13 @@ __all__ = [
     "cv_hemodynamic_grid",
     "cv_hemodynamic_stability",
     "cv_stability_lines",
+    "delivered_volume_zeropad",
     "delivery",
     "estimate",
     "expand_override_grid",
     "fit",
+    "gas_clean_end",
+    "has_desflurane",
     "hemo_period_line",
     "hemo_subgroup_rows",
     "hemo_summary_table_lines",
@@ -109,10 +126,13 @@ __all__ = [
     "is_tiva_anesthetic",
     "maint_open_supine_only",
     "mean_ci",
+    "pre_anesthetic_baseline",
     "pre_induction",
     "prepare_anesthetic_replay",
     "procedure",
     "readings",
+    "remifentanil_onset",
+    "replay_propofol",
     "report_footer",
     "report_header",
     "rule_stats",
@@ -120,8 +140,10 @@ __all__ = [
     "run_hemo_pool",
     "run_hemodynamic_replay",
     "score_cuff_summary",
+    "series_gap_free_end",
     "step_headless",
     "surgery_subgroup_table_lines",
+    "tiva_eligible",
     "treated",
     "unwrap_syringe_volume",
     "window_medians",
@@ -138,9 +160,10 @@ def is_base_hemo_case(
     max_ebl: float = 500.0,
     asa_levels: Sequence[str] = ("1", "2", "3"),
 ) -> bool:
-    """Common VitalDB hemodynamic screen for infusions, transfusion, blood loss, ASA, and HTN."""
+    """Common VitalDB hemodynamic screen for infusions, transfusion, blood loss, airway, ASA, and HTN."""
     return (
         not any(f"Orchestra/{drug}_RATE" in tracks for drug in excluded_infusions)
+        and not str(case.get("lmasize", "")).strip()
         and amount(case, "intraop_rbc") == 0
         and amount(case, "intraop_ffp") == 0
         and amount(case, "intraop_ebl") <= max_ebl
@@ -195,16 +218,179 @@ def is_sevo_anesthetic(
     )
 
 
-def unwrap_syringe_volume(values: np.ndarray, *, zero_resets_only: bool = False) -> np.ndarray:
-    """Unwrap cumulative syringe-pump volume across syringe swaps."""
-    total = values.copy()
+def unwrap_syringe_volume(values: np.ndarray) -> np.ndarray:
+    """Unwrap cumulative syringe-pump volume across genuine syringe swaps and Orchestra rollover glitches.
+
+    Fresenius Orchestra ``PPF20_VOL`` drops by ~47.360 mL (0xFF00 -> 0x4600 uL) at every
+    65.280 mL multiple and jumps back +47.360 mL at 65.536 mL. Genuine syringe swaps reset
+    the counter near zero (<= 0.5 mL). Bridges the transient -47.36 mL plateau without
+    double-counting the pre-drop total, accumulates genuine zero-resets, and ignores
+    small non-zero telemetry dips.
+    """
+    arr = np.asarray(values, dtype=float)
+    if len(arr) == 0:
+        return arr.copy()
+    total = np.empty_like(arr)
     offset = 0.0
-    for index in range(1, len(values)):
-        dropped = values[index] < values[index - 1] - 0.25
-        if dropped and (not zero_resets_only or values[index] <= 0.25):
-            offset += values[index - 1]
-        total[index] = values[index] + offset
+    prev_clean = float(arr[0])
+    total[0] = prev_clean
+    glitch_shift = 0.0
+    for index in range(1, len(arr)):
+        cur = float(arr[index])
+        if glitch_shift > 0.0:
+            # Inside a transient Orchestra -47.36 mL glitch window until counter recovers near prev_clean.
+            if cur >= prev_clean - 1.0:
+                glitch_shift = 0.0
+                prev_clean = max(prev_clean, cur)
+                total[index] = cur + offset
+            elif cur <= 0.5:
+                # Genuine syringe reset occurred inside glitch window.
+                offset += prev_clean
+                glitch_shift = 0.0
+                prev_clean = cur
+                total[index] = cur + offset
+            else:
+                repaired = cur + glitch_shift
+                prev_clean = max(prev_clean, repaired)
+                total[index] = max(total[index - 1], repaired + offset)
+            continue
+
+        drop = prev_clean - cur
+        if drop > 0.25:
+            if cur <= 0.5:
+                offset += prev_clean
+                prev_clean = cur
+                total[index] = cur + offset
+            elif 45.0 <= drop <= 49.0 and cur > 1.0:
+                # Fresenius Orchestra 65.280 mL counter-drop glitch (~47.36 mL).
+                glitch_shift = drop
+                total[index] = max(total[index - 1], cur + glitch_shift + offset)
+            else:
+                # Small non-zero dip or ramp-down: do not fabricate a syringe swap.
+                total[index] = cur + offset
+        else:
+            prev_clean = max(prev_clean, cur)
+            total[index] = cur + offset
     return total
+
+
+def check_induction_volume_integrity(
+    rate: tuple[np.ndarray, np.ndarray],
+    raw_volume: tuple[np.ndarray, np.ndarray],
+    unwrapped_volume: tuple[np.ndarray, np.ndarray],
+    start: float,
+    onset: float,
+    incision: float,
+) -> None:
+    """Reconcile propofol rate vs volume locally during early induction and reject ramp-downs."""
+    t0 = max(start, onset - 60.0)
+    t1 = min(incision, onset + 300.0)
+    if t1 - t0 < 30.0:
+        return
+    grid_5m = time_grid(t0, t1, 1.0)
+    int_5m = float(delivered_volume(rate, grid_5m)[-1] - delivered_volume(rate, grid_5m)[0])
+    vol_5m = float(np.interp(t1, *unwrapped_volume) - np.interp(t0, *unwrapped_volume))
+    if abs(int_5m - vol_5m) > max(1.5, 0.15 * max(0.0, vol_5m)):
+        raise Excluded("propofol rate and volume disagree in first 5 min")
+
+    # Reject smooth cumulative-volume ramp-downs during [onset, t1] (aborted starts / negative drift),
+    # ignoring genuine zero-reset syringe swaps and Orchestra -47.36 mL counter glitches.
+    vt, vv = raw_volume
+    mask = (vt >= onset) & (vt <= t1)
+    if mask.sum() >= 3:
+        sub = vv[mask]
+        neg_sum = 0.0
+        for idx in range(1, len(sub)):
+            dv = float(sub[idx] - sub[idx - 1])
+            if dv < 0.0:
+                is_zero_reset = float(sub[idx]) <= 0.5 and float(sub[idx - 1]) > 0.5
+                is_orch_glitch = 45.0 <= -dv <= 49.0 and float(sub[idx]) > 1.0
+                if not is_zero_reset and not is_orch_glitch:
+                    neg_sum += dv
+        if neg_sum < -0.5:
+            raise Excluded("propofol volume ramp-down during induction")
+
+
+def delivered_volume_zeropad(rate: tuple[np.ndarray, np.ndarray], grid: np.ndarray) -> np.ndarray:
+    """Integrate recorded mL/h on ``grid``, assuming zero delivery outside the recorded span."""
+    time, values = rate
+    if len(time) < 2:
+        return np.zeros(len(grid), dtype=float)
+    cumulative = np.r_[0.0, np.cumsum(values[:-1] * np.diff(time) / 3600.0)]
+    return np.interp(grid, time, cumulative, left=0.0, right=float(cumulative[-1]))
+
+
+def remifentanil_onset(remi: tuple[np.ndarray, np.ndarray], fallback: float) -> float:
+    """First timestamp with recorded remifentanil infusion rate > 0.1 mL/h."""
+    active = np.flatnonzero(remi[1] > 0.1)
+    return float(remi[0][active[0]]) if len(active) else fallback
+
+
+def series_gap_free_end(
+    series_list: Sequence[tuple[np.ndarray, np.ndarray]],
+    start: float,
+    end: float,
+    max_gap_s: float,
+) -> float:
+    """Return latest timestamp <= ``end`` up to which every series is gap-free from ``start``."""
+    valid_end = float(end)
+    for t, _ in series_list:
+        if len(t) == 0 or t[0] > start + max_gap_s:
+            return start
+        valid_end = min(valid_end, float(t[-1]))
+        in_win = (t >= start) & (t <= valid_end)
+        ts = t[in_win]
+        if len(ts) == 0:
+            return start
+        if ts[0] > start + max_gap_s:
+            return start
+        gaps = np.flatnonzero(np.diff(ts) > max_gap_s)
+        if len(gaps):
+            valid_end = min(valid_end, float(ts[gaps[0]]))
+    return valid_end
+
+
+def gas_clean_end(
+    gases: dict[str, tuple[np.ndarray, np.ndarray]],
+    start: float,
+    end: float,
+) -> float:
+    """Return latest timestamp <= ``end`` before volatile (MAC > 0.05) or N2O (FIN2O > 1) exposure."""
+    valid_end = float(end)
+    for name, thresh in (("Primus/MAC", 0.05), ("Primus/FIN2O", 1.0)):
+        if name not in gases:
+            continue
+        t, v = gases[name]
+        bad = (t >= start) & (t <= valid_end) & (v > thresh)
+        if bad.any():
+            valid_end = min(valid_end, float(t[np.flatnonzero(bad)[0]]))
+    return valid_end
+
+
+def has_desflurane(
+    tracks: dict[str, str],
+    start: float,
+    end: float,
+    *,
+    threshold_pct: float = 0.5,
+    track_loader: Callable[[str], tuple[np.ndarray, np.ndarray]] | None = None,
+) -> bool:
+    """Return True if inspired or expired desflurane exceeds ``threshold_pct`` within [start, end]."""
+    load = numeric_track if track_loader is None else track_loader
+    for des_name in ("Primus/INSP_DES", "Primus/EXP_DES"):
+        if des_name not in tracks:
+            continue
+        try:
+            t, v = load(tracks[des_name])
+        except Excluded:
+            continue
+        in_win = (t >= start) & (t <= end)
+        if in_win.any() and float(np.max(v[in_win])) > threshold_pct:
+            return True
+        prev = int(np.searchsorted(t, start, side="right")) - 1
+        if prev >= 0 and float(start - t[prev]) <= 30.0 and float(v[prev]) > threshold_pct:
+            return True
+    return False
 
 
 def treated(case: dict[str, Any]) -> bool:
@@ -222,18 +408,21 @@ def delivery(
     *,
     max_gap_s: float = 30.0,
     require_gas_before_onset: bool = False,
-    unwrap_zero_resets_only: bool = False,
+    horizon_end: float | None = None,
+    require_remi_zero_start: bool = True,
     track_loader: Callable[[str], tuple[np.ndarray, np.ndarray]] = numeric_track,
 ):
     """Validated propofol and remifentanil pump histories.
 
-    Rates are held across gaps up to ``max_gap_s``, and a volume counter that restarts
-    after a syringe change continues from its previous total.
+    Rates are held across gaps up to ``max_gap_s``, genuine syringe resets continue from the
+    prior total, and Fresenius Orchestra -47.36 mL counter-drop glitches are bridged. When
+    ``horizon_end`` is supplied, gas-exposure and gap checks are scoped to ``[start, horizon_end]``
+    so late maintenance artifacts do not invalidate a clean induction.
     """
-    rate, volume = track_loader(tracks["Orchestra/PPF20_RATE"]), track_loader(tracks["Orchestra/PPF20_VOL"])
-    if volume[1][0] > 0.05 or volume[1][0] < 0 or rate[1][0] != 0:
+    rate, raw_volume = track_loader(tracks["Orchestra/PPF20_RATE"]), track_loader(tracks["Orchestra/PPF20_VOL"])
+    if raw_volume[1][0] > 0.05 or raw_volume[1][0] < 0 or rate[1][0] != 0:
         raise Excluded("propofol delivery began before recording")
-    volume = (volume[0], unwrap_syringe_volume(volume[1], zero_resets_only=unwrap_zero_resets_only))
+    volume = (raw_volume[0], unwrap_syringe_volume(raw_volume[1]))
     if np.any((rate[1] < 0) | (rate[1] > 1500)) or volume[1][-1] < 5:
         raise Excluded("invalid or insufficient propofol delivery")
     active = np.flatnonzero(rate[1] > 0.1)
@@ -245,23 +434,30 @@ def delivery(
         raise Excluded("less than thirty seconds of zero delivery before induction")
     remi_name = next(name for name in REMI_RATES if name in tracks)
     remi = track_loader(tracks[remi_name])
+    if require_remi_zero_start and remi[1][0] > 0.05:
+        raise Excluded("remifentanil delivery began before recording")
     if np.any((remi[1] < 0) | (remi[1] > 1500)) or np.max(remi[1]) <= 0:
         raise Excluded("invalid or absent remifentanil delivery")
     gases = {name: track_loader(tracks[name]) for name in ("Primus/MAC", "Primus/FIN2O")}
-    if np.max(gases["Primus/MAC"][1]) > 0.05 or np.max(gases["Primus/FIN2O"][1]) > 1:
-        raise Excluded("recorded volatile or nitrous oxide exposure")
     start = max(rate[0][0], volume[0][0], remi[0][0])
     if onset - start < 30:
         raise Excluded("delivery history starts too late for induction")
     end = min(rate[0][-1], volume[0][-1], remi[0][-1])
     if require_gas_before_onset:
         end = min(end, gases["Primus/MAC"][0][-1], gases["Primus/FIN2O"][0][-1])
+    check_end = min(end, stop, float(horizon_end)) if horizon_end is not None else end
+    for name, thresh in (("Primus/MAC", 0.05), ("Primus/FIN2O", 1.0)):
+        gt, gv = gases[name]
+        in_h = (gt >= start) & (gt <= check_end)
+        if in_h.any() and np.max(gv[in_h]) > thresh:
+            raise Excluded("recorded volatile or nitrous oxide exposure")
+    if require_gas_before_onset:
         for name in ("Primus/MAC", "Primus/FIN2O"):
             if gases[name][0][0] > onset:
                 raise Excluded("gas monitoring began after propofol induction")
-            covered(gases[name], onset, end, 30.0)
+            covered(gases[name], onset, check_end, 30.0)
     for series in (rate, volume, remi):
-        covered(series, start, end, max_gap_s)
+        covered(series, start, check_end, max_gap_s)
     return rate, volume, remi, remi_name, start, end, onset, stop
 
 
@@ -270,16 +466,19 @@ def pre_induction(
     onset: float,
     *,
     allow_art_baseline: bool = False,
+    return_bp_time: bool = False,
     track_loader: Callable[[str], tuple[np.ndarray, np.ndarray]] = numeric_track,
-) -> tuple[float, float]:
-    """Last cuff MAP within 15 min before propofol (or awake arterial MAP if enabled), and median HR in the preceding 2 min."""
+):
+    """Last cuff MAP within 15 min before ``onset`` (or awake arterial MAP if enabled), and median HR in the preceding 2 min."""
     baseline_map: float | None = None
+    bp_time: float | None = None
     if "Solar8000/NIBP_MBP" in tracks:
         try:
             nibp = track_loader(tracks["Solar8000/NIBP_MBP"])
             sel = (nibp[0] >= onset - 900) & (nibp[0] < onset) & (nibp[1] >= 50) & (nibp[1] <= 150)
             if sel.any():
                 baseline_map = float(nibp[1][sel][-1])
+                bp_time = float(nibp[0][sel][-1])
         except Excluded:
             if not allow_art_baseline:
                 raise
@@ -289,15 +488,62 @@ def pre_induction(
         sel_any = (art[0] >= onset - 900) & (art[0] < onset) & (art[1] >= 50) & (art[1] <= 150)
         if sel_recent.sum() >= 5:
             baseline_map = float(np.median(art[1][sel_recent]))
+            bp_time = float(art[0][sel_recent][-1])
         elif sel_any.sum() >= 5:
             baseline_map = float(np.median(art[1][sel_any][-30:]))
+            bp_time = float(art[0][sel_any][-1])
     if baseline_map is None:
         raise Excluded("no cuff MAP within 15 minutes before induction")
     hr = track_loader(tracks["Solar8000/HR"])
     rates = hr[1][(hr[0] >= onset - 120) & (hr[0] < onset) & (hr[1] >= 40) & (hr[1] <= 140)]
     if len(rates) < 5:
         raise Excluded("insufficient HR before induction")
+    if return_bp_time:
+        return baseline_map, float(np.median(rates)), float(bp_time if bp_time is not None else onset)
     return baseline_map, float(np.median(rates))
+
+
+def pre_anesthetic_baseline(
+    tracks: dict[str, str],
+    onset: float,
+    remi: tuple[np.ndarray, np.ndarray] | None,
+    remi_name: str | None,
+    *,
+    allow_art_baseline: bool = False,
+    max_pre_bp_remi_ug: float = 5.0,
+    track_loader: Callable[[str], tuple[np.ndarray, np.ndarray]] = numeric_track,
+) -> tuple[float, float, str, float]:
+    """Anchor baseline before the first anesthetic (propofol or remifentanil) when available.
+
+    Returns ``(baseline_map, baseline_hr, baseline_timing, pre_baseline_remi_ug)``.
+    Excludes cases whose only baseline BP was recorded after > ``max_pre_bp_remi_ug`` of
+    remifentanil had already been delivered.
+    """
+    remi_t0 = remifentanil_onset(remi, onset) if remi is not None else onset
+    first_anest = min(onset, remi_t0)
+    if first_anest < onset - 1e-6:
+        try:
+            b_map, b_hr = pre_induction(
+                tracks, first_anest, allow_art_baseline=allow_art_baseline, track_loader=track_loader,
+            )
+            return b_map, b_hr, "pre_anesthetic", 0.0
+        except Excluded:
+            pass
+    b_map, b_hr, bp_time = pre_induction(
+        tracks, onset, allow_art_baseline=allow_art_baseline, return_bp_time=True, track_loader=track_loader,
+    )
+    pre_remi_ug = 0.0
+    if remi is not None and remi_name is not None and remi_t0 < bp_time:
+        # Cuff MAP averages the preceding CUFF_WINDOW_S; evaluate remifentanil delivered before bp_time.
+        t_lo = max(float(remi[0][0]), remi_t0 - 1.0)
+        if bp_time > t_lo:
+            g_pre = time_grid(t_lo, bp_time, 1.0)
+            vol_pre = delivered_volume_zeropad(remi, g_pre)
+            pre_remi_ug = float((vol_pre[-1] - vol_pre[0]) * REMI_UG_PER_ML[remi_name])
+    if pre_remi_ug > max_pre_bp_remi_ug:
+        raise Excluded("baseline measured after remifentanil onset")
+    timing = "pre_anesthetic" if first_anest >= onset - 1e-6 else "pre_propofol_unmedicated_bp"
+    return b_map, b_hr, timing, pre_remi_ug
 
 
 def readings(
@@ -307,13 +553,67 @@ def readings(
     *,
     track_loader: Callable[[str], tuple[np.ndarray, np.ndarray]] = numeric_track,
 ):
-    """Cuff readings in [start, end); the held 2-s MAP series changes value at each new reading."""
+    """Cuff readings in [start, end), detecting changes in MBP, SBP, or DBP and filtering PP < 12 mmHg."""
     time, value = track_loader(tracks["Solar8000/NIBP_MBP"])
-    sel = np.r_[False, np.diff(value) != 0] & (time >= start) & (time < end) & (value > 30) & (value < 160)
-    times = time[sel]
-    sbp = held(track_loader(tracks["Solar8000/NIBP_SBP"]), times + 2.0, 10.0)
+    if len(time) < 2:
+        return np.empty(0), np.empty(0), np.empty(0), np.empty(0)
+    changed = np.r_[False, np.diff(value) != 0]
+
+    sbp_track = track_loader(tracks["Solar8000/NIBP_SBP"])
+    dbp_track = None
+    if "Solar8000/NIBP_DBP" in tracks:
+        try:
+            dbp_track = track_loader(tracks["Solar8000/NIBP_DBP"])
+        except Excluded:
+            dbp_track = None
+
+    for extra_track in (sbp_track, dbp_track):
+        if extra_track is None or len(extra_track[0]) < 2:
+            continue
+        tx, vx = extra_track
+        ch_t = tx[np.r_[False, np.diff(vx) != 0]]
+        if len(ch_t):
+            idx = np.clip(np.searchsorted(time, ch_t, side="left"), 0, len(time) - 1)
+            close = np.abs(time[idx] - ch_t) <= 6.0
+            changed[idx[close]] = True
+
+    # Debounce staggered MBP/SBP/DBP monitor packets within the same cuff inflation cycle (<= 10 s).
+    cand_idx = np.flatnonzero(changed)
+    cycle_idx: list[int] = []
+    i = 0
+    while i < len(cand_idx):
+        j = i
+        while j + 1 < len(cand_idx) and time[cand_idx[j + 1]] - time[cand_idx[i]] <= 10.0:
+            j += 1
+        pick = int(cand_idx[j])
+        if not cycle_idx or (time[pick] - time[cycle_idx[-1]] >= 20.0):
+            cycle_idx.append(pick)
+        i = j + 1
+
+    if not cycle_idx:
+        return np.empty(0), np.empty(0), np.empty(0), np.empty(0)
+    c_idx = np.asarray(cycle_idx, dtype=int)
+    c_time = time[c_idx]
+    c_val = value[c_idx]
+    sel = (c_time >= start) & (c_time < end) & (c_val > 30) & (c_val < 160)
+    times = c_time[sel]
+    vals = c_val[sel]
+    def _held_near(track: tuple[np.ndarray, np.ndarray], t_arr: np.ndarray) -> np.ndarray:
+        if len(t_arr) == 0 or len(track[0]) == 0:
+            return np.full(len(t_arr), np.nan)
+        t_last = float(track[0][-1])
+        q = np.where((t_arr <= t_last) & (t_arr + 2.0 > t_last), t_last, t_arr + 2.0)
+        return held(track, q, 10.0)
+
+    sbp = _held_near(sbp_track, times)
+    if dbp_track is not None and len(times):
+        dbp = _held_near(dbp_track, times)
+        pp_bad = np.isfinite(sbp) & np.isfinite(dbp) & ((sbp - dbp) < 12.0)
+        if np.any(pp_bad):
+            keep = ~pp_bad
+            times, vals, sbp = times[keep], vals[keep], sbp[keep]
     hr = held(track_loader(tracks["Solar8000/HR"]), times, 30.0)
-    return times, value[sel], sbp, hr
+    return times, vals, sbp, hr
 
 
 def cuff_model(times: np.ndarray, grid: np.ndarray, values: np.ndarray) -> np.ndarray:
@@ -419,18 +719,57 @@ def window_medians(
     *,
     track_loader: Callable[[str], tuple[np.ndarray, np.ndarray]] = numeric_track,
 ):
-    """Recorded and model medians of MAP (arterial when recorded) and HR over 5-s samples in [t0, t1)."""
-    pressure = "Solar8000/ART_MBP" if "Solar8000/ART_MBP" in tracks else "Solar8000/NIBP_MBP"
+    """Recorded and model medians of MAP (arterial with PP >= 12 filter and NIBP fallback) and HR over 5-s samples in [t0, t1)."""
     sample = np.arange(t0, t1, SAMPLE_SECONDS)
-    out = {}
-    for column, (key, track) in enumerate((("map", pressure), ("hr", "Solar8000/HR"))):
-        values = held(track_loader(tracks[track]), sample, 30.0) if len(sample) else np.array([])
-        valid = np.isfinite(values) & (values > 30) & (values < 160)
-        if valid.sum() * SAMPLE_SECONDS >= 300:
-            out[key] = dict(
-                observed=float(np.median(values[valid])),
-                predicted=float(np.median(np.interp(sample[valid], grid, predicted[:, column]))),
-            )
+    if not len(sample):
+        return None
+    out: dict[str, dict[str, float]] = {}
+
+    # Prefer arterial MAP when >= 300 s of pulsatile (PP >= 12 mmHg) samples exist, else fall back to NIBP.
+    map_done = False
+    if "Solar8000/ART_MBP" in tracks:
+        try:
+            art_vals = held(track_loader(tracks["Solar8000/ART_MBP"]), sample, 30.0)
+            valid = np.isfinite(art_vals) & (art_vals > 30) & (art_vals < 160)
+            if "Solar8000/ART_SBP" in tracks and "Solar8000/ART_DBP" in tracks:
+                try:
+                    art_sbp = held(track_loader(tracks["Solar8000/ART_SBP"]), sample, 30.0)
+                    art_dbp = held(track_loader(tracks["Solar8000/ART_DBP"]), sample, 30.0)
+                    has_pp = np.isfinite(art_sbp) & np.isfinite(art_dbp)
+                    valid &= (~has_pp) | ((art_sbp - art_dbp) >= 12.0)
+                except Excluded:
+                    pass
+            if valid.sum() * SAMPLE_SECONDS >= 300:
+                out["map"] = dict(
+                    observed=float(np.median(art_vals[valid])),
+                    predicted=float(np.median(np.interp(sample[valid], grid, predicted[:, 0]))),
+                )
+                map_done = True
+        except Excluded:
+            pass
+    if not map_done and "Solar8000/NIBP_MBP" in tracks:
+        try:
+            nibp_vals = held(track_loader(tracks["Solar8000/NIBP_MBP"]), sample, 30.0)
+            valid = np.isfinite(nibp_vals) & (nibp_vals > 30) & (nibp_vals < 160)
+            if valid.sum() * SAMPLE_SECONDS >= 300:
+                out["map"] = dict(
+                    observed=float(np.median(nibp_vals[valid])),
+                    predicted=float(np.median(np.interp(sample[valid], grid, predicted[:, 0]))),
+                )
+        except Excluded:
+            pass
+
+    if "Solar8000/HR" in tracks:
+        try:
+            hr_vals = held(track_loader(tracks["Solar8000/HR"]), sample, 30.0)
+            valid = np.isfinite(hr_vals) & (hr_vals > 30) & (hr_vals < 160)
+            if valid.sum() * SAMPLE_SECONDS >= 300:
+                out["hr"] = dict(
+                    observed=float(np.median(hr_vals[valid])),
+                    predicted=float(np.median(np.interp(sample[valid], grid, predicted[:, 1]))),
+                )
+        except Excluded:
+            pass
     return out if len(out) == 2 else None
 
 
@@ -551,6 +890,37 @@ def _causal_peep_on_grid(
     return out
 
 
+def confirm_vent_set_onset(
+    t_set: float,
+    lo_confirm: float,
+    hi_confirm: float,
+    tv: tuple[np.ndarray, np.ndarray] | None,
+    pplat: tuple[np.ndarray, np.ndarray] | None,
+) -> float | None:
+    """Confirm a Primus SET_* onset with measured mechanical breaths (TV >= 300 mL & PPLAT >= 8 cmH2O).
+
+    Prevents false-early intubation triggers when ventilator settings are pre-adjusted before ETT.
+    When TV or PPLAT is absent, accepts ``t_set`` directly.
+    """
+    if tv is None or pplat is None:
+        return float(t_set)
+    check_hi = min(hi_confirm, t_set + 60.0)
+    chk_grid = np.arange(max(lo_confirm, t_set - 15.0), max(t_set + 5.0, check_hi), SAMPLE_SECONDS)
+    g_tv_c = held(tv, chk_grid, 15.0) if len(chk_grid) else np.array([])
+    g_pp_c = held(pplat, chk_grid, 15.0) if len(chk_grid) else np.array([])
+    confirmed = np.isfinite(g_tv_c) & (g_tv_c >= 300.0) & np.isfinite(g_pp_c) & (g_pp_c >= 8.0)
+    if confirmed.any():
+        return float(t_set)
+    fwd_grid = np.arange(t_set, hi_confirm, SAMPLE_SECONDS)
+    if len(fwd_grid) >= 2:
+        g_tv_f = held(tv, fwd_grid, 15.0)
+        g_pp_f = held(pplat, fwd_grid, 15.0)
+        ok_f = np.isfinite(g_tv_f) & (g_tv_f >= 300.0) & np.isfinite(g_pp_f) & (g_pp_f >= 8.0)
+        if ok_f.any():
+            return float(fwd_grid[int(np.flatnonzero(ok_f)[0])])
+    return None
+
+
 def induction_ventilation_profile(
     tracks: dict[str, str],
     onset: float,
@@ -578,7 +948,7 @@ def induction_ventilation_profile(
     peep_meas = loaded["Primus/PEEP_MBAR"]
     rr = loaded["Primus/RR_CO2"]
 
-    # 1. Mechanical ventilation / ETT onset.
+    # 1. Mechanical ventilation / ETT onset (confirm SET_* packets with actual ventilation when TV/PPLAT exist).
     set_cands = [
         t_cand
         for t_cand in (
@@ -590,9 +960,12 @@ def induction_ventilation_profile(
     ett_s: float | None = None
     ett_source = "default"
     if set_cands:
-        ett_s = min(set_cands)
-        ett_source = "primus_set"
-    elif tv is not None and pplat is not None and hi_ett > onset + 90.0:
+        t_set = min(set_cands)
+        confirmed_t = confirm_vent_set_onset(t_set, onset + 60.0, hi_ett, tv, pplat)
+        if confirmed_t is not None:
+            ett_s = confirmed_t
+            ett_source = "primus_set"
+    if ett_s is None and tv is not None and pplat is not None and hi_ett > onset + 90.0:
         sample = np.arange(onset + 60.0, hi_ett, SAMPLE_SECONDS)
         if len(sample) >= 6:
             g_tv = held(tv, sample, 15.0)
@@ -722,25 +1095,49 @@ def prepare_anesthetic_replay(
     require_post_opstart_offset_s: float = 0.0,
     extra_end_s: float | None = None,
     allow_art_baseline: bool = False,
-    unwrap_zero_resets_only: bool = False,
 ) -> dict[str, Any]:
     """Build shared TIVA or sevoflurane inputs, grid, ventilation schedule, and events for VitalDB replays."""
     opstart, opend = float(case["opstart"]), float(case["opend"])
     if is_tiva:
+        raw_vol = load(tracks["Orchestra/PPF20_VOL"])
         rate, volume, remi, remi_name, start, end, onset, stop = delivery(
-            tracks, unwrap_zero_resets_only=unwrap_zero_resets_only, track_loader=load,
+            tracks,
+            horizon_end=min(opstart, opend),
+            track_loader=load,
         )
-        end_candidates = [opend, stop, end]
+        gases = {name: load(tracks[name]) for name in ("Primus/MAC", "Primus/FIN2O")}
+        valid_end = min(
+            series_gap_free_end((rate, volume, remi), start, end, 30.0),
+            gas_clean_end(gases, start, end),
+        )
+        end_candidates = [opend, stop, valid_end]
         if extra_end_s is not None:
             end_candidates.append(extra_end_s)
         full_end = min(end_candidates)
         if opstart - onset < 300.0 or full_end - (opstart + require_post_opstart_offset_s) < min_post_opstart_s:
             raise Excluded("insufficient induction or surgery duration")
-        baseline_map, baseline_hr = pre_induction(
-            tracks, onset, allow_art_baseline=allow_art_baseline, track_loader=load,
-        )
+        check_induction_volume_integrity(rate, raw_vol, volume, start, onset, min(opstart, full_end))
+        has_ftn = amount(case, "intraop_ftn") > 0
+        if has_ftn:
+            try:
+                baseline_map, baseline_hr, _base_timing, _pre_remi_ug = pre_anesthetic_baseline(
+                    tracks, onset - 120.0, remi, remi_name, allow_art_baseline=allow_art_baseline, track_loader=load,
+                )
+                ftn_base_source = "pre_fentanyl"
+            except Excluded:
+                baseline_map, baseline_hr, _base_timing, _pre_remi_ug = pre_anesthetic_baseline(
+                    tracks, onset, remi, remi_name, allow_art_baseline=allow_art_baseline, track_loader=load,
+                )
+                ftn_base_source = "post_assumed_fentanyl_fallback"
+        else:
+            baseline_map, baseline_hr, _base_timing, _pre_remi_ug = pre_anesthetic_baseline(
+                tracks, onset, remi, remi_name, allow_art_baseline=allow_art_baseline, track_loader=load,
+            )
+            ftn_base_source = "no_fentanyl"
         patient = patient_from_case(case, baseline_map=baseline_map, baseline_hr=baseline_hr)
-        grid = time_grid(max(start, onset - 60.0), full_end, dt)
+        remi_t0 = remifentanil_onset(remi, onset)
+        replay_start = max(start, min(onset - 60.0, remi_t0 - 5.0))
+        grid = time_grid(replay_start, full_end, dt)
         propofol_mg = delivered_volume(rate, grid) * 20.0
         measured = np.interp(grid[-1], *volume) - np.interp(grid[0], *volume)
         if abs(propofol_mg[-1] - propofol_mg[0] - 20.0 * measured) > 20.0 * max(0.5, 0.05 * measured):
@@ -762,6 +1159,15 @@ def prepare_anesthetic_replay(
         ]
     else:
         gases = {name: load(tracks[name]) for name in ("Primus/INSP_SEVO", "Primus/FIN2O")}
+        for des_name in ("Primus/INSP_DES", "Primus/EXP_DES"):
+            if des_name in tracks:
+                try:
+                    _dt_des, des_v = load(tracks[des_name])
+                    if np.max(des_v) > 0.5:
+                        raise Excluded("recorded desflurane exposure")
+                except Excluded as exc:
+                    if "desflurane" in str(exc):
+                        raise
         if np.max(gases["Primus/FIN2O"][1]) > 1:
             raise Excluded("nitrous oxide exposure")
         sevo_t, sevo_v = gases["Primus/INSP_SEVO"]
@@ -777,19 +1183,40 @@ def prepare_anesthetic_replay(
         if opstart - onset < 300.0 or full_end - (opstart + require_post_opstart_offset_s) < min_post_opstart_s:
             raise Excluded("insufficient induction or surgery duration")
         covered(gases["Primus/INSP_SEVO"], first_sevo, full_end, 30.0)
-        baseline_map, baseline_hr = pre_induction(
-            tracks, onset, allow_art_baseline=allow_art_baseline, track_loader=load,
-        )
-        patient = patient_from_case(case, baseline_map=baseline_map, baseline_hr=baseline_hr)
-        grid = time_grid(onset - 180.0, full_end, dt)
-        step_dt = np.diff(grid)
         remi_name = next((name for name in REMI_RATES if name in tracks), None)
+        remi = None
         if remi_name:
             remi = load(tracks[remi_name])
             if np.any((remi[1] < 0) | (remi[1] > 1500)):
                 raise Excluded("invalid remifentanil delivery")
-            remi_ml_h = np.nan_to_num(held(remi, grid[:-1], 60.0), nan=0.0)
-            remi_ug_s = remi_ml_h * REMI_UG_PER_ML[remi_name] / 3600.0
+            if remi[1][0] > 0.05:
+                raise Excluded("remifentanil delivery began before recording")
+        if amount(case, "intraop_ftn") <= 0 and (remi is None or float(np.max(remi[1])) <= 0.1):
+            raise Excluded("no recorded opioid administration")
+        has_ftn = amount(case, "intraop_ftn") > 0
+        if has_ftn:
+            try:
+                baseline_map, baseline_hr, _base_timing, _pre_remi_ug = pre_anesthetic_baseline(
+                    tracks, onset - 120.0, remi, remi_name, allow_art_baseline=allow_art_baseline, track_loader=load,
+                )
+                ftn_base_source = "pre_fentanyl"
+            except Excluded:
+                baseline_map, baseline_hr, _base_timing, _pre_remi_ug = pre_anesthetic_baseline(
+                    tracks, onset, remi, remi_name, allow_art_baseline=allow_art_baseline, track_loader=load,
+                )
+                ftn_base_source = "post_assumed_fentanyl_fallback"
+        else:
+            baseline_map, baseline_hr, _base_timing, _pre_remi_ug = pre_anesthetic_baseline(
+                tracks, onset, remi, remi_name, allow_art_baseline=allow_art_baseline, track_loader=load,
+            )
+            ftn_base_source = "no_fentanyl"
+        patient = patient_from_case(case, baseline_map=baseline_map, baseline_hr=baseline_hr)
+        remi_t0 = remifentanil_onset(remi, onset) if remi is not None else onset
+        grid = time_grid(min(onset - 180.0, remi_t0 - 5.0), full_end, dt)
+        step_dt = np.diff(grid)
+        if remi_name and remi is not None:
+            remi_ug = delivered_volume_zeropad(remi, grid) * REMI_UG_PER_ML[remi_name]
+            remi_ug_s = np.diff(remi_ug) / step_dt
         else:
             remi_ug_s = np.zeros(len(step_dt), dtype=float)
         inspired = np.nan_to_num(held(gases["Primus/INSP_SEVO"], grid, 30.0))
@@ -824,6 +1251,7 @@ def prepare_anesthetic_replay(
         "inspired": inspired,
         "vent_prof": vent_prof,
         "events": events,
+        "fentanyl_baseline_source": ftn_base_source,
     }
 
 
@@ -878,6 +1306,7 @@ def run_hemodynamic_replay(
     inspired_sevo: np.ndarray | None = None,
     vasopressor_ug_s: dict[str, np.ndarray] | None = None,
     extra_outputs: bool = False,
+    include_rap: bool = False,
     forced_air_warming: bool = True,
     bag_mask_time: float | None = None,
     ett_time: float | None = None,
@@ -888,10 +1317,19 @@ def run_hemodynamic_replay(
     """Drive the full AnaSim engine with recorded anesthetic delivery, fluids, blood loss, and surgery.
 
     Returns an array of shape ``(len(grid), 3)`` with columns ``[map, hr, et_sevo]``,
-    or ``(len(grid), 7)`` with ``[map, hr, et_sevo, co, sv, svr, temp_c]`` when
-    ``extra_outputs=True``.
+    ``(len(grid), 7)`` with ``[map, hr, et_sevo, co, sv, svr, temp_c]`` when
+    ``extra_outputs=True``, or ``(len(grid), 8)`` appending ``rap`` when both
+    ``extra_outputs=True`` and ``include_rap=True``.
     """
-    duration_h = max(1.0, (float(case["aneend"]) - float(case["anestart"])) / 3600.0)
+    anestart_val = float(case["anestart"])
+    aneend_val = float(case["aneend"])
+    opstart_opt = optional_float(case, "opstart")
+    opend_opt = optional_float(case, "opend")
+    span_start = min(anestart_val, opstart_opt) if opstart_opt is not None else anestart_val
+    span_end = max(aneend_val, opend_opt) if opend_opt is not None else aneend_val
+    duration_h = max(1.0, (span_end - span_start) / 3600.0)
+    cryst_opt = optional_float(case, "intraop_crystalloid")
+    maint_fluid_ml_hr = (1.0 * patient.weight) if cryst_opt is None else (cryst_opt / duration_h)
     engine = SimulationEngine(
         patient,
         SimulationConfig(
@@ -899,7 +1337,7 @@ def run_hemodynamic_replay(
             concomitant_opioids=True,
             patient_variability=patient_variability,
             rng_seed=rng_seed,
-            maintenance_fluid_ml_hr=amount(case, "intraop_crystalloid") / duration_h,
+            maintenance_fluid_ml_hr=maint_fluid_ml_hr,
         ),
     )
     engine.start()
@@ -946,17 +1384,25 @@ def run_hemodynamic_replay(
         sched_vt = sched_rr = sched_peep = None
 
     use_bag_grid = sched_bag_active is not None and len(sched_bag_active) == len(grid)
-    bagged, ventilated, next_colloid = False, False, onset
+    bagged, ventilated = False, False
+    next_colloid = max(onset, opstart_opt) if opstart_opt is not None else onset
     bag_key: tuple[bool, float, float] = (False, 0.0, 0.0)
     vent_key: tuple[float, float, float] | None = None
     next_vent_check = ett_s
-    ncols = 7 if extra_outputs else 3
+    ncols = (8 if include_rap else 7) if extra_outputs else 3
     out = np.empty((len(grid), ncols), dtype=float)
     if extra_outputs:
-        out[0] = (
-            engine.state.map, engine.state.hr, engine.state.et_sevo,
-            engine.state.co, engine.state.sv, engine.state.svr, engine.state.temp_c,
-        )
+        if include_rap:
+            out[0] = (
+                engine.state.map, engine.state.hr, engine.state.et_sevo,
+                engine.state.co, engine.state.sv, engine.state.svr, engine.state.temp_c,
+                engine.hemo.state.rap,
+            )
+        else:
+            out[0] = (
+                engine.state.map, engine.state.hr, engine.state.et_sevo,
+                engine.state.co, engine.state.sv, engine.state.svr, engine.state.temp_c,
+            )
     else:
         out[0] = engine.state.map, engine.state.hr, engine.state.et_sevo
     for i, dt in enumerate(np.diff(grid), start=1):
@@ -1025,10 +1471,17 @@ def run_hemodynamic_replay(
         if not advanced or engine.state.time + 1e-6 < target_time:
             raise Excluded("trajectory truncated at 12-hour simulation limit")
         if extra_outputs:
-            out[i] = (
-                engine.state.map, engine.state.hr, engine.state.et_sevo,
-                engine.state.co, engine.state.sv, engine.state.svr, engine.state.temp_c,
-            )
+            if include_rap:
+                out[i] = (
+                    engine.state.map, engine.state.hr, engine.state.et_sevo,
+                    engine.state.co, engine.state.sv, engine.state.svr, engine.state.temp_c,
+                    engine.hemo.state.rap,
+                )
+            else:
+                out[i] = (
+                    engine.state.map, engine.state.hr, engine.state.et_sevo,
+                    engine.state.co, engine.state.sv, engine.state.svr, engine.state.temp_c,
+                )
         else:
             out[i] = engine.state.map, engine.state.hr, engine.state.et_sevo
     return out
@@ -1190,18 +1643,23 @@ def fit(stats: np.ndarray):
 
     def _eval_rho(rho: float) -> tuple[float, np.ndarray, float]:
         a = rho / (1.0 + n * rho) if rho > 0.0 else np.zeros_like(n)
-        mean = np.zeros(periods, dtype=float)
+        mean = np.full(periods, np.nan, dtype=float)
         if c_pos.shape[1] == 1:
             p_idx = int(np.flatnonzero(pos)[0])
             col = c_pos[:, 0]
             denom = float(c_col[p_idx] - np.dot(a, col * col))
-            mean[p_idx] = (float(t_col[p_idx] - np.dot(a, col * t_row))) / denom if denom > 0.0 else 0.0
+            mean[p_idx] = (float(t_col[p_idx] - np.dot(a, col * t_row))) / denom if denom > 0.0 else np.nan
         elif c_pos.shape[1] > 1:
             mat = c_diag - (c_pos.T * a) @ c_pos
             rhs = t_col[pos] - (c_pos.T * a) @ t_row
             mean[pos] = np.linalg.solve(mat, rhs)
-        residual = t_row - count @ mean
-        residual_sq = total_sq - 2.0 * float(np.dot(mean, t_col)) + float(np.dot(mean * mean, c_col))
+        mean_pos = np.where(np.isfinite(mean[pos]), mean[pos], 0.0) if c_pos.shape[1] > 0 else np.empty(0, dtype=float)
+        residual = t_row - (c_pos @ mean_pos if c_pos.shape[1] > 0 else 0.0)
+        residual_sq = (
+            total_sq
+            - 2.0 * float(np.dot(mean_pos, t_col[pos]))
+            + float(np.dot(mean_pos * mean_pos, c_col[pos]))
+        )
         q_num = max(1e-30, residual_sq - float(np.dot(a, residual * residual)))
         within = q_num / max(1.0, n_obs)
         nll = 0.5 * (n_obs * math.log(within) + float(np.sum(np.log1p(n * rho))) + n_obs)
@@ -1230,8 +1688,14 @@ def estimate(rows, rule, by_period, rng):
         stats = stats.sum(axis=1, keepdims=True)
     means, between, within = fit(stats)
     boot = np.array([fit(stats[rng.integers(0, len(stats), len(stats))])[0] for _ in range(BOOTSTRAP)])
-    low, high = np.percentile(boot, [2.5, 97.5], axis=0)
-    return [(m, lo, hi) for m, lo, hi in zip(means, low, high, strict=True)], between, within, int(stats[..., 0].sum())
+    low = np.full(boot.shape[1], np.nan, dtype=float)
+    high = np.full(boot.shape[1], np.nan, dtype=float)
+    for col in range(boot.shape[1]):
+        valid = boot[:, col]
+        valid = valid[np.isfinite(valid)]
+        if len(valid):
+            low[col], high[col] = np.percentile(valid, [2.5, 97.5])
+    return [(float(m), float(lo), float(hi)) for m, lo, hi in zip(means, low, high, strict=True)], between, within, int(stats[..., 0].sum())
 
 
 def _hemo_stratum(row: dict[str, Any]) -> tuple[bool, bool, int]:
@@ -1374,7 +1838,7 @@ def mean_ci(values, rng, *, n_boot: int = BOOTSTRAP, digits: int = 1, include_n:
     arr = np.asarray(values, dtype=float)
     triple = _stats_mean_ci(arr, n_boot=n_boot, rng=rng)
     text = _fmt_mean_ci(triple, digits=digits)
-    return f"{text}, n={len(arr)}" if include_n else text
+    return f"{text}, n={int(np.sum(np.isfinite(arr)))}" if include_n else text
 
 
 def format_vent_note(rows: Sequence[dict[str, Any]], *, fallback_intubation_s: float) -> str:
@@ -1647,6 +2111,10 @@ def run_hemo_cli(
     evaluate_fn: Callable[[Any, float], dict[str, Any]],
     report_fn: Callable[[dict[str, Any], dict[str, Any]], str],
     default_output: Path,
+    extra_pool_fn: Callable[
+        [list[tuple[dict[str, str], dict[str, str]]], Path],
+        list[tuple[dict[str, str], dict[str, str]]],
+    ] | None = None,
 ) -> None:
     """Shared CLI entrypoint for VitalDB hemodynamic replay scripts."""
     parser = argparse.ArgumentParser(description=description)
@@ -1677,11 +2145,25 @@ def run_hemo_cli(
         else:
             allowed_ids = {int(x) for x in raw_ids}
 
-    pool = [
+    full_primary_pool = domain_cases(
+        required_tracks, open_supine_only=False, eligible_fn=eligible_fn, cache=args.cache,
+    )
+    extra_pool: list[tuple[dict[str, str], dict[str, str]]] = (
+        extra_pool_fn(full_primary_pool, args.cache)
+        if (extra_pool_fn is not None and not args.induction_only)
+        else []
+    )
+    primary_pool = [
         (case, trk)
-        for case, trk in domain_cases(required_tracks, open_supine_only=False, cache=args.cache)
-        if eligible_fn(case, trk) and (allowed_ids is None or int(case["caseid"]) in allowed_ids)
+        for case, trk in full_primary_pool
+        if allowed_ids is None or int(case["caseid"]) in allowed_ids
     ]
+    filtered_extra = [
+        (case, trk)
+        for case, trk in extra_pool
+        if allowed_ids is None or int(case["caseid"]) in allowed_ids
+    ]
+    pool = primary_pool + filtered_extra
     results = run_hemo_pool(
         evaluate_fn, pool, args.dt, args.workers, override, args.cache,
         induction_only=args.induction_only,
@@ -1690,11 +2172,13 @@ def run_hemo_cli(
     rows = [r for r in results if "exclusion" not in r]
     exclusions = [r for r in results if "exclusion" in r]
     data: dict[str, Any] = dict(
-        eligible=len(pool),
+        eligible=len(primary_pool),
         rows=rows,
         exclusions=exclusions,
         cv_stability=cv_hemodynamic_stability(rows, n_folds=args.folds, seed=args.seed),
     )
+    if extra_pool_fn is not None:
+        data["eligible_no_bis_maint"] = len(filtered_extra)
     if grid_spec:
         retained_ids = {r["caseid"] for r in rows}
         retained_pool = [item for item in pool if int(item[0]["caseid"]) in retained_ids]
@@ -1720,6 +2204,30 @@ def run_hemo_cli(
     )
     args.output.mkdir(parents=True, exist_ok=True)
     stem = args.output / stem_name
-    stem.with_suffix(".json").write_text(json.dumps(dict(settings=settings, **data), indent=2, allow_nan=False) + "\n")
+    write_json_atomic(stem.with_suffix(".json"), dict(settings=settings, **data))
     stem.with_suffix(".md").write_text(report_fn(data, settings))
     print(f"Report: {stem.with_suffix('.md')}", flush=True)
+
+
+def tiva_eligible(case: dict[str, Any], tracks: dict[str, str]) -> bool:
+    """Domain TIVA cases with propofol/remifentanil pumps, BIS/gas tracks, and no adjunct boluses."""
+    return (
+        all(name in tracks for name in TIVA_TRACKS)
+        and any(name in tracks for name in REMI_RATES)
+        and all(amount(case, key) == 0 for key in ("intraop_ppf", "intraop_mdz", "intraop_ftn"))
+        and not any(f"Orchestra/{drug}_RATE" in tracks for drug in ("DEX2", "DEX4"))
+    )
+
+
+def replay_propofol(patient: Patient, grid: np.ndarray, volume: np.ndarray) -> np.ndarray:
+    """Replay PPF20 (20 mg/mL; PK input mg/s, Ce mcg/mL) and return smoothed BIS."""
+    pk = PropofolPKEleveld(patient, concomitant_opioids=True)
+    bis = BISModel(patient)
+    predicted = np.empty(len(grid))
+    smooth = predicted[0] = bis.baseline
+    for i, dt in enumerate(np.diff(grid), start=1):
+        pk.step(float(dt), float((volume[i] - volume[i - 1]) * 20.0 / dt))
+        target = bis.step(float(dt), pk.state.ce)
+        smooth += -math.expm1(-dt / BIS_DISPLAY_TAU_S) * (target - smooth)
+        predicted[i] = smooth
+    return predicted

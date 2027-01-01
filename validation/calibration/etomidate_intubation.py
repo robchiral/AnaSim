@@ -30,6 +30,7 @@ from anasim.physiology import disturbances  # noqa: E402
 from validation.calibration.literature_runner import minto_ce_tci_rates  # noqa: E402
 from validation.calibration.vitaldb_intubation_fit import build_pulse  # noqa: E402
 from validation.comparison.adapters import PatientSpec  # noqa: E402
+from validation.stats import sanitize_json  # noqa: E402
 from validation.vitaldb.vitaldb_replay import (  # noqa: E402
     INTUBATION_PROFILE,
     hemo_override_context,
@@ -66,9 +67,6 @@ def _run_ebert_1992(pulse_override: dict[str, Any] | None) -> dict[str, Any]:
     """Ebert 1992 etomidate arm (n=5 intubated, healthy men age 41, 79 kg, 176 cm, opioid-free)."""
     spec = PatientSpec(age=41.0, height_cm=176.0, weight_kg=79.0, sex="male", baseline_map=93.1, baseline_hr=62.1)
     eng = _make_engine(spec, concomitant_opioids=False)
-    eng.give_fluid(790.0)
-    for _ in range(600):
-        step_headless(eng, 1.0)
     awake_map = float(eng.state.map)
 
     # Etomidate 0.3 mg/kg bolus over 15 s + 15 mcg/kg/min maintenance infusion; intubate at 8 min.
@@ -113,9 +111,6 @@ def _run_moller_petrun_2013(pulse_override: dict[str, Any] | None) -> dict[str, 
     """Möller Petrun and Kamenik 2013 etomidate arm (n=23 ASA III, med 68 yr, fent 3 mcg/kg + etom 0.15 mg/kg + sevo 1%)."""
     spec = PatientSpec(age=68.0, height_cm=170.4, weight_kg=75.6, sex="male", baseline_map=98.0, baseline_hr=68.0)
     eng = _make_engine(spec, concomitant_opioids=True)
-    eng.give_fluid(756.0)
-    for _ in range(600):
-        step_headless(eng, 1.0)
     awake_map = float(eng.state.map)
 
     # Oral midazolam premed (0.1 mg/kg PO, modeled as 1.5 mg IV pre-induction) + fentanyl 3 mcg/kg at t=60 s +
@@ -216,9 +211,6 @@ def _run_hao_2025(pulse_override: dict[str, Any] | None) -> dict[str, Any]:
     """Hao 2025 (n=25, age 70.2, continuous A-line, 0% rescue, remi Ce 6.58 + split etom 0.15+0.15 + sevo 1.5%)."""
     spec = PatientSpec(age=70.2, height_cm=163.8, weight_kg=64.9, sex="male", baseline_map=105.6, baseline_hr=73.6)
     eng = _make_engine(spec, concomitant_opioids=True)
-    eng.give_fluid(325.0)
-    for _ in range(300):
-        step_headless(eng, 1.0)
     awake_map = float(eng.state.map)
     u_r = minto_ce_tci_rates(spec, [(0, 6.58), (300, 3.0)], 480)
 
@@ -317,12 +309,14 @@ def _run_stockham_1988(pulse_override: dict[str, Any] | None) -> list[dict[str, 
         ("fent_250", 250.0, 135.0, 82.0, 17.0, 25.0, 25.0),
         ("fent_500", 500.0, 132.0, 84.0, 8.0, 20.0, 10.0),
     )
+    from validation.calibration.literature_runner import _baseline_map_for_sbp
+
     rows = []
     for label, fent_mcg, base_sbp, base_hr, obs_1m_dsbp, obs_max_dsbp, obs_1m_dhr in arms:
-        # Target baseline MAP from awake SBP (age 51 -> typical MAP/SBP ~0.71)
+        bmap = _baseline_map_for_sbp(51.0, 168.0, 68.0, "male", base_sbp, base_hr)
         spec = PatientSpec(
             age=51.0, height_cm=168.0, weight_kg=68.0, sex="male",
-            baseline_map=round(base_sbp * 0.71, 1), baseline_hr=base_hr,
+            baseline_map=bmap, baseline_hr=base_hr,
         )
         eng = _make_engine(spec, concomitant_opioids=fent_mcg > 0.0)
         if fent_mcg > 0.0:
@@ -454,7 +448,13 @@ def main() -> None:
     args = ap.parse_args()
     hemo = json.loads(args.hemo) if args.hemo else None
     pulse = json.loads(args.pulse) if args.pulse else None
-    print(json.dumps(evaluate_etomidate_intubation(hemo_overrides=hemo, pulse_override=pulse), indent=2))
+    print(
+        json.dumps(
+            sanitize_json(evaluate_etomidate_intubation(hemo_overrides=hemo, pulse_override=pulse)),
+            indent=2,
+            allow_nan=False,
+        )
+    )
 
 
 if __name__ == "__main__":

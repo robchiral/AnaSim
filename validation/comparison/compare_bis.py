@@ -2,14 +2,13 @@
 
 Evaluates AnaSim (Eleveld 2018 + 2 s display filter), PAS 2.0 (Eleveld PK/PD and Eleveld PK +
 Bouillon BIS), and AReS (Surface & No-interaction: as shipped at t_s=5 s with Eleveld PK/PD, and
-as exact 1-s continuous lsim diagnostic with Eleveld propofol and Minto remifentanil PK) on the exact
-VitalDB TIVA cohort from ``validation/vitaldb/vitaldb_anesthetics.py``.
+as exact 1-s continuous lsim diagnostic with Eleveld propofol and Eleveld remifentanil PK) on
+eligible VitalDB TIVA cases.
 """
 
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
@@ -33,13 +32,7 @@ from validation.comparison.adapters import (  # noqa: E402
     replay_bis_pas,
     varvel_case_metrics,
 )
-from validation.vitaldb.vitaldb_anesthetics import (  # noqa: E402
-    PHASE_MIN_SECONDS,
-    SAMPLE_SECONDS,
-    SQI_MIN,
-    TIVA_TRACKS,
-    tiva_eligible,
-)
+from validation.stats import write_json_atomic  # noqa: E402
 from validation.vitaldb.vitaldb_data import (  # noqa: E402
     CACHE,
     DEFAULT_WORKERS,
@@ -53,7 +46,14 @@ from validation.vitaldb.vitaldb_data import (  # noqa: E402
     optional_float,
     time_grid,
 )
-from validation.vitaldb.vitaldb_replay import delivery  # noqa: E402
+from validation.vitaldb.vitaldb_replay import (  # noqa: E402
+    PHASE_MIN_SECONDS,
+    SAMPLE_SECONDS,
+    SQI_MIN,
+    TIVA_TRACKS,
+    delivery,
+    tiva_eligible,
+)
 
 MODEL_SPECS: list[tuple[str, str]] = [
     ("anasim", "AnaSim (Eleveld + 2 s filter)"),
@@ -150,10 +150,10 @@ def _evaluate_case(candidate: tuple[dict[str, Any], dict[str, str]]) -> dict[str
                 spec, 1.0, u_prop, u_remi, interaction_name="NO_INTERACTION", remi_model_name="ELEVELD", opiates=True, mode="as_shipped"
             ),
             "ares_exact_surface": replay_bis_ares(
-                spec, 1.0, u_prop, u_remi, interaction_name="SURFACE", remi_model_name="MINTO", opiates=True, mode="exact_1s"
+                spec, 1.0, u_prop, u_remi, interaction_name="SURFACE", remi_model_name="ELEVELD", opiates=True, mode="exact_1s"
             ),
             "ares_exact_nointer": replay_bis_ares(
-                spec, 1.0, u_prop, u_remi, interaction_name="NO_INTERACTION", remi_model_name="MINTO", opiates=True, mode="exact_1s"
+                spec, 1.0, u_prop, u_remi, interaction_name="NO_INTERACTION", remi_model_name="ELEVELD", opiates=True, mode="exact_1s"
             ),
             "const_40": np.full(len(grid), 40.0, dtype=float),
         }
@@ -192,6 +192,7 @@ def _render_report(rows: list[dict[str, Any]], exclusions: Counter[str], eligibl
         "generated": date,
         "eligible": eligible_count,
         "retained": len(rows),
+        "caseids": [int(r["caseid"]) for r in rows],
         "exclusions": dict(exclusions),
         "phases": {},
         "age_subgroups": {},
@@ -200,7 +201,7 @@ def _render_report(rows: list[dict[str, Any]], exclusions: Counter[str], eligibl
     lines = [
         "# Head-to-head BIS comparison: AnaSim vs PAS 2.0 vs AReS (VitalDB TIVA)",
         "",
-        f"Generated {date}. Uncalibrated BIS PK/PD comparison across eligible VitalDB TIVA cases with SQI >= 90 and pump rate within 5% or 0.5 mL of unwrapped volume; screened {eligible_count}, retained **n={len(rows)}**. Errors are predicted minus measured BIS, and Varvel `PE = 100 * (measured - predicted) / predicted` uses 1,000-resample patient bootstrap 95% CIs. AReS is shown as released at `t_s = 5 s` and in exact 1-s diagnostic mode with Minto remifentanil PK; see README.",
+        f"Generated {date}. Uncalibrated BIS PK/PD comparison across eligible VitalDB TIVA cases with SQI >= 90 and pump rate within 5% or 0.5 mL of unwrapped volume; screened {eligible_count}, retained **n={len(rows)}**. Errors are predicted minus measured BIS, and Varvel `PE = 100 * (measured - predicted) / predicted` uses 1,000-resample patient bootstrap 95% CIs. AReS is shown as released at `t_s = 5 s` and in exact 1-s diagnostic mode with Eleveld remifentanil PK; see README.",
         "",
         "## All-phase performance (n=" + str(len(rows)) + ")",
         "",
@@ -282,11 +283,9 @@ def main() -> None:
     parser.add_argument("--output", type=Path, default=RESULTS_DIR)
     args = parser.parse_args()
 
-    candidates = [
-        (case, tracks)
-        for case, tracks in domain_cases(TIVA_TRACKS, open_supine_only=False, cache=CACHE)
-        if tiva_eligible(case, tracks)
-    ]
+    candidates = list(
+        domain_cases(TIVA_TRACKS, open_supine_only=False, cache=CACHE, eligible_fn=tiva_eligible)
+    )
     rows: list[dict[str, Any]] = []
     exclusions: Counter[str] = Counter()
 
@@ -302,7 +301,7 @@ def main() -> None:
     args.output.mkdir(parents=True, exist_ok=True)
     md, summary = _render_report(rows, exclusions, len(candidates))
     (args.output / "compare_bis.md").write_text(md, encoding="utf-8")
-    (args.output / "compare_bis.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    write_json_atomic(args.output / "compare_bis.json", summary)
     print(md)
 
 

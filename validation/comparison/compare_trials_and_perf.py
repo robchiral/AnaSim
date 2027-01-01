@@ -48,7 +48,7 @@ from validation.comparison.adapters import (  # noqa: E402
     replay_hemo_ares,
     replay_hemo_pas,
 )
-from validation.stats import sanitize_json, utc_date  # noqa: E402
+from validation.stats import sanitize_json, utc_date, write_json_atomic  # noqa: E402
 
 MODEL_ORDER = (
     "AnaSim (default)",
@@ -72,39 +72,44 @@ DISPLAY_LABELS = {
 def _run_six_simulators_arm(task: tuple[TivaArmSpec, dict[str, Any]]) -> dict[str, Any]:
     """Run one TivaArmSpec across all six simulator configurations using identical schedules and operators."""
     arm, noise = task
+    is_map_arm = arm.metric_channel.lower() == "map"
     sim_traces: dict[str, dict[str, np.ndarray]] = {}
 
     sim_traces["AnaSim (default)"] = _replay_tiva_anasim_arm(arm, hemo_overrides=None)
     sim_traces["AnaSim (Su 2023)"] = _replay_tiva_anasim_arm(arm, hemo_overrides=SU_2023_HEMO_OVERRIDES)
 
-    def _run_pas(hemo_model: str, use_dist: bool) -> dict[str, np.ndarray]:
-        return replay_hemo_pas(
-            arm.spec,
-            arm.u_prop,
-            arm.u_remi,
-            hemo_model=hemo_model,
-            opiate=arm.concomitant_opioids,
-            dist_profile="VitalDB" if (use_dist and arm.intub_s is not None) else None,
-            intub_s=arm.intub_s if use_dist else None,
-        )
+    if is_map_arm:
+        def _run_pas(hemo_model: str, use_dist: bool) -> dict[str, np.ndarray]:
+            return replay_hemo_pas(
+                arm.spec,
+                arm.u_prop,
+                arm.u_remi,
+                hemo_model=hemo_model,
+                opiate=arm.concomitant_opioids,
+                dist_profile="VitalDB" if (use_dist and arm.intub_s is not None) else None,
+                intub_s=arm.intub_s if use_dist else None,
+            )
 
-    def _run_ares(mode: str) -> dict[str, np.ndarray]:
-        return replay_hemo_ares(
-            arm.spec,
-            arm.u_prop,
-            arm.u_remi,
-            opiates=arm.concomitant_opioids,
-            intub_s=arm.intub_s,
-            mode=mode,
-        )
+        def _run_ares(mode: str) -> dict[str, np.ndarray]:
+            return replay_hemo_ares(
+                arm.spec,
+                arm.u_prop,
+                arm.u_remi,
+                opiates=arm.concomitant_opioids,
+                intub_s=arm.intub_s,
+                mode=mode,
+            )
 
-    sim_traces["PAS (Su)"] = _run_pas("Su", use_dist=False)
-    sim_traces["PAS (VitalDB)"] = _run_pas("VitalDB", use_dist=True)
-    sim_traces["AReS (shipped)"] = _run_ares("as_shipped")
-    sim_traces["AReS (corrected)"] = _run_ares("corrected")
+        sim_traces["PAS (Su)"] = _run_pas("Su", use_dist=False)
+        sim_traces["PAS (VitalDB)"] = _run_pas("VitalDB", use_dist=True)
+        sim_traces["AReS (shipped)"] = _run_ares("as_shipped")
+        sim_traces["AReS (corrected)"] = _run_ares("corrected")
 
-    results: dict[str, dict[str, float]] = {}
+    results: dict[str, dict[str, float] | None] = {}
     for model_name in MODEL_ORDER:
+        if not is_map_arm and not model_name.startswith("AnaSim"):
+            results[model_name] = None
+            continue
         res = sim_traces[model_name]
         scored = score_tiva_trace(arm, res, noise)
         scored["z_tau3"] = compute_z(scored["model_pct"], arm.observed_pct, arm.se_pct, TAU_PRIMARY)
@@ -289,10 +294,18 @@ def _render_report(
     n_map_arms = len(map_trials)
     n_sevo_studies = len(dict.fromkeys(st["study"] for st in sevo_trials))
     n_sevo_arms = len(sevo_trials)
+    noise_path = REPO_ROOT / "validation" / "calibration" / "results" / "vitaldb_bp_noise.json"
+    cuff_sd_val = 6.36
+    if noise_path.exists():
+        cuff_sd_val = float(
+            json.loads(noise_path.read_text(encoding="utf-8"))
+            .get("recommended_fixed_operators", {})
+            .get("morley_cuff_reading_sd_mmhg", cuff_sd_val)
+        )
     lines = [
         "# Head-to-head published clinical studies and performance benchmark",
         "",
-        f"Generated {date}. These {n_tiva_studies} TIVA studies ({n_tiva_arms} arms) and {n_sevo_studies} N₂O-free sevoflurane studies ({n_sevo_arms} endpoints) served as calibration constraints for AnaSim (calibrated). All endpoints are expressed as percentage change from baseline with protocol-matched airway, PEEP, fluid preload, TCI models, and empirical VitalDB measurement-noise operators (cuff within-patient SD 6.02 mmHg for Morley 2010; detrended 90-s VitalDB `ART_SBP` residuals for Sjøen 2023, 2024, and 2026 nadirs). Discrepancy-adjusted standardized errors use `z = (predicted - measured) / sqrt(SE^2 + tau^2)` at `tau = 3` percentage points, with equal study weight `w_i = 1 / k` across `k` arms per study. PAS 2.0 and AReS output MAP only and are omitted from SAP-only arms.",
+        f"Generated {date}. These {n_tiva_studies} TIVA studies ({n_tiva_arms} arms) and {n_sevo_studies} N₂O-free sevoflurane studies ({n_sevo_arms} endpoints) served as calibration constraints for AnaSim (calibrated). All endpoints are expressed as percentage change from baseline with protocol-matched airway, PEEP, fluid preload, TCI models, and empirical VitalDB measurement-noise operators (cuff within-patient SD {cuff_sd_val:.2f} mmHg for Morley 2010; detrended 90-s VitalDB `ART_SBP` residuals for Sjøen 2023, 2024, and 2026 nadirs). Discrepancy-adjusted standardized errors use `z = (predicted - measured) / sqrt(SE^2 + tau^2)` at `tau = 3` percentage points, with equal study weight `w_i = 1 / k` across `k` arms per study. PAS 2.0 and AReS output MAP only and are omitted from SAP-only arms.",
         "",
         f"## 1. Published TIVA clinical studies ({n_tiva_studies} studies, {n_tiva_arms} arms)",
         "",
@@ -303,11 +316,11 @@ def _render_report(
         cells = []
         for m in MODEL_ORDER:
             r = tr["results"][m]
-            v = r["model_pct"]
-            z3 = r["z_tau3"]
-            if tr["metric_channel"] == "sbp" and not m.startswith("AnaSim"):
+            if r is None or (tr["metric_channel"].lower() != "map" and not m.startswith("AnaSim")):
                 cells.append("—")
             else:
+                v = r["model_pct"]
+                z3 = r["z_tau3"]
                 cells.append(f"{v:+.1f}% (z={z3:+.2f})")
         lines.append(
             f"| {tr['name']} | {tr['n']} ({tr['weight']:.2f}) | {tr['observed']} | " + " | ".join(cells) + " |"
@@ -347,7 +360,9 @@ def _render_report(
         "",
         f"## 2. Published N₂O-free sevoflurane studies ({n_sevo_studies} studies, {n_sevo_arms} steady-state endpoints)",
         "",
-        "| Study | n (w) | Reported | AnaSim (calibrated) | AnaSim (Su) |",
+        "Note: Su 2023 models propofol and remifentanil only and has no volatile anesthetic submodel. In this section, `AnaSim (Su background)` (JSON key `AnaSim (Su 2023)`) pairs AnaSim's sevoflurane PD with the uncalibrated Su 2023 baroreflex and propofol/remifentanil hemodynamic background.",
+        "",
+        "| Study | n (w) | Reported | AnaSim (calibrated) | AnaSim (Su background) |",
         "|---|---:|---|---|---|",
     ]
     for st in sevo_trials:
@@ -364,10 +379,14 @@ def _render_report(
         "| Simulator | J_sevo_lit (tau=3) | Per study | Cluster-wt / cluster | tau_hat (%) | Bias (%) | \\|z\\|<=2 | \\|z\\|<=3 | max \\|z\\| |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
+    sevo_labels = {
+        "AnaSim (default)": DISPLAY_LABELS["AnaSim (default)"],
+        "AnaSim (Su 2023)": "AnaSim (Su background)",
+    }
     for m in ("AnaSim (default)", "AnaSim (Su 2023)"):
         s = sevo_summaries[m]
         lines.append(
-            f"| {DISPLAY_LABELS[m]} | {s['J_lit']:.2f} | {s['J_lit_per_study']:.2f} | {s['J_lit_cluster_per_cluster']:.2f} | "
+            f"| {sevo_labels[m]} | {s['J_lit']:.2f} | {s['J_lit_per_study']:.2f} | {s['J_lit_cluster_per_cluster']:.2f} | "
             f"{s['tau_hat_mom']:.2f} | {s['weighted_mean_bias_pct']:+.2f} | "
             f"{s['n_abs_z_le_2']}/{s['n_arms']} | {s['n_abs_z_le_3']}/{s['n_arms']} | {s['max_abs_z']:.2f} |"
         )
@@ -410,7 +429,7 @@ def main() -> None:
     args.output.mkdir(parents=True, exist_ok=True)
     md, payload = _render_report(trials, tiva_summaries, tiva_map_summaries, sevo_trials, sevo_summaries, perf_rows)
     (args.output / "compare_trials_and_perf.md").write_text(md, encoding="utf-8")
-    (args.output / "compare_trials_and_perf.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    write_json_atomic(args.output / "compare_trials_and_perf.json", payload)
     print(md)
 
 

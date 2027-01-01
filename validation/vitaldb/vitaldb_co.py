@@ -27,6 +27,7 @@ REPO_ROOT = ROOT.parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from validation.stats import write_json_atomic  # noqa: E402
 from validation.vitaldb import vitaldb_data  # noqa: E402
 from validation.vitaldb.vitaldb_data import (  # noqa: E402
     CACHE,
@@ -70,7 +71,7 @@ def eligible(case: dict[str, str], tracks: dict[str, str]) -> bool:
         return False
     if not is_base_hemo_case(case, tracks):
         return False
-    return is_tiva_anesthetic(case, tracks) or is_sevo_anesthetic(case, tracks, require_exp_sevo=True)
+    return is_tiva_anesthetic(case, tracks) or is_sevo_anesthetic(case, tracks)
 
 
 def _window_co_medians(
@@ -91,21 +92,45 @@ def _window_co_medians(
     sample = np.arange(t0, t1, SAMPLE_SECONDS)
     if len(sample) < int(min_seconds / SAMPLE_SECONDS):
         return None
-    p_track = "Solar8000/ART_MBP" if "Solar8000/ART_MBP" in tracks else "Solar8000/NIBP_MBP"
-    obs_map = held(load(tracks[p_track]), sample, 30.0)
     obs_hr = held(load(tracks["Solar8000/HR"]), sample, 30.0)
     obs_co = held(load(tracks[co_name]), sample, 30.0)
     obs_sv = held(load(tracks[sv_name]), sample, 30.0)
-    valid = (
-        np.isfinite(obs_map) & (obs_map > 30) & (obs_map < 160)
-        & np.isfinite(obs_hr) & (obs_hr > 30) & (obs_hr < 160)
+    base_valid = (
+        np.isfinite(obs_hr) & (obs_hr > 30) & (obs_hr < 160)
         & np.isfinite(obs_co) & (obs_co > 1.2) & (obs_co < 15.0)
         & np.isfinite(obs_sv) & (obs_sv > 15.0) & (obs_sv < 180.0)
     )
-    if valid.sum() * SAMPLE_SECONDS < min_seconds:
-        return None
+    obs_map: np.ndarray | None = None
+    valid: np.ndarray | None = None
+    if "Solar8000/ART_MBP" in tracks:
+        try:
+            art_map = held(load(tracks["Solar8000/ART_MBP"]), sample, 30.0)
+            art_valid = base_valid & np.isfinite(art_map) & (art_map > 30) & (art_map < 160)
+            if "Solar8000/ART_SBP" in tracks and "Solar8000/ART_DBP" in tracks:
+                try:
+                    art_sbp = held(load(tracks["Solar8000/ART_SBP"]), sample, 30.0)
+                    art_dbp = held(load(tracks["Solar8000/ART_DBP"]), sample, 30.0)
+                    has_pp = np.isfinite(art_sbp) & np.isfinite(art_dbp)
+                    art_valid &= (~has_pp) | ((art_sbp - art_dbp) >= 12.0)
+                except Excluded:
+                    pass
+            if art_valid.sum() * SAMPLE_SECONDS >= min_seconds:
+                obs_map = art_map
+                valid = art_valid
+        except Excluded:
+            pass
+    if obs_map is None or valid is None:
+        try:
+            nibp_map = held(load(tracks["Solar8000/NIBP_MBP"]), sample, 30.0)
+        except Excluded:
+            return None
+        nibp_valid = base_valid & np.isfinite(nibp_map) & (nibp_map > 30) & (nibp_map < 160)
+        if nibp_valid.sum() * SAMPLE_SECONDS < min_seconds:
+            return None
+        obs_map = nibp_map
+        valid = nibp_valid
     ts = sample[valid]
-    # Derived SVR (Wood units, MAP/CO) avoids missing CVP offsets on Vigileo tracks.
+    # Derived MAP/CO (Wood units) avoids missing CVP offsets on Vigileo tracks.
     obs_svr_w = obs_map[valid] / obs_co[valid]
     mod_map = np.interp(ts, grid, predicted[:, 0])
     mod_hr = np.interp(ts, grid, predicted[:, 1])
@@ -120,13 +145,22 @@ def _window_co_medians(
         "svr_wood": {"observed": float(np.median(obs_svr_w)), "predicted": float(np.median(mod_svr_w))},
     }
     if svr_name is not None:
-        obs_svr_dyn = held(load(tracks[svr_name]), ts, 30.0)
-        v_svr = np.isfinite(obs_svr_dyn) & (obs_svr_dyn > 250) & (obs_svr_dyn < 4000)
-        if v_svr.sum() * SAMPLE_SECONDS >= min_seconds:
-            out["ev1000_svr_dyn"] = {
-                "observed": float(np.median(obs_svr_dyn[v_svr])),
-                "predicted": float(np.median(np.interp(ts[v_svr], grid, predicted[:, 5]) * 80.0)),
-            }
+        try:
+            obs_svr_dyn = held(load(tracks[svr_name]), ts, 30.0)
+        except Excluded:
+            obs_svr_dyn = None
+        if obs_svr_dyn is not None:
+            v_svr = np.isfinite(obs_svr_dyn) & (obs_svr_dyn > 250) & (obs_svr_dyn < 4000)
+            if v_svr.sum() * SAMPLE_SECONDS >= min_seconds:
+                ts_svr = ts[v_svr]
+                m_map = np.interp(ts_svr, grid, predicted[:, 0])
+                m_co = np.interp(ts_svr, grid, predicted[:, 3])
+                m_rap = np.interp(ts_svr, grid, predicted[:, 7])
+                mod_svr_dyn = (m_map - m_rap) / np.maximum(m_co, 0.2) * 80.0
+                out["ev1000_svr_dyn"] = {
+                    "observed": float(np.median(obs_svr_dyn[v_svr])),
+                    "predicted": float(np.median(mod_svr_dyn)),
+                }
     return out
 
 
@@ -168,7 +202,7 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str]], dt: float) -> dic
         predicted = run_hemodynamic_replay(
             case, patient, grid, onset=onset, events=setup["events"],
             propofol_mg_s=setup["propofol_mg_s"], remi_ug_s=setup["remi_ug_s"],
-            inspired_sevo=setup["inspired"], extra_outputs=True,
+            inspired_sevo=setup["inspired"], extra_outputs=True, include_rap=True,
             vent_schedule=vent_prof,
         )
         pre_inc = _window_co_medians(
@@ -215,7 +249,7 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
     if paired:
         lines += [
             "## Pre-incision to surgery mean relative changes (without vasoactive drugs, paired)", "",
-            "| Subgroup | n | dMAP meas / pred (%) | dHR meas / pred (%) | dCO meas / pred (%) | dSV meas / pred (%) | dSVR meas / pred (%) |",
+            "| Subgroup | n | dMAP meas / pred (%) | dHR meas / pred (%) | dCO meas / pred (%) | dSV meas / pred (%) | d(MAP/CO) meas / pred (%) |",
             "|---|---:|---|---|---|---|---|",
         ]
         groups = [
@@ -239,7 +273,7 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
         open_tiva = [r for r in paired if r["modality"] == "TIVA" and r["procedure"] == "Open, supine"]
         if len(open_tiva) >= 5:
             lines += [""]
-            for key, unit_label in (("map", "MAP"), ("co", "CO"), ("sv", "SV"), ("svr_wood", "SVR (MAP/CO)")):
+            for key, unit_label in (("map", "MAP"), ("co", "CO"), ("sv", "SV"), ("svr_wood", "MAP/CO")):
                 err = [
                     _pct(r["surgery"][key]["predicted"], r["before_incision"][key]["predicted"])
                     - _pct(r["surgery"][key]["observed"], r["before_incision"][key]["observed"])
@@ -283,7 +317,7 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
         mod_svr = [r["surgery"]["ev1000_svr_dyn"]["predicted"] for r in ev_svr]
         lines += [
             "",
-            f"EV1000 direct SVR during surgery (without vasoactive drugs, n={len(ev_svr)}): median measured "
+            f"EV1000 direct SVR during surgery (without vasoactive drugs, n={len(ev_svr)}, predicted as (MAP - RAP)/CO * 80): median measured "
             f"{np.median(rec_svr):.0f} vs predicted {np.median(mod_svr):.0f} dyn*s/cm^5.",
         ]
 
@@ -303,11 +337,7 @@ def main() -> None:
     vitaldb_data.CACHE = args.cache
     override = json.loads(args.override)
 
-    pool = [
-        (case, trk)
-        for case, trk in domain_cases([], open_supine_only=False, cache=args.cache)
-        if eligible(case, trk)
-    ]
+    pool = domain_cases([], open_supine_only=False, eligible_fn=eligible, cache=args.cache)
     results = run_hemo_pool(evaluate, pool, args.dt, args.workers, override, args.cache)
     rows = [r for r in results if "exclusion" not in r]
     exclusions = [r for r in results if "exclusion" in r]
@@ -315,7 +345,7 @@ def main() -> None:
     settings = dict(generated=datetime.now(UTC).date().isoformat(), dt=args.dt, seed=args.seed, override=override)
     args.output.mkdir(parents=True, exist_ok=True)
     stem = args.output / "vitaldb_co"
-    stem.with_suffix(".json").write_text(json.dumps(dict(settings=settings, **data), indent=2, allow_nan=False) + "\n")
+    write_json_atomic(stem.with_suffix(".json"), dict(settings=settings, **data))
     stem.with_suffix(".md").write_text(report(data, settings))
     print(f"Report: {stem.with_suffix('.md')} (retained {len(rows)}/{len(pool)}, excl {dict(Counter(r['exclusion'] for r in exclusions))})", flush=True)
 

@@ -15,6 +15,7 @@ import csv
 import functools
 import gzip
 import json
+import math
 import sys
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
@@ -31,9 +32,11 @@ if str(REPO_ROOT) not in sys.path:
 from anasim.core.engine import SimulationEngine  # noqa: E402
 from anasim.core.state import SimulationConfig  # noqa: E402
 from anasim.physiology.pneumoperitoneum import DEFAULT_IAP_MMHG  # noqa: E402
+from validation.stats import write_json_atomic  # noqa: E402
 from validation.vitaldb import vitaldb_data  # noqa: E402
 from validation.vitaldb.vitaldb_data import (  # noqa: E402
     CACHE,
+    CM_PER_MBAR,
     DEFAULT_WORKERS,
     Excluded,
     amount,
@@ -78,8 +81,15 @@ def load_labs(cache_dir: Path, keep_caseids: set[int]) -> dict[int, list[tuple[f
     return out
 
 
-def compute_intraop_abg_cbc_bias(cache_dir: Path) -> dict[str, Any]:
+def compute_intraop_abg_cbc_bias(
+    cache_dir: Path,
+    exclude_caseids: set[int] | None = None,
+    exclude_subjectids: set[int] | None = None,
+) -> dict[str, Any]:
     """Compute strict 1-to-1 intraoperative ABG (Hct/3) minus CBC (Hb) pairs within 10 min across VitalDB."""
+    excl_cids = exclude_caseids or set()
+    excl_sids = exclude_subjectids or set()
+
     def _read_csv_text(filename: str) -> str:
         raw = (cache_dir / filename).read_bytes()
         return (
@@ -96,6 +106,8 @@ def compute_intraop_abg_cbc_bias(cache_dir: Path) -> dict[str, Any]:
             anestart = float(row["anestart"])
             aneend = float(row["aneend"])
         except (ValueError, TypeError):
+            continue
+        if cid in excl_cids or sid in excl_sids:
             continue
         if np.isfinite(anestart) and np.isfinite(aneend) and aneend > anestart:
             case_windows[cid] = (anestart, aneend, sid)
@@ -180,6 +192,31 @@ def _group_abg_panels(
     return sorted(by_dt.items())
 
 
+def _finite_median(arr: np.ndarray) -> float:
+    valid = arr[np.isfinite(arr)]
+    return float(np.median(valid)) if len(valid) else math.nan
+
+
+def _is_suspected_vbg(
+    panel: dict[str, float],
+    fio2: float,
+    sample: np.ndarray,
+    spo2_track: tuple[np.ndarray, np.ndarray] | None,
+) -> bool:
+    """Screen out venous blood gas panels via low SaO2 at FiO2 >= 50% or >= 5% SpO2-SaO2 discrepancy."""
+    sao2 = panel.get("sao2")
+    if sao2 is None or not np.isfinite(sao2):
+        return False
+    if np.isfinite(fio2) and fio2 >= 50.0 and sao2 < 88.0:
+        return True
+    if spo2_track is not None:
+        sp = held(spo2_track, sample, 30.0)
+        sp_valid = sp[np.isfinite(sp) & (sp >= 50.0) & (sp <= 100.0)]
+        if len(sp_valid) and (float(np.median(sp_valid)) - sao2) >= 5.0:
+            return True
+    return False
+
+
 def evaluate(candidate: tuple[dict[str, str], dict[str, str], list[tuple[float, str, float]]], dt_step: float) -> dict[str, Any]:
     del dt_step
     case, tracks, lab_entries = candidate
@@ -198,8 +235,46 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str], list[tuple[float, 
         abgs = [(t, p) for t, p in panels if "po2" in p and "pco2" in p and "ph" in p]
         if not abgs:
             raise Excluded("no intraoperative ABG panel")
-        # Pick the first well-settled intraoperative ABG panel (typically 30-90 min into surgery).
-        t_abg, panel = abgs[0]
+        plausible_abgs = [
+            (t, p) for t, p in abgs
+            if 40.0 <= p["po2"] <= 650.0 and 20.0 <= p["pco2"] <= 75.0 and 7.10 <= p["ph"] <= 7.60
+        ]
+        if not plausible_abgs:
+            raise Excluded("implausible ABG values")
+
+        needed = ("Primus/FIO2", "Primus/ETCO2", "Primus/TV", "Primus/RR_CO2", "Primus/PEEP_MBAR")
+        if any(t not in tracks for t in needed):
+            raise Excluded("missing ventilator gas tracks")
+
+        spo2_track = None
+        if "Solar8000/PLETH_SPO2" in tracks:
+            try:
+                spo2_track = load(tracks["Solar8000/PLETH_SPO2"])
+            except Excluded:
+                spo2_track = None
+
+        # Pick the first well-settled intraoperative non-VBG ABG panel.
+        chosen_idx: int | None = None
+        t_abg = math.nan
+        panel: dict[str, float] = {}
+        fio2 = etco2 = tv = rr = peep = math.nan
+        for idx, (t_cand, cand_panel) in enumerate(plausible_abgs):
+            sample = np.arange(t_cand - 180.0, t_cand + 1.0, 5.0)
+            cand_fio2 = _finite_median(held(load(tracks["Primus/FIO2"]), sample, 30.0))
+            if _is_suspected_vbg(cand_panel, cand_fio2, sample, spo2_track):
+                continue
+            chosen_idx = idx
+            t_abg = t_cand
+            panel = cand_panel
+            fio2 = cand_fio2
+            etco2 = _finite_median(held(load(tracks["Primus/ETCO2"]), sample, 30.0))
+            tv = _finite_median(held(load(tracks["Primus/TV"]), sample, 30.0))
+            rr = _finite_median(held(load(tracks["Primus/RR_CO2"]), sample, 30.0))
+            peep = _finite_median(held(load(tracks["Primus/PEEP_MBAR"]), sample, 30.0)) * CM_PER_MBAR
+            break
+        if chosen_idx is None:
+            raise Excluded("suspected venous blood gas")
+
         obs_po2 = panel["po2"]
         obs_pco2 = panel["pco2"]
         obs_ph = panel["ph"]
@@ -207,25 +282,12 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str], list[tuple[float, 
         obs_hct = panel.get("hct")
         obs_glu = panel.get("gluc")
         obs_lac = panel.get("lac")
-        if not (40.0 <= obs_po2 <= 650.0 and 20.0 <= obs_pco2 <= 75.0 and 7.10 <= obs_ph <= 7.60):
-            raise Excluded("implausible ABG values")
-
-        needed = ("Primus/FIO2", "Primus/ETCO2", "Primus/TV", "Primus/RR_CO2", "Primus/PEEP_MBAR")
-        if any(t not in tracks for t in needed):
-            raise Excluded("missing ventilator gas tracks")
-
-        sample = np.arange(t_abg - 180.0, t_abg + 1.0, 5.0)
-        fio2 = float(np.nanmedian(held(load(tracks["Primus/FIO2"]), sample, 30.0)))
-        etco2 = float(np.nanmedian(held(load(tracks["Primus/ETCO2"]), sample, 30.0)))
-        tv = float(np.nanmedian(held(load(tracks["Primus/TV"]), sample, 30.0)))
-        rr = float(np.nanmedian(held(load(tracks["Primus/RR_CO2"]), sample, 30.0)))
-        peep = float(np.nanmedian(held(load(tracks["Primus/PEEP_MBAR"]), sample, 30.0)))
         if not (
             np.isfinite(fio2) and 21.0 <= fio2 <= 100.0
             and np.isfinite(etco2) and 18.0 <= etco2 <= 65.0
             and np.isfinite(tv) and 200.0 <= tv <= 1000.0
             and np.isfinite(rr) and 6.0 <= rr <= 30.0
-            and np.isfinite(peep) and 0.0 <= peep <= 16.0
+            and np.isfinite(peep) and 0.0 <= peep <= 16.0 * CM_PER_MBAR
         ):
             raise Excluded("incomplete ventilator readings around ABG")
 
@@ -239,7 +301,8 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str], list[tuple[float, 
             patient.baseline_glucose = preop_glu
 
         duration_h = max(0.5, (aneend - anestart) / 3600.0)
-        cryst_rate = amount(case, "intraop_crystalloid") / duration_h
+        cryst_opt = optional_float(case, "intraop_crystalloid")
+        cryst_rate = (1.0 * patient.weight) if cryst_opt is None else (cryst_opt / duration_h)
         colloid_rate_min = amount(case, "intraop_colloid") / duration_h / 60.0
         raw_ebl = optional_float(case, "intraop_ebl")
         ebl_recorded = raw_ebl is not None
@@ -273,6 +336,8 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str], list[tuple[float, 
         surg_started = False
         steps = max(1, round(elapsed_s / 2.0))
         for step_idx in range(steps):
+            if step_idx > 0 and step_idx % 900 == 0:
+                eng.refill_vaporizer()
             if not surg_started and step_idx * 2.0 >= incision_s:
                 eng.start_disturbance("stim_sustained_surgery")
                 if is_lap:
@@ -287,11 +352,12 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str], list[tuple[float, 
             air_l = 12.0 * max(0.0, (1.0 - fgf_o2) / 0.79)
             eng.set_fgf(12.0 - air_l, air_l, 0.0)
 
-        mod_po2 = float(eng.state.pao2)
-        mod_pco2 = float(eng.state.pa_co2)
+        abg = eng.draw_blood_gas()
+        mod_po2 = float(abg.pao2)
+        mod_pco2 = float(abg.pa_co2)
         mod_etco2 = float(eng.state.etco2)
-        mod_ph = float(eng.state.ph)
-        mod_hco3 = float(eng.state.hco3)
+        mod_ph = float(abg.ph)
+        mod_hco3 = float(abg.hco3)
         mod_hb = float(eng.state.hb_g_dl)
         mod_glu = float(eng.state.glucose)
         mod_lac = float(eng.state.lactate)
@@ -304,25 +370,28 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str], list[tuple[float, 
         mod_serial_dhb: float | None = None
         serial_dt_min: float | None = None
         if obs_hb_est is not None and raw_elapsed_s <= 21600.0:
-            next_abg = next(
-                (
-                    (t2, p2["hct"] / 3.0)
-                    for t2, p2 in abgs[1:]
-                    if "hct" in p2
-                    and 15.0 <= p2["hct"] <= 60.0
-                    and 40.0 <= p2["po2"] <= 650.0
-                    and 20.0 <= p2["pco2"] <= 75.0
-                    and 7.10 <= p2["ph"] <= 7.60
-                    and (t2 - t_abg) >= 900.0
-                    and (t2 - anestart) <= 21600.0
-                ),
-                None,
-            )
+            next_abg: tuple[float, float] | None = None
+            for t2, p2 in plausible_abgs[chosen_idx + 1 :]:
+                if (
+                    "hct" not in p2
+                    or not (15.0 <= p2["hct"] <= 60.0)
+                    or (t2 - t_abg) < 900.0
+                    or (t2 - anestart) > 21600.0
+                ):
+                    continue
+                sample2 = np.arange(t2 - 180.0, t2 + 1.0, 5.0)
+                fio2_2 = _finite_median(held(load(tracks["Primus/FIO2"]), sample2, 30.0))
+                if _is_suspected_vbg(p2, fio2_2, sample2, spo2_track):
+                    continue
+                next_abg = (t2, p2["hct"] / 3.0)
+                break
             if next_abg is not None:
                 t_abg2, obs_hb2_est = next_abg
                 extra_s = max(0.0, float((t_abg2 - anestart) - elapsed_s))
                 extra_steps = round(extra_s / 2.0)
-                for _ in range(extra_steps):
+                for extra_idx in range(extra_steps):
+                    if extra_idx > 0 and extra_idx % 900 == 0:
+                        eng.refill_vaporizer()
                     if colloid_rate_min > 0.0:
                         eng.hemo.add_volume(colloid_rate_min * (2.0 / 60.0), label="colloid")
                     step_headless(eng, 2.0)
@@ -512,30 +581,39 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=20261127)
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
     parser.add_argument("--cache", type=Path, default=CACHE)
+    parser.add_argument("--results-dir", type=Path, default=ROOT / "results")
     parser.add_argument("--output", type=Path, default=ROOT / "results")
     args = parser.parse_args()
     vitaldb_data.CACHE = args.cache
 
-    tiva_ids = {r["caseid"] for r in json.loads((ROOT / "results/vitaldb_tiva.json").read_text())["rows"]}
-    sevo_ids = {r["caseid"] for r in json.loads((ROOT / "results/vitaldb_sevo.json").read_text())["rows"]}
+    tiva_ids = {int(r["caseid"]) for r in json.loads((args.results_dir / "vitaldb_tiva.json").read_text())["rows"]}
+    sevo_ids = {int(r["caseid"]) for r in json.loads((args.results_dir / "vitaldb_sevo.json").read_text())["rows"]}
     keep = tiva_ids | sevo_ids
     labs_by_case = load_labs(args.cache, keep)
     candidates = [
         (c, tr, labs_by_case[int(c["caseid"])])
-        for c, tr in domain_cases((), open_supine_only=False)
-        if int(c["caseid"]) in labs_by_case
+        for c, tr in domain_cases(
+            (),
+            open_supine_only=False,
+            eligible_fn=lambda c, _t: int(c["caseid"]) in labs_by_case,
+            cache=args.cache,
+        )
     ]
     results = run_hemo_pool(evaluate, candidates, 1.0, args.workers, {}, args.cache)
     rows = [r for r in results if "exclusion" not in r]
     exclusions = [r for r in results if "exclusion" in r]
-    abg_cbc_bias = compute_intraop_abg_cbc_bias(args.cache)
+    abg_cbc_bias = compute_intraop_abg_cbc_bias(
+        args.cache,
+        exclude_caseids={int(r["caseid"]) for r in rows},
+        exclude_subjectids={int(r["subjectid"]) for r in rows},
+    )
     data = dict(eligible=len(candidates), rows=rows, exclusions=exclusions, abg_cbc_bias=abg_cbc_bias)
     settings = dict(generated=datetime.now(UTC).date().isoformat(), seed=args.seed)
     args.output.mkdir(parents=True, exist_ok=True)
     md_path = args.output / "vitaldb_labs.md"
     json_path = args.output / "vitaldb_labs.json"
     md_path.write_text(report(data, settings) + "\n")
-    json_path.write_text(json.dumps({"settings": settings, **data}, indent=2, allow_nan=False) + "\n")
+    write_json_atomic(json_path, {"settings": settings, **data})
     print(f"Report: {md_path} (retained {len(rows)}/{len(candidates)}, excl {dict(Counter(r['exclusion'] for r in exclusions))})", flush=True)
 
 

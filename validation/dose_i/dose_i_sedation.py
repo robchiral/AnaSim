@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import math
 from collections import Counter
+from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -101,36 +102,49 @@ def _binary_auroc(y_true: np.ndarray, y_score: np.ndarray) -> float:
     return (sum_pos_ranks - n_pos * (n_pos + 1) / 2.0) / float(n_pos * n_neg)
 
 
+def _clustered_auroc_ci(
+    subject_pairs: Sequence[Sequence[tuple[int, float]]],
+    *,
+    n_boot: int = 500,
+    seed: int = 0,
+) -> tuple[float, float, float]:
+    """Pooled rank-based AUROC with subject-clustered percentile bootstrap 95% CI."""
+    clusters = [np.asarray(ps, dtype=float) for ps in subject_pairs if ps]
+    if not clusters:
+        return (math.nan, math.nan, math.nan)
+    pooled = np.vstack(clusters)
+    pt = _binary_auroc(pooled[:, 0], pooled[:, 1])
+    if not math.isfinite(pt):
+        return (math.nan, math.nan, math.nan)
+    if len(clusters) == 1:
+        return (pt, pt, pt)
+    rng = np.random.default_rng(seed)
+    n_subj = len(clusters)
+    boots: list[float] = []
+    for _ in range(n_boot):
+        idx = rng.integers(0, n_subj, size=n_subj)
+        samp = np.vstack([clusters[int(i)] for i in idx])
+        val = _binary_auroc(samp[:, 0], samp[:, 1])
+        if math.isfinite(val):
+            boots.append(val)
+    if not boots:
+        return (pt, math.nan, math.nan)
+    lo, hi = np.percentile(boots, [2.5, 97.5])
+    return (pt, float(lo), float(hi))
+
+
 def collect_sedation_tasks(
     *,
     cache_dir: Path = CACHE_DIR,
     raw_dir: Path = DEFAULT_RAW_DIR,
-    baseline_window: str = "strict",
-    exclude_chf: bool = False,
-    exclude_chronic_opioids: bool = False,
     fio2: float = DEFAULT_FIO2,
-    bolus_dur_s: float = 0.0,
-    endoscopy_stimulus: str = "none",
-    use_observed_baseline_rr: bool = True,
-    position_mode: str = "clinical",
 ) -> tuple[list[dict[str, Any]], int, Counter[str]]:
     """Screen DOSE-I subjects and assemble standardized replay payloads (no simulation run).
 
-    `baseline_window`:
-      - `"strict"`: primary NIBP MAP baseline requires a valid cuff reading strictly before
-        the first propofol bolus (`t < 0 s`, n=65).
-      - `"cuff"`: allows a first cuff reading posting up to `+30 s` after the first propofol
-        bolus (`t <= +30 s`, n=96), reflecting the ~30-40 s oscillometric cuff cycle.
-    Subjects lacking a qualifying baseline NIBP are still retained for HR, RR, SpO2, and
-    MOAA/S / LOC evaluation (flagged `has_map_eval=False`).
+    Primary NIBP MAP baseline requires a valid cuff reading strictly before the first
+    propofol bolus (`t < 0 s`). Subjects lacking a qualifying baseline NIBP are still
+    retained for HR, RR, SpO2, and MOAA/S / LOC evaluation (flagged `has_map_eval=False`).
     """
-    if baseline_window not in ("strict", "cuff"):
-        raise ValueError("baseline_window must be 'strict' or 'cuff'")
-    if endoscopy_stimulus not in ("none", "sustained"):
-        raise ValueError("endoscopy_stimulus must be 'none' or 'sustained'")
-    if position_mode not in ("clinical", "supine"):
-        raise ValueError("position_mode must be 'clinical' or 'supine'")
-
     subjects = load_subjects(cache_dir=cache_dir, raw_dir=raw_dir)
     all_sids = [s["subject_id"] for s in subjects]
     numerics_by_sid = load_numerics(all_sids, cache_dir=cache_dir, raw_dir=raw_dir)
@@ -138,7 +152,6 @@ def collect_sedation_tasks(
 
     exclusions: Counter[str] = Counter()
     tasks: list[dict[str, Any]] = []
-    nibp_max_pre_s = 0.0 if baseline_window == "strict" else 30.0
 
     for subj in subjects:
         sid = subj["subject_id"]
@@ -154,12 +167,6 @@ def collect_sedation_tasks(
             continue
         if bool(subj.get("has_para")):
             exclusions["propofol extravasation (PARA)"] += 1
-            continue
-        if exclude_chf and bool(subj.get("conditions_chf")):
-            exclusions["NYHA III-IV CHF excluded"] += 1
-            continue
-        if exclude_chronic_opioids and bool(subj.get("drugs_opioids")):
-            exclusions["chronic opioid use excluded"] += 1
             continue
 
         evs = events_by_sid.get(sid, [])
@@ -223,14 +230,10 @@ def collect_sedation_tasks(
         bp_dbp = np.where(np.isfinite(nd[nibp_valid]) & (nd[nibp_valid] >= 20.0) & (nd[nibp_valid] <= 160.0), nd[nibp_valid], np.nan)
 
         strict_pre = (bp_t >= -300.0) & (bp_t < 0.0) & (bp_map >= 50.0) & (bp_map <= 150.0)
-        cuff_pre = (bp_t >= -300.0) & (bp_t <= 30.0) & (bp_map >= 50.0) & (bp_map <= 150.0)
-        chosen_pre = strict_pre if baseline_window == "strict" else cuff_pre
-
         has_strict_pre_nibp = bool(strict_pre.any())
-        has_cuff_pre_nibp = bool(cuff_pre.any())
-        if chosen_pre.any():
-            baseline_map = float(bp_map[chosen_pre][-1])
-            t_pre_bp_s = float(bp_t[chosen_pre][-1])
+        if has_strict_pre_nibp:
+            baseline_map = float(bp_map[strict_pre][-1])
+            t_pre_bp_s = float(bp_t[strict_pre][-1])
             post_mask = bp_t >= max(60.0, t_pre_bp_s + 30.0)
             has_map_eval = bool(post_mask.any())
         else:
@@ -299,10 +302,7 @@ def collect_sedation_tasks(
                 "rr_v": rr_v.tolist(),
                 "sp_t": sp_t.tolist(),
                 "sp_v": sp_v.tolist(),
-                "baseline_window": baseline_window,
-                "nibp_max_pre_s": nibp_max_pre_s,
                 "has_strict_pre_nibp": has_strict_pre_nibp,
-                "has_cuff_pre_nibp": has_cuff_pre_nibp,
                 "has_map_eval": has_map_eval,
                 "baseline_map": baseline_map,
                 "t_pre_bp_s": t_pre_bp_s,
@@ -310,17 +310,11 @@ def collect_sedation_tasks(
                 "baseline_hr": baseline_hr,
                 "has_rr_eval": has_rr_eval,
                 "baseline_rr_obs": baseline_rr_obs,
-                "use_observed_baseline_rr": bool(use_observed_baseline_rr),
+                "use_observed_baseline_rr": True,
                 "has_spo2_eval": has_spo2_eval,
                 "baseline_spo2": baseline_spo2,
                 "fio2": float(fio2),
-                "bolus_dur_s": float(bolus_dur_s),
-                "endoscopy_stimulus": endoscopy_stimulus,
-                "position": (
-                    "left_lateral"
-                    if (position_mode == "clinical" and not bool(subj["is_bronchoscopy"]))
-                    else "supine"
-                ),
+                "position": "supine" if bool(subj["is_bronchoscopy"]) else "left_lateral",
             }
         )
 
@@ -336,12 +330,9 @@ def _simulate_case(payload: dict[str, Any]) -> dict[str, Any]:
     baseline_map = float(payload["baseline_map"])
     baseline_hr = float(payload["baseline_hr"])
     baseline_rr_obs = float(payload["baseline_rr_obs"])
-    use_obs_rr = bool(payload["use_observed_baseline_rr"])
     fio2 = float(payload["fio2"])
-    bolus_dur_s = float(payload["bolus_dur_s"])
-    endo_stim = str(payload["endoscopy_stimulus"])
 
-    b_rr = float(np.clip(baseline_rr_obs, 8.0, 28.0)) if (use_obs_rr and payload["has_rr_eval"]) else 12.0
+    b_rr = float(np.clip(baseline_rr_obs, 8.0, 28.0)) if payload["has_rr_eval"] else 12.0
     pat = patient_from_dose_i(
         subj,
         baseline_map=baseline_map,
@@ -364,33 +355,17 @@ def _simulate_case(payload: dict[str, Any]) -> dict[str, Any]:
         eng.set_airway_mode("None")
     else:
         eng.set_airway_mode("Mask")
-        # Open APL valve (p_max=0) so spontaneous breathing receives supplemental O2 with zero CPAP.
+        # Open APL valve (p_max=0) with 15 L/min total FGF so mask FiO2 equilibrates cleanly to target FiO2 with zero CPAP.
         eng.set_bag_mask_ventilation(False, p_max=0.0)
-        o2_flow = float(np.clip(6.0 * (fio2 - 0.21) / 0.79, 0.2, 6.0))
-        air_flow = max(0.0, 6.0 - o2_flow)
+        o2_flow = float(np.clip(15.0 * (fio2 - 0.21) / 0.79, 0.2, 15.0))
+        air_flow = max(0.0, 15.0 - o2_flow)
         eng.set_fgf(o2_flow, air_flow)
 
-    t_sim_start = -60.0
+    t_sim_start = -120.0
     t_sim_end = float(math.ceil(t_record_end) + 10.0)
     grid = np.arange(t_sim_start, t_sim_end + 1.0, 1.0, dtype=float)
 
-    prop_rate = np.zeros(len(grid), dtype=float)
-    pending_boluses: list[tuple[float, float]] = []
-    if bolus_dur_s > 0.0:
-        for t_b, dose_mg in prop_boluses:
-            mask = (grid >= t_b) & (grid < t_b + bolus_dur_s)
-            if mask.any():
-                prop_rate[mask] += dose_mg / float(mask.sum())
-    else:
-        pending_boluses = sorted(prop_boluses, key=lambda x: x[0])
-
-    # Optional sustained disturbance toggle during Endoscopy intervals.
-    stim_events: list[tuple[float, bool]] = []
-    if endo_stim == "sustained":
-        for a, b in endo_intervals:
-            stim_events.append((a, True))
-            stim_events.append((b, False))
-        stim_events.sort(key=lambda x: x[0])
+    pending_boluses = sorted(prop_boluses, key=lambda x: x[0])
 
     mod_map = np.empty(len(grid), dtype=float)
     mod_sbp = np.empty(len(grid), dtype=float)
@@ -418,14 +393,6 @@ def _simulate_case(payload: dict[str, Any]) -> dict[str, Any]:
         while pending_boluses and pending_boluses[0][0] <= now:
             _, dose_mg = pending_boluses.pop(0)
             eng.give_drug_bolus("Propofol", dose_mg)
-        while stim_events and stim_events[0][0] <= now:
-            _, start_flag = stim_events.pop(0)
-            if start_flag:
-                eng.start_disturbance("stim_sustained_surgery")
-            else:
-                eng.stop_disturbance()
-        if bolus_dur_s > 0.0:
-            eng.infusion_rates["propofol"] = float(prop_rate[i - 1])
         step_headless(eng, dt)
         _snap(i)
 
@@ -589,7 +556,6 @@ def _simulate_case(payload: dict[str, Any]) -> dict[str, Any]:
         "conditions_chf": bool(subj["conditions_chf"]),
         "is_bronchoscopy": bool(subj["is_bronchoscopy"]),
         "has_strict_pre_nibp": bool(payload["has_strict_pre_nibp"]),
-        "has_cuff_pre_nibp": bool(payload["has_cuff_pre_nibp"]),
         "has_map_eval": bool(payload["has_map_eval"]) and n_bp_eval > 0,
         "has_hr_eval": bool(payload["has_hr_eval"]) and math.isfinite(mean_hr_err),
         "has_rr_eval": bool(payload["has_rr_eval"]) and math.isfinite(mean_rr_err),
@@ -629,14 +595,11 @@ def format_dry_run_summary(
     n_total: int,
     exclusions: Counter[str],
     *,
-    baseline_window: str,
     fio2: float,
-    endoscopy_stimulus: str,
 ) -> str:
     """Format cohort eligibility, demographics, dosing, and monitoring summary (no simulation)."""
     map_tasks = [t for t in tasks if t["has_map_eval"]]
     strict_tasks = [t for t in tasks if t["has_strict_pre_nibp"]]
-    cuff_tasks = [t for t in tasks if t["has_cuff_pre_nibp"]]
     hr_tasks = [t for t in tasks if t["has_hr_eval"]]
     rr_tasks = [t for t in tasks if t["has_rr_eval"]]
     sp_tasks = [t for t in tasks if t["has_spo2_eval"]]
@@ -668,12 +631,11 @@ def format_dry_run_summary(
     lines = [
         "=== DOSE-I External Validation — DRY RUN (NO SIMULATION EXECUTED) ===",
         f"Total records in cache: {n_total} | Eligible in-domain no-PARA subjects: {len(tasks)}",
-        f"Config: baseline_window={baseline_window}, fio2={fio2:.2f}, endoscopy_stimulus={endoscopy_stimulus}",
+        f"Config: baseline_window=strict, fio2={fio2:.2f}",
         f"Exclusions: {dict(sorted(exclusions.items()))}",
         "",
         "Outcome eligibility counts:",
-        f"  NIBP MAP ({baseline_window} baseline + post >=60s): {len(map_tasks)} "
-        f"(strict <0s pre-drug: {len(strict_tasks)}, cuff <=+30s: {len(cuff_tasks)})",
+        f"  NIBP MAP (strict <0s pre-drug baseline + post >=60s): {len(map_tasks)} (pre-drug cuff: {len(strict_tasks)})",
         f"  ECG/Pleth HR (pre + >=30s post): {len(hr_tasks)}/{len(tasks)}",
         f"  ECG-derived RR (pre + >=30s post): {len(rr_tasks)}/{len(tasks)}",
         f"  Pulse oximetry SpO2 (pre + >=30s post): {len(sp_tasks)}/{len(tasks)}",
@@ -682,7 +644,7 @@ def format_dry_run_summary(
         "",
         "Cohort summaries:",
         *_demo_block("All eligible subjects", tasks),
-        *_demo_block(f"NIBP MAP-eligible ({baseline_window})", map_tasks),
+        *_demo_block("NIBP MAP-eligible (strict)", map_tasks),
     ]
     if map_tasks:
         b_maps = [t["baseline_map"] for t in map_tasks]
@@ -703,27 +665,19 @@ def _format_report(
     n_total: int,
     exclusions: Counter[str],
     *,
-    baseline_window: str,
     fio2: float,
-    bolus_dur_s: float,
-    endoscopy_stimulus: str,
-    use_observed_baseline_rr: bool,
-    position_mode: str,
+    seed: int = 0,
 ) -> tuple[list[str], dict[str, Any]]:
     map_res = [r for r in results if r["has_map_eval"]]
     hr_res = [r for r in results if r["has_hr_eval"]]
     rr_res = [r for r in results if r["has_rr_eval"]]
     sp_res = [r for r in results if r["has_spo2_eval"]]
-    pos_desc = (
-        "left lateral decubitus for GI endoscopy and supine for bronchoscopy/EBUS"
-        if position_mode == "clinical"
-        else "supine for all procedures"
-    )
+    pos_desc = "left lateral decubitus for GI endoscopy and supine for bronchoscopy/EBUS"
 
     lines = [
         "# DOSE-I external evaluation: opioid-free propofol procedural sedation",
         "",
-        f"Generated {utc_date()}. External evaluation with fixed AnaSim parameters, open-mask spontaneous breathing at FiO2 {fio2:.2f} with zero CPAP, {pos_desc}, instantaneous propofol boluses, and `{baseline_window}` cuff baseline. Cuff readings are compared against the preceding 40-s predicted MAP mean both without stopping and under the `MAP < 65`, `SAP < 90`, or `HR < 45` stopping rule; `P(LOC)` (`SimulationState.loc`) is scored against `MOAA/S <= 1` and `SOC = 0`. Errors are predicted minus measured with 500-resample patient bootstrap 95% CIs.",
+        f"Generated {utc_date()}. External evaluation with fixed AnaSim parameters, open-mask spontaneous breathing at FiO2 {fio2:.2f} (15 L/min total FGF, 120-s pre-equilibration, zero CPAP), {pos_desc}, instantaneous propofol boluses, and strict pre-drug (`t < 0 s`) cuff baseline. Cuff readings are compared against the preceding 40-s predicted MAP mean both without stopping and under the `MAP < 65`, `SAP < 90`, or `HR < 45` stopping rule; `P(LOC)` (`SimulationState.loc`) is scored against `MOAA/S <= 1` and `SOC = 0`. Errors are predicted minus measured with 500-resample patient bootstrap 95% CIs.",
         "",
         f"Total DOSE-I records: {n_total}. Eligible in-domain no-PARA subjects: {len(results)}. "
         f"Evaluated: cuff MAP {len(map_res)}, HR {len(hr_res)}, RR {len(rr_res)}, SpO2 {len(sp_res)}.",
@@ -739,10 +693,10 @@ def _format_report(
         h_sub = [r for r in hr_res if pred(r)]
         if len(m_sub) < 3 and len(h_sub) < 3:
             return
-        m_all = fmt_mean_ci(mean_ci([r["mean_map_err"] for r in m_sub])) if len(m_sub) >= 3 else "-"
-        m_stp = fmt_mean_ci(mean_ci([r["mean_map_err_stopped"] for r in m_sub])) if len(m_sub) >= 3 else "-"
-        s_all = fmt_mean_ci(mean_ci([r["mean_sbp_err"] for r in m_sub if math.isfinite(r["mean_sbp_err"])])) if len(m_sub) >= 3 else "-"
-        h_all = fmt_mean_ci(mean_ci([r["mean_hr_err"] for r in h_sub])) if len(h_sub) >= 3 else "-"
+        m_all = fmt_mean_ci(mean_ci([r["mean_map_err"] for r in m_sub], seed=seed)) if len(m_sub) >= 3 else "-"
+        m_stp = fmt_mean_ci(mean_ci([r["mean_map_err_stopped"] for r in m_sub], seed=seed)) if len(m_sub) >= 3 else "-"
+        s_all = fmt_mean_ci(mean_ci([r["mean_sbp_err"] for r in m_sub if math.isfinite(r["mean_sbp_err"])], seed=seed)) if len(m_sub) >= 3 else "-"
+        h_all = fmt_mean_ci(mean_ci([r["mean_hr_err"] for r in h_sub], seed=seed)) if len(h_sub) >= 3 else "-"
         lines.append(f"| {label} | {len(m_sub)} | {m_all} | {m_stp} | {s_all} | {len(h_sub)} | {h_all} |")
 
     _add_hemo_row("All", lambda r: True)
@@ -788,15 +742,15 @@ def _format_report(
         arr = np.asarray(pairs, dtype=float)
         rec_s = fmt_med_iqr(median_iqr(arr[:, 0]), digits=0, suffix="%")
         mod_s = fmt_med_iqr(median_iqr(arr[:, 1]), digits=0, suffix="%")
-        err_s = fmt_mean_ci(mean_ci(errs)) if errs else "-"
-        err_stp_s = fmt_mean_ci(mean_ci(errs_s)) if errs_s else "-"
+        err_s = fmt_mean_ci(mean_ci(errs, seed=seed)) if errs else "-"
+        err_stp_s = fmt_mean_ci(mean_ci(errs_s, seed=seed)) if errs_s else "-"
         lines.append(f"| {key} | {len(pairs)} | {rec_s} | {mod_s} | {err_s} | {err_stp_s} |")
 
     # --- Clinical consciousness (LOC vs MOAA/S / SOC) ---
-    all_pairs = [p for r in results for p in r["moaas_pairs"]]
-    y_all = np.asarray([p[0] for p in all_pairs], dtype=float) if all_pairs else np.array([])
-    p_all = np.asarray([p[1] for p in all_pairs], dtype=float) if all_pairs else np.array([])
-    auroc_loc = _binary_auroc(y_all, p_all) if len(all_pairs) else math.nan
+    subject_moaas = [r["moaas_pairs"] for r in results if r["moaas_pairs"]]
+    loc_obs = [p for ps in subject_moaas for p in ps]
+    auroc_loc_ci = _clustered_auroc_ci(subject_moaas, n_boot=500, seed=seed) if loc_obs else (math.nan, math.nan, math.nan)
+    auroc_loc = auroc_loc_ci[0]
     brier_vals = [r["loc_brier"] for r in results if math.isfinite(r["loc_brier"])]
     cal_vals = [r["loc_cal_bias"] for r in results if math.isfinite(r["loc_cal_bias"])]
     onset_errs = [r["loc_onset_err_s"] for r in results if math.isfinite(r["loc_onset_err_s"])]
@@ -806,9 +760,14 @@ def _format_report(
             "",
             f"## Sedation depth: P(LOC) vs MOAA/S <= 1 and SOC transitions (n={len(results)})",
             "",
-            f"- Pooled AUROC (`SimulationState.loc` vs `MOAA/S <= 1`, {len(all_pairs)} assessments): {auroc_loc:.3f}" if math.isfinite(auroc_loc) else "- Pooled AUROC: -",
-            f"- Subject-level Brier score: {fmt_mean_ci(mean_ci(brier_vals), digits=3)} | calibration bias (predicted minus observed): {fmt_mean_ci(mean_ci(cal_vals), digits=3)}",
-            f"- First LOC onset error (predicted `loc >= 0.5` minus measured `SOC = 0`, n={len(onset_errs)}): {fmt_mean_ci(mean_ci(onset_errs), digits=1)} s (median {fmt_med_iqr(median_iqr(onset_errs), digits=0, suffix=' s')})",
+            (
+                f"- Pooled AUROC (`SimulationState.loc` vs `MOAA/S <= 1`, {len(loc_obs)} assessments; "
+                f"subject-clustered 95% CI): {fmt_mean_ci(auroc_loc_ci, digits=3)}"
+                if math.isfinite(auroc_loc)
+                else "- Pooled AUROC: -"
+            ),
+            f"- Subject-level Brier score: {fmt_mean_ci(mean_ci(brier_vals, seed=seed), digits=3)} | calibration bias (predicted minus observed): {fmt_mean_ci(mean_ci(cal_vals, seed=seed), digits=3)}",
+            f"- First LOC onset error (predicted `loc >= 0.5` minus measured `SOC = 0`, n={len(onset_errs)}): {fmt_mean_ci(mean_ci(onset_errs, seed=seed), digits=1)} s (median {fmt_med_iqr(median_iqr(onset_errs), digits=0, suffix=' s')})",
             "",
             "| MOAA/S level | Subjects | Mean predicted P(LOC) | Mean predicted BIS |",
             "|---|---:|---|---|",
@@ -819,8 +778,8 @@ def _format_report(
         lv_bis = [r["bis_by_moaas"][lvl] for r in results if lvl in r["bis_by_moaas"]]
         if lv_loc:
             lines.append(
-                f"| MOAA/S {lvl} | {len(lv_loc)} | {fmt_mean_ci(mean_ci(lv_loc), digits=2)} | "
-                f"{fmt_mean_ci(mean_ci(lv_bis), digits=1)} |"
+                f"| MOAA/S {lvl} | {len(lv_loc)} | {fmt_mean_ci(mean_ci(lv_loc, seed=seed), digits=2)} | "
+                f"{fmt_mean_ci(mean_ci(lv_bis, seed=seed), digits=1)} |"
             )
 
     # --- Spontaneous respiration (RR and SpO2) ---
@@ -834,8 +793,8 @@ def _format_report(
             "",
             f"## Spontaneous ventilation and oxygenation (RR n={len(rr_res)}, SpO2 n={len(sp_res)})",
             "",
-            f"- RR error (predicted minus ECG-derived RR): {fmt_mean_ci(mean_ci(rr_errs))} /min; delta-from-baseline RR error: {fmt_mean_ci(mean_ci(drr_errs))} /min.",
-            f"- SpO2 error (predicted at FiO2={fio2:.2f} minus measured): {fmt_mean_ci(mean_ci(sp_errs))} %; "
+            f"- RR error (predicted minus ECG-derived RR): {fmt_mean_ci(mean_ci(rr_errs, seed=seed))} /min; delta-from-baseline RR error: {fmt_mean_ci(mean_ci(drr_errs, seed=seed))} /min.",
+            f"- SpO2 error (predicted at FiO2={fio2:.2f} minus measured): {fmt_mean_ci(mean_ci(sp_errs, seed=seed))} %; "
             f"1st-percentile SpO2 median measured {fmt_med_iqr(median_iqr(sp_nadir_obs), 1, '%')} vs predicted {fmt_med_iqr(median_iqr(sp_nadir_mod), 1, '%')}.",
         ]
     )
@@ -845,12 +804,10 @@ def _format_report(
     payload = {
         "generated": utc_date(),
         "config": {
-            "baseline_window": baseline_window,
+            "baseline_window": "strict",
             "fio2": fio2,
-            "bolus_dur_s": bolus_dur_s,
-            "endoscopy_stimulus": endoscopy_stimulus,
-            "use_observed_baseline_rr": use_observed_baseline_rr,
-            "position_mode": position_mode,
+            "use_observed_baseline_rr": True,
+            "position_mode": "clinical",
         },
         "counts": {
             "total": n_total,
@@ -861,24 +818,25 @@ def _format_report(
             "spo2": len(sp_res),
         },
         "metrics": {
-            "map_err_all": mean_ci([r["mean_map_err"] for r in map_res]),
-            "map_err_stopped": mean_ci([r["mean_map_err_stopped"] for r in map_res]),
-            "sbp_err_all": mean_ci([r["mean_sbp_err"] for r in map_res if math.isfinite(r["mean_sbp_err"])]),
-            "hr_err": mean_ci([r["mean_hr_err"] for r in hr_res]),
-            "rr_err": mean_ci(rr_errs),
-            "drr_err": mean_ci(drr_errs),
-            "spo2_err": mean_ci(sp_errs),
+            "map_err_all": mean_ci([r["mean_map_err"] for r in map_res], seed=seed),
+            "map_err_stopped": mean_ci([r["mean_map_err_stopped"] for r in map_res], seed=seed),
+            "sbp_err_all": mean_ci([r["mean_sbp_err"] for r in map_res if math.isfinite(r["mean_sbp_err"])], seed=seed),
+            "hr_err": mean_ci([r["mean_hr_err"] for r in hr_res], seed=seed),
+            "rr_err": mean_ci(rr_errs, seed=seed),
+            "drr_err": mean_ci(drr_errs, seed=seed),
+            "spo2_err": mean_ci(sp_errs, seed=seed),
             "loc_auroc": auroc_loc,
-            "loc_brier": mean_ci(brier_vals),
-            "loc_cal_bias": mean_ci(cal_vals),
-            "loc_onset_err_s": mean_ci(onset_errs),
+            "loc_auroc_ci": auroc_loc_ci,
+            "loc_brier": mean_ci(brier_vals, seed=seed),
+            "loc_cal_bias": mean_ci(cal_vals, seed=seed),
+            "loc_onset_err_s": mean_ci(onset_errs, seed=seed),
             "window_err": {
-                k: mean_ci([r["window_err"][k] for r in map_res if k in r["window_err"]])
+                k: mean_ci([r["window_err"][k] for r in map_res if k in r["window_err"]], seed=seed)
                 for k in ("pre-endoscopy", "1-5 min", "5-10 min", "10-20 min", "during endoscopy", "post-endoscopy")
                 if any(k in r["window_err"] for r in map_res)
             },
             "window_err_stopped": {
-                k: mean_ci([r["window_err_stopped"][k] for r in map_res if k in r["window_err_stopped"]])
+                k: mean_ci([r["window_err_stopped"][k] for r in map_res if k in r["window_err_stopped"]], seed=seed)
                 for k in ("pre-endoscopy", "1-5 min", "5-10 min", "10-20 min", "during endoscopy", "post-endoscopy")
                 if any(k in r["window_err_stopped"] for r in map_res)
             },
@@ -893,38 +851,23 @@ def run(
     cache_dir: Path = CACHE_DIR,
     raw_dir: Path = DEFAULT_RAW_DIR,
     output_dir: Path = RESULTS_DIR,
-    baseline_window: str = "strict",
-    exclude_chf: bool = False,
-    exclude_chronic_opioids: bool = False,
     fio2: float = DEFAULT_FIO2,
-    bolus_dur_s: float = 0.0,
-    endoscopy_stimulus: str = "none",
-    use_observed_baseline_rr: bool = True,
-    position_mode: str = "clinical",
     workers: int = DEFAULT_WORKERS,
+    seed: int = 0,
     stem: str = "dose_i_sedation",
     dry_run: bool = False,
 ) -> dict[str, Any]:
     tasks, n_total, exclusions = collect_sedation_tasks(
         cache_dir=cache_dir,
         raw_dir=raw_dir,
-        baseline_window=baseline_window,
-        exclude_chf=exclude_chf,
-        exclude_chronic_opioids=exclude_chronic_opioids,
         fio2=fio2,
-        bolus_dur_s=bolus_dur_s,
-        endoscopy_stimulus=endoscopy_stimulus,
-        use_observed_baseline_rr=use_observed_baseline_rr,
-        position_mode=position_mode,
     )
     if dry_run:
         summary_text = format_dry_run_summary(
             tasks,
             n_total,
             exclusions,
-            baseline_window=baseline_window,
             fio2=fio2,
-            endoscopy_stimulus=endoscopy_stimulus,
         )
         print(summary_text)
         return {
@@ -951,12 +894,8 @@ def run(
         results,
         n_total,
         exclusions,
-        baseline_window=baseline_window,
         fio2=fio2,
-        bolus_dur_s=bolus_dur_s,
-        endoscopy_stimulus=endoscopy_stimulus,
-        use_observed_baseline_rr=use_observed_baseline_rr,
-        position_mode=position_mode,
+        seed=seed,
     )
     write_results(stem, lines, payload, output_dir=output_dir)
     return payload
@@ -967,20 +906,9 @@ def main() -> None:
     parser.add_argument("--cache", type=Path, default=CACHE_DIR)
     parser.add_argument("--raw-dir", type=Path, default=DEFAULT_RAW_DIR)
     parser.add_argument("--output", type=Path, default=RESULTS_DIR)
-    parser.add_argument("--baseline-window", choices=("strict", "cuff"), default="strict")
-    parser.add_argument("--exclude-chf", action="store_true")
-    parser.add_argument("--exclude-chronic-opioids", action="store_true")
     parser.add_argument("--fio2", type=float, default=DEFAULT_FIO2)
-    parser.add_argument("--bolus-dur-s", type=float, default=0.0)
-    parser.add_argument("--endoscopy-stimulus", choices=("none", "sustained"), default="none")
-    parser.add_argument("--default-baseline-rr", action="store_true", help="Use AnaSim default 12/min instead of pre-drug ECG RR.")
-    parser.add_argument(
-        "--position-mode",
-        choices=("clinical", "supine"),
-        default="clinical",
-        help="Patient position mapping: clinical (left_lateral GI endoscopy, supine bronchoscopy) or all supine.",
-    )
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
+    parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--stem", type=str, default="dose_i_sedation")
     parser.add_argument(
         "--dry-run",
@@ -992,15 +920,9 @@ def main() -> None:
         cache_dir=args.cache,
         raw_dir=args.raw_dir,
         output_dir=args.output,
-        baseline_window=args.baseline_window,
-        exclude_chf=args.exclude_chf,
-        exclude_chronic_opioids=args.exclude_chronic_opioids,
         fio2=args.fio2,
-        bolus_dur_s=args.bolus_dur_s,
-        endoscopy_stimulus=args.endoscopy_stimulus,
-        use_observed_baseline_rr=not args.default_baseline_rr,
-        position_mode=args.position_mode,
         workers=args.workers,
+        seed=args.seed,
         stem=args.stem,
         dry_run=args.dry_run,
     )

@@ -1,9 +1,9 @@
-"""Compare fixed AnaSim propofol/BIS and sevoflurane uptake models with VitalDB.
+"""Compare fixed AnaSim sevoflurane uptake model with VitalDB.
 
-Replays recorded drug delivery rather than pump-predicted concentrations across
-VitalDB patients inside AnaSim's supported domain, passing available preop
-hemoglobin and creatinine clearance into ``Patient``. No parameters, offsets, or
-time shifts are fitted. Only deidentified case summaries are saved in Git.
+Replays recorded inspired sevoflurane and ventilation tracks across VitalDB
+patients inside AnaSim's supported domain, passing available preop hemoglobin,
+creatinine clearance, and type 2 diabetes status into ``Patient``. No parameters, offsets, or time
+shifts are fitted. Only deidentified case summaries are saved in Git.
 """
 
 from __future__ import annotations
@@ -11,8 +11,6 @@ from __future__ import annotations
 import argparse
 import csv
 import functools
-import json
-import math
 import random
 import sys
 from collections import Counter
@@ -29,21 +27,16 @@ REPO_ROOT = ROOT.parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from anasim.core.monitors import BIS_DISPLAY_TAU_S  # noqa: E402
-from anasim.patient.pd import BISModel  # noqa: E402
-from anasim.patient.pk_models import PropofolPKEleveld  # noqa: E402
 from anasim.patient.volatile_pk import VolatilePK  # noqa: E402
 from anasim.physiology.respiration import RespiratoryModel  # noqa: E402
+from validation.stats import write_json_atomic  # noqa: E402
 from validation.vitaldb import vitaldb_data  # noqa: E402
 from validation.vitaldb.vitaldb_data import (  # noqa: E402
     CACHE,
     DEFAULT_WORKERS,
-    REMI_RATES,
     SOURCE,
     Excluded,
-    amount,
     covered,
-    delivered_volume,
     domain_cases,
     has_plausible_creatinine,
     held,
@@ -53,66 +46,33 @@ from validation.vitaldb.vitaldb_data import (  # noqa: E402
     patient_from_case,
     time_grid,
 )
-from validation.vitaldb.vitaldb_replay import delivery  # noqa: E402
+from validation.vitaldb.vitaldb_replay import (  # noqa: E402
+    PHASE_MIN_SECONDS,
+    SAMPLE_SECONDS,
+    has_desflurane,
+)
 from validation.vitaldb.vitaldb_replay import mean_ci as _replay_mean_ci  # noqa: E402
 
-TIVA_TRACKS = [
-    "Orchestra/PPF20_RATE", "Orchestra/PPF20_VOL", "BIS/BIS",
-    "BIS/SQI", "Primus/MAC", "Primus/FIN2O",
-]
 SEVO_TRACKS = [
     "Primus/INSP_SEVO", "Primus/EXP_SEVO", "Primus/TV",
     "Primus/RR_CO2", "Primus/ETCO2", "Primus/FIN2O",
 ]
-SAMPLE_SECONDS = 5.0
-SQI_MIN = 90.0
-PHASE_MIN_SECONDS = 60.0
 
 __all__ = [
-    "REMI_RATES",
     "SEVO_TRACKS",
-    "TIVA_TRACKS",
     "Excluded",
     "covered",
-    "delivered_volume",
     "evaluate_sevo",
-    "evaluate_tiva",
     "held",
     "numeric_track",
     "patient_for",
-    "replay_propofol",
     "replay_sevo",
     "time_grid",
-    "tiva_eligible",
 ]
-
-
-def tiva_eligible(case: dict[str, Any], tracks: dict[str, str]) -> bool:
-    """Domain TIVA cases with propofol/remifentanil pumps, BIS/gas tracks, and no adjunct boluses."""
-    return (
-        all(name in tracks for name in TIVA_TRACKS)
-        and any(name in tracks for name in REMI_RATES)
-        and all(amount(case, key) == 0 for key in ("intraop_ppf", "intraop_mdz", "intraop_ftn"))
-        and not any(f"Orchestra/{drug}_RATE" in tracks for drug in ("DEX2", "DEX4"))
-    )
 
 
 def patient_for(case: dict[str, Any]):
     return patient_from_case(case)
-
-
-def replay_propofol(patient, grid: np.ndarray, volume: np.ndarray) -> np.ndarray:
-    """Replay PPF20 (20 mg/mL; PK input mg/s, Ce mcg/mL) and return smoothed BIS."""
-    pk = PropofolPKEleveld(patient, concomitant_opioids=True)
-    bis = BISModel(patient)
-    predicted = np.empty(len(grid))
-    smooth = predicted[0] = bis.baseline
-    for i, dt in enumerate(np.diff(grid), start=1):
-        pk.step(float(dt), float((volume[i] - volume[i - 1]) * 20.0 / dt))
-        target = bis.step(float(dt), pk.state.ce)
-        smooth += -math.expm1(-dt / BIS_DISPLAY_TAU_S) * (target - smooth)
-        predicted[i] = smooth
-    return predicted
 
 
 def replay_sevo(
@@ -127,9 +87,10 @@ def replay_sevo(
     va: np.ndarray | None = None,
     alv_ds: float | None = None,
 ) -> np.ndarray:
-    """Use production uptake parameters, patient FRC, and PBW-based plus PPV alveolar dead space."""
+    """Use production uptake parameters, patient FRC, and ETT/PBW-based plus PPV alveolar dead space."""
     if resp is None:
         resp = RespiratoryModel(patient)
+        resp.set_airway_mode("ETT")
     pk = VolatilePK(
         patient,
         "Sevoflurane",
@@ -173,52 +134,6 @@ def phase_metrics(time, observed, predicted, baseline, valid, intervals):
     return out
 
 
-def evaluate_tiva(case: dict[str, Any], tracks: dict[str, str], dt: float) -> dict[str, Any]:
-    load = functools.cache(numeric_track)
-    rate, volume, _remi, _remi_name, start, end, onset, stop = delivery(
-        tracks,
-        max_gap_s=5.0,
-        require_gas_before_onset=True,
-        track_loader=load,
-    )
-    bis_series = load(tracks["BIS/BIS"])
-    sqi_series = load(tracks["BIS/SQI"])
-    end = min(end, float(bis_series[0][-1]), float(sqi_series[0][-1]))
-    if end - onset < 900:
-        raise Excluded("short replay interval")
-    grid = time_grid(start, end, dt)
-    delivered = delivered_volume(rate, grid)
-    measured = np.interp(grid[-1], *volume) - np.interp(grid[0], *volume)
-    error = float((delivered[-1] - delivered[0]) - measured)
-    if abs(error) > max(0.5, 0.05 * measured):
-        raise Excluded("infusion rate and volume disagree by more than five percent or 0.5 mL")
-    patient = patient_for(case)
-    prediction = replay_propofol(patient, grid, delivered)
-    sample = np.arange(onset, end, SAMPLE_SECONDS)
-    observed = held(bis_series, sample, 2.0)
-    sqi = held(sqi_series, sample, 2.0)
-    predicted = np.interp(sample, grid, prediction)
-    valid = np.isfinite(observed) & (observed >= 0) & (observed <= 100) & (sqi >= SQI_MIN) & (sqi <= 100)
-    opstart, opend = float(case["opstart"]), float(case["opend"])
-    intervals = dict(
-        induction=(onset, min(onset + 600, opstart)),
-        maintenance=(max(onset + 600, opstart), min(stop, opend)),
-        emergence=(max(stop, opend), end),
-    )
-    metrics = phase_metrics(sample, observed, predicted, np.full(len(sample), 40.0), valid, intervals)
-    return dict(
-        metrics=metrics,
-        dose_mg=float((delivered[-1] - delivered[0]) * 20.0),
-        volume_disagreement_ml=error,
-        valid_fraction=float(np.mean(valid)),
-        _trace=(sample, observed, predicted, valid, onset),
-        replay_start=float(start),
-        replay_end=float(end),
-        onset=onset,
-        stop=stop,
-    )
-
-
 def evaluate_sevo(case: dict[str, Any], tracks: dict[str, str], dt: float) -> dict[str, Any]:
     load = functools.cache(numeric_track)
     series = {"Primus/INSP_SEVO": load(tracks["Primus/INSP_SEVO"])}
@@ -235,6 +150,8 @@ def evaluate_sevo(case: dict[str, Any], tracks: dict[str, str], dt: float) -> di
         raise Excluded("recorded nitrous oxide exposure")
     start = max(s[0][0] for s in series.values())
     end = min(s[0][-1] for s in series.values())
+    if has_desflurane(tracks, start, end, track_loader=load):
+        raise Excluded("recorded desflurane exposure")
     exposed = np.flatnonzero((fi[1] >= 0.5) & (fi[0] >= start) & (fi[0] <= end))
     if len(exposed) < 2:
         raise Excluded("insufficient sevoflurane exposure in common interval")
@@ -266,29 +183,20 @@ def evaluate_sevo(case: dict[str, Any], tracks: dict[str, str], dt: float) -> di
     valid &= np.isfinite(baseline)
     patient = patient_for(case)
     resp = RespiratoryModel(patient)
+    resp.set_airway_mode("ETT")
     dead_space = 1000.0 * resp.vd_deadspace  # mL.
     alv_ds = 1.0 - (1.0 - resp.copd_alveolar_deadspace) * (1.0 - resp.ppv_alveolar_deadspace)
     va = rr * np.maximum(0.0, vt - dead_space) / 1000.0 * (1.0 - alv_ds)
     co_bsa = max(2.5, 2.6 * patient.bsa)
-    co_specs = (("3.0", 3.0), ("bsa", co_bsa), ("5.0", 5.0), ("7.0", 7.0))
-    predictions = {
-        label: np.interp(
-            sample,
-            grid,
-            replay_sevo(patient, grid, inspired, vt, rr, co, resp=resp, va=va, alv_ds=alv_ds),
-        )
-        for label, co in co_specs
-    }
-    metrics = phase_metrics(sample, observed, predictions["5.0"], baseline, valid, intervals)
-    sensitivity = {
-        label: phase_metrics(sample, observed, prediction, baseline, valid, intervals)
-        for label, prediction in predictions.items()
-    }
+    predicted = np.interp(
+        sample,
+        grid,
+        replay_sevo(patient, grid, inspired, vt, rr, co_bsa, resp=resp, va=va, alv_ds=alv_ds),
+    )
+    metrics = phase_metrics(sample, observed, predicted, baseline, valid, intervals)
     return dict(
         metrics=metrics,
-        cardiac_output_sensitivity=sensitivity,
         valid_fraction=float(np.mean(valid)),
-        _trace=(sample, observed, predictions["5.0"], valid, onset),
         replay_start=float(start),
         replay_end=float(end),
         onset=onset,
@@ -296,10 +204,10 @@ def evaluate_sevo(case: dict[str, Any], tracks: dict[str, str], dt: float) -> di
     )
 
 
-def evaluate(candidate, kind: str, dt: float) -> dict[str, Any]:
+def evaluate(candidate, dt: float) -> dict[str, Any]:
     case, tracks = candidate
     try:
-        result = (evaluate_tiva if kind == "tiva" else evaluate_sevo)(case, tracks, dt)
+        result = evaluate_sevo(case, tracks, dt)
     except Excluded as error:
         return dict(caseid=int(case["caseid"]), subjectid=int(case["subjectid"]), exclusion=str(error))
     weight, height = float(case["weight"]), float(case["height"])
@@ -314,10 +222,8 @@ def evaluate(candidate, kind: str, dt: float) -> dict[str, Any]:
         legacy_core=is_legacy_core(case),
         has_preop_hb=optional_float(case, "preop_hb") is not None,
         has_preop_cr=has_plausible_creatinine(case),
-        tracks={name: tracks[name] for name in (TIVA_TRACKS if kind == "tiva" else SEVO_TRACKS)},
+        tracks={name: tracks[name] for name in SEVO_TRACKS},
     )
-    if kind == "tiva":
-        result["tracks"].update({name: tracks[name] for name in REMI_RATES if name in tracks})
     return result
 
 
@@ -325,16 +231,14 @@ def _worker_init(cache: Path) -> None:
     vitaldb_data.CACHE = cache
 
 
-def _evaluate_task(args: tuple[tuple[dict[str, Any], dict[str, str]], str, float]) -> dict[str, Any]:
-    candidate, kind, dt = args
-    return evaluate(candidate, kind, dt)
+def _evaluate_task(args: tuple[tuple[dict[str, Any], dict[str, str]], float]) -> dict[str, Any]:
+    candidate, dt = args
+    return evaluate(candidate, dt)
 
 
-def cohort(kind: str, requested: int, seed: int, workers: int, dt: float) -> dict[str, Any]:
-    candidates = domain_cases(TIVA_TRACKS if kind == "tiva" else SEVO_TRACKS, open_supine_only=False)
+def cohort(requested: int, seed: int, workers: int, dt: float) -> dict[str, Any]:
+    candidates = domain_cases(SEVO_TRACKS, open_supine_only=False)
     initial = len(candidates)
-    if kind == "tiva":
-        candidates = [(c, t) for c, t in candidates if tiva_eligible(c, t)]
     random.Random(seed).shuffle(candidates)
     selected: list[dict[str, Any]] = []
     exclusions: list[dict[str, Any]] = []
@@ -356,7 +260,7 @@ def cohort(kind: str, requested: int, seed: int, workers: int, dt: float) -> dic
     )
     with pool_ctx as pool:
         if not requested and pool is not None:
-            tasks = [(candidate, kind, dt) for candidate in candidates]
+            tasks = [(candidate, dt) for candidate in candidates]
             chunksize = max(1, min(4, len(tasks) // (workers * 2) or 1))
             report_every = max(workers * 4, 64)
             for idx, result in enumerate(pool.map(_evaluate_task, tasks, chunksize=chunksize), 1):
@@ -365,7 +269,7 @@ def cohort(kind: str, requested: int, seed: int, workers: int, dt: float) -> dic
                 else:
                     selected.append(result)
                 if idx % report_every == 0 or idx == len(tasks):
-                    print(f"{kind}: retained {len(selected)}/{target}; screened {idx}", flush=True)
+                    print(f"sevo: retained {len(selected)}/{target}; screened {idx}", flush=True)
         else:
             batch_size = 32 if pool is None else max(workers * 2, 16)
             for offset in range(0, len(candidates), batch_size):
@@ -373,12 +277,12 @@ def cohort(kind: str, requested: int, seed: int, workers: int, dt: float) -> dic
                     break
                 batch = candidates[offset:offset + batch_size]
                 if pool is None:
-                    results = [evaluate(candidate, kind, dt) for candidate in batch]
+                    results = [evaluate(candidate, dt) for candidate in batch]
                 else:
-                    results = list(pool.map(_evaluate_task, [(c, kind, dt) for c in batch], chunksize=1))
+                    results = list(pool.map(_evaluate_task, [(c, dt) for c in batch], chunksize=1))
                 _consume(results)
                 print(
-                    f"{kind}: retained {len(selected)}/{target}; screened {len(selected) + len(exclusions)}",
+                    f"sevo: retained {len(selected)}/{target}; screened {len(selected) + len(exclusions)}",
                     flush=True,
                 )
     return dict(
@@ -425,45 +329,23 @@ def _subgroup_table(rows: list[dict[str, Any]], rng, *, unit: str = "") -> list[
 
 def report(data: dict[str, Any], settings: dict[str, Any], seed: int) -> str:
     lines = [
-        "# VitalDB anesthetic comparisons",
+        "# VitalDB sevoflurane uptake comparison",
         "",
         f"Generated {settings['generated']}. Unfitted isolated replays at {settings['dt']:g}-s steps sampled every {SAMPLE_SECONDS:g} s, requiring at least 10 usable minutes per case with seed {seed}. Errors are predicted minus measured with 2,000-resample patient bootstrap 95% CIs.",
     ]
     rng = np.random.default_rng(seed)
-
-    sections = (
-        (
-            "tiva",
-            "Propofol and BIS",
-            ("all", "induction", "maintenance", "emergence"),
-            "",
-            [
-                "Propofol delivery comes from `PPF20_RATE` (20 mg/mL), integrated in mL and checked against cumulative "
-                "`PPF20_VOL` (with syringe-change counter resets unwrapped) within 5% or 0.5 mL. Delivery gaps over 5 s, "
-                "supplemental propofol/midazolam/fentanyl boluses, dexmedetomidine pumps, volatile or N₂O exposure, and "
-                "BIS samples with SQI below 90 are excluded. The comparator is a constant BIS of 40.",
-            ],
-        ),
-        (
-            "sevo",
-            "Sevoflurane uptake",
-            ("all", "washin", "maintenance", "washout"),
-            "vol%",
-            [
-                "Recorded inspired sevoflurane, tidal volume, and respiratory rate drive `VolatilePK` with PBW-based "
-                "anatomic dead space (2.2 mL/kg PBW), age-dependent PPV alveolar dead space, assumed cardiac output 5 L/min "
-                "(plus BSA-scaled `max(2.5, 2.6 * BSA)` L/min, 3 L/min, and 7 L/min sensitivity runs), and fixed patient FRC. "
-                "The comparator sets end-tidal concentration equal to recorded inspired concentration.",
-            ],
-        ),
-    )
-
-    for kind, heading, phases, unit, intro in sections:
-        group = data.get(kind)
-        if not group:
-            continue
+    group = data.get("sevo")
+    if group:
         rows = group["rows"]
-        lines += ["", f"## {heading}", "", *intro, ""]
+        lines += [
+            "",
+            "## Sevoflurane uptake",
+            "",
+            "Recorded inspired sevoflurane, tidal volume, and respiratory rate drive `VolatilePK` with ETT-adjusted "
+            "anatomic dead space, age-dependent PPV alveolar dead space, BSA-scaled cardiac output (`max(2.5, 2.6 * BSA)` L/min), "
+            "and fixed patient FRC. The comparator sets end-tidal concentration equal to recorded inspired concentration.",
+            "",
+        ]
         target = f"of {group['requested']} requested" if group["requested"] else "(all eligible)"
         lines += [
             f"Cases with the required tracks: {group['track_eligible']}. After metadata rules: {group['metadata_eligible']}.",
@@ -471,12 +353,11 @@ def report(data: dict[str, Any], settings: dict[str, Any], seed: int) -> str:
             "",
         ]
         if rows:
-            u = f"{unit}, " if unit else ""
             lines += [
-                f"| Phase | Patients | Usable minutes | Bias ({u}95% CI) | MAE ({u}95% CI) | RMSE ({u}95% CI) | Comparator MAE ({u}95% CI) |",
+                "| Phase | Patients | Usable minutes | Bias (vol%, 95% CI) | MAE (vol%, 95% CI) | RMSE (vol%, 95% CI) | Comparator MAE (vol%, 95% CI) |",
                 "|---|---:|---:|---|---|---|---|",
             ]
-            for phase in phases:
+            for phase in ("all", "washin", "maintenance", "washout"):
                 phase_rows = [r["metrics"][phase] for r in rows if phase in r["metrics"]]
                 if not phase_rows:
                     continue
@@ -497,28 +378,7 @@ def report(data: dict[str, Any], settings: dict[str, Any], seed: int) -> str:
                 f"AnaSim has lower MAE in {better} of {len(rows)} patients.",
                 f"Usable endpoint coverage: median {cov[1]:.1f}% (IQR {cov[0]:.1f}% to {cov[2]:.1f}%) of the replay sampling interval.",
             ]
-            lines += _subgroup_table(rows, rng, unit=unit)
-            if kind == "sevo":
-                lines += ["", "Cardiac output sensitivity (all-phase and maintenance mean error in vol%, 95% CI):", ""]
-                lines += [
-                    "| Assumed CO (L/min) | All Bias (vol%) | All MAE (vol%) | Maint Bias (vol%) | Maint MAE (vol%) |",
-                    "|---|---:|---:|---:|---:|",
-                ]
-                for key, label in (("3.0", "3.0"), ("bsa", "max(2.5, 2.6 x BSA)"), ("5.0", "5.0"), ("7.0", "7.0")):
-                    if not all(key in r["cardiac_output_sensitivity"] for r in rows):
-                        continue
-                    sens_all = [r["cardiac_output_sensitivity"][key]["all"] for r in rows]
-                    sens_m = [
-                        r["cardiac_output_sensitivity"][key]["maintenance"]
-                        for r in rows
-                        if "maintenance" in r["cardiac_output_sensitivity"][key]
-                    ]
-                    m_bias = mean_ci([m["bias"] for m in sens_m], rng) if sens_m else "-"
-                    m_mae = mean_ci([m["mae"] for m in sens_m], rng) if sens_m else "-"
-                    lines.append(
-                        f"| {label} | {mean_ci([m['bias'] for m in sens_all], rng)} "
-                        f"| {mean_ci([m['mae'] for m in sens_all], rng)} | {m_bias} | {m_mae} |"
-                    )
+            lines += _subgroup_table(rows, rng, unit="vol%")
         if group["exclusions"]:
             counts = sorted(Counter(r["exclusion"] for r in group["exclusions"]).items())
             lines += ["", "Exclusions: " + "; ".join(f"{reason}: {count}" for reason, count in counts) + "."]
@@ -534,65 +394,24 @@ def report(data: dict[str, Any], settings: dict[str, Any], seed: int) -> str:
     return "\n".join(lines)
 
 
-def overlays(group: dict[str, Any], kind: str, out: Path) -> None:
-    if not group["rows"]:
-        return
-    import matplotlib
-
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    ordered = sorted(group["rows"], key=lambda row: row["metrics"]["all"]["mae"])
-    indices = np.unique(np.rint(np.linspace(0, len(ordered) - 1, min(5, len(ordered)))).astype(int))
-    fig, axes = plt.subplots(len(indices), 1, figsize=(11, 2.6 * len(indices)), squeeze=False)
-    for axis, index in zip(axes[:, 0], indices, strict=True):
-        row = ordered[index]
-        time, observed, predicted, valid, onset = row["_trace"]
-        minutes = (time - onset) / 60.0
-        axis.plot(minutes, np.where(valid, observed, np.nan), color="black", lw=0.8, label="Recorded")
-        axis.plot(minutes, predicted, color="#c4442f", lw=1.0, label="AnaSim")
-        axis.set_title(f"Case {row['caseid']}; MAE {row['metrics']['all']['mae']:.2f}; error rank {index + 1}/{len(ordered)}", fontsize=10)
-        axis.set_ylabel("BIS" if kind == "tiva" else "End-tidal sevo (%)")
-        axis.set_xlabel("Minutes after first delivery" if kind == "tiva" else "Minutes after inspired sevo reaches 0.5%")
-        axis.legend(loc="upper right", fontsize=8)
-    fig.tight_layout()
-    fig.savefig(out, dpi=120)
-    plt.close(fig)
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--tiva-cases", type=int, default=0, help="Max TIVA patients (0 = all eligible)")
     parser.add_argument("--sevo-cases", type=int, default=0, help="Max sevoflurane patients (0 = all eligible)")
-    parser.add_argument("--cohorts", choices=("both", "tiva", "sevo"), default="both")
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
     parser.add_argument("--seed", type=int, default=20261013)
     parser.add_argument("--dt", type=float, default=1.0)
     parser.add_argument("--cache", type=Path, default=CACHE)
     parser.add_argument("--output", type=Path, default=ROOT / "results")
-    parser.add_argument("--figures", action="store_true", help="Write representative overlays (requires Matplotlib).")
     args = parser.parse_args()
-    if min(args.tiva_cases, args.sevo_cases) < 0 or args.workers < 1 or not 0 < args.dt <= 1:
+    if args.sevo_cases < 0 or args.workers < 1 or not 0 < args.dt <= 1:
         parser.error("request non-negative case limits, positive workers, and a replay step in (0, 1] seconds")
     vitaldb_data.CACHE = args.cache
     args.cache.mkdir(parents=True, exist_ok=True)
-    selected_kinds: tuple[tuple[str, int], ...] = (("tiva", args.tiva_cases), ("sevo", args.sevo_cases))
-    if args.cohorts != "both":
-        selected_kinds = tuple(item for item in selected_kinds if item[0] == args.cohorts)
-    data = {
-        kind: cohort(kind, count, args.seed + offset, args.workers, args.dt)
-        for offset, (kind, count) in enumerate(selected_kinds)
-    }
+    data = {"sevo": cohort(args.sevo_cases, args.seed, args.workers, args.dt)}
     settings = dict(generated=datetime.now(UTC).date().isoformat(), dt=args.dt, seed=args.seed)
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / "vitaldb_anesthetics.md").write_text(report(data, settings, args.seed))
-    if args.figures:
-        for kind, group in data.items():
-            overlays(group, kind, args.output / f"vitaldb_{kind}_overlay.png")
-    for group in data.values():
-        for row in group["rows"]:
-            del row["_trace"]
-    (args.output / "vitaldb_anesthetics.json").write_text(json.dumps(dict(settings=settings, **data), indent=2, allow_nan=False) + "\n")
+    write_json_atomic(args.output / "vitaldb_anesthetics.json", dict(settings=settings, **data))
     with (args.output / "vitaldb_anesthetics_cases.csv").open("w", newline="") as handle:
         fields = ["cohort", "caseid", "subjectid", "phase", "n", "minutes", "bias", "mae", "rmse", "baseline_mae"]
         writer = csv.DictWriter(handle, fieldnames=fields)

@@ -4,13 +4,14 @@ Mirrors `vitaldb_pulse_pressure.py` and `vitaldb_labs.py` on unique-MRN UCI Heal
 General Anesthesia cases with frozen AnaSim parameters:
 1. Awake pre-induction NIBP SBP, DBP, and pulse pressure across age, BMI, and hypertension.
 2. Intraoperative arterial-line pulse pressure matched to recorded MAP.
-3. Settled intraoperative arterial blood gases (PaO2 across FiO2, age, and BMI; pH, HCO3-,
-   lactate) plus hemodilution dHb and intraoperative dGlucose.
+3. Settled intraoperative arterial blood gases (PaO2 across FiO2, age, and BMI; pH, HCO3-)
+   plus hemodilution dHb and intraoperative dGlucose.
 """
 
 from __future__ import annotations
 
 import argparse
+import re
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime
@@ -31,11 +32,17 @@ from validation.mover.mover_data import (
     RESULTS_DIR,
     SOURCE,
     VENT_DISPLAY_NAMES,
+    WARMING_DISPLAY_NAMES,
     _duckdb,
+    classify_warming_and_temp_site,
+    extract_vent_series,
     fmt_mean_ci,
     load_cohort,
     load_flowsheet_subset,
+    load_flowsheet_values_all_splits,
+    load_meds_for_logs,
     mean_ci,
+    nonpulsatile_arterial_times,
     parse_bp_pair,
     patient_from_mover,
     summarize_steady_vent,
@@ -46,6 +53,13 @@ from validation.mover.mover_data import (
     sec_from as _sec_from,
 )
 from validation.vitaldb.vitaldb_replay import step_headless
+
+_THORACIC_AIRWAY_RE = re.compile(
+    r"THORACOTOMY|THORACOSCOP|VATS|LOBECTOMY|PNEUMONECTOMY|LUNG\s+WEDGE|WEDGE\s+RESECTION|"
+    r"BRONCHOSCOP|TRACHEOSTOM|TRACHEAL|LARYNGOSCOP|ESOPHAGECTOMY|MEDIASTINOSCOP|"
+    r"THYMECTOMY|DECORTICATION|PLEURODESIS",
+    re.IGNORECASE,
+)
 
 
 def _summarize_pre_abg_fluid_rate(
@@ -61,9 +75,14 @@ def _summarize_pre_abg_fluid_rate(
     """
     vol_before = 0.0
     has_vol_before = False
-    for ts, _name, val in vol_entries:
+    seen: set[tuple[Any, Any, Any]] = set()
+    for ts, name, val in vol_entries:
         if ts > t_abg:
             continue
+        key = (ts, name, val)
+        if key in seen:
+            continue
+        seen.add(key)
         try:
             v = float(val)
         except (TypeError, ValueError):
@@ -84,6 +103,7 @@ def _eval_abg_case(payload: dict[str, Any]) -> dict[str, Any] | None:
     cryst_rate = float(payload["cryst_rate"])
     qbl_ml = float(payload["qbl_ml"])
     qbl_recorded = bool(payload.get("qbl_recorded", qbl_ml > 0.0))
+    has_forced_air = bool(payload.get("has_forced_air", True))
 
     patient = patient_from_mover(row, baseline_map=90.0, baseline_hr=70.0, use_preop_labs=True)
     eng = SimulationEngine(
@@ -97,7 +117,7 @@ def _eval_abg_case(payload: dict[str, Any]) -> dict[str, Any] | None:
         ),
     )
     eng.start()
-    eng.set_bair_hugger(38.0)
+    eng.set_bair_hugger(43.0 if has_forced_air else 0.0)
     default_vt = min(0.60, 0.008 * patient.predicted_body_weight())
     vt = float(payload.get("vt_l", default_vt))
     rr = float(payload.get("rr", 12.0))
@@ -110,35 +130,66 @@ def _eval_abg_case(payload: dict[str, Any]) -> dict[str, Any] | None:
     air_l = 12.0 * max(0.0, (1.0 - fgf_o2) / 0.79)
     eng.set_fgf(max(0.2, 12.0 - air_l), air_l, 0.0)
 
-    sim_s = min(21600.0, max(600.0, elapsed_s))
+    sim_s = min(43200.0, max(600.0, elapsed_s))
     t_ready = row.get("t_ready")
     t_ind = row.get("t_induction")
     raw_surg_s = _sec_from(t_ready, t_ind) if (t_ready is not None and t_ind is not None) else 900.0
     surg_start_s = float(np.clip(raw_surg_s, 0.0, sim_s))
-    steps = max(1, round(sim_s / 2.0))
-    bleed_start_s = min(surg_start_s, max(0.0, steps * 2.0 - 60.0)) if qbl_ml > 0.0 else surg_start_s
-    bleed_step = min(steps - 1, max(0, int(bleed_start_s // 2.0)))
-    bleed_dur_s = max(2.0, (steps - bleed_step) * 2.0)
+    bleed_start_s = min(surg_start_s, max(0.0, sim_s - 60.0)) if qbl_ml > 0.0 else surg_start_s
+    bleed_dur_s = max(2.0, sim_s - bleed_start_s)
     bleed_rate = qbl_ml / (bleed_dur_s / 60.0) if qbl_ml > 0.0 else 0.0
-    is_lap = row.get("approach") == "Laparoscopic or robotic"
+    use_pneumo = bool(payload.get("use_pneumo", row.get("approach") == "Laparoscopic or robotic"))
+
+    # Use coarse 10-s steps before the final 30 min for cases > 6 h, and 2-s steps for
+    # <= 6 h cases and the final 30 min so total fluid and pre-ABG ventilation remain exact.
+    coarse_until_s = (sim_s - 1800.0) if sim_s > 21600.0 else 0.0
+
+    # Optional time-varying recorded ventilation trajectory over [0, sim_s] (causal hold).
+    vent_sched: list[tuple[float, float, float, float]] = list(payload.get("vent_sched", ()))
+    vent_idx = 0
+    cur_vent_key = (round(vt, 3), round(rr, 1), round(peep, 1))
     surg_started = False
     bleed_started = False
-    for step_idx in range(steps):
-        t_cur = step_idx * 2.0
-        if not surg_started and t_cur >= surg_start_s:
+    t_cur = 0.0
+    next_refill_s = 1800.0
+    while t_cur < sim_s - 1e-6:
+        if t_cur >= next_refill_s - 1e-6:
+            eng.refill_vaporizer()
+            next_refill_s += 1800.0
+        while vent_idx < len(vent_sched) and vent_sched[vent_idx][0] <= t_cur + 1e-6:
+            _, v_vt, v_rr, v_peep = vent_sched[vent_idx]
+            v_key = (round(v_vt, 3), round(v_rr, 1), round(v_peep, 1))
+            if v_key != cur_vent_key:
+                eng.set_vent_settings(rr=v_rr, vt=v_vt, peep=v_peep, ie="1:2", mode="VCV")
+                cur_vent_key = v_key
+            vent_idx += 1
+        if not surg_started and t_cur >= surg_start_s - 1e-6:
             eng.start_disturbance("stim_sustained_surgery")
-            if is_lap:
+            if use_pneumo:
                 eng.start_pneumoperitoneum(DEFAULT_IAP_MMHG)
             surg_started = True
-        if bleed_rate > 0.0 and not bleed_started and step_idx >= bleed_step:
+        if bleed_rate > 0.0 and not bleed_started and t_cur >= bleed_start_s - 1e-6:
             eng.start_hemorrhage(bleed_rate)
             bleed_started = True
-        step_headless(eng, 2.0)
+
+        dt_step = 10.0 if t_cur < coarse_until_s else 2.0
+        if t_cur < coarse_until_s < t_cur + dt_step:
+            dt_step = coarse_until_s - t_cur
+        if not surg_started and t_cur < surg_start_s < t_cur + dt_step:
+            dt_step = surg_start_s - t_cur
+        if bleed_rate > 0.0 and not bleed_started and t_cur < bleed_start_s < t_cur + dt_step:
+            dt_step = bleed_start_s - t_cur
+        if t_cur + dt_step > sim_s:
+            dt_step = sim_s - t_cur
+
+        step_headless(eng, dt_step)
+        t_cur += dt_step
         fgf_o2 = float(np.clip(fgf_o2 + 0.10 * (f_o2 - eng.state.fio2), 0.21, 1.0))
         air_l = 12.0 * max(0.0, (1.0 - fgf_o2) / 0.79)
         eng.set_fgf(max(0.2, 12.0 - air_l), air_l, 0.0)
 
     st = eng.state
+    abg = eng.draw_blood_gas("arterial")
     pre_hb = row.get("preop_hb")
     pre_glu = row.get("preop_glucose")
     obs_hb = obs.get("hb")
@@ -153,7 +204,7 @@ def _eval_abg_case(payload: dict[str, Any]) -> dict[str, Any] | None:
         "fio2": fio2,
         "elapsed_min": round(elapsed_s / 60.0, 1),
         "sim_min": round(sim_s / 60.0, 1),
-        "time_clipped": bool(elapsed_s > 21600.0),
+        "time_clipped": bool(elapsed_s > 43200.0),
         "qbl_ml": round(qbl_ml, 1),
         "qbl_recorded": qbl_recorded,
         "sim_blood_out_ml": round(float(eng.hemo.total_blood_out_ml), 1),
@@ -162,30 +213,28 @@ def _eval_abg_case(payload: dict[str, Any]) -> dict[str, Any] | None:
         "rr": rr,
         "peep": peep,
         "obs_po2": float(obs["po2"]),
-        "mod_po2": float(st.pao2),
-        "po2_err": float(st.pao2) - float(obs["po2"]),
+        "mod_po2": float(abg.pao2),
+        "po2_err": float(abg.pao2) - float(obs["po2"]),
         "obs_pco2": float(obs["pco2"]),
-        "mod_pco2": float(st.pa_co2),
+        "mod_pco2": float(abg.pa_co2),
         "obs_etco2": float(obs_etco2) if obs_etco2 is not None else float("nan"),
         "mod_etco2": float(st.etco2),
         "obs_ph": float(obs["ph"]),
-        "mod_ph": float(st.ph),
+        "mod_ph": float(abg.ph),
         "obs_hco3": float(obs["hco3"]) if "hco3" in obs else float("nan"),
-        "mod_hco3": float(st.hco3),
-        "obs_lac": float(obs["lac"]) if "lac" in obs else float("nan"),
-        "mod_lac": float(st.lactate),
+        "mod_hco3": float(abg.hco3),
         "obs_dhb": (float(obs_hb) - float(pre_hb)) if (obs_hb is not None and pre_hb is not None) else float("nan"),
-        "mod_dhb": (float(st.hb_g_dl) - float(pre_hb)) if (obs_hb is not None and pre_hb is not None) else float("nan"),
+        "mod_dhb": (float(abg.hb) - float(pre_hb)) if (obs_hb is not None and pre_hb is not None) else float("nan"),
         "obs_dglu": (float(obs_glu) - float(pre_glu)) if (obs_glu is not None and pre_glu is not None) else float("nan"),
-        "mod_dglu": (float(st.glucose) - float(pre_glu)) if (obs_glu is not None and pre_glu is not None) else float("nan"),
+        "mod_dglu": (float(abg.glucose) - float(pre_glu)) if (obs_glu is not None and pre_glu is not None) else float("nan"),
     }
 
 
 def _eval_aline_pp_job(job: tuple[dict[str, Any], float, float, float, float, float]) -> dict[str, Any]:
-    row, base_map, base_hr, obs_map, obs_hr, obs_pp = job
+    row, base_map, _base_hr, obs_map, obs_hr, obs_pp = job
     # Mirror vitaldb_pulse_pressure.py: evaluate AnaSim's arterial compliance model at
-    # recorded intraoperative MAP/HR and anesthetized steady-state SV.
-    patient = patient_from_mover(row, baseline_map=base_map, baseline_hr=base_hr, use_preop_labs=False)
+    # recorded intraoperative MAP/HR and anesthetized steady-state SV matched to intraoperative HR.
+    patient = patient_from_mover(row, baseline_map=base_map, baseline_hr=obs_hr, use_preop_labs=False)
     eng = SimulationEngine(patient, SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=1))
     eng.start()
     mod_sbp, mod_dbp = eng.arterial_waveform.reference_pressures(
@@ -209,6 +258,7 @@ def _evaluate_pulse_pressure(
     cohort: list[dict[str, Any]],
     *,
     mover_dir: Path,
+    cache_dir: Path = CACHE_DIR,
     max_nibp: int,
     max_aline: int,
     seed: int,
@@ -222,13 +272,24 @@ def _evaluate_pulse_pressure(
     aline_cands = [aline_pool[int(i)] for i in aline_perm[: max_aline * 2]]
 
     all_ids = sorted({r["log_id"] for r in nibp_cands} | {r["log_id"] for r in aline_cands})
+    art_bp_names = ("BP-ART A-line", "Arterial Line BP (ART)")
+    art_map_names = ("MAP-ART A-line", "Arterial Line MAP (ART)")
     bp_rows = load_flowsheet_subset(
         "BP",
         all_ids,
-        ("NIBP", "BP", "NIBP - MAP", "MAP (mmHg)", "BP-ART A-line", "MAP-ART A-line"),
+        ("NIBP", "BP", "NIBP - MAP", "MAP (mmHg)", *art_bp_names, *art_map_names),
         mover_dir=mover_dir,
     )
     hr_rows = load_flowsheet_subset("HR", all_ids, ("Heart Rate", "Pulse"), mover_dir=mover_dir)
+    meds_rows = load_meds_for_logs(all_ids, mover_dir=mover_dir, cache_dir=cache_dir)
+
+    def _awake_cutoff_s(lid: str, t_ind: datetime) -> float:
+        bolus_dts = [
+            _sec_from(m["ts"], t_ind)
+            for m in meds_rows.get(lid, [])
+            if m["kind"] == "bolus" and m["drug"] in ("propofol", "etomidate") and float(m["val"]) > 0.0
+        ]
+        return min(0.0, min(bolus_dts)) if bolus_dts else 0.0
 
     awake_res: list[dict[str, Any]] = []
     for row in nibp_cands:
@@ -236,12 +297,13 @@ def _evaluate_pulse_pressure(
             break
         lid = row["log_id"]
         t_ind = row["t_induction"]
+        awake_cut_s = _awake_cutoff_s(lid, t_ind)
         pairs: list[tuple[float, float, float]] = []
         for ts, name, val in bp_rows.get(lid, []):
             if name not in ("NIBP", "BP"):
                 continue
             dt_s = _sec_from(ts, t_ind)
-            if not (-900.0 <= dt_s < 0.0):
+            if not (-900.0 <= dt_s < awake_cut_s):
                 continue
             p = parse_bp_pair(val)
             if p is not None:
@@ -256,7 +318,7 @@ def _evaluate_pulse_pressure(
         hrs = []
         for ts, _name, val in hr_rows.get(lid, []):
             dt_s = _sec_from(ts, t_ind)
-            if -300.0 <= dt_s < 0.0:
+            if awake_cut_s - 300.0 <= dt_s < awake_cut_s:
                 try:
                     v = float(val)
                     if 40.0 <= v <= 140.0:
@@ -304,18 +366,30 @@ def _evaluate_pulse_pressure(
             break
         lid = row["log_id"]
         t_ind = row["t_induction"]
+        awake_cut_s = _awake_cutoff_s(lid, t_ind)
+        stop_bounds = [
+            _sec_from(row[k], t_ind)
+            for k in ("t_emergence", "t_extubation")
+            if row.get(k) is not None
+        ]
+        stop_cut_s = min(stop_bounds) if stop_bounds else float("inf")
+        lid_bp_rows = bp_rows.get(lid, [])
+        flat_art = nonpulsatile_arterial_times(lid_bp_rows)
         sbps, dbps, maps = [], [], []
         pre_maps: list[tuple[float, float]] = []
-        for ts, name, val in bp_rows.get(lid, []):
+        for ts, name, val in lid_bp_rows:
+            is_art = name in art_bp_names or name in art_map_names
+            if is_art and ts in flat_art:
+                continue
             dt_s = _sec_from(ts, t_ind)
-            if -900.0 <= dt_s < 0.0:
-                if name in ("NIBP", "BP", "BP-ART A-line"):
+            if -900.0 <= dt_s < awake_cut_s:
+                if name in ("NIBP", "BP", *art_bp_names):
                     p = parse_bp_pair(val)
                     if p is not None:
                         m0 = (p[0] + 2.0 * p[1]) / 3.0
                         if 55.0 <= m0 <= 150.0:
                             pre_maps.append((dt_s, m0))
-                elif name in ("NIBP - MAP", "MAP (mmHg)", "MAP-ART A-line"):
+                elif name in ("NIBP - MAP", "MAP (mmHg)", *art_map_names):
                     try:
                         v = float(val)
                         if 55.0 <= v <= 150.0:
@@ -323,14 +397,14 @@ def _evaluate_pulse_pressure(
                     except ValueError:
                         pass
                 continue
-            if not (1200.0 <= dt_s <= 3600.0):
+            if not (1200.0 <= dt_s <= 3600.0 and dt_s < stop_cut_s):
                 continue
-            if name == "BP-ART A-line":
+            if name in art_bp_names:
                 p = parse_bp_pair(val)
                 if p is not None:
                     sbps.append(p[0])
                     dbps.append(p[1])
-            elif name == "MAP-ART A-line":
+            elif name in art_map_names:
                 try:
                     v = float(val)
                     if 45.0 <= v <= 140.0:
@@ -354,9 +428,9 @@ def _evaluate_pulse_pressure(
                 continue
             if not (35.0 <= v <= 150.0):
                 continue
-            if -300.0 <= dt_s < 0.0:
+            if awake_cut_s - 300.0 <= dt_s < awake_cut_s:
                 pre_hrs.append(v)
-            elif 1200.0 <= dt_s <= 3600.0:
+            elif 1200.0 <= dt_s <= 3600.0 and dt_s < stop_cut_s:
                 intra_hrs.append(v)
         pre_maps.sort()
         base_map = pre_maps[-1][1] if pre_maps else float(np.clip(obs_map / 0.80, 70.0, 150.0))
@@ -391,13 +465,14 @@ def run(
     awake_pp, aline_pp = _evaluate_pulse_pressure(
         cohort,
         mover_dir=mover_dir,
+        cache_dir=cache_dir,
         max_nibp=max_nibp,
         max_aline=max_aline,
         seed=seed,
         workers=max(1, workers),
     )
 
-    # Part B: Intraoperative arterial blood gases (A-line non-CPB non-OLV cases)
+    # Part B: Intraoperative arterial blood gases (A-line non-CPB non-OLV non-LMA non-COPD cases)
     abg_cohort = [r for r in cohort if r["has_aline"] == 1]
     abg_by_id = {r["log_id"]: r for r in abg_cohort}
 
@@ -423,9 +498,15 @@ def run(
         FROM read_csv('{labs_sql}', header=true, all_varchar=true, ignore_errors=true, strict_mode=false) l
         JOIN ids i USING (LOG_ID)
         WHERE l."Lab Code" IN ('11556-8', '2703-7', '11557-6', '2019-8', '11558-4', '2744-1',
-                               '1959-6', '1960-4', '2518-9', '2524-7', '32693-4',
+                               '1959-6', '1960-4',
                                '718-7', '30350-3', '2339-0', '2345-7')
-          AND TRY_CAST(l."Collection Datetime" AS TIMESTAMP) BETWEEN i.t_ind + INTERVAL 20 MINUTE AND i.t_stop
+          AND (
+              TRY_CAST(l."Collection Datetime" AS TIMESTAMP) BETWEEN i.t_ind + INTERVAL 20 MINUTE AND i.t_stop
+              OR (
+                  l."Lab Code" IN ('718-7', '30350-3')
+                  AND TRY_CAST(l."Collection Datetime" AS TIMESTAMP) BETWEEN i.t_ind + INTERVAL 15 MINUTE AND i.t_stop
+              )
+          )
           AND TRY_CAST(l."Observation Value" AS DOUBLE) IS NOT NULL
         ORDER BY l.LOG_ID, ts, l."Lab Code", val
         """
@@ -440,9 +521,6 @@ def run(
         "2744-1": "ph",
         "1959-6": "hco3",
         "1960-4": "hco3",
-        "2518-9": "lac",
-        "2524-7": "lac",
-        "32693-4": "lac",
         "718-7": "hb",
         "30350-3": "hb",
         "2339-0": "glu",
@@ -454,12 +532,12 @@ def run(
         "2019-8": 2, "11557-6": 1,
         "2744-1": 2, "11558-4": 1,
         "1960-4": 2, "1959-6": 1,
-        "2518-9": 3, "32693-4": 2, "2524-7": 1,
         "718-7": 2, "30350-3": 1,
         "2345-7": 2, "2339-0": 1,
     }
     panels_by_log: dict[str, dict[datetime, dict[str, float]]] = defaultdict(lambda: defaultdict(dict))
     panel_prio: dict[str, dict[datetime, dict[str, int]]] = defaultdict(lambda: defaultdict(dict))
+    hb_by_log: dict[str, list[tuple[datetime, str, float]]] = defaultdict(list)
     for lid, ts, code, val in lab_rows:
         if ts is None or not np.isfinite(val):
             continue
@@ -474,10 +552,10 @@ def run(
             continue
         if key == "hco3" and not (10.0 <= val <= 45.0):
             continue
-        if key == "lac" and not (0.2 <= val <= 15.0):
-            continue
-        if key == "hb" and not (5.0 <= val <= 20.0):
-            continue
+        if key == "hb":
+            if not (5.0 <= val <= 20.0):
+                continue
+            hb_by_log[lid].append((ts, code, float(val)))
         if key == "glu" and not (45.0 <= val <= 450.0):
             continue
         prio = code_priority.get(code, 0)
@@ -485,25 +563,44 @@ def run(
             panels_by_log[lid][ts][key] = float(val)
             panel_prio[lid][ts][key] = prio
 
-    # Pick first complete arterial panel per unique patient in deterministic log order.
+    # Pick first complete arterial panel per unique patient in deterministic log order,
+    # and attach the nearest intraop Hb (718-7 / 30350-3) within ±5 min (preferring 718-7 at minimum |dt|).
     first_panels: list[tuple[str, datetime, dict[str, float]]] = []
     for lid in sorted(panels_by_log):
         by_ts = panels_by_log[lid]
         for ts in sorted(by_ts):
             p = by_ts[ts]
             if "po2" in p and "pco2" in p and "ph" in p:
-                first_panels.append((lid, ts, p))
+                panel_out = dict(p)
+                hb_cands = [
+                    (abs(_sec_from(ts_hb, ts)), 0 if code_hb == "718-7" else 1, val_hb)
+                    for ts_hb, code_hb, val_hb in hb_by_log.get(lid, [])
+                    if abs(_sec_from(ts_hb, ts)) <= 300.0
+                ]
+                if hb_cands:
+                    best_dt, best_rank = min((c[0], c[1]) for c in hb_cands)
+                    best_vals = [c[2] for c in hb_cands if c[0] == best_dt and c[1] == best_rank]
+                    panel_out["hb"] = float(np.median(best_vals))
+                first_panels.append((lid, ts, panel_out))
                 break
 
     rng = np.random.default_rng(seed)
     perm = rng.permutation(len(first_panels))
     sampled_panels = [first_panels[int(i)] for i in perm[: max_abgs * 2]]
     abg_ids = [x[0] for x in sampled_panels]
+    abg_an_windows = {
+        lid: (abg_by_id[lid]["t_an_start"], abg_by_id[lid]["t_an_stop"])
+        for lid in abg_ids
+        if abg_by_id[lid].get("t_an_start") is not None and abg_by_id[lid].get("t_an_stop") is not None
+    }
 
     o2_rows = load_flowsheet_subset("O2", abg_ids, ("FiO2 (%)",), mover_dir=mover_dir)
     blood_rows = load_flowsheet_subset("Blood", abg_ids, ("QBL", "PRBC"), mover_dir=mover_dir)
     vol_rows = load_flowsheet_subset("Volume", abg_ids, ("Volume",), mover_dir=mover_dir)
     extra_rows = load_flowsheet_subset("Extra", abg_ids, VENT_DISPLAY_NAMES, mover_dir=mover_dir)
+    warm_rows = load_flowsheet_values_all_splits(
+        "Extra", abg_ids, WARMING_DISPLAY_NAMES, mover_dir=mover_dir, an_windows=abg_an_windows,
+    )
 
     abg_tasks: list[dict[str, Any]] = []
     exclusions: Counter[str] = Counter()
@@ -511,13 +608,32 @@ def run(
         if len(abg_tasks) >= max_abgs:
             break
         row = abg_by_id[lid]
+        if row.get("has_lma"):
+            exclusions["LMA airway"] += 1
+            continue
+        if row.get("copd"):
+            exclusions["COPD diagnosis"] += 1
+            continue
+        if _THORACIC_AIRWAY_RE.search(str(row.get("procedure_name") or "")):
+            exclusions["thoracic or airway surgery"] += 1
+            continue
+        t_emerg = row.get("t_emergence")
+        t_extub = row.get("t_extubation")
+        if (t_emerg is not None and t_abg >= t_emerg) or (t_extub is not None and t_abg >= t_extub):
+            exclusions["ABG collected at or after emergence/extubation"] += 1
+            continue
         # Exclude RBC-transfused or large-hemorrhage cases (EBL > 500 mL) for clean hemodilution/ABG check.
         qbl = 0.0
         qbl_recorded = False
         prbc = 0.0
+        seen_blood: set[tuple[Any, str, str]] = set()
         for ts, name, val in blood_rows.get(lid, []):
             if ts > t_abg:
                 continue
+            blood_key = (ts, name, val)
+            if blood_key in seen_blood:
+                continue
+            seen_blood.add(blood_key)
             try:
                 v = float(val)
             except ValueError:
@@ -546,7 +662,28 @@ def run(
             continue
         fio2 = float(np.median(fio2_vals))
 
+        # Check pre-ABG PIP for unventilated/spontaneous draws.
+        pip_vals = []
+        for ts, name, val in extra_rows.get(lid, []):
+            if name != "PIP Observed":
+                continue
+            dt_s = _sec_from(ts, t_abg)
+            if -600.0 <= dt_s <= 60.0:
+                try:
+                    v = float(val)
+                    if 0.0 <= v <= 60.0:
+                        pip_vals.append(v)
+                except ValueError:
+                    pass
+        med_pip = float(np.median(pip_vals)) if pip_vals else None
+        if med_pip is not None and med_pip < 10.0:
+            exclusions["unventilated or low-PIP (<10 cmH2O) ABG"] += 1
+            continue
+
         elapsed_s = _sec_from(t_abg, row["t_induction"])
+        if elapsed_s > 43200.0:
+            exclusions["ABG collected over 12 h after induction"] += 1
+            continue
         cryst_rate, has_vol_before = _summarize_pre_abg_fluid_rate(
             vol_rows.get(lid, []), t_abg, elapsed_s, default_rate_ml_hr=400.0
         )
@@ -558,6 +695,40 @@ def run(
             t_max_s=60.0,
             default_vt_l=default_vt,
         )
+        # Build causal time-varying ventilation schedule over [0, elapsed_s] from Extra flowsheet.
+        vent_series = extract_vent_series(
+            extra_rows.get(lid, []), (), row["t_induction"], t_min_s=0.0, t_max_s=elapsed_s,
+        )
+        vent_sched: list[tuple[float, float, float, float]] = []
+        if vent_series.get("t_s"):
+            cur_vt, cur_rr, cur_peep = vt_l, rr, peep
+            for idx_v, tv in enumerate(vent_series["t_s"]):
+                exh = vent_series["exh_tv_l"][idx_v]
+                stv = vent_series["set_tv_l"][idx_v]
+                srr = vent_series["set_rr"][idx_v]
+                mv = vent_series["mv_l_min"][idx_v]
+                pp = vent_series["peep"][idx_v]
+                changed = False
+                if np.isfinite(exh) and 0.20 <= exh <= 1.0:
+                    cur_vt = float(exh)
+                    changed = True
+                elif np.isfinite(stv) and 0.20 <= stv <= 1.0:
+                    cur_vt = float(stv)
+                    changed = True
+                if np.isfinite(mv) and mv >= 1.5 and np.isfinite(exh) and 0.20 <= exh <= 1.0:
+                    cur_rr = float(np.clip(mv / exh, 4.0, 30.0))
+                    changed = True
+                elif np.isfinite(srr) and 4.0 <= srr <= 30.0:
+                    cur_rr = float(srr)
+                    changed = True
+                if np.isfinite(pp) and 0.0 <= pp <= 18.0:
+                    cur_peep = float(pp)
+                    changed = True
+                if changed:
+                    vent_sched.append((float(tv), cur_vt, cur_rr, cur_peep))
+
+        warm_meta = classify_warming_and_temp_site(warm_rows.get(lid, []), ())
+        use_pneumo = row.get("approach") == "Laparoscopic or robotic"
 
         abg_tasks.append(
             {
@@ -572,6 +743,9 @@ def run(
                 "vt_l": vt_l,
                 "rr": rr,
                 "peep": peep,
+                "vent_sched": vent_sched,
+                "has_forced_air": (not warm_meta["has_warming_charted"]) or warm_meta["has_forced_air"],
+                "use_pneumo": use_pneumo,
                 "obs_etco2": obs_etco2,
                 "has_rec_vent": has_rec_vent,
             }
@@ -698,7 +872,6 @@ def run(
             ("etco2", "EtCO2", "obs_etco2", "mod_etco2", " mmHg", 1),
             ("ph", "pH", "obs_ph", "mod_ph", "", 3),
             ("hco3", "HCO3-", "obs_hco3", "mod_hco3", " mmol/L", 1),
-            ("lac", "Lactate", "obs_lac", "mod_lac", " mmol/L", 2),
             ("dhb", "Hemodilution dHb", "obs_dhb", "mod_dhb", " g/dL", 2),
             ("dglu", "Intraoperative dGlucose", "obs_dglu", "mod_dglu", " mg/dL", 1),
         ):

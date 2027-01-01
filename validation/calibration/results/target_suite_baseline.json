@@ -1,190 +1,261 @@
 {
-  "generated": "2026-12-27",
-  "J_TIVA": 51.969,
-  "J_sevo": 12.444,
+  "generated": "2027-01-01",
+  "J_TIVA": 55.434,
+  "J_sevo": 12.525,
+  "reference_source": "calibration_reference.json",
+  "reference_sha256": "a1bf97c656b703ea16ed285963bec47e7d321bf72de2f3d43b2703f134fa06a5",
+  "active_tiva_peak_30s_hr_bias": -9.897,
+  "active_intubation_objective": 10.255,
   "historical_tiva_peak_30s_hr_bias": -7.72,
   "historical_intubation_objective": 6.393,
+  "cohort_provenance": {
+    "source_fingerprint": "5921730abfdc22cda60c",
+    "selected_pulse_spec": {
+      "stretch": 3.0,
+      "intensity": 1.64,
+      "peak": 1.0,
+      "plateau": 0.0,
+      "delay": 0.0
+    },
+    "tiva_n_retained": 945,
+    "tiva_caseids_sha256": "633df4a0c8fcfb98",
+    "tiva_maint_n": 167,
+    "tiva_maint_caseids_sha256": "b8cc23264187824c",
+    "tiva_settings": {
+      "dt": 1.0,
+      "override": {}
+    },
+    "sevo_n_retained": 259,
+    "sevo_ind_caseids_sha256": "6b23bd4d72aa46aa",
+    "sevo_ext_n": 412,
+    "sevo_caseids_sha256": "21dd901a9df2dc3e",
+    "sevo_ext_maint_n": 236,
+    "sevo_maint_caseids_sha256": "ba914e663a61a1f8",
+    "sevo_settings": {
+      "dt": 1.0,
+      "override": {}
+    },
+    "cmp_tiva_n": 945,
+    "cmp_tiva_caseids_sha256": "633df4a0c8fcfb98",
+    "intubation_is_raw_candidate": true,
+    "intubation_n_cases": 1428,
+    "intubation_caseids_sha256": "e8126f5ff3fc4f99",
+    "intubation_tiva_caseids_sha256": "633df4a0c8fcfb98",
+    "intubation_sevo_bis_caseids_sha256": "6b23bd4d72aa46aa",
+    "intubation_anchor_interval": 201.9,
+    "intubation_mech": {
+      "pulse": {
+        "stretch": 3.0,
+        "intensity": 1.64
+      }
+    }
+  },
   "intubation_stale": false,
+  "stale_inputs": [],
+  "provenance_mismatches": [],
   "vitaldb_tiva": {
-    "n_retained": 511,
+    "n_retained": 945,
     "overall_map": [
-      0.09571701381407621,
-      0.4832235599690037
+      0.3735891966289597,
+      0.3420981571987116
     ],
     "untreated_map": [
-      -1.8894215956863585,
-      0.5557277839261264
+      -1.931796981476535,
+      0.4498017135032678
     ],
     "subgroups": {
       "normotensive": [
-        -0.2632001282108061,
-        0.5373280391100997
+        0.27700203614559876,
+        0.36580399023411236
       ],
       "hypertensive": [
-        1.0122669314464012,
-        0.9566024343653962
+        0.6020402937013567,
+        0.6375749174364497
       ],
       "age_lt_45": [
-        -1.2686707850253365,
-        0.8605202363722431
+        -0.1843898159229137,
+        0.6996204919144061
       ],
       "age_45_59": [
-        -0.6062456639467341,
-        0.6781333581372884
+        0.48970543096429886,
+        0.5925005806210631
       ],
       "age_60_69": [
-        0.8562547832141083,
-        0.8427322662275983
+        0.4231963743153918,
+        0.6165014021760037
       ],
       "age_ge_70": [
-        1.6723991849173199,
-        1.462198601249327
+        0.7266718994107414,
+        1.0310925260503685
       ]
     },
     "period_map": {
       "1-2 min": [
-        0.30715203697505716,
-        0.6884730878618601
+        1.1658696662239632,
+        0.5361764600633114
       ],
       "2-5 min": [
-        1.3628891893291457,
-        0.6720657730353808
+        1.8224690765974298,
+        0.5061791820424593
       ],
       "5-10 min": [
-        -1.0485354139886882,
-        0.8652460804274834
+        -1.6218559780928872,
+        0.6938703876078663
       ],
       "from 10 min": [
-        1.0347975443048754,
-        0.7090980070055947
+        1.0087836620640713,
+        0.5549668461163937
       ]
     },
     "hr_3_10m_median": [
-      0.04531129349164619,
-      0.6130561004379023
+      -0.04620135411910418,
+      0.4401068652275129
     ],
     "hr_3_10m_peak30s": [
-      -6.948321092401443,
-      0.8795095291144395
+      -8.125799954251006,
+      0.6203444854681036
     ],
     "hr_pre_intub": [
-      2.257882870610438,
-      0.4856993785530018
+      2.211689188885478,
+      0.3512592084059432
     ],
-    "open_supine_n": 91,
+    "open_supine_n": 167,
     "open_supine_maint_map": [
-      0.06515628953241673,
-      1.16242954120053
+      -0.3526282266053211,
+      0.9717433142088352
+    ],
+    "open_supine_maint_hr": [
+      2.0679256498789687,
+      0.9820194547358186
     ],
     "open_supine_surg_rise_err": [
-      0.7294188178105439,
-      1.1108881781967836
+      1.362684675010584,
+      0.8907840013955808
     ],
     "open_supine_rise_mod_rec": [
-      10.839308927700655,
-      10.10989010989011
+      10.66807389656747,
+      9.305389221556887
     ],
     "lap_rise_mod_rec": [
-      10.739180603951228,
-      16.875
+      10.506469591618561,
+      15.253333333333334
     ],
-    "J_TIVA_vitaldb": 1.0105842743050395,
+    "J_TIVA_vitaldb": 2.33360869431967,
     "J_TIVA_vitaldb_terms": {
-      "period_1_2m": 0.0211,
-      "period_2_5m": 0.4173,
-      "period_5_10m": 0.2315,
-      "period_from_10m": 0.2378,
-      "open_supine_maint_map": 0.0008,
-      "open_supine_surg_rise": 0.1017,
+      "period_1_2m": 0.317,
+      "period_2_5m": 0.7804,
+      "period_5_10m": 0.587,
+      "period_from_10m": 0.2362,
+      "open_supine_maint_map": 0.0251,
+      "open_supine_surg_rise": 0.3874,
       "hr_3_10m_untreated": 0.0005
     }
   },
   "vitaldb_sevo": {
-    "n_retained": 136,
+    "n_retained": 259,
     "induction_map": [
-      0.00040059520354879783,
-      0.8509257973111005
+      1.1326711432036671,
+      0.7226326497653449
     ],
     "untreated_induction_map": [
-      -2.3310696670997086,
-      1.3764313339917265
+      -2.2475439396348382,
+      1.1454390173805806
     ],
-    "ext_maint_n": 171,
+    "ext_maint_n": 236,
     "ext_maint_all_map": [
-      -0.6438435343429785,
-      1.1649213748412908
+      -0.8506797017864464,
+      0.9434523230107396
+    ],
+    "ext_maint_all_hr": [
+      1.5983733021561468,
+      0.7667522450834481
     ],
     "ext_maint_open_map": [
-      1.4541994642413651,
-      2.0628683437570396
+      -0.046265822804043115,
+      1.5955215948717274
     ],
     "ext_maint_other_map": [
-      -1.5609473051125584,
-      1.8482688455619865
+      -1.058613694687267,
+      1.628904178120276
     ],
     "hr_pre_intub": [
-      0.5372793222737059,
-      1.0439460457763556
+      0.40112771015910753,
+      0.760776149874538
     ],
     "hr_0_5m": [
-      -0.09692327704967726,
-      1.031186319121007
+      -1.8204144656174812,
+      0.6965051215507023
     ],
     "hr_5_10m": [
-      -2.400428087058389,
-      1.748002481518791
+      -5.166137282633481,
+      1.233975497102924
     ],
-    "J_sevo_vitaldb": 0.07738126627156391
+    "J_sevo_vitaldb": 0.4316830027937177
   },
-  "compare_vitaldb_tiva_bias": -2.02,
-  "compare_vitaldb_tiva_read_sd": 12.191,
+  "compare_vitaldb_tiva_bias": -1.418,
+  "compare_vitaldb_tiva_read_sd": 12.25,
   "intubation": {
     "source": "current.json",
-    "n_cases": 795,
-    "objective": 5.922,
-    "tiva_hr_min0": 4.9,
-    "tiva_map_min1": -2.77,
-    "sevo_map_min1": -1.9
+    "is_raw_candidate": true,
+    "n_cases": 1428,
+    "n_tiva": 945,
+    "n_sevo_bis": 259,
+    "has_duplicate_rows": false,
+    "stored_hash_mismatch": false,
+    "caseids_sha256": "e8126f5ff3fc4f99",
+    "tiva_caseids_sha256": "633df4a0c8fcfb98",
+    "sevo_bis_caseids_sha256": "6b23bd4d72aa46aa",
+    "anchor_interval": 201.9,
+    "mech": {
+      "pulse": {
+        "stretch": 3.0,
+        "intensity": 1.64
+      }
+    },
+    "objective": 6.448,
+    "tiva_hr_min0": 4.27,
+    "tiva_map_min1": -4.14,
+    "sevo_map_min1": -1.4
   },
   "literature_tiva_summary": {
     "n_arms": 36,
     "total_trial_weight": 25.0,
     "n_clusters": 21,
     "tau": 3.0,
-    "J_lit": 50.958061838451364,
-    "J_lit_per_study": 2.0383224735380545,
-    "J_lit_cluster_weighted": 39.55802659429081,
-    "J_lit_cluster_per_cluster": 1.883715552109086,
-    "tau_hat_mom": 4.587084991997931,
-    "tau_hat_cluster_mom": 4.453373504458266,
-    "weighted_mean_bias_pct": 1.997563827055485,
-    "weighted_rmse_pct": 5.526100303203878,
-    "n_abs_z_le_2": 31,
+    "J_lit": 53.100249818869294,
+    "J_lit_per_study": 2.1240099927547718,
+    "J_lit_cluster_weighted": 39.35219446628202,
+    "J_lit_cluster_per_cluster": 1.873914022203906,
+    "tau_hat_mom": 4.604794577596261,
+    "tau_hat_cluster_mom": 4.34187202015355,
+    "weighted_mean_bias_pct": 2.5763292434532787,
+    "weighted_rmse_pct": 5.540809411910614,
+    "n_abs_z_le_2": 28,
     "n_abs_z_le_3": 36,
-    "max_abs_z": 2.524769124663237,
-    "median_abs_z": 1.3611289765616232,
-    "z0_rms": 3.3094472309191034,
-    "z5_rms": 0.9773787185451609
+    "max_abs_z": 2.75003249546484,
+    "median_abs_z": 1.3307203857261312,
+    "z0_rms": 3.439136084362125,
+    "z5_rms": 0.9903217937517708
   },
   "literature_sevo_summary": {
     "n_arms": 14,
     "total_trial_weight": 9.0,
     "n_clusters": 6,
     "tau": 3.0,
-    "J_lit": 12.36696153494501,
-    "J_lit_per_study": 1.3741068372161123,
-    "J_lit_cluster_weighted": 7.83063268903989,
-    "J_lit_cluster_per_cluster": 1.3051054481733149,
-    "tau_hat_mom": 3.7516855238777524,
-    "tau_hat_cluster_mom": 3.627399970544775,
-    "weighted_mean_bias_pct": 1.5068065484708484,
-    "weighted_rmse_pct": 4.450736148977388,
+    "J_lit": 12.092890301894046,
+    "J_lit_per_study": 1.3436544779882273,
+    "J_lit_cluster_weighted": 6.933830587171458,
+    "J_lit_cluster_per_cluster": 1.155638431195243,
+    "tau_hat_mom": 3.660653115634882,
+    "tau_hat_cluster_mom": 3.2612723368963112,
+    "weighted_mean_bias_pct": 0.8320772683599967,
+    "weighted_rmse_pct": 4.3742758521551375,
     "n_abs_z_le_2": 13,
     "n_abs_z_le_3": 14,
-    "max_abs_z": 2.045747697399596,
-    "median_abs_z": 1.0626313239036143,
-    "z0_rms": 2.582350750668157,
-    "z5_rms": 0.7977715466395169
+    "max_abs_z": 2.1742432631874125,
+    "median_abs_z": 0.7411267889652848,
+    "z0_rms": 2.5994837680176377,
+    "z5_rms": 0.785945150615057
   },
   "co_sv_hr_summary": {
     "arms": [
@@ -194,28 +265,28 @@
         "group": "prop_remi",
         "hr_pct": {
           "obs": -24.0,
-          "mod": -11.2,
-          "err": 12.8
+          "mod": -9.5,
+          "err": 14.5
         },
         "sv_pct": {
           "obs": -16.0,
-          "mod": -10.7,
-          "err": 5.3
+          "mod": -11.0,
+          "err": 5.0
         },
         "co_pct": {
           "obs": -35.0,
-          "mod": -20.2,
-          "err": 14.8
+          "mod": -19.1,
+          "err": 15.9
         },
         "svr_pct": {
           "obs": -20.0,
-          "mod": -2.5,
-          "err": 17.5
+          "mod": -2.2,
+          "err": 17.8
         },
         "svr_last_pct": {
           "obs": -3.7,
-          "mod": -1.6,
-          "err": 2.1
+          "mod": -1.4,
+          "err": 2.3
         }
       },
       {
@@ -224,28 +295,28 @@
         "group": "prop_remi",
         "hr_pct": {
           "obs": -20.0,
-          "mod": -11.6,
-          "err": 8.4
+          "mod": -9.4,
+          "err": 10.6
         },
         "sv_pct": {
           "obs": -20.0,
-          "mod": -12.3,
-          "err": 7.7
+          "mod": -13.1,
+          "err": 6.9
         },
         "co_pct": {
           "obs": -32.0,
-          "mod": -22.4,
-          "err": 9.6
+          "mod": -21.3,
+          "err": 10.7
         },
         "svr_pct": {
           "obs": -31.0,
-          "mod": -6.8,
-          "err": 24.2
+          "mod": -6.4,
+          "err": 24.6
         },
         "svr_last_pct": {
           "obs": -13.0,
-          "mod": -4.1,
-          "err": 8.9
+          "mod": -4.2,
+          "err": 8.8
         }
       },
       {
@@ -254,28 +325,28 @@
         "group": "prop_remi",
         "hr_pct": {
           "obs": -20.0,
-          "mod": -7.5,
-          "err": 12.5
+          "mod": -6.2,
+          "err": 13.8
         },
         "sv_pct": {
           "obs": -19.0,
-          "mod": -11.5,
-          "err": 7.5
+          "mod": -12.1,
+          "err": 6.9
         },
         "co_pct": {
           "obs": -32.0,
-          "mod": -18.0,
-          "err": 14.0
+          "mod": -17.4,
+          "err": 14.6
         },
         "svr_pct": {
           "obs": -24.0,
-          "mod": -4.8,
-          "err": 19.2
+          "mod": -4.3,
+          "err": 19.7
         },
         "svr_last_pct": {
           "obs": -0.9,
-          "mod": -4.6,
-          "err": -3.7
+          "mod": -4.1,
+          "err": -3.2
         }
       },
       {
@@ -284,28 +355,28 @@
         "group": "prop_remi",
         "hr_pct": {
           "obs": -21.0,
-          "mod": -10.2,
-          "err": 10.8
+          "mod": -8.4,
+          "err": 12.6
         },
         "sv_pct": {
           "obs": -16.0,
-          "mod": -12.6,
-          "err": 3.4
+          "mod": -13.1,
+          "err": 2.9
         },
         "co_pct": {
           "obs": -32.0,
-          "mod": -21.3,
-          "err": 10.7
+          "mod": -20.2,
+          "err": 11.8
         },
         "svr_pct": {
           "obs": -27.0,
-          "mod": -4.2,
-          "err": 22.8
+          "mod": -3.7,
+          "err": 23.3
         },
         "svr_last_pct": {
           "obs": -7.1,
-          "mod": -3.9,
-          "err": 3.2
+          "mod": -3.5,
+          "err": 3.6
         }
       },
       {
@@ -314,28 +385,28 @@
         "group": "prop_remi",
         "hr_pct": {
           "obs": -21.0,
-          "mod": -12.9,
-          "err": 8.1
+          "mod": -10.8,
+          "err": 10.2
         },
         "sv_pct": {
           "obs": -16.0,
-          "mod": -12.2,
-          "err": 3.8
+          "mod": -12.7,
+          "err": 3.3
         },
         "co_pct": {
           "obs": -32.0,
-          "mod": -23.3,
-          "err": 8.7
+          "mod": -22.0,
+          "err": 10.0
         },
         "svr_pct": {
           "obs": -28.0,
-          "mod": -2.3,
-          "err": 25.7
+          "mod": -2.1,
+          "err": 25.9
         },
         "svr_last_pct": {
           "obs": -7.4,
-          "mod": -1.5,
-          "err": 5.9
+          "mod": -1.6,
+          "err": 5.8
         }
       },
       {
@@ -344,28 +415,28 @@
         "group": "prop_remi",
         "hr_pct": {
           "obs": -22.0,
-          "mod": -12.0,
-          "err": 10.0
+          "mod": -9.9,
+          "err": 12.1
         },
         "sv_pct": {
           "obs": -16.0,
-          "mod": -12.9,
-          "err": 3.1
+          "mod": -13.5,
+          "err": 2.5
         },
         "co_pct": {
           "obs": -34.0,
-          "mod": -23.3,
-          "err": 10.7
+          "mod": -22.1,
+          "err": 11.9
         },
         "svr_pct": {
           "obs": -28.0,
-          "mod": -3.4,
-          "err": 24.6
+          "mod": -3.2,
+          "err": 24.8
         },
         "svr_last_pct": {
           "obs": -6.2,
-          "mod": -3.2,
-          "err": 3.0
+          "mod": -3.1,
+          "err": 3.1
         }
       },
       {
@@ -374,18 +445,18 @@
         "group": "prop_remi",
         "hr_pct": {
           "obs": -23.1,
-          "mod": -16.4,
-          "err": 6.7
+          "mod": -13.6,
+          "err": 9.5
         },
         "co_pct": {
           "obs": -25.0,
-          "mod": -25.1,
-          "err": -0.1
+          "mod": -29.9,
+          "err": -4.9
         },
         "sv_pct": {
           "obs": -2.2,
-          "mod": -10.4,
-          "err": -8.2
+          "mod": -18.9,
+          "err": -16.7
         }
       },
       {
@@ -394,23 +465,23 @@
         "group": "prop_remi",
         "hr_pct": {
           "obs": -7.0,
-          "mod": -12.1,
-          "err": -5.1
+          "mod": -10.0,
+          "err": -3.0
         },
         "co_pct": {
           "obs": -15.0,
-          "mod": -21.4,
-          "err": -6.4
+          "mod": -19.5,
+          "err": -4.5
         },
         "sv_pct": {
           "obs": -8.6,
-          "mod": -10.5,
-          "err": -1.9
+          "mod": -10.6,
+          "err": -2.0
         },
         "svr_pct": {
           "obs": -12.0,
-          "mod": -1.4,
-          "err": 10.6
+          "mod": -1.2,
+          "err": 10.8
         }
       },
       {
@@ -419,23 +490,23 @@
         "group": "prop_only",
         "hr_pct": {
           "obs": -4.4,
-          "mod": -3.6,
-          "err": 0.8
+          "mod": -2.2,
+          "err": 2.2
         },
         "co_pct": {
           "obs": -25.6,
-          "mod": -11.4,
-          "err": 14.2
+          "mod": -13.0,
+          "err": 12.6
         },
         "sv_pct": {
           "obs": -22.2,
-          "mod": -8.1,
-          "err": 14.1
+          "mod": -11.1,
+          "err": 11.1
         },
         "svr_pct": {
           "obs": -3.2,
-          "mod": -8.5,
-          "err": -5.3
+          "mod": -6.9,
+          "err": -3.7
         }
       },
       {
@@ -444,23 +515,23 @@
         "group": "prop_only",
         "hr_pct": {
           "obs": -8.5,
-          "mod": -1.7,
-          "err": 6.8
+          "mod": -1.2,
+          "err": 7.3
         },
         "co_pct": {
           "obs": -14.2,
-          "mod": -11.5,
-          "err": 2.7
+          "mod": -11.4,
+          "err": 2.8
         },
         "sv_pct": {
           "obs": -5.1,
-          "mod": -9.9,
-          "err": -4.8
+          "mod": -10.3,
+          "err": -5.2
         },
         "svr_pct": {
           "obs": -12.1,
-          "mod": -6.4,
-          "err": 5.7
+          "mod": -5.2,
+          "err": 6.9
         }
       },
       {
@@ -469,13 +540,13 @@
         "group": "prop_only",
         "hr_pct": {
           "obs": -11.1,
-          "mod": -1.9,
-          "err": 9.2
+          "mod": -1.5,
+          "err": 9.6
         },
         "co_pct": {
           "obs": -28.1,
-          "mod": -14.6,
-          "err": 13.5
+          "mod": -14.3,
+          "err": 13.8
         },
         "sv_pct": {
           "obs": -18.2,
@@ -489,8 +560,8 @@
         "group": "prop_only",
         "co_pct": {
           "obs": -42.3,
-          "mod": -6.4,
-          "err": 35.9
+          "mod": -10.5,
+          "err": 31.8
         }
       },
       {
@@ -499,18 +570,18 @@
         "group": "prop_only",
         "hr_pct": {
           "obs": -2.5,
-          "mod": 1.8,
-          "err": 4.3
+          "mod": 2.1,
+          "err": 4.6
         },
         "co_pct": {
           "obs": -21.4,
-          "mod": -5.3,
-          "err": 16.1
+          "mod": -5.2,
+          "err": 16.2
         },
         "svr_pct": {
           "obs": 10.2,
-          "mod": -0.7,
-          "err": -10.9
+          "mod": -0.6,
+          "err": -10.8
         }
       },
       {
@@ -519,8 +590,8 @@
         "group": "prop_only",
         "hr_pct": {
           "obs": -3.4,
-          "mod": 2.4,
-          "err": 5.8
+          "mod": 2.8,
+          "err": 6.2
         },
         "co_pct": {
           "obs": -18.6,
@@ -529,13 +600,13 @@
         },
         "sv_pct": {
           "obs": -15.9,
-          "mod": -7.5,
-          "err": 8.4
+          "mod": -7.8,
+          "err": 8.1
         },
         "svr_pct": {
           "obs": 10.5,
-          "mod": -1.6,
-          "err": -12.1
+          "mod": -1.3,
+          "err": -11.8
         }
       },
       {
@@ -544,8 +615,8 @@
         "group": "prop_only",
         "hr_pct": {
           "obs": -1.5,
-          "mod": -1.1,
-          "err": 0.4
+          "mod": -0.2,
+          "err": 1.3
         }
       },
       {
@@ -554,8 +625,8 @@
         "group": "prop_only",
         "hr_pct": {
           "obs": -11.7,
-          "mod": -2.0,
-          "err": 9.7
+          "mod": -1.1,
+          "err": 10.6
         }
       },
       {
@@ -564,8 +635,8 @@
         "group": "prop_only",
         "hr_pct": {
           "obs": 1.3,
-          "mod": 1.4,
-          "err": 0.1
+          "mod": 1.8,
+          "err": 0.5
         }
       },
       {
@@ -584,8 +655,8 @@
         "group": "prop_only",
         "hr_pct": {
           "obs": -9.6,
-          "mod": -0.7,
-          "err": 8.9
+          "mod": -0.3,
+          "err": 9.3
         }
       },
       {
@@ -594,8 +665,8 @@
         "group": "prop_remi",
         "hr_pct": {
           "obs": -19.4,
-          "mod": -13.3,
-          "err": 6.1
+          "mod": -10.9,
+          "err": 8.5
         }
       },
       {
@@ -618,239 +689,245 @@
     "n_studies": 10,
     "n_arms": 14,
     "total_weight": 10.0,
-    "weighted_mean_hr_err_bpm": 1.7,
-    "weighted_hr_mae_bpm": 4.694,
+    "weighted_mean_hr_err_bpm": 1.877,
+    "weighted_hr_mae_bpm": 5.057,
     "arms": [
       {
         "arm_id": "billard_1994_2.0",
         "study": "Billard 1994",
         "weight": 0.25,
         "obs_dhr_bpm": -6.0,
-        "mod_dhr_bpm": -1.63,
-        "err_bpm": 4.37
+        "mod_dhr_bpm": -1.19,
+        "err_bpm": 4.81
       },
       {
         "arm_id": "billard_1994_2.5",
         "study": "Billard 1994",
         "weight": 0.25,
         "obs_dhr_bpm": -1.0,
-        "mod_dhr_bpm": -1.42,
-        "err_bpm": -0.42
+        "mod_dhr_bpm": -1.1,
+        "err_bpm": -0.1
       },
       {
         "arm_id": "billard_1994_3.0",
         "study": "Billard 1994",
         "weight": 0.25,
         "obs_dhr_bpm": 3.0,
-        "mod_dhr_bpm": -1.09,
-        "err_bpm": -4.09
+        "mod_dhr_bpm": -0.78,
+        "err_bpm": -3.78
       },
       {
         "arm_id": "billard_1994_3.5",
         "study": "Billard 1994",
         "weight": 0.25,
         "obs_dhr_bpm": -2.0,
-        "mod_dhr_bpm": -1.13,
-        "err_bpm": 0.87
+        "mod_dhr_bpm": -0.86,
+        "err_bpm": 1.14
       },
       {
         "arm_id": "ebert_1992",
         "study": "Ebert 1992",
         "weight": 1.0,
         "obs_dhr_bpm": 12.0,
-        "mod_dhr_bpm": 0.83,
-        "err_bpm": -11.17
+        "mod_dhr_bpm": -0.8,
+        "err_bpm": -12.8
       },
       {
         "arm_id": "fairfield_1991",
         "study": "Fairfield 1991",
         "weight": 1.0,
         "obs_dhr_bpm": -6.0,
-        "mod_dhr_bpm": -1.2,
-        "err_bpm": 4.8
+        "mod_dhr_bpm": -0.84,
+        "err_bpm": 5.16
       },
       {
         "arm_id": "sawano_2013",
         "study": "Sawano 2013",
         "weight": 1.0,
         "obs_dhr_bpm": -8.0,
-        "mod_dhr_bpm": -1.4,
-        "err_bpm": 6.6
+        "mod_dhr_bpm": -1.06,
+        "err_bpm": 6.94
       },
       {
         "arm_id": "sato_2005",
         "study": "Sato 2005",
         "weight": 1.0,
         "obs_dhr_bpm": 0.0,
-        "mod_dhr_bpm": -2.67,
-        "err_bpm": -2.67
+        "mod_dhr_bpm": -2.14,
+        "err_bpm": -2.14
       },
       {
         "arm_id": "guignard_2000_remi0",
         "study": "Guignard 2000",
         "weight": 1.0,
         "obs_dhr_bpm": -7.6,
-        "mod_dhr_bpm": -1.47,
-        "err_bpm": 6.13
+        "mod_dhr_bpm": -1.08,
+        "err_bpm": 6.52
       },
       {
         "arm_id": "yokoe_2014",
         "study": "Yokoe 2014",
         "weight": 1.0,
         "obs_dhr_bpm": -1.6,
-        "mod_dhr_bpm": 1.12,
-        "err_bpm": 2.72
+        "mod_dhr_bpm": 1.34,
+        "err_bpm": 2.94
       },
       {
         "arm_id": "larsen_1994_young",
         "study": "Larsen 1994",
         "weight": 0.5,
         "obs_dhr_bpm": -1.0,
-        "mod_dhr_bpm": -0.7,
-        "err_bpm": 0.3
+        "mod_dhr_bpm": -0.12,
+        "err_bpm": 0.88
       },
       {
         "arm_id": "larsen_1994_elderly",
         "study": "Larsen 1994",
         "weight": 0.5,
         "obs_dhr_bpm": -9.0,
-        "mod_dhr_bpm": -1.5,
-        "err_bpm": 7.5
+        "mod_dhr_bpm": -0.85,
+        "err_bpm": 8.15
       },
       {
         "arm_id": "robinson_1994",
         "study": "Robinson 1994",
         "weight": 1.0,
         "obs_dhr_bpm": 0.9,
-        "mod_dhr_bpm": 0.95,
-        "err_bpm": 0.05
+        "mod_dhr_bpm": 1.21,
+        "err_bpm": 0.31
       },
       {
         "arm_id": "kawaguchi_2008_saline",
         "study": "Kawaguchi 2008",
         "weight": 1.0,
         "obs_dhr_bpm": -7.0,
-        "mod_dhr_bpm": -0.54,
-        "err_bpm": 6.46
+        "mod_dhr_bpm": -0.2,
+        "err_bpm": 6.8
       }
     ]
   },
   "checks": [
     {
       "target": "VitalDB TIVA overall MAP",
-      "value": 0.096,
+      "value": 0.374,
       "pass": true,
       "tolerance": "\u00b12 mmHg"
     },
     {
       "target": "VitalDB TIVA max |subgroup MAP|",
-      "value": 1.672,
+      "value": 0.727,
       "pass": true,
       "tolerance": "\u00b12 mmHg"
     },
     {
       "target": "VitalDB TIVA untreated MAP",
-      "value": -1.889,
+      "value": -1.932,
       "pass": true,
       "tolerance": "\u00b12 mmHg"
     },
     {
       "target": "VitalDB TIVA max |period MAP|",
-      "value": 1.363,
+      "value": 1.822,
       "pass": true,
       "tolerance": "\u00b13 mmHg"
     },
     {
       "target": "VitalDB TIVA open-supine maint MAP",
-      "value": 0.065,
+      "value": -0.353,
       "pass": true,
       "tolerance": "\u00b13 mmHg"
     },
     {
       "target": "VitalDB TIVA open-supine rise err",
-      "value": 0.729,
+      "value": 1.363,
       "pass": true,
       "tolerance": "\u00b13 mmHg"
     },
     {
       "target": "VitalDB TIVA HR 3-10m untreated",
-      "value": 0.045,
+      "value": -0.046,
       "pass": true,
       "tolerance": "\u00b12 bpm"
     },
     {
       "target": "VitalDB TIVA induction peak-30s HR",
-      "value": -6.948,
+      "value": -8.126,
       "pass": true,
-      "tolerance": ">= -8.22 bpm (vs -7.72)"
+      "tolerance": ">= -10.40 bpm (vs -9.90)"
     },
     {
       "target": "VitalDB TIVA pre-intub HR (60s-int)",
-      "value": 2.258,
+      "value": 2.212,
       "pass": true,
       "tolerance": "\u00b12.5 bpm"
     },
     {
       "target": "Literature TIVA max |z| (tau=3)",
-      "value": 2.525,
+      "value": 2.75,
       "pass": true,
       "tolerance": "<= 3.0 (aim <=2)"
     },
     {
       "target": "Lit opioid-free propofol HR bias",
-      "value": 1.7,
+      "value": 1.877,
       "pass": true,
-      "tolerance": "\u00b12.0 bpm (MAE 4.69)"
+      "tolerance": "\u00b12.0 bpm (MAE 5.06)"
     },
     {
       "target": "VitalDB Sevo induction MAP",
-      "value": 0.0,
+      "value": 1.133,
       "pass": true,
       "tolerance": "\u00b12.5 mmHg"
     },
     {
       "target": "VitalDB Sevo untreated induction MAP",
-      "value": -2.331,
+      "value": -2.248,
       "pass": true,
       "tolerance": "\u00b12.5 mmHg"
     },
     {
       "target": "VitalDB Sevo ext-maint MAP",
-      "value": -0.644,
+      "value": -0.851,
       "pass": true,
       "tolerance": "\u00b13.0 mmHg"
     },
     {
       "target": "VitalDB Sevo pre-intub HR (60s-int)",
-      "value": 0.537,
+      "value": 0.401,
       "pass": true,
       "tolerance": "\u00b13.0 bpm"
     },
     {
       "target": "Literature Sevo max |z| (tau=3)",
-      "value": 2.046,
+      "value": 2.174,
       "pass": true,
       "tolerance": "<= 3.0 (aim <=2)"
     },
     {
       "target": "compare_vitaldb_tiva AnaSim bias",
-      "value": -2.02,
+      "value": -1.418,
       "pass": true,
       "tolerance": "\u00b13 mmHg"
     },
     {
       "target": "Post-intubation objective",
-      "value": 5.922,
+      "value": 6.448,
       "pass": true,
-      "tolerance": "<= 7.03"
+      "tolerance": "<= 11.28"
+    },
+    {
+      "target": "Input freshness & provenance",
+      "value": 0.0,
+      "pass": true,
+      "tolerance": "0 stale/mismatched inputs"
     }
   ],
   "known_misses": {
-    "tiva_peak_30s_hr_err_bpm": -6.95,
+    "tiva_peak_30s_hr_err_bpm": -8.13,
     "lap_surg_rise_mod_vs_rec_mmhg": [
-      10.74,
-      16.88
+      10.51,
+      15.25
     ],
-    "sevo_ext_maint_other_pos_mmhg": -1.56
+    "sevo_ext_maint_other_pos_mmhg": -1.06
   }
 }

@@ -1,0 +1,51 @@
+{
+  "reference_id": "expanded_v2",
+  "created": "2026-12-30",
+  "cohort_provenance": {
+    "source_fingerprint": "35e76e175d0915787fe3",
+    "selected_pulse_spec": {
+      "stretch": 3.0,
+      "intensity": 1.64,
+      "peak": 1.0,
+      "plateau": 0.0,
+      "delay": 0.0
+    },
+    "tiva_n_retained": 945,
+    "tiva_caseids_sha256": "633df4a0c8fcfb98",
+    "tiva_maint_n": 167,
+    "tiva_maint_caseids_sha256": "b8cc23264187824c",
+    "tiva_settings": {
+      "dt": 1.0,
+      "override": {}
+    },
+    "sevo_n_retained": 259,
+    "sevo_ind_caseids_sha256": "6b23bd4d72aa46aa",
+    "sevo_ext_n": 412,
+    "sevo_caseids_sha256": "21dd901a9df2dc3e",
+    "sevo_ext_maint_n": 236,
+    "sevo_maint_caseids_sha256": "ba914e663a61a1f8",
+    "sevo_settings": {
+      "dt": 1.0,
+      "override": {}
+    },
+    "cmp_tiva_n": 945,
+    "cmp_tiva_caseids_sha256": "633df4a0c8fcfb98",
+    "intubation_is_raw_candidate": true,
+    "intubation_n_cases": 1428,
+    "intubation_caseids_sha256": "e8126f5ff3fc4f99",
+    "intubation_tiva_caseids_sha256": "633df4a0c8fcfb98",
+    "intubation_sevo_bis_caseids_sha256": "6b23bd4d72aa46aa",
+    "intubation_anchor_interval": 201.9,
+    "intubation_mech": {
+      "pulse": {
+        "stretch": 3.0,
+        "intensity": 1.64
+      }
+    }
+  },
+  "active_tiva_peak_30s_hr_bias": -9.897,
+  "active_intubation_objective": 10.255,
+  "historical_tiva_peak_30s_hr_bias": -7.72,
+  "historical_intubation_objective": 6.393,
+  "note": "Immutable non-regression reference frozen on the active calibration cohort. Target-suite baseline saves never modify this file."
+}

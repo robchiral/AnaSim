@@ -12,31 +12,33 @@ minus measured errors with patient-level percentile bootstrap 95% confidence
 intervals. Induction, vasoactive, sevoflurane uptake, ABG, and train-of-four
 replays pass preoperative hemoglobin, Cockcroft-Gault creatinine clearance,
 glucose, and charted diabetes history into `Patient` when available within 30
-days; temperature, pulse pressure, and peak inspiratory pressure replays pass
+days. Temperature, pulse pressure, and peak inspiratory pressure replays pass
 demographics and diabetes history only.
 
 ## Setup and run
 
-Set `MOVER_DATA_DIR` or pass `--mover-dir PATH`. Scripts read sorted ZSTD
-Parquet subsets built once via [`prepare_flowsheets.py`](prepare_flowsheets.py)
-and fall back to raw `flowsheet_part*.csv` files when `Subset/` is absent:
+Set `MOVER_DATA_DIR` or pass `--mover-dir PATH`. Scripts read deduplicated,
+sorted ZSTD Parquet subsets built once via
+[`prepare_flowsheets.py`](prepare_flowsheets.py) and fall back to raw
+`flowsheet_part*.csv` files when `Subset/` is absent:
 
 ```bash
 python -m validation.mover.prepare_flowsheets --mover-dir /path/to/MOVER --all-splits
 ```
 
 `--all-splits` writes `preop`, `intraop`, `postop`, and `unknown` Parquet files
-so `mover_temperature.py` captures midnight-stamped Anesthesia Checklist rows
-for intraoperative active warming and temperature probe site.
+so active-warming checklist rows and intraoperative probe sites are available
+to all scripts (pass `--help` for isolated extraction, deduplication, and
+cache-verification options). In offline cache-only directories without raw
+`EMR/` CSVs, keep `patient_information.csv` out of `MOVER_DATA_DIR` so the
+cache-only loader stays active.
 
 Run from the repository root with the `validation` dependency group defined in
 [`pyproject.toml`](../../pyproject.toml) (`duckdb`, `matplotlib`, `scipy`).
 [`mover_data.py`](mover_data.py) caches an encounter and MAR index under
-`validation/mover/.mover_cache/`. The six evaluation scripts accept
-`--workers N`; `mover_mechanics_nmb.py` uses `--cache-dir` and `--out-dir`
-instead of `--cache` and `--output`. `mover_induction.py` also accepts `--arms`, `--include-tiva-fentanyl`,
-`--exclude-ob` (for the optional `tiva_fentanyl` arm), `--dry-run`, and
-`--interpolate-sevo`.
+`validation/mover/.mover_cache/` (refresh with `--rebuild`). All six evaluation
+scripts accept `--workers N`; pass `--help` to any script for path, cohort-cap,
+and arm options.
 
 ```bash
 python -m validation.mover.mover_data
@@ -61,9 +63,18 @@ python -m validation.mover.mover_mechanics_nmb
 
 ## Notes
 
-Induction, vasoactive, and TOF replays apply recorded MAR drug timestamps.
-`mover_induction.py` holds 1-minute inspired sevoflurane and ventilator tracks
-causally by default, and `mover_sevo_uptake.py` linearly interpolates inspired
-sevoflurane at a fixed cardiac index of 2.6 L/min/m². The maintenance
-vasoactive, ABG, and peak inspiratory pressure scripts use steady-state median
-ventilator settings.
+- **Drug timing and vasopressors**: Induction, vasoactive, and TOF replays
+  apply recorded MAR timestamps. `mover_vasopressors.py` replays isolated
+  vasoactive and autonomic challenges on matched balanced (sevoflurane plus
+  fentanyl) or charted TIVA backgrounds and subtracts a matched untreated
+  control run to remove background drift.
+- **Sevoflurane and ventilation**: `mover_induction.py` holds 1-minute inspired
+  sevoflurane and ventilator tracks causally. `mover_sevo_uptake.py` linearly
+  interpolates inspired sevoflurane at a fixed cardiac index of 2.6 L/min/m².
+  `mover_pulse_pressure_labs.py` replays time-varying ventilator schedules up
+  to ABG collection with 43 °C forced-air warming when charted, while the
+  vasoactive and peak-inspiratory-pressure scripts use steady-state median
+  ventilator settings.
+- **Temperature warming**: `mover_temperature.py` evaluates cases with charted
+  warming using a 43 °C forced-air target (with 38 °C as a sensitivity check)
+  and compares uncharted cases against unwarmed and forced-air bounds.

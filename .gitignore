@@ -36,6 +36,7 @@ htmlcov/
 dmypy.json
 .pyre/
 .pytype/
+**/.ipynb_checkpoints/
 
 # === IDEs & Editors ===
 .vscode/
@@ -66,7 +67,9 @@ validation/comparison/.external/
 validation/comparison/.venv/
 validation/comparison/results/*.png
 validation/calibration/results/vitaldb_fit/
-validation/calibration/results/sensitivity_quick.json
+validation/calibration/results/sensitivity_*.json
+validation/calibration/results/phase*/
+validation/calibration/results/phase8_manifest.json
 recordings/
 .claude/
 /private/

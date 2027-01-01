@@ -193,7 +193,7 @@ def _ssl_context() -> ssl.SSLContext:
                     if "BEGIN CERTIFICATE" in pem:
                         ctx.load_verify_locations(cadata=pem)
                         loaded = True
-                except Exception:
+                except (OSError, subprocess.SubprocessError):
                     pass
     return ctx if loaded else ssl.create_default_context()
 
@@ -217,7 +217,7 @@ class PhysioNetClient:
         if existing is not None:
             try:
                 existing[1].close()
-            except Exception:
+            except OSError:
                 pass
         conn = http.client.HTTPSConnection(host, timeout=120, context=self._ssl_ctx)
         self._local_conns[tid] = (host, conn)
@@ -231,7 +231,7 @@ class PhysioNetClient:
         if existing is not None:
             try:
                 existing[1].close()
-            except Exception:
+            except OSError:
                 pass
 
     def request_bytes(
@@ -714,8 +714,9 @@ def reconstruct_waveform_times(block_dt: np.ndarray, block_len: np.ndarray, srat
     if total == 0:
         return np.empty(0, dtype=np.float64)
     starts = np.cumsum(lens) - lens
-    offsets = (np.arange(total, dtype=np.int64) - np.repeat(starts, lens)).astype(np.float64)
-    return np.repeat(dts, lens) + offsets * (1.0 / float(srate))
+    lens_rep = lens.astype(np.intp, copy=False)
+    offsets = (np.arange(total, dtype=np.int64) - np.repeat(starts, lens_rep)).astype(np.float64)
+    return np.repeat(dts, lens_rep) + offsets * (1.0 / float(srate))
 
 
 # --- Session `.npz` serialization -------------------------------------------

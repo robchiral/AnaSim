@@ -1,15 +1,41 @@
-"""Unit tests for external validation parsers, cross-simulator adapters, VitalDB/MOVER helpers, and calibration sensitivity/GN tooling."""
+"""Unit tests for external DOSE-I, Barcelona ICU, cross-simulator adapters, IIV VPC, and override isolation."""
 
 from __future__ import annotations
 
+import copy
+import gzip
 import importlib.util
+import json
 import math
+import struct
+import sys
+import warnings
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
 
+from anasim.core.engine import SimulationEngine
 from anasim.core.state import SimulationConfig
+from anasim.patient.patient import Patient
+from validation.barcelona.barcelona_data import (
+    PKT_REC,
+    PKT_TRKINFO,
+    RECTYPE_NUM,
+    RECTYPE_WAV,
+    VitalStreamParser,
+    load_cached_session,
+    save_cached_session,
+)
+from validation.barcelona.barcelona_ventilation import (
+    _align_uniform_pair,
+    _capnogram_metrics,
+    compute_expiratory_time_constants,
+    screen_session,
+)
+from validation.calibration.literature_runner import TivaArmSpec
+from validation.comparison import compare_trials_and_perf, compare_vitaldb_tiva, iiv_vpc
 from validation.comparison.adapters import (
     ARES_SRC,
     PAS_SRC,
@@ -36,29 +62,10 @@ from validation.dose_i.dose_i_data import (
 )
 from validation.dose_i.dose_i_sedation import (
     _binary_auroc,
+    _clustered_auroc_ci,
     _extract_endoscopy_intervals,
     _in_intervals,
 )
-from validation.mover.mover_data import (
-    build_induction_vent_schedule,
-    causal_hold,
-    classify_approach,
-    classify_medication,
-    f_to_c,
-    infer_telemetry_intubation_s,
-    oz_to_kg,
-    parse_bp_pair,
-    parse_height_cm,
-    patient_from_mover,
-)
-from validation.mover.mover_data import (
-    demographics_in_domain as mover_demographics_in_domain,
-)
-from validation.mover.mover_induction import (
-    apply_induction_vent_step,
-    inspired_sevo_grid,
-)
-from validation.mover.mover_sevo_uptake import _simulate_sevo_case
 
 _HAS_EXTERNAL_SIMULATORS = (
     (PAS_SRC / "python_anesthesia_simulator").is_dir()
@@ -77,7 +84,7 @@ requires_external_simulators = pytest.mark.skipif(
 # DOSE-I validation helpers ----------------------------------------------------
 
 
-def test_dose_i_scalar_parsers_and_domain_bounds():
+def test_dose_i_scalar_parsers_and_domain_bounds() -> None:
     assert _parse_bool("True") is True
     assert _parse_bool(" true ") is True
     assert _parse_bool("False") is False
@@ -99,7 +106,7 @@ def test_dose_i_scalar_parsers_and_domain_bounds():
     assert not dose_i_demographics_in_domain(50.0, 50.0, 190.0)  # BMI < 18
 
 
-def test_dose_i_patient_constructor_and_summary_stats():
+def test_dose_i_patient_constructor_and_summary_stats() -> None:
     pat = patient_from_dose_i(
         {"age": 64.0, "weight_kg": 78.0, "height_cm": 172.0, "sex": "Female"},
         baseline_map=96.0,
@@ -125,7 +132,7 @@ def test_dose_i_patient_constructor_and_summary_stats():
     assert q75 == pytest.approx(32.5)
 
 
-def test_dose_i_endoscopy_intervals_and_binary_auroc():
+def test_dose_i_endoscopy_intervals_and_binary_auroc() -> None:
     # Out-of-order events, repeated start, and an unclosed trailing interval clipped to t_end.
     events = [(300.0, 0.0), (120.0, 1.0), (150.0, 1.0), (500.0, 1.0)]
     intervals = _extract_endoscopy_intervals(events, t_end=700.0)
@@ -141,236 +148,32 @@ def test_dose_i_endoscopy_intervals_and_binary_auroc():
     assert math.isnan(_binary_auroc(np.array([1, 1, 1]), np.array([0.2, 0.5, 0.8])))
 
 
-# MOVER validation helpers -----------------------------------------------------
+def test_dose_i_clustered_auroc_ci() -> None:
+    """Subject-clustered bootstrap AUROC returns finite point estimate and ordered (lo, hi) 95% CI."""
+    subject_pairs = [
+        [(0, 0.15), (0, 0.35), (1, 0.72), (1, 0.90)],
+        [(0, 0.22), (0, 0.65), (1, 0.55), (1, 0.85)],
+        [(0, 0.10), (0, 0.40), (1, 0.68), (1, 0.92)],
+        [(0, 0.30), (0, 0.50), (1, 0.45), (1, 0.80)],
+        [(0, 0.18), (0, 0.28), (1, 0.78), (1, 0.95)],
+        [(0, 0.25), (0, 0.48), (1, 0.62), (1, 0.88)],
+    ]
+    pt, lo, hi = _clustered_auroc_ci(subject_pairs, n_boot=300, seed=7)
+    assert math.isfinite(pt) and math.isfinite(lo) and math.isfinite(hi)
+    assert 0.0 <= lo <= pt <= hi <= 1.0
+    assert lo < hi
+
+    # Single-cluster and empty edge cases behave predictably.
+    pt1, lo1, hi1 = _clustered_auroc_ci([subject_pairs[0]], n_boot=50, seed=1)
+    assert pt1 == pytest.approx(1.0) and lo1 == pytest.approx(1.0) and hi1 == pytest.approx(1.0)
+    assert all(math.isnan(v) for v in _clustered_auroc_ci([], n_boot=50, seed=1))
 
 
-def test_mover_unit_and_bp_parsers():
-    assert oz_to_kg(2564.39) == pytest.approx(72.70, abs=0.05)
-    assert oz_to_kg(-10.0) is None
-    assert oz_to_kg(None) is None
-
-    assert parse_height_cm("5' 6") == pytest.approx(167.64, abs=0.05)
-    assert parse_height_cm('5\' 10"') == pytest.approx(177.80, abs=0.05)
-    assert parse_height_cm("5' .5") == pytest.approx(153.67, abs=0.05)
-    assert parse_height_cm("6' .05") == pytest.approx(183.01, abs=0.05)
-    assert parse_height_cm("170") == pytest.approx(170.0, abs=0.01)
-    assert parse_height_cm("") is None
-
-    assert f_to_c(98.6) == pytest.approx(37.0, abs=0.01)
-    assert f_to_c(97.0) == pytest.approx(36.11, abs=0.02)
-    assert f_to_c(36.5) == pytest.approx(36.5, abs=0.01)
-    assert f_to_c(705.2) is None
-
-    assert parse_bp_pair("112/64") == (112.0, 64.0)
-    assert parse_bp_pair("60/62") is None
-    assert parse_bp_pair("invalid") is None
-
-
-def test_mover_medication_and_approach_classification():
-    assert classify_medication("PROPOFOL 200 MG/20ML IV EMUL", "mg", "Given", 150.0) == (
-        "propofol",
-        "bolus",
-        150.0,
-        "mg",
-    )
-    assert classify_medication("PROPOFOL 1000 MG/100 ML INFUSION (UCI)", "mcg/kg/min", "Rate Change", 100.0) == (
-        "propofol",
-        "infusion",
-        100.0,
-        "mcg/kg/min",
-    )
-    assert classify_medication("REMIFENTANIL INFUSION IN 100ML (ANESTHESIA) (UCI)", "mcg/kg/min", "Stopped", 0.0) == (
-        "remifentanil",
-        "infusion",
-        0.0,
-        "mcg/kg/min",
-    )
-    assert classify_medication("EPINEPHRINE PF 1 MG/10ML IJ SOSY", "mg", "Given", 0.01) == (
-        "epinephrine",
-        "bolus",
-        10.0,
-        "mcg",
-    )
-    assert classify_medication("PHENYLEPHRINE DILUTION 100 MCG/ML IJ SOLN", "mcg", "Given", 100.0) == (
-        "phenylephrine",
-        "bolus",
-        100.0,
-        "mcg",
-    )
-    assert classify_medication("NEOSTIGMINE METHYLSULFATE 5 MG/5ML IV SOSY", "mg", "Given", 3.5) == (
-        "neostigmine",
-        "bolus",
-        3.5,
-        "mg",
-    )
-    assert classify_medication("GLYCOPYRROLATE 1 MG/5ML IV SOSY", "mg", "Given", 0.7) == (
-        "glycopyrrolate",
-        "bolus",
-        0.7,
-        "mg",
-    )
-    # Local anesthetic + epinephrine infiltration mixtures must be excluded.
-    assert classify_medication("LIDOCAINE-EPINEPHRINE 1 %-1:100000 IJ SOLN", "mL", "Given", 10.0) is None
-    assert classify_medication("PROPOFOL 200 MG/20ML IV EMUL", "mg", "Canceled Entry", 150.0) is None
-
-    assert classify_approach("NEPHRECTOMY, PARTIAL, ROBOT-ASSISTED, LAPAROSCOPIC") == "Laparoscopic or robotic"
-    assert classify_approach("GASTRECTOMY, SLEEVE, LAPAROSCOPIC") == "Laparoscopic or robotic"
-    assert classify_approach("EGD (ESOPHAGOGASTRODUODENOSCOPY)") == "Endoscopic/other"
-    assert classify_approach("ORIF, FRACTURE, RADIUS") == "Open"
-
-
-def test_mover_patient_construction_and_domain():
-    assert mover_demographics_in_domain(54.0, 75.0, 170.0)
-    assert not mover_demographics_in_domain(15.0, 75.0, 170.0)
-    assert not mover_demographics_in_domain(54.0, 220.0, 170.0)
-
-    p = patient_from_mover(
-        {
-            "age": 62.0,
-            "weight_kg": 92.0,
-            "height_cm": 175.0,
-            "sex": "male",
-            "dm": 1,
-            "preop_hb": 12.8,
-            "preop_cr": 1.1,
-            "preop_glucose": 165.0,
-        },
-        baseline_map=96.0,
-        baseline_hr=74.0,
-    )
-    assert p.age == 62.0
-    assert p.weight == 92.0
-    assert p.type2_diabetes is True
-    assert p.baseline_hb == pytest.approx(12.8)
-    assert p.baseline_glucose == pytest.approx(165.0)
-    assert p.creatinine_clearance_ml_min is not None and 60.0 < p.creatinine_clearance_ml_min < 100.0
-
-
-def test_mover_sevo_timing_sensitivity_preserves_gaps_and_sample_times():
-    times = np.array([60.0, 120.0, 240.0, 300.0])
-    values = np.array([0.0, 4.0, 3.0, 1.0])
-    grid = np.arange(0.0, 361.0, 30.0)
-    held = inspired_sevo_grid(times, values, grid, interpolate=False)
-    np.testing.assert_array_equal(held, causal_hold(times, values, grid))
-    linear = inspired_sevo_grid(times, values, grid, interpolate=True)
-    np.testing.assert_array_equal(linear, [0, 0, 0, 2, 4, 4, 4, 4, 3, 2, 1, 1, 1])
-    single = inspired_sevo_grid(times[1:2], values[1:2], grid, interpolate=True)
-    np.testing.assert_array_equal(single, (grid >= 120) * 4)
-
-
-@pytest.mark.invariant
-def test_mover_causal_sevo_hold_and_vent_schedule():
-    # Causal SEV In hold stays 0 before the first sample and steps without pre-sample ramping.
-    grid = np.arange(0.0, 301.0, 1.0)
-    held_sevo = causal_hold(np.array([120.0, 180.0]), np.array([2.0, 4.0]), grid, default=0.0)
-    assert held_sevo[60] == 0.0
-    assert held_sevo[119] == 0.0
-    assert held_sevo[120] == pytest.approx(2.0)
-    assert held_sevo[179] == pytest.approx(2.0)
-    assert held_sevo[180] == pytest.approx(4.0)
-
-    # Post-intubation schedule must be strictly causal: future Set PEEP must not alter earlier PEEP.
-    vent_no_peep = {
-        "t_s": [180.0, 240.0, 300.0],
-        "exh_tv_l": [float("nan"), float("nan"), 0.52],
-        "set_tv_l": [float("nan"), float("nan"), 0.50],
-        "set_rr": [float("nan"), float("nan"), 12.0],
-        "mv_l_min": [float("nan"), float("nan"), 6.2],
-        "peep": [float("nan"), float("nan"), float("nan")],
-        "pip": [3.0, 4.0, 18.0],
-        "etco2": [float("nan"), float("nan"), 36.0],
-        "o2_fgf": [6.0, 6.0, 1.0],
-        "air_fgf": [0.0, 0.0, 1.0],
-    }
-    vent_future_peep = {**vent_no_peep, "peep": [float("nan"), float("nan"), 0.0]}
-    sched_no = build_induction_vent_schedule(vent_no_peep, grid, t_intub_s=180.0, default_vt_l=0.45)
-    sched_fut = build_induction_vent_schedule(vent_future_peep, grid, t_intub_s=180.0, default_vt_l=0.45)
-    assert sched_no["vent_peep"][210] == pytest.approx(5.0)
-    assert sched_fut["vent_peep"][210] == pytest.approx(sched_no["vent_peep"][210])
-    assert sched_fut["vent_vt"][210] == pytest.approx(0.45)
-    assert sched_fut["vent_peep"][300] == pytest.approx(0.0)
-    assert sched_fut["vent_vt"][300] == pytest.approx(0.52)
-    assert infer_telemetry_intubation_s(vent_future_peep, charted_t_intub_s=180.0) == pytest.approx(300.0)
-
-    # Idle pre-intubation Set PEEP=5 with low PIP=3 must not trigger mechanical ventilation onset.
-    vent_idle_peep = {**vent_no_peep, "peep": [5.0, 5.0, 5.0]}
-    assert infer_telemetry_intubation_s(vent_idle_peep, charted_t_intub_s=180.0) == pytest.approx(300.0)
-
-    # Pre-intubation bagging with missing PIP Observed is inferred after induction apnea (t >= 60 s),
-    # whereas early spontaneous breaths (t < 60 s) and low finite PIP (< 8 cmH2O) are not treated as bagging.
-    vent_missing_pip = {
-        "t_s": [0.0, 60.0, 120.0, 180.0],
-        "exh_tv_l": [0.48, 0.45, 0.46, 0.50],
-        "set_tv_l": [float("nan"), float("nan"), float("nan"), 0.50],
-        "set_rr": [float("nan"), float("nan"), float("nan"), 12.0],
-        "mv_l_min": [5.8, 4.5, 5.0, 6.0],
-        "peep": [float("nan"), float("nan"), float("nan"), 5.0],
-        "pip": [float("nan"), float("nan"), 3.0, 17.0],
-        "etco2": [36.0, 34.0, 35.0, 36.0],
-        "o2_fgf": [6.0, 6.0, 6.0, 1.0],
-        "air_fgf": [0.0, 0.0, 0.0, 1.0],
-    }
-    sched_pip = build_induction_vent_schedule(vent_missing_pip, grid, t_intub_s=180.0, default_vt_l=0.45)
-    assert not sched_pip["bag_active"][30]
-    assert sched_pip["bag_active"][90]
-    assert not sched_pip["bag_active"][150]
-
-
-def test_mover_bag_mask_pause_opens_apl_valve(engine_factory):
-    """Manual bag-mask ventilation uses a two-hand mask seal and opens the APL valve when pausing."""
-    eng = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
-    eng.set_airway_mode("Mask")
-    eng.set_fgf(6.0, 0.0)
-    sched = {
-        "bag_active": np.array([True, False]),
-        "bag_vt": np.array([0.45, 0.45]),
-        "bag_rr": np.array([12.0, 12.0]),
-        "vent_vt": np.array([0.45, 0.45]),
-        "vent_rr": np.array([12.0, 12.0]),
-        "vent_peep": np.array([5.0, 5.0]),
-        "fgf_o2": np.array([1.0, 1.0]),
-        "fgf_air": np.array([1.0, 1.0]),
-    }
-    state = {"intubated": False, "bag_key": (False, 0.0, 0.0), "vent_key": None, "fgf_key": None}
-    apply_induction_vent_step(eng, sched, 0, 60.0, 180.0, state)
-    assert eng.bag_mask_active and eng.airway_crisis.two_hand_mask and eng.apl_cmh2o == pytest.approx(20.0)
-    apply_induction_vent_step(eng, sched, 1, 120.0, 180.0, state)
-    assert not eng.bag_mask_active
-    assert not eng.airway_crisis.two_hand_mask
-    assert eng.apl_cmh2o == pytest.approx(0.0)
-
-
-def test_mover_sevo_uptake_integrates_pre_onset_ramp():
-    """Replaying a 1-min MOVER sevoflurane case integrates the adjacent pre-t_on ramp rather than starting at zero."""
-    t_s = np.arange(0.0, 2401.0, 60.0)
-    fi_pct = np.where(t_s == 0.0, 0.0, 2.0)
-    et_pct = np.where(t_s == 0.0, 0.0, np.where(t_s == 60.0, 0.8, 1.6))
-    payload = {
-        "row": {
-            "log_id": "synthetic_ramp",
-            "age": 45.0,
-            "weight_kg": 75.0,
-            "height_cm": 175.0,
-            "sex": "male",
-            "bmi": 24.5,
-        },
-        "t_s": t_s.tolist(),
-        "fi_pct": fi_pct.tolist(),
-        "et_pct": et_pct.tolist(),
-        "vent": None,
-    }
-    res_with_prev = _simulate_sevo_case(payload)
-    # Without the pre-onset 0% sample at t=0, prediction starts at 0% at t_on=60 s and sits lower during uptake.
-    res_truncated = _simulate_sevo_case({**payload, "t_s": t_s[1:].tolist(), "fi_pct": fi_pct[1:].tolist(), "et_pct": et_pct[1:].tolist()})
-    assert res_with_prev is not None and res_truncated is not None
-    assert res_with_prev["uptake_bias"] > res_truncated["uptake_bias"] + 0.03
-
-
-# Cross-simulator comparison adapters ------------------------------------------
+# Cross-simulator comparison adapters & trials ---------------------------------
 
 
 @requires_external_simulators
-def test_sex_encoding_female_has_higher_eleveld_propofol_clearance_in_all_simulators():
+def test_sex_encoding_female_has_higher_eleveld_propofol_clearance_in_all_simulators() -> None:
     """Verify sex encoding is consistent across AnaSim, PAS (1=M,0=F), and AReS (0=M,1=F).
 
     In Eleveld 2018 propofol PK, CL_ref is 2.10 L/min for females vs 1.79 L/min for males,
@@ -399,7 +202,7 @@ def test_sex_encoding_female_has_higher_eleveld_propofol_clearance_in_all_simula
 
 
 @requires_external_simulators
-def test_zero_drug_baseline_stability_and_ares_drift_check():
+def test_zero_drug_baseline_stability_and_ares_drift_check() -> None:
     """AnaSim, AnaSim(Su), PAS(Su), PAS(VitalDB), and AReS(corrected) hold baseline MAP/HR flat."""
     spec = PatientSpec(age=50.0, height_cm=175.0, weight_kg=75.0, sex="male", baseline_map=110.0, baseline_hr=80.0)
     z = np.zeros(180, dtype=float)
@@ -424,7 +227,7 @@ def test_zero_drug_baseline_stability_and_ares_drift_check():
 
 
 @requires_external_simulators
-def test_propofol_remifentanil_induction_direction_across_all_simulators():
+def test_propofol_remifentanil_induction_direction_across_all_simulators() -> None:
     """A ventilated TIVA induction lowers MAP while keeping HR plausible in all simulators."""
     spec = PatientSpec(age=45.0, height_cm=175.0, weight_kg=75.0, sex="male", baseline_map=90.0, baseline_hr=70.0)
     u_p = np.zeros(300)
@@ -451,7 +254,7 @@ def test_propofol_remifentanil_induction_direction_across_all_simulators():
         assert 40.0 < res["hr"][-1] < 85.0, f"{name} unexpected HR@300s={res['hr'][-1]}"
 
 
-def test_varvel_metrics_known_values():
+def test_varvel_metrics_known_values() -> None:
     """Verify Varvel MDPE, MDAPE, Wobble, and Divergence against exact analytical values."""
     t = np.array([0.0, 1800.0, 3600.0])  # 0, 0.5, 1.0 hr
     pred = np.array([50.0, 50.0, 50.0])
@@ -467,7 +270,7 @@ def test_varvel_metrics_known_values():
 
 
 @requires_external_simulators
-def test_ares_intubation_and_incision_stimuli_modes():
+def test_ares_intubation_and_incision_stimuli_modes() -> None:
     """Verify AReS intubation + incision disturbance scheduling raises MAP/HR above unstimulated baseline."""
     spec = PatientSpec(age=50.0, height_cm=175.0, weight_kg=75.0, sex="male", baseline_map=90.0, baseline_hr=70.0)
     u_p = np.full(1200, 0.12)
@@ -483,24 +286,102 @@ def test_ares_intubation_and_incision_stimuli_modes():
         assert 40.0 < res["map"][-1] < 130.0
 
 
+def test_ares_adapters_reject_invalid_mode() -> None:
+    """Invalid mode strings fail fast with ValueError in replay_bis_ares and replay_hemo_ares."""
+    spec = PatientSpec(age=45.0, height_cm=175.0, weight_kg=75.0, sex="male")
+    z = np.zeros(30, dtype=float)
+    with pytest.raises(ValueError, match="mode"):
+        replay_bis_ares(spec, 1.0, z, mode="bogus")
+    with pytest.raises(ValueError, match="mode"):
+        replay_hemo_ares(spec, z, z, mode="bogus")
+
+
+@requires_external_simulators
+@pytest.mark.invariant
+def test_ares_5s_boundary_disturbance_no_double_application_and_pas_negative_guard() -> None:
+    """AReS corrected mode applies stimuli once on 5-s boundaries,
+    and PAS VitalDB disturbance rejects negative intubation/surgery times."""
+    spec = PatientSpec(age=50.0, height_cm=175.0, weight_kg=75.0, sex="male", baseline_map=90.0, baseline_hr=70.0)
+    z = np.zeros(600, dtype=float)
+
+    base_none = replay_hemo_ares(spec, z, z, mode="corrected")
+    intub_240 = replay_hemo_ares(spec, z, z, intub_s=240.0, mode="corrected")
+    intub_241 = replay_hemo_ares(spec, z, z, intub_s=241.0, mode="corrected")
+
+    dmap_240 = float(np.max(intub_240["map"][240:380] - base_none["map"][240:380]))
+    dmap_241 = float(np.max(intub_241["map"][240:380] - base_none["map"][240:380]))
+    dhr_240 = float(np.max(intub_240["hr"][240:380] - base_none["hr"][240:380]))
+    dhr_241 = float(np.max(intub_241["hr"][240:380] - base_none["hr"][240:380]))
+    assert dmap_240 == pytest.approx(20.0, abs=2.0)
+    assert dmap_241 == pytest.approx(20.0, abs=2.0)
+    assert abs(dmap_240 - dmap_241) < 1.0
+    assert dhr_240 == pytest.approx(10.0, abs=1.5)
+    assert dhr_241 == pytest.approx(10.0, abs=1.5)
+    assert abs(dhr_240 - dhr_241) < 0.5
+
+    # Incision disturbance (requires prior intubation at t=60 s ending at t=180 s): 240 s vs 241 s must match.
+    base_intub = replay_hemo_ares(spec, z, z, intub_s=60.0, mode="corrected")
+    surg_240 = replay_hemo_ares(spec, z, z, intub_s=60.0, surgery_start_s=240.0, mode="corrected")
+    surg_241 = replay_hemo_ares(spec, z, z, intub_s=60.0, surgery_start_s=241.0, mode="corrected")
+
+    sdmap_240 = float(np.max(surg_240["map"][240:380] - base_intub["map"][240:380]))
+    sdmap_241 = float(np.max(surg_241["map"][240:380] - base_intub["map"][240:380]))
+    sdhr_240 = float(np.max(surg_240["hr"][240:380] - base_intub["hr"][240:380]))
+    sdhr_241 = float(np.max(surg_241["hr"][240:380] - base_intub["hr"][240:380]))
+    assert sdmap_240 == pytest.approx(20.0, abs=2.0)
+    assert sdmap_241 == pytest.approx(20.0, abs=2.0)
+    assert abs(sdmap_240 - sdmap_241) < 1.0
+    assert sdhr_240 == pytest.approx(10.0, abs=1.5)
+    assert sdhr_241 == pytest.approx(10.0, abs=1.5)
+    assert abs(sdhr_240 - sdhr_241) < 0.5
+
+    # Negative intubation or surgery start times must fail closed in PAS VitalDB disturbance mode.
+    z_short = np.zeros(60, dtype=float)
+    with pytest.raises(ValueError, match="negative intub_s"):
+        replay_hemo_pas(spec, z_short, z_short, dist_profile="VitalDB", intub_s=-5.0)
+    with pytest.raises(ValueError, match="negative surgery_start_s"):
+        replay_hemo_pas(spec, z_short, z_short, dist_profile="VitalDB", surgery_start_s=-5.0)
+
+
+@pytest.mark.invariant
+def test_compare_trials_sbp_only_arm_stores_none_for_non_anasim_models() -> None:
+    """SBP-only arms score AnaSim models on SBP and store None for MAP-only PAS/AReS models."""
+    arm = TivaArmSpec(
+        arm_id="synthetic_sbp_only",
+        name="Synthetic SBP-only study",
+        study="Synthetic",
+        group="prop_only",
+        cluster="synthetic",
+        n=20,
+        weight=1.0,
+        endpoint_label="SBP steady state",
+        observed_str="-10.0% (SE 2.0%)",
+        observed_pct=-10.0,
+        se_pct=2.0,
+        metric_channel="sbp",
+        operator="window_mean",
+        spec=PatientSpec(age=45.0, height_cm=175.0, weight_kg=75.0, sex="male", baseline_map=90.0, baseline_hr=70.0),
+        u_prop=np.full(60, 0.25),
+        u_remi=np.zeros(60),
+        concomitant_opioids=False,
+        vent_start_s=None,
+        eval_slice=slice(40, 60),
+    )
+    out = compare_trials_and_perf._run_six_simulators_arm((arm, {}))
+    results = out["results"]
+    assert results["AnaSim (default)"] is not None
+    assert results["AnaSim (Su 2023)"] is not None
+    assert math.isfinite(results["AnaSim (default)"]["z_tau3"])
+    assert math.isfinite(results["AnaSim (Su 2023)"]["z_tau3"])
+    for non_anasim in ("PAS (Su)", "PAS (VitalDB)", "AReS (shipped)", "AReS (corrected)"):
+        assert results[non_anasim] is None
+
+
 # Barcelona ICU validation helpers ---------------------------------------------
 
 
-def test_barcelona_vital_stream_parser_and_cache(tmp_path):
+def test_barcelona_vital_stream_parser_and_cache(tmp_path: Path) -> None:
     """Multi-member gzip .vital parsing extracts respiratory tracks and round-trips through .npz cache."""
-    import gzip
-    import struct
-
-    from validation.barcelona.barcelona_data import (
-        PKT_REC,
-        PKT_TRKINFO,
-        RECTYPE_NUM,
-        RECTYPE_WAV,
-        VitalStreamParser,
-        load_cached_session,
-        save_cached_session,
-    )
-
     fmt_float = 1
     fmt_short = 5
 
@@ -522,7 +403,7 @@ def test_barcelona_vital_stream_parser_and_cache(tmp_path):
         )
         return _pkt(PKT_TRKINFO, body)
 
-    def _wav_rec(tid: int, dt_start: float, fmt: int, vals) -> bytes:
+    def _wav_rec(tid: int, dt_start: float, fmt: int, vals: Any) -> bytes:
         arr_b = np.asarray(vals, dtype="<f4" if fmt == fmt_float else "<i2").tobytes()
         body = struct.pack("<HdHI", 10, dt_start, tid, len(vals)) + arr_b
         return _pkt(PKT_REC, body)
@@ -562,12 +443,8 @@ def test_barcelona_vital_stream_parser_and_cache(tmp_path):
     np.testing.assert_allclose(reloaded["waveforms"]["FLOW_WAV"]["values"], [0.0, 30.0, -30.0, 0.0], atol=1e-5)
 
 
-def test_barcelona_five_slice_expiratory_time_constants():
+def test_barcelona_five_slice_expiratory_time_constants() -> None:
     """Guttmann 1995 5-slice tauE recovers linear RC, Rohrer nonlinearity, and ignores trailing pauses."""
-    from validation.barcelona.barcelona_ventilation import (
-        compute_expiratory_time_constants,
-    )
-
     dt = 1.0 / 125.0
     t = np.arange(0.0, 3.0, dt)
     tau_true = 0.50
@@ -597,14 +474,8 @@ def test_barcelona_five_slice_expiratory_time_constants():
         assert m_pause[f"tau_e_s{k}_ms"] == pytest.approx(500.0, rel=0.02)
 
 
-def test_barcelona_capnogram_metrics_and_screen_session_guard(tmp_path):
+def test_barcelona_capnogram_metrics_and_screen_session_guard(tmp_path: Path) -> None:
     """_capnogram_metrics recovers analytical slope/rise/fall across phase shifts, and screen_session handles unequal lengths."""
-    from validation.barcelona.barcelona_data import save_cached_session
-    from validation.barcelona.barcelona_ventilation import (
-        _capnogram_metrics,
-        screen_session,
-    )
-
     dt = 1.0 / 125.0
     n_b = 375  # 3.0 s breath at 125 Hz
     tb = np.arange(n_b) * dt
@@ -653,10 +524,102 @@ def test_barcelona_capnogram_metrics_and_screen_session_guard(tmp_path):
     assert screened["category"] == "disconnected_or_short"
 
 
-def test_iiv_vpc_replicate_sharding_exact_equivalence():
-    """Sharded IIV VPC execution matches single-case execution bit-for-bit across seeds and residual noise."""
-    from validation.comparison import iiv_vpc
+def test_barcelona_align_uniform_pair_masks_rail_sentinels() -> None:
+    """_align_uniform_pair masks 1-2 sample -10 cmH2O rail sentinels and linearly interpolates them cleanly."""
+    srate = 125.0
+    n = 125 * 130  # 130 s > 120 s minimum window
+    paw = np.full(n, 12.0, dtype=np.float64)
+    flow = np.full(n, 15.0, dtype=np.float64)  # L/min -> 0.25 L/s
 
+    # Inject 1-sample and 2-sample -10 cmH2O rail sentinels on a linear ramp in Paw.
+    paw[1000:1010] = np.linspace(10.0, 19.0, 10)
+    paw[1004] = -10.0  # 1-sample sentinel (true value 14.0)
+    paw[2000:2010] = np.linspace(10.0, 19.0, 10)
+    paw[2004:2006] = -10.0  # 2-sample sentinel (true values 14.0, 15.0)
+
+    w_paw = {"srate": srate, "block_dt": np.array([0.0]), "block_len": np.array([n], dtype=np.int64), "values": paw}
+    w_flow = {"srate": srate, "block_dt": np.array([0.0]), "block_len": np.array([n], dtype=np.int64), "values": flow}
+    segs = _align_uniform_pair(w_paw, w_flow)
+    assert len(segs) == 1
+    _, _, p_seg, f_seg, _ = segs[0]
+    assert np.all(np.isfinite(p_seg)) and np.all(np.isfinite(f_seg))
+    assert float(np.min(p_seg)) > 0.0
+    assert p_seg[1004] == pytest.approx(14.0, abs=1e-6)
+    assert p_seg[2004] == pytest.approx(14.0, abs=1e-6)
+    assert p_seg[2005] == pytest.approx(15.0, abs=1e-6)
+
+    # A 3-sample -10 cmH2O sentinel streak in the middle splits the segment (< 120 s each -> empty).
+    paw_break = paw.copy()
+    paw_break[n // 2 : n // 2 + 3] = -10.0
+    w_paw_break = {**w_paw, "values": paw_break}
+    assert _align_uniform_pair(w_paw_break, w_flow) == []
+
+
+# IIV VPC & override context isolation -----------------------------------------
+
+
+def _synthetic_mover_vpc_payload(
+    *,
+    log_id: str = "synthetic_tiva_1",
+    age: float = 52.0,
+    sex: str = "female",
+    meds: list[dict[str, Any]] | None = None,
+    bp_t: list[float] | None = None,
+    bp_map: list[float] | None = None,
+    t_intub_s: float = 120.0,
+    t_eval_end: float = 390.0,
+    baseline_map: float = 94.0,
+    baseline_hr: float = 72.0,
+    **overrides: Any,
+) -> dict[str, Any]:
+    """Build a minimal valid synthetic MOVER TIVA payload for IIV VPC tests."""
+    default_meds = [
+        {"t_s": 0.0, "drug": "propofol", "kind": "bolus", "val": 140.0, "unit": "mg"},
+        {"t_s": 0.0, "drug": "propofol", "kind": "infusion", "val": 100.0, "unit": "mcg/kg/min"},
+        {"t_s": 0.0, "drug": "remifentanil", "kind": "infusion", "val": 0.15, "unit": "mcg/kg/min"},
+    ]
+    payload: dict[str, Any] = {
+        "row": {
+            "log_id": log_id,
+            "age": age,
+            "weight_kg": 76.0,
+            "height_cm": 173.0,
+            "bmi": 25.4,
+            "asa": 2,
+            "htn": 0,
+            "sex": sex,
+            "dm": 0,
+            "preop_hb": 13.0,
+            "preop_cr": 0.85,
+            "preop_glucose": 98.0,
+        },
+        "arm": "tiva",
+        "meds": list(default_meds) if meds is None else meds,
+        "bp_t": [90.0, 180.0, 360.0] if bp_t is None else bp_t,
+        "bp_map": [84.0, 74.0, 78.0] if bp_map is None else bp_map,
+        "bp_sbp": [118.0, 106.0, 110.0],
+        "hr_t": [90.0, 180.0, 360.0],
+        "hr_v": [70.0, 68.0, 66.0],
+        "sev_t": [],
+        "sev_in": [],
+        "et_t": [],
+        "et_obs": [],
+        "vent": None,
+        "is_aline": False,
+        "t_intub_s": t_intub_s,
+        "t_pre_bp_s": -60.0,
+        "t_eval_end": t_eval_end,
+        "first_pressor_s": None,
+        "baseline_map": baseline_map,
+        "baseline_hr": baseline_hr,
+    }
+    payload.update(overrides)
+    return payload
+
+
+@pytest.mark.invariant
+def test_iiv_vpc_replicate_sharding_exact_equivalence() -> None:
+    """Sharded IIV VPC execution matches single-case execution bit-for-bit across seeds and residual noise."""
     assert iiv_vpc._shard_batch_size(600, 1) == 1
     assert iiv_vpc._shard_batch_size(600, 20) == 20
     assert iiv_vpc._shard_batch_size(600, 40, target_steps=12_000, max_batch=25) == 20
@@ -668,32 +631,13 @@ def test_iiv_vpc_replicate_sharding_exact_equivalence():
     assert iiv_vpc._trim_grid_len(grid, 60.4) == 62
     assert iiv_vpc._trim_grid_len(grid, 500.0) == 100
 
-    payload = {
-        "row": {
-            "log_id": "synthetic_tiva_1",
-            "age": 52.0,
-            "weight_kg": 76.0,
-            "height_cm": 173.0,
-            "sex": "female",
-            "dm": 0,
-            "preop_hb": 13.0,
-            "preop_cr": 0.85,
-            "preop_glucose": 98.0,
-        },
-        "meds": [
-            {"t_s": 0.0, "drug": "propofol", "kind": "bolus", "val": 140.0, "unit": "mg"},
-            {"t_s": 0.0, "drug": "propofol", "kind": "infusion", "val": 100.0, "unit": "mcg/kg/min"},
-            {"t_s": 0.0, "drug": "remifentanil", "kind": "infusion", "val": 0.15, "unit": "mcg/kg/min"},
-        ],
-        "bp_t": [60.0, 125.0],
-        "bp_map": [88.0, 79.0],
-        "is_aline": False,
-        "t_intub_s": 90.0,
-        "t_eval_end": 130.0,
-        "first_pressor_s": None,
-        "baseline_map": 95.0,
-        "baseline_hr": 72.0,
-    }
+    payload = _synthetic_mover_vpc_payload(
+        bp_t=[60.0, 125.0],
+        bp_map=[88.0, 79.0],
+        t_intub_s=90.0,
+        t_eval_end=130.0,
+        baseline_map=95.0,
+    )
 
     prev_sd = iiv_vpc.RESIDUAL_SD
     try:
@@ -704,30 +648,789 @@ def test_iiv_vpc_replicate_sharding_exact_equivalence():
 
         prep = iiv_vpc._prepare_mover_vpc_case(payload)
         assert prep is not None
-        reps: list[dict[str, float]] = [{} for _ in range(n_reps)]
-        reps_nn: list[dict[str, float]] = [{} for _ in range(n_reps)]
+        orig_var = prep["patient"].variability
+        orig_var_snap = copy.copy(orig_var)
+        rep_readings: list[list[float]] = [[] for _ in range(n_reps)]
         for rep_start, rep_end in ((0, 1), (1, 2)):
-            _, got_start, chunk, chunk_nn = iiv_vpc._run_mover_rep_shard((0, prep, rep_start, rep_end, True))
+            _, got_start, chunk = iiv_vpc._run_mover_rep_shard((0, prep, rep_start, rep_end))
             assert got_start == rep_start
-            reps[rep_start:rep_end] = chunk
-            reps_nn[rep_start:rep_end] = chunk_nn
+            rep_readings[rep_start:rep_end] = chunk
+        assert prep["patient"].variability is orig_var
+        assert prep["patient"].variability == orig_var_snap
 
-        assert prep["obs"] == unsharded["obs"]
-        assert prep["typ"] == unsharded["typ"]
-        assert reps == unsharded["reps"]
-        assert reps_nn == unsharded["reps_no_noise"]
-        assert reps != reps_nn
+        raw_row = {
+            "log_id": prep["log_id"],
+            "obs": prep["obs"],
+            "typ": prep["typ"],
+            "t_eval": prep["t_eval"].tolist(),
+            "baseline_map": float(prep["baseline_map"]),
+            "rep_readings": rep_readings,
+        }
+        sharded = iiv_vpc._mover_row_windows_from_readings(
+            raw_row, residual_sd=8.5, expected_reps=n_reps, include_no_noise=True
+        )
+
+        assert sharded["obs"] == unsharded["obs"]
+        assert sharded["typ"] == unsharded["typ"]
+        assert sharded["reps"] == unsharded["reps"]
+        assert sharded["reps_no_noise"] == unsharded["reps_no_noise"]
+        assert sharded["reps"] != sharded["reps_no_noise"]
     finally:
         iiv_vpc._set_residual_sd(prev_sd)
 
 
 @pytest.mark.invariant
-def test_override_context_prevents_worker_contamination():
-    """Unconditional override reset prevents stale worker overrides from leaking into default replays."""
-    import numpy as np
+def test_iiv_vpc_mover_full_recorded_inputs_match_mover_induction() -> None:
+    """MOVER IIV replay uses full recorded adjuncts, ventilator schedule, and premedication baseline anchoring."""
+    from validation.mover import mover_induction
 
-    from validation.comparison.adapters import PatientSpec, replay_hemo_anasim
-    from validation.vitaldb.vitaldb_replay import apply_hemo_override
+    base_meds = [
+        {"t_s": 0.0, "drug": "propofol", "kind": "bolus", "val": 120.0, "unit": "mg"},
+        {"t_s": 0.0, "drug": "propofol", "kind": "infusion", "val": 100.0, "unit": "mcg/kg/min"},
+        {"t_s": 0.0, "drug": "remifentanil", "kind": "infusion", "val": 0.12, "unit": "mcg/kg/min"},
+    ]
+    base_payload = _synthetic_mover_vpc_payload(
+        log_id="synthetic_full_1",
+        age=55.0,
+        meds=base_meds,
+        baseline_map=94.0,
+        baseline_hr=74.0,
+    )
+
+    prep_base = iiv_vpc._prepare_mover_vpc_case(base_payload)
+    assert prep_base is not None
+    assert prep_base["b_map_use"] == pytest.approx(94.0)
+
+    # 1. Adding fentanyl + midazolam adjuncts changes typical MAP predictions.
+    adjunct_payload = {
+        **base_payload,
+        "meds": [
+            *base_meds,
+            {"t_s": -30.0, "drug": "fentanyl", "kind": "bolus", "val": 150.0, "unit": "mcg"},
+            {"t_s": -30.0, "drug": "midazolam", "kind": "bolus", "val": 4.0, "unit": "mg"},
+        ],
+    }
+    prep_adj = iiv_vpc._prepare_mover_vpc_case(adjunct_payload)
+    assert prep_adj is not None
+    assert prep_adj["typ"]["2-5 min"] != pytest.approx(prep_base["typ"]["2-5 min"], abs=1e-2)
+
+    # 2. Recorded ventilator schedule (bag-mask + elevated PEEP) changes typical MAP predictions.
+    vent_payload = {
+        **base_payload,
+        "vent": {
+            "t_s": [30.0, 120.0, 240.0],
+            "exh_tv_l": [0.55, 0.55, 0.55],
+            "set_tv_l": [float("nan"), 0.55, 0.55],
+            "set_rr": [float("nan"), 14.0, 14.0],
+            "mv_l_min": [6.5, 7.7, 7.7],
+            "peep": [5.0, 12.0, 12.0],
+            "pip": [18.0, 26.0, 26.0],
+            "etco2": [34.0, 35.0, 35.0],
+            "o2_fgf": [6.0, 1.0, 1.0],
+            "air_fgf": [0.0, 1.0, 1.0],
+        },
+    }
+    prep_vent = iiv_vpc._prepare_mover_vpc_case(vent_payload)
+    assert prep_vent is not None
+    assert prep_vent["typ"]["5-10 min"] < prep_base["typ"]["5-10 min"] - 0.5
+
+    # 3. Holding-area premedication before t_pre_bp_s adjusts baseline anchor AND matches mover_induction._simulate_case.
+    premed_payload = {
+        **vent_payload,
+        "meds": [
+            {"t_s": -600.0, "drug": "midazolam", "kind": "bolus", "val": 4.0, "unit": "mg"},
+            {"t_s": -420.0, "drug": "fentanyl", "kind": "bolus", "val": 100.0, "unit": "mcg"},
+            *base_meds,
+        ],
+    }
+    prep_premed = iiv_vpc._prepare_mover_vpc_case(premed_payload)
+    ref_sim = mover_induction._simulate_case(premed_payload)
+    assert prep_premed is not None and ref_sim is not None
+    assert prep_premed["b_map_use"] != pytest.approx(base_payload["baseline_map"], abs=0.1)
+    assert prep_premed["b_hr_use"] != pytest.approx(base_payload["baseline_hr"], abs=1.0)
+    assert prep_premed["patient"].baseline_map == pytest.approx(prep_premed["b_map_use"])
+    assert prep_premed["patient"].baseline_hr == pytest.approx(prep_premed["b_hr_use"])
+    for win in iiv_vpc.MOVER_VPC_WINDOWS:
+        assert prep_premed["obs"][win] == pytest.approx(ref_sim["course"][win][0], abs=1e-9)
+        assert prep_premed["typ"][win] == pytest.approx(ref_sim["course"][win][1], abs=1e-9)
+
+
+@pytest.mark.invariant
+def test_iiv_vpc_checkpoint_isolation_and_resume_validation(tmp_path: Path) -> None:
+    """IIV VPC discards stale checkpoints on --cohort both and validates provenance on single-cohort resume."""
+    out_path = tmp_path / "iiv_vpc.json"
+    stale_payload = {
+        "status": "complete",
+        "source_fingerprint": "old_fp",
+        "phase8_execution_fingerprint": "old_exec_fp",
+        "residual_sd": 12.19,
+        "vitaldb_tiva": {"n_patients": 511, "source_fingerprint": "old_fp", "residual_sd": 12.19},
+        "mover_tiva": {"n_patients": 52, "source_fingerprint": "old_fp", "residual_sd": 12.19},
+    }
+    out_path.write_text(json.dumps(stale_payload), encoding="utf-8")
+
+    # --cohort both must start empty, discarding stale mover_tiva before VitalDB checkpoint.
+    assert iiv_vpc._prepare_result_state(
+        out_path,
+        cohort="both",
+        residual_sd=12.32,
+        source_fingerprint="new_fp",
+        execution_fingerprint="new_exec_fp",
+    ) == {}
+
+    # Single-cohort resume rejects mismatched residual_sd, source_fingerprint, execution_fingerprint, or mover_protocol.
+    partial_vdb = {
+        "status": "partial",
+        "source_fingerprint": "new_fp",
+        "phase8_execution_fingerprint": "new_exec_fp",
+        "residual_sd": 12.32,
+        "vitaldb_tiva": {
+            "n_patients": 945,
+            "source_fingerprint": "new_fp",
+            "phase8_execution_fingerprint": "new_exec_fp",
+            "residual_sd": 12.32,
+        },
+    }
+    out_path.write_text(json.dumps(partial_vdb), encoding="utf-8")
+    with pytest.raises(ValueError, match="residual_sd"):
+        iiv_vpc._prepare_result_state(
+            out_path, cohort="mover", residual_sd=12.19, source_fingerprint="new_fp", execution_fingerprint="new_exec_fp"
+        )
+    with pytest.raises(ValueError, match="source_fingerprint"):
+        iiv_vpc._prepare_result_state(
+            out_path, cohort="mover", residual_sd=12.32, source_fingerprint="other_fp", execution_fingerprint="new_exec_fp"
+        )
+    with pytest.raises(ValueError, match="phase8_execution_fingerprint"):
+        iiv_vpc._prepare_result_state(
+            out_path, cohort="mover", residual_sd=12.32, source_fingerprint="new_fp", execution_fingerprint="other_exec_fp"
+        )
+
+    # Matching provenance resumes cleanly and retains vitaldb_tiva.
+    resumed = iiv_vpc._prepare_result_state(
+        out_path, cohort="mover", residual_sd=12.32, source_fingerprint="new_fp", execution_fingerprint="new_exec_fp"
+    )
+    assert resumed["vitaldb_tiva"]["n_patients"] == 945
+
+    # Resuming vitaldb against a cached mover_tiva block rejects legacy or missing mover_protocol.
+    for proto_patch in ({"mover_protocol": "propofol_remi_only"}, {}):
+        bad_mover_ckpt = {
+            "status": "partial",
+            "source_fingerprint": "new_fp",
+            "phase8_execution_fingerprint": "new_exec_fp",
+            "residual_sd": 12.32,
+            "mover_tiva": {
+                "n_patients": 49,
+                "source_fingerprint": "new_fp",
+                "phase8_execution_fingerprint": "new_exec_fp",
+                "residual_sd": 12.32,
+                **proto_patch,
+            },
+        }
+        out_path.write_text(json.dumps(bad_mover_ckpt), encoding="utf-8")
+        with pytest.raises(ValueError, match="mover_protocol"):
+            iiv_vpc._prepare_result_state(
+                out_path, cohort="vitaldb", residual_sd=12.32, source_fingerprint="new_fp", execution_fingerprint="new_exec_fp"
+            )
+
+
+@pytest.mark.invariant
+def test_iiv_vpc_seed_collision_freedom_and_nan_sanitization(tmp_path: Path) -> None:
+    """_derive_seed has zero collisions across reps >= 1000 and write_json_atomic sanitizes 1-patient NaNs."""
+    seeds = [
+        iiv_vpc._derive_seed(tag, case_key, rep)
+        for tag in (iiv_vpc._SEED_TAG_VITALDB_SIM, iiv_vpc._SEED_TAG_VITALDB_RES)
+        for case_key in (1, 2, 1000, 1001)
+        for rep in range(1200)
+    ]
+    assert len(seeds) == len(set(seeds))
+    assert iiv_vpc._derive_seed(1, 2, 0) != iiv_vpc._derive_seed(1, 1, 1000)
+    assert iiv_vpc._derive_seed(1, 42, 1050) == iiv_vpc._derive_seed(1, 42, 1050)
+
+    # A 1-patient VPC window yields NaN observed/typical SD (ddof=1) and NaN coverage (<5 reps).
+    one_row = [{"obs": {"1-2 min": -12.0}, "typ": {"1-2 min": -10.5}, "reps": [{"1-2 min": -11.0}, {"1-2 min": -9.0}]}]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        summ = iiv_vpc._summarize_vpc(one_row, ("1-2 min",))
+    win = summ["windows"]["1-2 min"]
+    assert math.isnan(win["observed"]["sd"])
+    assert math.isnan(win["patient_90pi_coverage_pct"])
+
+    out_path = tmp_path / "vpc_1pt.json"
+    iiv_vpc.write_json_atomic(out_path, summ)
+    raw = out_path.read_text(encoding="utf-8")
+    assert "NaN" not in raw
+    loaded = json.loads(raw)
+    assert loaded["windows"]["1-2 min"]["observed"]["sd"] is None
+    assert loaded["windows"]["1-2 min"]["patient_90pi_coverage_pct"] is None
+
+
+@pytest.mark.invariant
+def test_iiv_vpc_multi_job_sharding_and_merge_parity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Manifest + greedy balance + raw-reading shards + deferred noise match unsharded runs bit-for-bit."""
+    t = np.arange(0.0, 2501.0, 1.0)
+    rate = np.where((t >= 60.0) & (t < 150.0), 400.0, np.where((t >= 150.0) & (t < 2450.0), 14.0, 0.0))
+    vol = np.r_[0.0, np.cumsum(rate[:-1] / 3600.0)]
+    remi = np.where(t >= 60.0, 12.0, 0.0)
+    hr_t = np.arange(0.0, 2501.0, 2.0)
+
+    track_store: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    v_cands: list[tuple[dict[str, str], dict[str, str]]] = []
+    # Include 4 non-empty cases with varied durations plus 1 legitimate empty-observation case (105: reading only at 1000 s
+    # with opstart=2400 s -> seconds=940 s lies outside <600 s and >=1740 s).
+    case_specs: list[tuple[int, int, float, np.ndarray, np.ndarray]] = [
+        (101, 1100, 92.0, np.array([30.0, 140.0, 240.0, 420.0, 960.0]), np.array([92.0, 82.0, 74.0, 78.0, 80.0])),
+        (102, 720, 88.0, np.array([30.0, 140.0, 240.0, 420.0, 660.0]), np.array([88.0, 78.0, 70.0, 74.0, 76.0])),
+        (103, 1000, 96.0, np.array([30.0, 140.0, 240.0, 420.0, 860.0]), np.array([96.0, 86.0, 78.0, 82.0, 84.0])),
+        (104, 680, 85.0, np.array([30.0, 140.0, 240.0, 420.0, 600.0]), np.array([85.0, 75.0, 67.0, 71.0, 73.0])),
+        (105, 2400, 90.0, np.array([30.0, 1000.0]), np.array([90.0, 78.0])),
+    ]
+    for idx, (cid, opstart, _base_map, ct_arr, mbp_arr) in enumerate(case_specs):
+        prefix = f"c{cid}_"
+        track_store[prefix + "ppf_rate"] = (t, rate)
+        track_store[prefix + "ppf_vol"] = (t, vol)
+        track_store[prefix + "remi"] = (t, remi)
+        track_store[prefix + "mac"] = (t, np.zeros_like(t))
+        track_store[prefix + "n2o"] = (t, np.zeros_like(t))
+        track_store[prefix + "mbp"] = (ct_arr, mbp_arr)
+        track_store[prefix + "sbp"] = (ct_arr, mbp_arr + 34.0)
+        track_store[prefix + "hr"] = (hr_t, np.full_like(hr_t, 72.0 + idx))
+        case = {
+            "caseid": str(cid),
+            "subjectid": str(cid),
+            "age": str(45 + 5 * idx),
+            "sex": "M" if idx % 2 == 0 else "F",
+            "height": "172",
+            "weight": str(70 + 3 * idx),
+            "asa": "2",
+            "preop_htn": "0",
+            "department": "General surgery",
+            "approach": "Open",
+            "position": "Supine",
+            "anestart": "0",
+            "aneend": "3000",
+            "opstart": str(opstart),
+            "opend": "2800",
+            "intraop_ppf": "0",
+            "intraop_ftn": "0",
+            "intraop_mdz": "0",
+            "intraop_epi": "0",
+            "intraop_phe": "0",
+            "intraop_eph": "0",
+            "intraop_rbc": "0",
+            "intraop_ffp": "0",
+            "intraop_ebl": "0",
+            "intraop_crystalloid": "500",
+            "intraop_colloid": "0",
+        }
+        tracks = {
+            "Orchestra/PPF20_RATE": prefix + "ppf_rate",
+            "Orchestra/PPF20_VOL": prefix + "ppf_vol",
+            "Orchestra/RFTN20_RATE": prefix + "remi",
+            "Primus/MAC": prefix + "mac",
+            "Primus/FIN2O": prefix + "n2o",
+            "Solar8000/NIBP_MBP": prefix + "mbp",
+            "Solar8000/NIBP_SBP": prefix + "sbp",
+            "Solar8000/HR": prefix + "hr",
+        }
+        v_cands.append((case, tracks))
+
+    m_tasks = [
+        _synthetic_mover_vpc_payload(
+            log_id=f"M_{lid}",
+            age=50.0 + 4.0 * lid,
+            sex="female" if lid == 0 else "male",
+            bp_map=[84.0 - lid, 76.0 - lid, 78.0 - lid],
+        )
+        for lid in (0, 1, 2)
+    ]
+
+    fp = "deadbeef0123456789ab"
+    load_vent_calls: list[bool] = []
+
+    def _fake_collect_induction_tasks(**kw: Any) -> tuple[list[dict[str, Any]], None, None, None]:
+        load_vent_calls.append(bool(kw.get("load_vent")))
+        return list(m_tasks), None, None, None
+
+    monkeypatch.setattr(iiv_vpc, "compute_source_fingerprint", lambda: fp)
+    monkeypatch.setattr(iiv_vpc, "domain_cases", lambda *a, **kw: list(v_cands))
+    monkeypatch.setattr(iiv_vpc, "numeric_track", track_store.__getitem__)
+    monkeypatch.setattr(iiv_vpc, "collect_induction_tasks", _fake_collect_induction_tasks)
+
+    # Verify prep["patient"] reuse never mutates prep["patient"].variability across replicates.
+    prep_v = iiv_vpc._prepare_vitaldb_vpc_case(v_cands[0])
+    assert prep_v is not None and not prep_v["empty"]
+    orig_var = prep_v["patient"].variability
+    orig_var_snap = copy.copy(orig_var)
+    iiv_vpc._run_vitaldb_rep_shard((0, prep_v, 0, 2))
+    assert prep_v["patient"].variability is orig_var
+    assert prep_v["patient"].variability == orig_var_snap
+
+    # Verify legitimate empty-observation VitalDB case screens as empty with 0 sim steps.
+    scr_empty = iiv_vpc._screen_vitaldb_vpc_case(v_cands[4])
+    assert scr_empty == {"caseid": 105, "empty": True, "n_steps": 0, "obs_windows": []}
+
+    # 1. Build greedy load-balanced manifest.
+    manifest_path = tmp_path / "manifest.json"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "iiv_vpc.py",
+            "--build-manifest", str(manifest_path),
+            "--num-shards", "2",
+            "--workers", "1",
+            "--cohort", "both",
+        ],
+    )
+    iiv_vpc.main()
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["source_fingerprint"] == fp
+    assert manifest["num_shards"] == 2
+    assert manifest["vitaldb"]["n_patients"] == 5
+    assert manifest["vitaldb"]["expected_window_counts"] == {
+        "1-2 min": 4,
+        "2-5 min": 4,
+        "lowest in 10 min": 4,
+        "10 min before incision": 4,
+    }
+    assert sorted(cid for bucket in manifest["vitaldb"]["shards"] for cid in bucket) == [101, 102, 103, 104, 105]
+    # Greedy LPT pairs largest+smallest non-empty cases ([101, 104] vs [103, 102, 105]) for tighter step balance.
+    assert manifest["vitaldb"]["shards"] == [[101, 104], [103, 102, 105]]
+    assert abs(manifest["vitaldb"]["shard_steps"][0] - manifest["vitaldb"]["shard_steps"][1]) == 40
+    assert manifest["mover"]["n_patients"] == 3
+    assert manifest["mover"]["log_ids"] == ["M_0", "M_1", "M_2"]
+    assert manifest["mover"]["mover_protocol"] == iiv_vpc.MOVER_PROTOCOL
+
+    # 2. Unsharded baseline with residual_sd=12.25.
+    unsharded_out = tmp_path / "unsharded.json"
+    unsharded_nn = tmp_path / "unsharded_nn.json"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "iiv_vpc.py",
+            "--cohort", "both",
+            "--vitaldb-reps", "2",
+            "--mover-reps", "2",
+            "--residual-sd", "12.25",
+            "--workers", "1",
+            "--output", str(unsharded_out),
+            "--mover-no-noise-output", str(unsharded_nn),
+        ],
+    )
+    iiv_vpc.main()
+
+    # 3. Raw-reading shards without --residual-sd (zero dependency on READ_SD during simulation).
+    s0 = tmp_path / "vitaldb_s0.json"
+    s1 = tmp_path / "vitaldb_s1.json"
+    m_shard = tmp_path / "mover.json"
+    for k, spath in ((0, s0), (1, s1)):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "iiv_vpc.py",
+                "--cohort", "vitaldb",
+                "--vitaldb-reps", "2",
+                "--workers", "1",
+                "--shard-index", str(k),
+                "--num-shards", "2",
+                "--manifest", str(manifest_path),
+                "--shard-output", str(spath),
+            ],
+        )
+        iiv_vpc.main()
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "iiv_vpc.py",
+            "--cohort", "mover",
+            "--mover-reps", "2",
+            "--workers", "1",
+            "--manifest", str(manifest_path),
+            "--shard-output", str(m_shard),
+        ],
+    )
+    iiv_vpc.main()
+
+    # Confirm all MOVER collections used load_vent=True and shards use raw_readings_v1.
+    assert load_vent_calls and all(load_vent_calls)
+    d0 = json.loads(s0.read_text(encoding="utf-8"))
+    dm = json.loads(m_shard.read_text(encoding="utf-8"))
+    assert d0["format"] == iiv_vpc.SHARD_FORMAT_VERSION
+    assert dm["format"] == iiv_vpc.SHARD_FORMAT_VERSION
+    assert d0["phase8_execution_fingerprint"] == manifest["phase8_execution_fingerprint"]
+    assert dm["phase8_execution_fingerprint"] == manifest["phase8_execution_fingerprint"]
+    assert dm["mover_protocol"] == iiv_vpc.MOVER_PROTOCOL
+    assert "residual_sd" not in d0 and "residual_sd" not in dm
+
+    # 4. Deferred-noise merge with --residual-sd 12.25 + --manifest matches unsharded bit-for-bit.
+    merged_out = tmp_path / "merged.json"
+    merged_nn = tmp_path / "merged_nn.json"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "iiv_vpc.py",
+            "--merge-shards", str(s1), str(s0),
+            "--mover-shard", str(m_shard),
+            "--manifest", str(manifest_path),
+            "--residual-sd", "12.25",
+            "--output", str(merged_out),
+            "--mover-no-noise-output", str(merged_nn),
+        ],
+    )
+    iiv_vpc.main()
+
+    merged_data = json.loads(merged_out.read_text(encoding="utf-8"))
+    unsharded_data = json.loads(unsharded_out.read_text(encoding="utf-8"))
+    assert merged_data == unsharded_data
+    assert json.loads(merged_nn.read_text(encoding="utf-8")) == json.loads(unsharded_nn.read_text(encoding="utf-8"))
+    assert merged_data["vitaldb_tiva"]["n_patients"] == 5
+    assert all(w["n"] == 4 for w in merged_data["vitaldb_tiva"]["windows"].values())
+    assert merged_data["mover_tiva"]["mover_protocol"] == "full_recorded_inputs"
+
+
+@pytest.mark.invariant
+def test_iiv_vpc_merge_and_summary_reject_invalid_inputs(tmp_path: Path) -> None:
+    """merge_shards and _summarize_vpc fail closed on bad rep counts, window keys, non-finite values, and stale provenance."""
+    fp = "deadbeef0123456789ab"
+    efp = "cafebabe0123456789ab"
+
+    def _v_row(cid: int) -> dict[str, Any]:
+        return {
+            "caseid": cid,
+            "empty": False,
+            "obs": {w: -10.0 for w in iiv_vpc.VITALDB_VPC_WINDOWS},
+            "typ": {w: -9.5 for w in iiv_vpc.VITALDB_VPC_WINDOWS},
+            "used_seconds": [90.0, 240.0, 420.0, 960.0],
+            "used_mask": [True, True, True, True],
+            "n_all_times": 4,
+            "incision_rel": 1000.0,
+            "baseline_map": 92.0,
+            "rep_readings": [[82.0, 74.0, 78.0, 80.0], [83.0, 75.0, 79.0, 81.0]],
+        }
+
+    def _m_row(lid: str) -> dict[str, Any]:
+        return {
+            "log_id": lid,
+            "obs": {w: -10.0 for w in iiv_vpc.MOVER_VPC_WINDOWS},
+            "typ": {w: -9.5 for w in iiv_vpc.MOVER_VPC_WINDOWS},
+            "t_eval": [90.0, 180.0, 360.0],
+            "baseline_map": 94.0,
+            "rep_readings": [[84.0, 76.0, 78.0], [85.0, 77.0, 79.0]],
+        }
+
+    d0: dict[str, Any] = {
+        "format": iiv_vpc.SHARD_FORMAT_VERSION,
+        "cohort": "vitaldb",
+        "shard_index": 0,
+        "num_shards": 2,
+        "source_fingerprint": fp,
+        "phase8_execution_fingerprint": efp,
+        "vitaldb_reps": 2,
+        "rows": [_v_row(101), _v_row(104)],
+    }
+    d1: dict[str, Any] = {
+        **d0,
+        "shard_index": 1,
+        "rows": [_v_row(102), _v_row(103)],
+    }
+    dm: dict[str, Any] = {
+        "format": iiv_vpc.SHARD_FORMAT_VERSION,
+        "cohort": "mover",
+        "source_fingerprint": fp,
+        "phase8_execution_fingerprint": efp,
+        "mover_reps": 2,
+        "mover_protocol": iiv_vpc.MOVER_PROTOCOL,
+        "rows": [_m_row("M_0"), _m_row("M_1"), _m_row("M_2")],
+    }
+    manifest: dict[str, Any] = {
+        "source_fingerprint": fp,
+        "phase8_execution_fingerprint": efp,
+        "num_shards": 2,
+        "vitaldb": {
+            "n_patients": 4,
+            "cohort_caseids_sha256": iiv_vpc.cohort_caseids_sha256([101, 102, 103, 104]),
+            "shards": [[101, 104], [102, 103]],
+            "expected_window_counts": {w: 4 for w in iiv_vpc.VITALDB_VPC_WINDOWS},
+        },
+        "mover": {
+            "n_patients": 3,
+            "cohort_logids_sha256": iiv_vpc._logids_sha256(["M_0", "M_1", "M_2"]),
+            "mover_protocol": iiv_vpc.MOVER_PROTOCOL,
+            "log_ids": ["M_0", "M_1", "M_2"],
+            "expected_window_counts": {w: 3 for w in iiv_vpc.MOVER_VPC_WINDOWS},
+        },
+    }
+
+    def _dump(name: str, obj: dict[str, Any], *, allow_nan: bool = False) -> Path:
+        p = tmp_path / f"{name}.json"
+        p.write_text(json.dumps(obj, allow_nan=allow_nan), encoding="utf-8")
+        return p
+
+    s0 = _dump("s0", d0)
+    s1 = _dump("s1", d1)
+    m_shard = _dump("mover", dm)
+    manifest_path = _dump("manifest", manifest)
+
+    # Sanity check: uncorrupted synthetic shards merge cleanly.
+    ok_out = tmp_path / "ok_merged.json"
+    ok = iiv_vpc.merge_shards(
+        [s0, s1], mover_shard_path=m_shard, manifest_path=manifest_path, output_path=ok_out, residual_sd=12.25
+    )
+    assert ok["status"] == "complete"
+
+    # 1. Replicate count mismatch in shards and _summarize_vpc.
+    with pytest.raises(ValueError, match="replicates != expected 100"):
+        iiv_vpc.merge_shards(
+            [_dump("reps_v0", {**d0, "vitaldb_reps": 100}), _dump("reps_v1", {**d1, "vitaldb_reps": 100})],
+            output_path=tmp_path / "err_reps_v.json",
+            residual_sd=12.25,
+        )
+    with pytest.raises(ValueError, match="replicates != expected 200"):
+        iiv_vpc.merge_shards(
+            [s0, s1],
+            mover_shard_path=_dump("reps_m", {**dm, "mover_reps": 200}),
+            output_path=tmp_path / "err_reps_m.json",
+            residual_sd=12.25,
+        )
+    with pytest.raises(ValueError, match="5 replicates != expected 100"):
+        iiv_vpc._summarize_vpc(
+            [{"obs": {"1-2 min": -10.0}, "typ": {"1-2 min": -9.0}, "reps": [{"1-2 min": -8.0}] * 5}],
+            iiv_vpc.VITALDB_VPC_WINDOWS,
+            expected_reps=100,
+        )
+
+    # 2. Missing or extra replicate window keys in _summarize_vpc.
+    for bad_rows in (
+        [{"obs": {"1-2 min": -10.0, "2-5 min": -15.0}, "typ": {"1-2 min": -9.0, "2-5 min": -14.0},
+          "reps": [{"1-2 min": -8.0, "2-5 min": -13.0}, {"1-2 min": -7.5}]}],
+        [{"obs": {"1-2 min": -10.0}, "typ": {"1-2 min": -9.0},
+          "reps": [{"1-2 min": -8.0}, {"1-2 min": -7.5, "2-5 min": -11.0}]}],
+    ):
+        with pytest.raises(ValueError, match="window keys"):
+            iiv_vpc._summarize_vpc(bad_rows, iiv_vpc.VITALDB_VPC_WINDOWS, expected_reps=2)
+
+    # 3. Non-finite readings in raw VitalDB/MOVER shards and _summarize_vpc.
+    nan_rows = copy.deepcopy(d0["rows"])
+    nan_rows[0]["rep_readings"][0][0] = float("nan")
+    with pytest.raises(ValueError, match="finite"):
+        iiv_vpc.merge_shards(
+            [_dump("nan_v", {**d0, "rows": nan_rows}, allow_nan=True), s1],
+            output_path=tmp_path / "err_nan.json",
+            residual_sd=12.25,
+        )
+    inf_rows = copy.deepcopy(dm["rows"])
+    inf_rows[0]["rep_readings"][0][0] = float("inf")
+    with pytest.raises(ValueError, match="finite"):
+        iiv_vpc.merge_shards(
+            [s0, s1],
+            mover_shard_path=_dump("inf_m", {**dm, "rows": inf_rows}, allow_nan=True),
+            output_path=tmp_path / "err_inf.json",
+            residual_sd=12.25,
+        )
+    with pytest.raises(ValueError, match="finite"):
+        iiv_vpc._summarize_vpc(
+            [{"obs": {"1-2 min": -10.0}, "typ": {"1-2 min": -9.0}, "reps": [{"1-2 min": -8.0}, {"1-2 min": float("nan")}]}],
+            iiv_vpc.VITALDB_VPC_WINDOWS,
+            expected_reps=2,
+        )
+
+    # 4. Partial MOVER cohort, duplicate VitalDB caseid, and missing VitalDB shard.
+    with pytest.raises(ValueError, match="MOVER n_patients=2 != manifest 3"):
+        iiv_vpc.merge_shards(
+            [s0, s1],
+            mover_shard_path=_dump("partial_m", {**dm, "rows": dm["rows"][:2]}),
+            manifest_path=manifest_path,
+            output_path=tmp_path / "err_partial_m.json",
+            residual_sd=12.25,
+        )
+    with pytest.raises(ValueError, match="Duplicate caseid"):
+        iiv_vpc.merge_shards(
+            [s0, _dump("dup_cid", {**d1, "rows": [d0["rows"][0]]})],
+            output_path=tmp_path / "err_dup.json",
+            residual_sd=12.25,
+        )
+    with pytest.raises(ValueError, match="Missing VitalDB shard"):
+        iiv_vpc.merge_shards([s0], output_path=tmp_path / "err_missing.json", residual_sd=12.25)
+
+    # 5. Mismatched source_fingerprint (shard and manifest).
+    with pytest.raises(ValueError, match="source_fingerprint"):
+        iiv_vpc.merge_shards(
+            [s0, _dump("bad_fp_v", {**d1, "source_fingerprint": "other_fp"})],
+            output_path=tmp_path / "err_fp_v.json",
+            residual_sd=12.25,
+        )
+    with pytest.raises(ValueError, match="source_fingerprint"):
+        iiv_vpc.merge_shards(
+            [s0, s1],
+            mover_shard_path=m_shard,
+            manifest_path=_dump("bad_fp_man", {**manifest, "source_fingerprint": "other_fp"}),
+            output_path=tmp_path / "err_fp_man.json",
+            residual_sd=12.25,
+        )
+
+    # 6. Simplified or missing mover_protocol (MOVER shard and manifest).
+    for label, proto_patch in (("simplified", {"mover_protocol": "propofol_remi_only"}), ("missing", {})):
+        m_bad = {k: v for k, v in dm.items() if k != "mover_protocol"}
+        m_bad.update(proto_patch)
+        with pytest.raises(ValueError, match="mover_protocol"):
+            iiv_vpc.merge_shards(
+                [s0, s1],
+                mover_shard_path=_dump(f"bad_proto_{label}", m_bad),
+                manifest_path=manifest_path,
+                output_path=tmp_path / f"err_proto_{label}.json",
+                residual_sd=12.25,
+            )
+    with pytest.raises(ValueError, match="mover_protocol"):
+        iiv_vpc.merge_shards(
+            [s0, s1],
+            mover_shard_path=m_shard,
+            manifest_path=_dump(
+                "bad_proto_man", {**manifest, "mover": {**manifest["mover"], "mover_protocol": "propofol_remi_only"}}
+            ),
+            output_path=tmp_path / "err_proto_man.json",
+            residual_sd=12.25,
+        )
+
+    # 7. Mismatched phase8_execution_fingerprint (VitalDB shard, MOVER shard, and manifest).
+    with pytest.raises(ValueError, match="phase8_execution_fingerprint"):
+        iiv_vpc.merge_shards(
+            [s0, _dump("bad_efp_v", {**d1, "phase8_execution_fingerprint": "0000other0000exec000"})],
+            output_path=tmp_path / "err_efp_v.json",
+            residual_sd=12.25,
+        )
+    with pytest.raises(ValueError, match="phase8_execution_fingerprint"):
+        iiv_vpc.merge_shards(
+            [s0, s1],
+            mover_shard_path=_dump("bad_efp_m", {**dm, "phase8_execution_fingerprint": "0000other0000exec000"}),
+            output_path=tmp_path / "err_efp_m.json",
+            residual_sd=12.25,
+        )
+    with pytest.raises(ValueError, match="phase8_execution_fingerprint"):
+        iiv_vpc.merge_shards(
+            [s0, s1],
+            mover_shard_path=m_shard,
+            manifest_path=_dump("bad_efp_man", {**manifest, "phase8_execution_fingerprint": "0000other0000exec000"}),
+            output_path=tmp_path / "err_efp_man.json",
+            residual_sd=12.25,
+        )
+
+
+@pytest.mark.invariant
+def test_compare_vitaldb_tiva_canonical_order_bootstrap_invariance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Restoring original candidate order after duration scheduling keeps compare_vitaldb_tiva bootstrap CIs invariant."""
+    # Deliberately mix short and long durations (including untreated Open, supine cases that sort first by opend)
+    # plus one excluded case so longest-first scheduling strictly permutes the candidate list.
+    specs = [
+        (201, 400, 1200, "0", "Laparoscopic", False, 1.2),
+        (202, 500, 4800, "0", "Open", False, -6.5),
+        (203, 950, 2000, "1", "Open", False, 4.1),
+        (204, 300, 1100, "0", "Laparoscopic", True, 0.0),  # Excluded case
+        (205, 450, 5400, "0", "Open", False, -2.8),
+        (206, 700, 1800, "0", "Laparoscopic", False, 7.3),
+        (207, 620, 4200, "0", "Open", False, -9.0),
+        (208, 360, 1500, "0", "Laparoscopic", False, 3.4),
+    ]
+    candidates: list[tuple[dict[str, Any], dict[str, str]]] = []
+    err_by_cid: dict[int, float] = {}
+    excluded_cids: set[int] = set()
+    for cid, opstart, opend, phe, approach, is_excl, err_val in specs:
+        case = {
+            "caseid": str(cid),
+            "subjectid": str(cid),
+            "anestart": "0",
+            "opstart": str(opstart),
+            "opend": str(opend),
+            "approach": approach,
+            "position": "Supine",
+            "intraop_epi": "0",
+            "intraop_phe": phe,
+            "intraop_eph": "0",
+        }
+        candidates.append((case, {}))
+        err_by_cid[cid] = err_val
+        if is_excl:
+            excluded_cids.add(cid)
+
+    # Confirm duration sorting strictly changes candidate order.
+    orig_cids = [int(c["caseid"]) for c, _ in candidates]
+    dur_cids = [int(c["caseid"]) for c, _ in sorted(candidates, key=compare_vitaldb_tiva._work_duration, reverse=True)]
+    assert dur_cids != orig_cids
+
+    def _fake_eval(args: tuple[tuple[dict[str, Any], dict[str, str]], bool]) -> dict[str, Any]:
+        (case, _tracks), _include_ares = args
+        cid = int(case["caseid"])
+        if cid in excluded_cids:
+            return {"caseid": cid, "exclusion": "synthetic exclusion"}
+        e = err_by_cid[cid]
+        is_treated = case["intraop_phe"] != "0"
+        proc = "Open, supine" if case["approach"] == "Open" else "Other"
+        model_entry: dict[str, Any] = {
+            "treated": is_treated,
+            "procedure": proc,
+            "primary": {"stats": [[3.0, 3.0 * e, 3.0 * (e * e + 4.0)], [2.0, 2.0 * e, 2.0 * (e * e + 2.0)]]},
+            "ind_mae": abs(e) + 2.5,
+            "ind_rmse": math.sqrt(e * e + 9.0),
+            "ind_mdpe": -1.5 * e,
+            "ind_mdape": abs(1.5 * e) + 4.0,
+            "course": {"1-2 min": (-12.0, -12.0 + 0.5 * e), "lowest in 10 min": (-25.0, -25.0 + e)},
+            "hr": {"median_error": 0.6 * e},
+        }
+        if not is_treated and proc == "Open, supine":
+            model_entry["before_incision"] = {
+                "map": {"observed": 72.0, "predicted": 72.0 + 0.5 * e},
+                "hr": {"observed": 64.0, "predicted": 64.0 + 0.2 * e},
+            }
+            model_entry["maintenance"] = {
+                "map": {"observed": 84.0, "predicted": 84.0 + e},
+                "hr": {"observed": 70.0, "predicted": 70.0 + 0.4 * e},
+            }
+        return {"caseid": cid, "age": 55.0, "models": {"anasim_default": model_entry}}
+
+    monkeypatch.setattr(compare_vitaldb_tiva, "_evaluate_case", _fake_eval)
+
+    # Canonical reference evaluated strictly in original candidate order (no duration sorting).
+    ref_rows = [
+        res
+        for cand in candidates
+        if "exclusion" not in (res := _fake_eval((cand, False)))
+    ]
+    _, ref_payload = compare_vitaldb_tiva._render_report(ref_rows, compare_vitaldb_tiva.Counter({"synthetic exclusion": 1}), len(candidates))
+
+    # Actual _evaluate_candidates schedules longest-first and restores original index order.
+    got_rows, got_excl = compare_vitaldb_tiva._evaluate_candidates(candidates, include_ares=False, workers=1)
+    assert [r["caseid"] for r in got_rows] == [r["caseid"] for r in ref_rows]
+    assert dict(got_excl) == {"synthetic exclusion": 1}
+    _, got_payload = compare_vitaldb_tiva._render_report(got_rows, got_excl, len(candidates))
+    assert got_payload == ref_payload
+
+    # Non-vacuity check: leaving rows in duration-sorted order changes the bootstrap 95% CIs.
+    permuted_rows = [
+        res
+        for cand in sorted(candidates, key=compare_vitaldb_tiva._work_duration, reverse=True)
+        if "exclusion" not in (res := _fake_eval((cand, False)))
+    ]
+    _, perm_payload = compare_vitaldb_tiva._render_report(permuted_rows, got_excl, len(candidates))
+    assert perm_payload["models"]["anasim_default"]["ind_map_err"] != ref_payload["models"]["anasim_default"]["ind_map_err"]
+
+
+@pytest.mark.invariant
+def test_override_context_prevents_worker_contamination() -> None:
+    """Unconditional override reset prevents stale worker overrides from leaking into default replays."""
+    from anasim.patient.pd import anesthesia as anesthesia_pd
+    from validation.vitaldb import vitaldb_replay as vr_mod
+    from validation.vitaldb.vitaldb_replay import (
+        apply_hemo_override,
+        hemo_override_context,
+    )
 
     spec = PatientSpec(age=40.0, height_cm=175.0, weight_kg=75.0, sex="male", baseline_map=90.0, baseline_hr=75.0)
     u_prop = np.zeros(181, dtype=float)
@@ -738,19 +1441,21 @@ def test_override_context_prevents_worker_contamination():
     # Simulate a dirty worker left with a strong override before a default (None) replay.
     apply_hemo_override({"prop_symp_hr_emax": -0.15})
     try:
-        overridden = replay_hemo_anasim(spec, u_prop, u_remi, hemo_overrides={"prop_symp_hr_emax": -0.15}, concomitant_opioids=False)
+        overridden = replay_hemo_anasim(
+            spec, u_prop, u_remi, hemo_overrides={"prop_symp_hr_emax": -0.15}, concomitant_opioids=False
+        )
         assert float(overridden["hr"][-1]) < float(clean["hr"][-1]) - 3.0
         apply_hemo_override({"prop_symp_hr_emax": -0.15})
         after_dirty = replay_hemo_anasim(spec, u_prop, u_remi, hemo_overrides=None, concomitant_opioids=False)
         assert float(after_dirty["hr"][-1]) == pytest.approx(float(clean["hr"][-1]), abs=1e-9)
+
         # Invalid override mid-context must not leak partial module globals or stale init hooks.
-        from anasim.patient.pd import anesthesia as anesthesia_pd
-        from validation.vitaldb.vitaldb_replay import hemo_override_context
         orig_c50 = float(anesthesia_pd.CV_OPIOID_HR_C50)
         with pytest.raises(ValueError, match="Unknown hemodynamic override key"):
             with hemo_override_context({"_cv_opioid_hr_c50": 99.0, "nonexistent_override_key": 1.0}):
                 pass
         assert float(anesthesia_pd.CV_OPIOID_HR_C50) == pytest.approx(orig_c50)
+
         # Nested hemo_override_context restores outer override rather than wiping to defaults.
         with hemo_override_context({"_cv_opioid_hr_c50": 3.5}):
             with hemo_override_context(None):
@@ -759,7 +1464,6 @@ def test_override_context_prevents_worker_contamination():
         assert float(anesthesia_pd.CV_OPIOID_HR_C50) == pytest.approx(orig_c50)
     finally:
         apply_hemo_override(None)
-    from validation.vitaldb import vitaldb_replay as vr_mod
     assert vr_mod._ACTIVE_HEMO_OVERRIDE is None
     # Entering/exiting a default context after reset must NOT resurrect any prior override.
     with hemo_override_context(None):
@@ -769,541 +1473,70 @@ def test_override_context_prevents_worker_contamination():
     assert float(after_reset["hr"][-1]) == pytest.approx(float(clean["hr"][-1]), abs=1e-9)
 
 
-@pytest.mark.invariant
-def test_shared_guardrails_fail_closed_and_objective_residuals_match(monkeypatch):
-    """Shared guardrail evaluators reject NaN/incomplete HR panels, fingerprints catch protocol edits, and residuals match J."""
-    from dataclasses import replace as dc_replace
-
-    import numpy as np
-
-    from validation.calibration import sensitivity as sens
-    from validation.calibration.literature_runner import (
-        PROP_ONLY_HR_BENCHMARKS,
-        build_tiva_arms,
-        summarize_prop_only_hr,
-    )
-    from validation.calibration.target_suite import (
-        TAU_V,
-        evaluate_sevo_guardrails,
-        evaluate_tiva_guardrails,
-    )
-
-    good_tiva: dict[str, Any] = {
-        "overall_map": [0.5, 0.4],
-        "untreated_map": [-1.2, 0.5],
-        "subgroups": {"age_ge_70": [0.8, 0.6], "hypertensive": [-1.0, 0.6]},
-        "period_map": {"1-2 min": [0.4, 0.5], "2-5 min": [-0.5, 0.5], "5-10 min": [0.6, 0.5], "from 10 min": [-0.3, 0.5]},
-        "open_supine_maint_map": [0.8, 0.7],
-        "open_supine_surg_rise_err": [-0.9, 0.8],
-        "hr_3_10m_median": [-0.5, 0.4],
-        "hr_3_10m_peak30s": [-7.5, 0.7],
-        "hr_pre_intub": [0.9, 0.6],
-    }
-    good_sevo: dict[str, Any] = {
-        "induction_map": [-0.8, 0.6],
-        "untreated_induction_map": [-1.5, 0.7],
-        "ext_maint_all_map": [0.9, 0.8],
-        "hr_pre_intub": [1.2, 0.8],
-    }
-    full_hr_rows = [
-        {"arm_id": aid, "study": aid.split("_")[0], "hr_delta_bpm": obs + 0.4}
-        for aid, (obs, _) in PROP_ONLY_HR_BENCHMARKS.items()
-    ]
-    good_hr = summarize_prop_only_hr(full_hr_rows)
-    assert good_hr["complete"] is True
-
-    ok_t, _ = evaluate_tiva_guardrails(
-        good_tiva, lit_max_abs_z=2.4, prop_only_hr_summary=good_hr, sevo_ind_m=good_sevo, baseline_peak_30s_hr=-7.7,
-    )
-    assert ok_t
-    ok_s, _ = evaluate_sevo_guardrails(good_sevo, lit_max_abs_z=1.9)
-    assert ok_s
-
-    # NaN in any subgroup, missing/incomplete HR panel, or non-finite HR MAE fails closed.
-    bad_nan = {**good_tiva, "subgroups": {"age_ge_70": [0.8, 0.6], "hypertensive": [float("nan"), 0.6]}}
-    assert not evaluate_tiva_guardrails(bad_nan, lit_max_abs_z=2.4, prop_only_hr_summary=good_hr)[0]
-    assert not evaluate_tiva_guardrails(good_tiva, lit_max_abs_z=2.4, prop_only_hr_summary=None)[0]
-    partial_hr = summarize_prop_only_hr(full_hr_rows[:-1])
-    assert partial_hr["complete"] is False
-    assert not evaluate_tiva_guardrails(good_tiva, lit_max_abs_z=2.4, prop_only_hr_summary=partial_hr)[0]
-    nan_mae_hr = {**good_hr, "weighted_hr_mae_bpm": float("nan")}
-    assert not evaluate_tiva_guardrails(good_tiva, lit_max_abs_z=2.4, prop_only_hr_summary=nan_mae_hr)[0]
-
-    # Sensitivity fingerprint detects delivery-trace or eval-window mutations in any TIVA arm.
-    fp_orig = sens.compute_sensitivity_fingerprint(None, [], [])
-    orig_arms = build_tiva_arms()
-    mut_arms = list(orig_arms)
-    idx_sj = next(i for i, a in enumerate(mut_arms) if a.arm_id == "sjoen_2023_high")
-    mut_arms[idx_sj] = dc_replace(mut_arms[idx_sj], u_remi=np.zeros_like(mut_arms[idx_sj].u_remi))
-    monkeypatch.setattr(sens, "build_tiva_arms", lambda *a, **kw: mut_arms)
-    fp_mut = sens.compute_sensitivity_fingerprint(None, [], [])
-    assert fp_mut != fp_orig
-    monkeypatch.undo()
-    # Hard symmetric untreated MAP bounds, sevo NaN fail-closed, & peak-30s HR non-regression.
-    assert not evaluate_tiva_guardrails({**good_tiva, "untreated_map": [-2.05, 0.5]}, lit_max_abs_z=2.4, prop_only_hr_summary=good_hr)[0]
-    assert not evaluate_tiva_guardrails({**good_tiva, "hr_3_10m_peak30s": [-8.3, 0.7]}, lit_max_abs_z=2.4, prop_only_hr_summary=good_hr, baseline_peak_30s_hr=-7.7)[0]
-    assert not evaluate_sevo_guardrails({**good_sevo, "untreated_induction_map": [-2.6, 0.7]}, lit_max_abs_z=1.9)[0]
-    assert not evaluate_sevo_guardrails({**good_sevo, "induction_map": [float("nan"), 0.6]}, lit_max_abs_z=1.9)[0]
-
-    # Objective residuals reproduce J_TIVA and J_sevo = J_lit + J_vdb exactly.
-    lit_rows = {
-        "a1": {"model_pct": -15.0, "obs_pct": -20.0, "se_pct": 2.0, "weight": 0.5},
-        "a2": {"model_pct": -22.0, "obs_pct": -20.0, "se_pct": 4.0, "weight": 1.0},
-    }
-    res_t = {"lit_rows": lit_rows, "tiva_vdb": good_tiva}
-    r_vec = sens._tiva_objective_residuals(res_t)
-    expected_j_lit = sum(
-        v["weight"] * ((v["model_pct"] - v["obs_pct"]) ** 2) / (v["se_pct"] ** 2 + 3.0**2)
-        for v in lit_rows.values()
-    )
-    expected_j_vdb = sum(
-        (val**2) / (se**2 + TAU_V**2)
-        for val, se in [
-            *good_tiva["period_map"].values(),
-            good_tiva["hr_3_10m_median"],
-            good_tiva["open_supine_maint_map"],
-            good_tiva["open_supine_surg_rise_err"],
-        ]
-    )
-    assert sum(v**2 for v in r_vec.values()) == pytest.approx(expected_j_lit + expected_j_vdb, abs=1e-10)
-
-    r_sevo = sens._sevo_objective_residuals({"lit_rows": lit_rows, "sevo_vdb": good_sevo})
-    expected_j_sevo_vdb = sum(
-        (val**2) / (se**2 + TAU_V**2)
-        for val, se in (good_sevo["induction_map"], good_sevo["ext_maint_all_map"])
-    )
-    assert sum(v**2 for v in r_sevo.values()) == pytest.approx(expected_j_lit + expected_j_sevo_vdb, abs=1e-10)
+# Manuscript closed-loop coupling ablations ------------------------------------
 
 
 @pytest.mark.invariant
-def test_mover_cache_source_binding_and_raw_split_parity(tmp_path):
-    """MOVER cache validates source inputs, and raw flowsheet reads match prepared surgery-window splits."""
-    pytest.importorskip("duckdb")
+def test_closed_loop_demo_single_link_ablations_isolate_deferred_pending_hemo() -> None:
+    """Single-link ablations in run_closed_loop_demo isolate each link and wrap _apply_hemodynamics on deferred boluses."""
+    cld = pytest.importorskip("manuscript.scripts.run_closed_loop_demo")
 
-    from validation.mover import mover_data, prepare_flowsheets
+    def _fresh_engine(mode: str) -> SimulationEngine:
+        pat = Patient(age=50.0, weight=75.0, height=175.0, sex="male", baseline_map=90.0, baseline_hr=70.0)
+        eng = SimulationEngine(pat, SimulationConfig(mode="awake", dt=1.0, rng_seed=1))
+        cld._apply_plant_coupling(eng, mode)
+        eng.start()
+        return eng
 
-    def _write_mover_dir(root, *, preop_aline_only: bool, weight_oz: str = "2469.18"):
-        emr = root / "EMR"
-        flows = root / "Flowsheets"
-        emr.mkdir(parents=True, exist_ok=True)
-        flows.mkdir(parents=True, exist_ok=True)
-        (emr / "patient_information.csv").write_text(
-            "LOG_ID,MRN,BIRTH_DATE,HEIGHT,WEIGHT,SEX,ASA_RATING_C,PRIMARY_ANES_TYPE_NM,"
-            "PRIMARY_PROCEDURE_NM,AN_START_DATETIME,AN_STOP_DATETIME,IN_OR_DTTM,OUT_OR_DTTM\n"
-            f"L1,M1,50,5' 8\",{weight_oz},Male,2.0,General,HERNIA REPAIR,"
-            "2021-01-01 08:00:00,2021-01-01 10:00:00,2021-01-01 08:00:00,2021-01-01 10:00:00\n",
-            encoding="utf-8",
-        )
-        (emr / "patient_procedure events.csv").write_text(
-            "LOG_ID,EVENT_DISPLAY_NAME,EVENT_TIME\n"
-            "L1,Induction,2021-01-01 08:05:00\n",
-            encoding="utf-8",
-        )
-        (emr / "patient_history.csv").write_text("mrn,diagnosis_code,dx_name\n", encoding="utf-8")
-        (emr / "patient_labs.csv").write_text(
-            'LOG_ID,"Lab Code","Observation Value","Collection Datetime"\n', encoding="utf-8",
-        )
-        (emr / "patient_medications.csv").write_text(
-            "LOG_ID,MED_ACTION_TIME,MEDICATION_NM,MAR_ACTION_NM,ADMIN_SIG,DOSE_UNIT_NM,MED_ROUTE_NM\n"
-            "L1,2021-01-01 08:30:00,PHENYLEPHRINE,Given,100,mcg,IntraVENOUS\n",
-            encoding="utf-8",
-        )
-        flow_lines = [
-            "LOG_ID,MRN,FLO_NAME,FLO_DISPLAY_NAME,RECORD_TYPE,RECORDED_TIME,MEAS_VALUE,UNITS",
-            "L1,M1,BP,MAP-ART A-line,POST,2021-01-01 07:30:00,82,mmHg",
-        ]
-        if not preop_aline_only:
-            flow_lines.append("L1,M1,BP,MAP-ART A-line,POST,2021-01-01 08:30:00,76,mmHg")
-        (flows / "flowsheet_part1.csv").write_text("\n".join(flow_lines) + "\n", encoding="utf-8")
+    # 1. no_alb_only pins propofol effect_input_fraction to 1.0 without disabling CO/BV/temp or Pit.
+    eng_alb = _fresh_engine("no_alb_only")
+    eng_alb.pk["propofol"].effect_input_fraction = 1.4
+    eng_alb.pk["propofol"].step(1.0, 0.0)
+    assert eng_alb.pk["propofol"].effect_input_fraction == pytest.approx(1.0)
+    assert eng_alb.hemo.config.paw_transmission > 0.0
 
-    mover_raw = tmp_path / "mover_raw"
-    cache_dir = tmp_path / "cache"
-    _write_mover_dir(mover_raw, preop_aline_only=True)
+    # 2. no_co_bv_shed_only isolates deferred _pending_hemo -> _apply_hemodynamics on rocuronium bolus:
+    #    CO/BV and shed-blood are ablated, while core temperature scaling and albumin remain intact.
+    eng_cb = _fresh_engine("no_co_bv_shed_only")
+    roc_cb = eng_cb.pk["roc"]
+    roc_cb._pending_hemo = (0.7, 0.6, 0.5, None, 34.5, None, None)
+    eng_cb.give_drug_bolus("rocuronium", 40.0)
+    roc_cb.step(1.0, 0.0)
+    assert roc_cb.v1 == pytest.approx(roc_cb.v1_base)
+    assert roc_cb._renal_perfusion == pytest.approx(1.0)
+    assert roc_cb._temp_c == pytest.approx(34.5)
+    assert roc_cb._temp_met_scale < 1.0
+    assert roc_cb.cl2 == pytest.approx(roc_cb.cl2_base * roc_cb._temp_dist_scale)
+    c1_before_bleed = roc_cb.state.c1
+    roc_cb.remove_blood(0.5, 5.0)
+    assert roc_cb.state.c1 == pytest.approx(c1_before_bleed)
+    eng_cb.pk["propofol"].effect_input_fraction = 1.35
+    eng_cb.pk["propofol"].step(1.0, 0.0)
+    assert eng_cb.pk["propofol"].effect_input_fraction == pytest.approx(1.35)
 
-    # Preoperative arterial reading alone must not count as intraoperative on either raw or prepared paths.
-    assert mover_data.find_log_ids_with_display_names(
-        "BP", ["L1"], ["MAP-ART A-line"], mover_dir=mover_raw, split="intraop",
-    ) == set()
-    assert mover_data.find_log_ids_with_display_names(
-        "BP", ["L1"], ["MAP-ART A-line"], mover_dir=mover_raw, split="preop",
-    ) == {"L1"}
-    assert mover_data.load_flowsheet_subset(
-        "BP", ["L1"], ["MAP-ART A-line"], mover_dir=mover_raw, split="intraop",
-    ) == {"L1": []}
-    cohort = mover_data.load_cohort(mover_raw, cache_dir)
-    assert len(cohort) == 1 and cohort[0]["has_aline"] == 0
+    # 3. no_temp_only isolates deferred _pending_hemo -> _apply_hemodynamics on rocuronium bolus:
+    #    temperature stays at 37 C / unit scale, while CO/BV and shed-blood remain active.
+    eng_tmp = _fresh_engine("no_temp_only")
+    roc_tmp = eng_tmp.pk["roc"]
+    roc_tmp._pending_hemo = (0.7, 0.6, 0.5, None, 34.5, None, None)
+    eng_tmp.give_drug_bolus("rocuronium", 40.0)
+    roc_tmp.step(1.0, 0.0)
+    assert roc_tmp._temp_c == pytest.approx(37.0)
+    assert roc_tmp._temp_met_scale == pytest.approx(1.0)
+    assert roc_tmp.v1 < roc_tmp.v1_base
+    assert roc_tmp._renal_perfusion == pytest.approx(0.5)
+    assert roc_tmp.cl1 < roc_tmp.cl1_base
+    c1_before = roc_tmp.state.c1
+    roc_tmp.remove_blood(0.5, 5.0)
+    assert roc_tmp.state.c1 < c1_before
 
-    # Prepared Parquet subsets match raw CSV split semantics.
-    prepare_flowsheets.extract_flowsheet_subsets(mover_raw, categories=("BP",), all_splits=True)
-    assert mover_data.find_log_ids_with_display_names(
-        "BP", ["L1"], ["MAP-ART A-line"], mover_dir=mover_raw, split="intraop",
-    ) == set()
-    assert mover_data.find_log_ids_with_display_names(
-        "BP", ["L1"], ["MAP-ART A-line"], mover_dir=mover_raw, split="preop",
-    ) == {"L1"}
+    # 4. no_pit_only zeros Pit transmission while keeping PK/albumin intact.
+    eng_pit = _fresh_engine("no_pit_only")
+    assert eng_pit.hemo.config.paw_transmission == 0.0
+    assert eng_pit.hemo.config.alpha_peep == 0.0
 
-    # Cache must reject a nonexistent source path even when cache files exist.
-    with pytest.raises(FileNotFoundError):
-        mover_data.ensure_cache(tmp_path / "does_not_exist", cache_dir)
-
-    # Updating source data triggers cache rebuild of both cohort and meds.
-    mover_v2 = tmp_path / "mover_v2"
-    _write_mover_dir(mover_v2, preop_aline_only=False, weight_oz="2821.92")
-    cohort_v2 = mover_data.load_cohort(mover_v2, cache_dir)
-    assert cohort_v2[0]["has_aline"] == 1
-    assert cohort_v2[0]["weight_kg"] > cohort[0]["weight_kg"] + 5.0
-
-    # Subset-only layout (no raw EMR CSVs, pre-built cohort/meds Parquet + BP/intraop.parquet) reuses cache cleanly.
-    mover_subset_only = tmp_path / "mover_subset_only"
-    (mover_subset_only / "Flowsheets" / "Subset" / "BP").mkdir(parents=True, exist_ok=True)
-    import shutil
-    shutil.copy2(mover_raw / "Flowsheets" / "Subset" / "BP" / "intraop.parquet", mover_subset_only / "Flowsheets" / "Subset" / "BP" / "intraop.parquet")
-    cohort_subset = mover_data.load_cohort(mover_subset_only, cache_dir)
-    assert len(cohort_subset) == 1 and cohort_subset[0]["weight_kg"] == pytest.approx(cohort_v2[0]["weight_kg"])
-
-
-def test_mover_vasopressor_bolus_isolation(tmp_path, monkeypatch):
-    """MOVER bolus isolation rejects repeat phenylephrine boluses 60 s apart while keeping neo+glyco pairs."""
-    from datetime import datetime, timedelta
-
-    from validation.mover import mover_vasopressors
-
-    t0 = datetime(2021, 1, 1, 8, 30, 0)
-    # Inspect candidate filtering through the same exact-item isolation check on repeat vs paired boluses.
-    competing_repeat = [
-        (t0, "phenylephrine", "bolus", 100.0),
-        (t0 + timedelta(seconds=60), "phenylephrine", "bolus", 100.0),
-    ]
-    competing_pair = [
-        (t0, "neostigmine", "bolus", 3.0),
-        (t0 + timedelta(seconds=30), "glycopyrrolate", "bolus", 0.6),
-    ]
-    # Verify via module source execution on a minimal synthetic run stub.
-    row_base = {
-        "log_id": "L1", "has_aline": 1, "weight_kg": 70.0,
-        "t_induction": t0 - timedelta(minutes=30),
-        "t_emergence": t0 + timedelta(minutes=30),
-        "t_extubation": t0 + timedelta(minutes=35),
-        "t_an_stop": t0 + timedelta(minutes=40),
-    }
-
-    def _capture_cands(meds_list):
-        captured: dict[str, list] = {}
-
-        class _Stop(Exception):
-            pass
-
-        def _fake_fs(folder, cand_ids, *args, **kwargs):
-            captured["ids"] = list(cand_ids)
-            raise _Stop()
-
-        monkeypatch.setattr(mover_vasopressors, "load_cohort", lambda *a, **kw: [row_base])
-        monkeypatch.setattr(mover_vasopressors, "load_meds_for_logs", lambda *a, **kw: {"L1": meds_list})
-        monkeypatch.setattr(mover_vasopressors, "load_flowsheet_subset", _fake_fs)
-        try:
-            mover_vasopressors.run(mover_dir=tmp_path, cache_dir=tmp_path, output_dir=tmp_path)
-        except _Stop:
-            pass
-        assert "ids" in captured
-        return captured["ids"]
-
-    repeat_meds = [
-        {"ts": ts, "drug": d, "kind": k, "val": v, "unit": "mcg", "action": "Given"}
-        for ts, d, k, v in competing_repeat
-    ]
-    pair_meds = [
-        {"ts": ts, "drug": d, "kind": k, "val": v, "unit": "mg", "action": "Given"}
-        for ts, d, k, v in competing_pair
-    ]
-    assert _capture_cands(repeat_meds) == []
-    assert _capture_cands(pair_meds) == ["L1"]
-
-
-@pytest.mark.invariant
-def test_mover_pre_abg_fluid_rate_avoids_post_abg_lookahead():
-    """MOVER pre-ABG fluid reconstruction ignores post-ABG entries and separates missing vs zero."""
-    from datetime import datetime, timedelta
-
-    from validation.mover.mover_pulse_pressure_labs import _summarize_pre_abg_fluid_rate
-
-    t_abg = datetime(2021, 1, 1, 9, 0, 0)
-    # 1. No fluid records anywhere -> fallback 400 mL/h, has_vol_before=False
-    assert _summarize_pre_abg_fluid_rate([], t_abg, 3600.0) == (400.0, False)
-    # 2. Fluid records ONLY after ABG -> must NOT look ahead (still 400 mL/h, False)
-    post_only = [(t_abg + timedelta(minutes=15), "Crystalloid", "500")]
-    assert _summarize_pre_abg_fluid_rate(post_only, t_abg, 3600.0) == (400.0, False)
-    # 3. Explicitly recorded 0 mL before ABG -> 0 mL/h, True
-    zero_before = [(t_abg - timedelta(minutes=10), "Crystalloid", "0")]
-    assert _summarize_pre_abg_fluid_rate(zero_before, t_abg, 3600.0) == (0.0, True)
-    # 4. Pre-ABG 600 mL over 1 h + post-ABG 1000 mL -> 600 mL/h (post-ABG excluded)
-    mixed = [
-        (t_abg - timedelta(minutes=20), "Crystalloid", "600"),
-        (t_abg + timedelta(minutes=20), "Crystalloid", "1000"),
-    ]
-    assert _summarize_pre_abg_fluid_rate(mixed, t_abg, 3600.0) == (600.0, True)
-
-
-@pytest.mark.invariant
-def test_calibrate_gn_jacobian_mode_check_and_solver_diag(tmp_path):
-    """calibrate_gn enforces mode/schema checks, relative violation improvement, and resumable checkpoints."""
-    import json
-
-    from validation.calibration import calibrate_gn as cgn
-
-    with pytest.raises(ValueError, match="base_eval mode"):
-        cgn._compute_local_jacobian(
-            ["ec50_prop_sv"],
-            np.array([0.56]),
-            {"mode": "quick"},
-            {},
-            np.array([0.15]),
-            np.array([2.50]),
-            np.array([0.25]),
-            tiva_pool=[],
-            sevo_ind_pool=[],
-            sevo_ext_pool=[],
-            tiva_maint_ids=set(),
-            sevo_maint_ids=set(),
-            workers=1,
-            executor=None,  # type: ignore[arg-type]
-            frozen_peak_hr=-7.72,
-            eval_mode="final",
-        )
-
-    # Verify prior-standardized + objective-scaled solver converges cleanly even with 1000x parameter scale disparity
-    x0 = np.array([1.0, 0.01])
-    sigma_bad = np.array([1.0, 0.001])
-    r0 = np.array([2.0, -3.0])
-    J_r = np.array([[1.0, 1000.0], [0.5, -500.0]])
-    c0 = np.zeros(len(cgn._linear_constraint_names(has_maint=False)))
-    J_c = np.zeros((len(c0), 2))
-    J_c[0] = np.array([1.0, 500.0])
-    x_sol, diag = cgn._solve_gn_subproblem(
-        x0, r0, J_r, c0, J_c, x0, sigma_bad, np.array([0.0, 0.0]), np.array([3.0, 0.05]),
-        reg_lambda=0.5, damping_mu=0.5, frozen_peak_hr=-7.72, margin_scale=1.0,
-    )
-    assert diag["success"] is True
-    assert diag["slack"] <= 1e-4
-    assert diag["max_lin_violation"] <= 1e-4
-    assert np.all(np.isfinite(x_sol))
-
-    # Relative infeasible violation reduction (e.g., 0.000412 -> 0.000025) counts as strict improvement
-    assert cgn._is_step_improvement(False, 0.000412, 75.0, False, 0.000025, 76.0) is True
-    assert cgn._is_step_improvement(False, 0.000412, 75.0, False, 0.000412, 74.0) is False
-    assert cgn._is_step_improvement(False, 0.000412, 75.0, True, 0.0, 78.0) is True
-    assert cgn._is_step_improvement(True, 0.0, 75.0, True, 0.0, 74.90) is True
-    assert cgn._is_step_improvement(True, 0.0, 75.0, True, 0.0, 74.98) is False
-
-    # Checkpoint resume supports current_params and enforces fingerprint + param_keys validation
-    ckpt = tmp_path / "fit.checkpoint.json"
-    cgn._write_json_atomic(
-        ckpt,
-        {
-            "status": "in_progress",
-            "fingerprint": "fp_match",
-            "param_keys": ["ec50_prop_sv", "int_hr"],
-            "current_params": {"ec50_prop_sv": 1.05, "int_hr": -0.02},
-        },
-    )
-    loaded = cgn._load_init_vector(ckpt, ["ec50_prop_sv", "int_hr"], expected_fingerprint="fp_match")
-    assert loaded.tolist() == pytest.approx([1.05, -0.02])
-    with pytest.raises(ValueError, match="fingerprint mismatch"):
-        cgn._load_init_vector(ckpt, ["ec50_prop_sv", "int_hr"], expected_fingerprint="fp_other")
-    with pytest.raises(ValueError, match="missing requested parameters"):
-        cgn._load_init_vector(ckpt, ["ec50_prop_sv", "ke0_sevo"], expected_fingerprint="fp_match")
-    ckpt_no_fp = tmp_path / "fit_no_fp.checkpoint.json"
-    cgn._write_json_atomic(
-        ckpt_no_fp,
-        {"status": "in_progress", "param_keys": ["ec50_prop_sv"], "current_params": {"ec50_prop_sv": 1.0}},
-    )
-    with pytest.raises(ValueError, match="missing required fingerprint"):
-        cgn._load_init_vector(ckpt_no_fp, ["ec50_prop_sv"], expected_fingerprint="fp_match")
-    assert json.loads(ckpt.read_text(encoding="utf-8"))["status"] == "in_progress"
-
-    # CV fit artifact validation rejects infeasible null-Jacobian and fingerprint mismatches cleanly
-    with pytest.raises(ValueError, match="feasible fit winner"):
-        cgn._validate_cv_fit_artifact(
-            {"feasible": False, "winner_params": None, "winner_jacobian": None},
-            expected_fingerprint="fp_a",
-            refresh_at_defaults=False,
-        )
-    with pytest.raises(ValueError, match="fingerprint mismatch"):
-        cgn._validate_cv_fit_artifact(
-            {"feasible": True, "winner_params": {"x": 1.0}, "winner_jacobian": {"mode": "final"}, "fingerprint": "fp_old"},
-            expected_fingerprint="fp_new",
-            refresh_at_defaults=False,
-        )
-    assert cgn._validate_cv_fit_artifact(
-        {"feasible": False, "winner_params": None, "winner_jacobian": None, "eval_mode": "final"},
-        expected_fingerprint="fp_new",
-        refresh_at_defaults=True,
-    ) == "final"
-
-    # Group refit summary excludes non-converged folds from rankings and nulls dispersion when incomplete
-    disp_bad, valid_f, failed_f = cgn._summarize_group_refits(
-        [
-            {"group": "g1", "converged_feasible": True, "l2_sigma_shift_vs_full_refit": 0.1},
-            {"group": "g2", "converged_feasible": False, "l2_sigma_shift_vs_full_refit": 9.9},
-        ],
-        [np.array([0.05]), np.array([5.0])],
-        np.array([1.0]),
-        np.array([1.0]),
-        ["p1"],
-    )
-    assert disp_bad is None and len(valid_f) == 1 and [f["group"] for f in failed_f] == ["g2"]
-    disp_ok, valid_ok, failed_ok = cgn._summarize_group_refits(
-        [
-            {"group": "g1", "converged_feasible": True},
-            {"group": "g2", "converged_feasible": True},
-        ],
-        [np.array([0.1]), np.array([-0.1])],
-        np.array([1.0]),
-        np.array([1.0]),
-        ["p1"],
-    )
-    assert disp_ok is not None and len(valid_ok) == 2 and failed_ok == []
-
-    # Verify explicit winner feasibility separation & constraint_names schema validation
-    x_inf, _, feas_inf = cgn._select_fit_winner(None, (1.2, 80.0, np.array([0.5]), {"all_ok": False}))
-    assert feas_inf is False and x_inf[0] == pytest.approx(0.5)
-    x_ok, _, feas_ok = cgn._select_fit_winner((72.0, np.array([0.8]), {"all_ok": True}), (0.0, 72.0, np.array([0.8]), {"all_ok": True}))
-    assert feas_ok is True and x_ok[0] == pytest.approx(0.8)
-
-    old_schema_jac = {
-        "c_win": [0.0] * 31,
-        "J_c": [[0.0] for _ in range(31)],
-    }
-    with pytest.raises(ValueError, match="constraint_names"):
-        cgn._validate_jacobian_schema(old_schema_jac, has_maint=False)
-    valid_names = cgn._linear_constraint_names(has_maint=True)
-    assert cgn._validate_jacobian_schema(
-        {"constraint_names": valid_names, "c_win": [0.0] * len(valid_names), "J_c": [[0.0] for _ in valid_names]},
-        has_maint=True,
-    ) == valid_names
-
-
-@pytest.mark.invariant
-def test_calibrate_gn_lolo_removes_all_omitted_study_constraints():
-    """Omitting a study/lab drops its BP rows, tracked |z| constraints, and opioid-free HR contribution."""
-    from validation.calibration import calibrate_gn as cgn
-
-    row_keys = [
-        "TIVA/lit:ebert_1992",
-        "TIVA/lit:sjoen_2023_high",
-        "TIVA/lit:sjoen_2023_low",
-        "TIVA/lit:fairfield_1991",
-        "SEVO/lit:0.41_mac",
-        "SEVO/lit:0.83_mac",
-        "TIVA/vdb:1-2m",
-    ]
-    row_to_cluster = {
-        "TIVA/lit:ebert_1992": "milwaukee",
-        "SEVO/lit:0.41_mac": "milwaukee",
-        "SEVO/lit:0.83_mac": "milwaukee",
-        "TIVA/lit:sjoen_2023_high": "haugesund",
-        "TIVA/lit:sjoen_2023_low": "haugesund",
-        "TIVA/lit:fairfield_1991": "london",
-    }
-    arm_to_cluster = {
-        "ebert_1992": "milwaukee",
-        "0.41_mac": "milwaukee",
-        "0.83_mac": "milwaukee",
-        "sjoen_2023_high": "haugesund",
-        "sjoen_2023_low": "haugesund",
-        "fairfield_1991": "london",
-    }
-    r_win = np.arange(1.0, len(row_keys) + 1.0)
-    J_r = np.ones((len(row_keys), 2))
-    n_c = cgn._C_BASE_LEN + len(cgn._SUBGROUP_KEYS) + len(cgn._PERIOD_KEYS) + len(cgn._TRACKED_Z_ARMS) + 3
-    c_win = np.zeros(n_c)
-    J_c = np.zeros((n_c, 2))
-    hr_arm_ids = ["ebert_1992", "fairfield_1991"]
-    hr_err_win = np.array([-6.0, 2.0])
-    hr_weights = np.array([1.0, 1.0])
-    J_prop_hr = np.array([[10.0, 20.0], [2.0, 4.0]])
-    c_win[5] = -2.0
-    J_c[5] = np.array([6.0, 12.0])
-
-    # Omitting Milwaukee drops both TIVA Ebert 1992 and Sevo 0.41/0.83 MAC rows AND recomputes c[5]/J_c[5] from Fairfield alone.
-    _, drop_m, r_m, _, c_m, J_c_m, mask_m = cgn._build_group_omission_system(
-        "milwaukee", row_keys, r_win, J_r, c_win, J_c, hr_arm_ids, hr_err_win, hr_weights, J_prop_hr,
-        row_to_cluster, arm_to_cluster, has_maint=True,
-    )
-    assert int(np.sum(drop_m)) == 3
-    assert len(r_m) == len(row_keys) - 3
-    assert c_m[5] == pytest.approx(2.0)
-    assert J_c_m[5].tolist() == pytest.approx([2.0, 4.0])
-    assert bool(mask_m.all()) is True
-
-    # Omitting Haugesund masks out both sjoen_2023_high and sjoen_2023_low tracked |z| constraints (even with has_maint=True).
-    _, drop_h, _, _, _, _, mask_h = cgn._build_group_omission_system(
-        "haugesund", row_keys, r_win, J_r, c_win, J_c, hr_arm_ids, hr_err_win, hr_weights, J_prop_hr,
-        row_to_cluster, arm_to_cluster, has_maint=True,
-    )
-    assert int(np.sum(drop_h)) == 2
-    z_offset = n_c - len(cgn._TRACKED_Z_ARMS) - 3
-    assert bool(mask_h[z_offset + 0]) is False  # sjoen_2023_high
-    assert bool(mask_h[z_offset + 1]) is False  # sjoen_2023_low
-    assert bool(mask_h[z_offset + 4]) is True   # fairfield_1991 retained
-    assert bool(mask_h[-3:].all()) is True      # VitalDB maintenance constraints unaffected
-
-
-@pytest.mark.invariant
-def test_calibrate_gn_5fold_stability_excludes_heldout_maintenance_from_train_system():
-    """When has_maint=True, training-fold updates overwrite VitalDB maintenance residuals and constraints."""
-    import math
-
-    from validation.calibration import calibrate_gn as cgn
-    from validation.calibration.target_suite import TAU_V
-
-    row_keys = [
-        "TIVA/vdb:1-2m",
-        "TIVA/vdb:2-5m",
-        "TIVA/vdb:5-10m",
-        "TIVA/vdb:>=10m",
-        "TIVA/vdb:hr_3-10m",
-        "TIVA/vdb:maint_open",
-        "TIVA/vdb:surg_rise",
-        "SEVO/vdb:sevo_ind",
-        "SEVO/vdb:sevo_ext_maint",
-    ]
-    r_win = np.zeros(len(row_keys))
-    n_c = cgn._C_BASE_LEN + len(cgn._SUBGROUP_KEYS) + len(cgn._PERIOD_KEYS) + len(cgn._TRACKED_Z_ARMS) + 3
-    c_win = np.zeros(n_c)
-    tr_tm = {
-        "overall_map": [0.4, 0.5],
-        "untreated_map": [-1.1, 0.6],
-        "hr_3_10m_median": [-0.8, 0.5],
-        "hr_3_10m_peak30s": [-7.4, 0.7],
-        "hr_pre_intub": [0.6, 0.6],
-        "subgroups": {
-            "age_lt_45": [0.2, 0.7],
-            "age_ge_70": [0.9, 0.8],
-            "hypertensive": [-0.7, 0.7],
-            "normotensive": [0.3, 0.6],
-        },
-        "period_map": {
-            "1-2 min": [0.5, 0.4],
-            "2-5 min": [-0.3, 0.4],
-            "5-10 min": [0.7, 0.5],
-            "from 10 min": [-0.2, 0.5],
-        },
-        "open_supine_maint_map": [1.8, 0.9],
-        "open_supine_surg_rise_err": [-1.4, 1.1],
-    }
-    tr_sm = {
-        "induction_map": [-0.6, 0.7],
-        "untreated_induction_map": [-1.7, 0.8],
-        "hr_pre_intub": [1.2, 0.9],
-        "ext_maint_all_map": [2.1, 0.8],
-    }
-
-    r_fold, c_fold = cgn._build_training_fold_system(row_keys, r_win, c_win, tr_tm, tr_sm, has_maint=True)
-    assert r_fold[5] == pytest.approx(1.8 / math.hypot(0.9, TAU_V))
-    assert r_fold[6] == pytest.approx(-1.4 / math.hypot(1.1, TAU_V))
-    assert r_fold[8] == pytest.approx(2.1 / math.hypot(0.8, TAU_V))
-    assert c_fold[-3] == pytest.approx(1.8)
-    assert c_fold[-2] == pytest.approx(-1.4)
-    assert c_fold[-1] == pytest.approx(2.1)
-    assert c_fold[1] == pytest.approx(-1.1)
-    assert c_fold[7] == pytest.approx(-1.7)
+    # 5. no_pneumo_only leaves Pit transmission and PK/albumin intact (pneumo is skipped at runtime).
+    eng_pn = _fresh_engine("no_pneumo_only")
+    assert eng_pn.hemo.config.paw_transmission > 0.0
+    assert eng_pn.hemo.config.alpha_peep > 0.0
+    assert cld.ARM_SPECS["no_pneumo_only_cl"][0] == "no_pneumo_only"

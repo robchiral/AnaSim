@@ -32,11 +32,14 @@ from anasim.core.engine import SimulationEngine  # noqa: E402
 from anasim.core.state import SimulationConfig  # noqa: E402
 from anasim.monitors.arterial import ArterialWaveformRenderer  # noqa: E402
 from anasim.physiology.hemodynamics import HemodynamicModel  # noqa: E402
-from validation.vitaldb import vitaldb_data  # noqa: E402
+from validation.stats import write_json_atomic  # noqa: E402
+from validation.vitaldb import vitaldb_data, vitaldb_sevo  # noqa: E402
 from validation.vitaldb.vitaldb_data import (  # noqa: E402
     CACHE,
     DEFAULT_WORKERS,
+    REMI_RATES,
     Excluded,
+    amount,
     domain_cases,
     held,
     numeric_track,
@@ -44,7 +47,9 @@ from validation.vitaldb.vitaldb_data import (  # noqa: E402
 )
 from validation.vitaldb.vitaldb_replay import (  # noqa: E402
     SAMPLE_SECONDS,
+    delivery,
     mean_ci,
+    remifentanil_onset,
     report_footer,
     report_header,
     run_hemo_pool,
@@ -81,30 +86,36 @@ def _pre_induction_bp(
 
 def evaluate(candidate: tuple[dict[str, str], dict[str, str]], dt: float) -> dict[str, Any]:
     case, tracks = candidate
+    is_tiva = "Orchestra/PPF20_RATE" in tracks and "Orchestra/PPF20_VOL" in tracks
     row: dict[str, Any] = dict(
         caseid=int(case["caseid"]),
         subjectid=int(case["subjectid"]),
+        cohort="tiva" if is_tiva else "sevo",
         hypertensive=case.get("preop_htn") == "1",
         treated=treated(case),
     )
     load = functools.cache(numeric_track)
     try:
-        anestart = float(case["anestart"])
         opstart, opend = float(case["opstart"]), float(case["opend"])
-        is_tiva = "Orchestra/PPF20_RATE" in tracks and "Orchestra/PPF20_VOL" in tracks
-        onset = anestart
-        if is_tiva:
+        remi_name = next((name for name in REMI_RATES if name in tracks), None)
+        remi = None
+        if remi_name is not None:
             try:
-                rate = load(tracks["Orchestra/PPF20_RATE"])
-                if rate[1][0] == 0 and not np.any((rate[1] < 0) | (rate[1] > 1500)):
-                    active = np.flatnonzero(rate[1] > 0.1)
-                    if len(active):
-                        cand_onset = float(rate[0][active[0]])
-                        if cand_onset - rate[0][0] >= 30.0:
-                            onset = cand_onset
+                remi = load(tracks[remi_name])
             except Excluded:
-                onset = anestart
-        bp0 = _pre_induction_bp(tracks, onset, load)
+                remi = None
+        bp0: tuple[float, float, float, float] | None = None
+        if is_tiva:
+            _, _, _, _, _, _, onset, _ = delivery(tracks, horizon_end=opstart, track_loader=load)
+            remi_t0 = remifentanil_onset(remi, onset) if remi is not None else onset
+            bp0 = _pre_induction_bp(tracks, min(onset, remi_t0), load)
+        else:
+            onset = vitaldb_sevo.reconstruct_sevo_onset(case, tracks, track_loader=load)
+            remi_t0 = remifentanil_onset(remi, onset) if remi is not None else onset
+            if amount(case, "intraop_ftn") > 0:
+                bp0 = _pre_induction_bp(tracks, min(onset - vitaldb_sevo.FENTANYL_LEAD_S, remi_t0), load)
+            if bp0 is None:
+                bp0 = _pre_induction_bp(tracks, min(onset - vitaldb_sevo.BIS_LAG_S, remi_t0), load)
         if bp0 is None:
             raise Excluded("missing pre-induction NIBP SBP/DBP")
         sbp0, dbp0, map0, hr0 = bp0
@@ -134,10 +145,13 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str]], dt: float) -> dic
             and opend - opstart >= 1500.0
         ):
             sample = np.arange(opstart + 900.0, opend, SAMPLE_SECONDS)
-            a_sbp = held(load(tracks["Solar8000/ART_SBP"]), sample, 30.0)
-            a_dbp = held(load(tracks["Solar8000/ART_DBP"]), sample, 30.0)
-            a_map = held(load(tracks["Solar8000/ART_MBP"]), sample, 30.0)
-            a_hr = held(load(tracks["Solar8000/HR"]), sample, 30.0)
+            try:
+                a_sbp = held(load(tracks["Solar8000/ART_SBP"]), sample, 30.0)
+                a_dbp = held(load(tracks["Solar8000/ART_DBP"]), sample, 30.0)
+                a_map = held(load(tracks["Solar8000/ART_MBP"]), sample, 30.0)
+                a_hr = held(load(tracks["Solar8000/HR"]), sample, 30.0)
+            except Excluded:
+                a_sbp = a_dbp = a_map = a_hr = np.array([])
             valid = (
                 np.isfinite(a_sbp) & np.isfinite(a_dbp) & np.isfinite(a_map) & np.isfinite(a_hr)
                 & (a_sbp > a_dbp + 10.0) & (a_sbp < 240.0) & (a_dbp > 25.0)
@@ -166,13 +180,16 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str]], dt: float) -> dic
                 mod_pp_matched = float(mod_sbp_matched - mod_dbp_matched)
                 cvp_val = None
                 if "Solar8000/CVP" in tracks:
-                    cvp_arr = held(load(tracks["Solar8000/CVP"]), sample[valid], 30.0)
-                    v_cvp = np.isfinite(cvp_arr) & (cvp_arr >= -2.0) & (cvp_arr <= 25.0)
-                    if v_cvp.sum() * SAMPLE_SECONDS >= 300.0:
-                        cvp_val = {
-                            "observed": float(np.median(cvp_arr[v_cvp])),
-                            "predicted": float(eng_s.hemo.state.rap),
-                        }
+                    try:
+                        cvp_arr = held(load(tracks["Solar8000/CVP"]), sample[valid], 30.0)
+                        v_cvp = np.isfinite(cvp_arr) & (cvp_arr >= -2.0) & (cvp_arr <= 25.0)
+                        if v_cvp.sum() * SAMPLE_SECONDS >= 300.0:
+                            cvp_val = {
+                                "observed": float(np.median(cvp_arr[v_cvp])),
+                                "predicted": float(eng_s.hemo.state.rap),
+                            }
+                    except Excluded:
+                        cvp_val = None
                 intraop = dict(
                     obs_map=obs_map,
                     obs_sbp=obs_sbp,
@@ -215,6 +232,8 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
     ]
     groups = [
         ("All patients", rows),
+        ("TIVA cohort", [r for r in rows if r.get("cohort") == "tiva"]),
+        ("Sevoflurane cohort", [r for r in rows if r.get("cohort") == "sevo"]),
         ("Age under 45", [r for r in rows if r["age"] < 45]),
         ("Age 45-59", [r for r in rows if 45 <= r["age"] < 60]),
         ("Age 60-69", [r for r in rows if 60 <= r["age"] < 70]),
@@ -279,14 +298,22 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=20261127)
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
     parser.add_argument("--cache", type=Path, default=CACHE)
+    parser.add_argument("--results-dir", type=Path, default=ROOT / "results")
     parser.add_argument("--output", type=Path, default=ROOT / "results")
     args = parser.parse_args()
     vitaldb_data.CACHE = args.cache
 
-    tiva_ids = {r["caseid"] for r in json.loads((ROOT / "results/vitaldb_tiva.json").read_text())["rows"]}
-    sevo_ids = {r["caseid"] for r in json.loads((ROOT / "results/vitaldb_sevo.json").read_text())["rows"]}
+    tiva_ids = {int(r["caseid"]) for r in json.loads((args.results_dir / "vitaldb_tiva.json").read_text())["rows"]}
+    sevo_ids = {int(r["caseid"]) for r in json.loads((args.results_dir / "vitaldb_sevo.json").read_text())["rows"]}
     keep = tiva_ids | sevo_ids
-    candidates = [(c, tr) for c, tr in domain_cases((), open_supine_only=False) if int(c["caseid"]) in keep]
+    candidates = list(
+        domain_cases(
+            (),
+            open_supine_only=False,
+            eligible_fn=lambda c, _t: int(c["caseid"]) in keep,
+            cache=args.cache,
+        )
+    )
     results = run_hemo_pool(evaluate, candidates, 1.0, args.workers, {}, args.cache)
     rows = [r for r in results if "exclusion" not in r]
     exclusions = [r for r in results if "exclusion" in r]
@@ -296,7 +323,7 @@ def main() -> None:
     md_path = args.output / "vitaldb_pulse_pressure.md"
     json_path = args.output / "vitaldb_pulse_pressure.json"
     md_path.write_text(report(data, settings) + "\n")
-    json_path.write_text(json.dumps({"settings": settings, **data}, indent=2, allow_nan=False) + "\n")
+    write_json_atomic(json_path, {"settings": settings, **data})
     print(f"Report: {md_path} (retained {len(rows)}/{len(candidates)}, excl {dict(Counter(r['exclusion'] for r in exclusions))})", flush=True)
 
 

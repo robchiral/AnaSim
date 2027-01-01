@@ -1,39 +1,39 @@
 # Head-to-head VitalDB TIVA hemodynamic comparison: AnaSim vs PAS 2.0 vs AReS
 
-Generated 2026-12-27. Identical propofol and remifentanil pump delivery across 511 of 1664 eligible VitalDB TIVA cases. Because PAS 2.0 and AReS omit ventilation and fluid inputs, AnaSim uses simplified ventilation, fluid, and blood-loss inputs and models with an intubation response use a fixed 4-min intubation time (explaining differences from full VitalDB replays in `vitaldb_tiva.md`). Results separate VitalDB-calibrated and volunteer-parameter tiers; external comparisons are in `compare_mover.md`, `compare_dose_i.md`, and `compare_bis.md`.
+Generated 2027-01-01. Identical propofol and remifentanil pump delivery across 945 of 1664 eligible VitalDB TIVA cases. Because PAS 2.0 and AReS omit ventilation and fluid inputs, AnaSim uses simplified ventilation, fluid, and blood-loss inputs and models with an intubation response use a fixed 4-min intubation time (explaining differences from full VitalDB replays in `vitaldb_tiva.md`). Results separate VitalDB-calibrated and volunteer-parameter tiers; external comparisons are in `compare_mover.md`, `compare_dose_i.md`, and `compare_bis.md`.
 
 ## Propofol to incision (stopping-rule MAP error, predicted minus measured)
 
 | Tier | Model | MAP error (mmHg, 95% CI) | MAE (mmHg) | RMSE (mmHg) | MDPE (%) | MDAPE (%) | No-vasoactive HR err (bpm) |
 |---|---|---|---|---|---|---|---|
-| VitalDB-calibrated | AnaSim (calibrated) | -2.0 (-2.8 to -1.2) | 10.6 (10.1 to 11.0) | 12.6 (12.0 to 13.2) | 0.6 (-0.5 to 2.0) | 10.6 (10.1 to 11.2) | 0.7 (-0.5 to 1.9) |
-| VitalDB-calibrated | PAS 2.0 (VitalDB) | 4.9 (3.9 to 5.9) | 12.8 (12.2 to 13.4) | 14.9 (14.3 to 15.6) | -6.8 (-8.0 to -5.8) | 12.2 (11.5 to 13.1) | 2.9 (1.7 to 4.1) |
-| Volunteer parameters | AnaSim (Su) | -15.9 (-16.9 to -15.0) | 17.1 (16.2 to 17.9) | 19.4 (18.4 to 20.3) | 21.5 (19.9 to 23.7) | 21.8 (20.5 to 23.9) | 14.6 (13.3 to 15.9) |
-| Volunteer parameters | PAS 2.0 (Su) | -8.0 (-9.1 to -6.7) | 13.2 (12.5 to 13.8) | 15.3 (14.5 to 16.1) | 8.5 (6.2 to 10.5) | 14.4 (13.2 to 15.5) | 2.2 (0.9 to 3.4) |
-| Volunteer parameters | AReS (as released, t_s=5 s) | -5.9 (-6.9 to -4.9) | 12.9 (12.3 to 13.5) | 15.0 (14.3 to 15.7) | 5.9 (3.2 to 7.5) | 14.2 (13.0 to 14.9) | -1.1 (-2.4 to 0.1) |
-| Volunteer parameters | AReS (anchored-base, exact 1 s) | -5.0 (-6.0 to -3.9) | 11.9 (11.3 to 12.5) | 14.0 (13.3 to 14.7) | 3.8 (1.7 to 5.5) | 12.6 (11.6 to 13.4) | 6.3 (5.1 to 7.6) |
+| VitalDB-calibrated | AnaSim (calibrated) | -1.4 (-2.1 to -0.8) | 11.2 (10.8 to 11.6) | 13.3 (12.9 to 13.7) | -0.4 (-1.3 to 0.6) | 11.0 (10.5 to 11.5) | 0.4 (-0.4 to 1.2) |
+| VitalDB-calibrated | PAS 2.0 (VitalDB) | 3.5 (2.8 to 4.2) | 12.8 (12.4 to 13.3) | 15.0 (14.6 to 15.5) | -5.9 (-6.5 to -4.5) | 12.2 (11.7 to 12.9) | 0.8 (-0.1 to 1.6) |
+| Volunteer parameters | AnaSim (Su) | -17.3 (-18.0 to -16.6) | 18.5 (17.9 to 19.2) | 20.9 (20.2 to 21.7) | 24.0 (22.0 to 25.6) | 24.5 (22.8 to 26.2) | 12.3 (11.4 to 13.2) |
+| Volunteer parameters | PAS 2.0 (Su) | -9.2 (-10.0 to -8.4) | 14.2 (13.7 to 14.8) | 16.6 (16.0 to 17.2) | 9.9 (8.4 to 11.5) | 14.7 (13.7 to 15.7) | 0.1 (-0.8 to 1.0) |
+| Volunteer parameters | AReS (as released, t_s=5 s) | -7.4 (-8.3 to -6.6) | 13.8 (13.3 to 14.3) | 16.1 (15.5 to 16.6) | 7.2 (5.8 to 8.2) | 14.3 (13.3 to 15.0) | -3.2 (-4.0 to -2.4) |
+| Volunteer parameters | AReS (anchored-base, exact 1 s) | -6.5 (-7.3 to -5.8) | 12.9 (12.5 to 13.4) | 15.2 (14.6 to 15.7) | 5.4 (4.1 to 6.9) | 12.9 (12.2 to 13.6) | 3.8 (3.0 to 4.8) |
 
 ## Median fall in MAP from pre-induction (all readings without stopping)
 
 | Model | 1-2 min | 2-5 min | Lowest in 10 min | 10 min before incision |
 |---|---:|---:|---:|---:|
-| **Measured (VitalDB)** | -18% | -22% | -33% | -29% |
-| AnaSim (calibrated) | -17% | -26% | -28% | -27% |
-| PAS 2.0 (VitalDB) | -12% | -21% | -24% | -19% |
-| AnaSim (Su) | -32% | -44% | -45% | -40% |
-| PAS 2.0 (Su) | -16% | -30% | -41% | -43% |
-| AReS (as released, t_s=5 s) | -14% | -25% | -37% | -41% |
-| AReS (anchored-base, exact 1 s) | -16% | -27% | -36% | -38% |
+| **Measured (VitalDB)** | -16% | -21% | -32% | -29% |
+| AnaSim (calibrated) | -15% | -24% | -26% | -27% |
+| PAS 2.0 (VitalDB) | -12% | -22% | -25% | -21% |
+| AnaSim (Su) | -33% | -44% | -46% | -41% |
+| PAS 2.0 (Su) | -17% | -30% | -41% | -43% |
+| AReS (as released, t_s=5 s) | -14% | -26% | -38% | -42% |
+| AReS (anchored-base, exact 1 s) | -16% | -28% | -37% | -38% |
 
 ## Open supine surgical maintenance without vasoactive drugs
 
 | Tier | Model | n | Surgery MAP err (mmHg) | Surgery HR err (bpm) | Measured / Predicted surgical rise (mmHg) |
 |---|---|---:|---|---|---|
-| VitalDB-calibrated | AnaSim (calibrated) | 91 | -2.6 (-4.6 to -0.3) | 1.4 (-0.7 to 3.8) | +10.1 / +8.6 |
-| VitalDB-calibrated | PAS 2.0 (VitalDB) | 91 | 5.2 (2.6 to 8.0) | 8.0 (6.0 to 10.3) | +10.1 / +7.4 |
-| Volunteer parameters | AnaSim (Su) | 91 | -15.7 (-18.2 to -12.8) | 19.2 (16.6 to 22.1) | +10.1 / +6.0 |
-| Volunteer parameters | PAS 2.0 (Su) | 91 | -26.8 (-29.1 to -24.2) | 16.8 (14.1 to 19.7) | +10.1 / -2.0 |
-| Volunteer parameters | AReS (as released, t_s=5 s) | 91 | -23.6 (-25.9 to -21.0) | 8.0 (5.5 to 10.5) | +10.1 / +2.7 |
-| Volunteer parameters | AReS (anchored-base, exact 1 s) | 91 | -11.7 (-14.3 to -9.1) | 27.4 (24.8 to 30.5) | +10.1 / +8.3 |
+| VitalDB-calibrated | AnaSim (calibrated) | 167 | -3.3 (-5.1 to -1.2) | -0.2 (-2.2 to 1.8) | +9.3 / +8.1 |
+| VitalDB-calibrated | PAS 2.0 (VitalDB) | 167 | 3.2 (1.2 to 5.5) | 4.6 (2.8 to 6.4) | +9.3 / +7.8 |
+| Volunteer parameters | AnaSim (Su) | 167 | -17.9 (-20.0 to -15.4) | 14.0 (11.6 to 16.6) | +9.3 / +5.5 |
+| Volunteer parameters | PAS 2.0 (Su) | 167 | -28.8 (-30.7 to -26.7) | 13.0 (10.9 to 15.2) | +9.3 / -2.2 |
+| Volunteer parameters | AReS (as released, t_s=5 s) | 167 | -25.4 (-27.3 to -23.1) | 5.5 (3.5 to 7.6) | +9.3 / +2.7 |
+| Volunteer parameters | AReS (anchored-base, exact 1 s) | 167 | -18.2 (-20.2 to -15.9) | 21.4 (19.4 to 23.8) | +9.3 / +3.8 |
 
 Source: https://doi.org/10.1038/s41597-022-01411-5

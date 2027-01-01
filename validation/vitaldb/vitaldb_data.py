@@ -76,7 +76,7 @@ def _track_zip(cache_dir: Path) -> tuple[zipfile.ZipFile, frozenset[str]] | None
     if cached is not None:
         try:
             cached[1].close()
-        except Exception:
+        except OSError:
             pass
     zf = zipfile.ZipFile(resolved, "r")
     names = frozenset(zf.namelist())
@@ -387,7 +387,17 @@ def covered(series: tuple[np.ndarray, np.ndarray], start: float, end: float, max
 
 
 def time_grid(start: float, end: float, dt: float) -> np.ndarray:
-    return np.r_[np.arange(start, end, dt), end]
+    if dt <= 0:
+        raise ValueError("dt must be positive")
+    start_f, end_f, dt_f = float(start), float(end), float(dt)
+    if end_f <= start_f:
+        return np.array([end_f], dtype=float)
+    n = math.floor((end_f - start_f) / dt_f)
+    base = start_f + np.arange(n + 1, dtype=float) * dt_f
+    base = base[base < end_f - 1e-9 * dt_f]
+    if len(base) == 0:
+        return np.array([start_f, end_f], dtype=float)
+    return np.r_[base, end_f]
 
 
 def delivered_volume(rate: tuple[np.ndarray, np.ndarray], grid: np.ndarray) -> np.ndarray:
@@ -567,6 +577,7 @@ def domain_cases(
     supine_only: bool = False,
     exclude_tracks: Sequence[str] = (),
     deduplicate_subjects: bool = True,
+    eligible_fn: Callable[[dict[str, str], dict[str, str]], bool] | None = None,
     cache: Path | None = None,
 ) -> list[tuple[dict[str, str], dict[str, str]]]:
     """Adults in AnaSim's domain under general anesthesia with a single-lumen oral tube.
@@ -574,6 +585,8 @@ def domain_cases(
     When ``open_supine_only`` is explicitly given it controls approach/position filtering;
     otherwise ``typical_only=True`` restricts to open supine cases and ``typical_only=False``
     retains all oral single-lumen general anesthetics inside AnaSim's patient domain.
+    When ``eligible_fn`` is provided, it is applied before subject deduplication so an
+    ineligible earlier case for the same subject does not shadow an eligible later case.
     """
     restrict_open_supine = typical_only if open_supine_only is None else open_supine_only
     cache_dir = (CACHE if cache is None else cache).resolve()
@@ -587,7 +600,12 @@ def domain_cases(
     out: list[tuple[dict[str, str], dict[str, str]]] = []
     seen_subjects: set[str] = set()
     for case in all_cases:
-        if case["ane_type"] != "General" or case["dltubesize"] or case["airway"] != "Oral":
+        if (
+            case["ane_type"] != "General"
+            or case["dltubesize"]
+            or case.get("lmasize")
+            or case["airway"] != "Oral"
+        ):
             continue
         if not in_anasim_domain(case):
             continue
@@ -599,6 +617,8 @@ def domain_cases(
         if not all(name in trk for name in required):
             continue
         if any(name in trk for name in exclude_tracks):
+            continue
+        if eligible_fn is not None and not eligible_fn(case, trk):
             continue
         subject = case.get("subjectid", "")
         if deduplicate_subjects and subject:

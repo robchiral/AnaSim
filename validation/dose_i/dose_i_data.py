@@ -489,8 +489,9 @@ def load_subjects(
     """Load DOSE-I subject records from `subjects.parquet`."""
     paths = ensure_cache(raw_dir=raw_dir, cache_dir=cache_dir)
     con = _duckdb().connect()
+    subj_sql = str(paths["subjects"]).replace("'", "''")
     cur = con.execute(
-        f"SELECT * FROM read_parquet('{paths['subjects']!s}') WHERE {where} ORDER BY numeric_id"
+        f"SELECT * FROM read_parquet('{subj_sql}') WHERE {where} ORDER BY numeric_id"
     )
     cols = [d[0] for d in cur.description]
     return [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
@@ -504,16 +505,17 @@ def load_numerics(
     """Load per-subject non-waveform monitor arrays from `numerics.parquet`."""
     paths = ensure_cache(raw_dir=raw_dir, cache_dir=cache_dir)
     con = _duckdb().connect()
+    num_sql = str(paths["numerics"]).replace("'", "''")
     if subject_ids is not None:
         if not subject_ids:
             return {}
         con.execute("CREATE TEMP TABLE ids AS SELECT unnest(?::VARCHAR[]) AS subject_id", [list(subject_ids)])
         sql = (
-            f"SELECT n.* FROM read_parquet('{paths['numerics']!s}') n "
+            f"SELECT n.* FROM read_parquet('{num_sql}') n "
             f"SEMI JOIN ids USING (subject_id) ORDER BY n.subject_id, n.t_s"
         )
     else:
-        sql = f"SELECT * FROM read_parquet('{paths['numerics']!s}') ORDER BY subject_id, t_s"
+        sql = f"SELECT * FROM read_parquet('{num_sql}') ORDER BY subject_id, t_s"
 
     rows = con.execute(sql).fetchall()
     buckets: dict[str, list[tuple[Any, ...]]] = {}
@@ -539,17 +541,18 @@ def load_events(
     """Load per-subject dosing and clinical annotation events from `events.parquet`."""
     paths = ensure_cache(raw_dir=raw_dir, cache_dir=cache_dir)
     con = _duckdb().connect()
+    ev_sql = str(paths["events"]).replace("'", "''")
     if subject_ids is not None:
         if not subject_ids:
             return {}
         con.execute("CREATE TEMP TABLE ids AS SELECT unnest(?::VARCHAR[]) AS subject_id", [list(subject_ids)])
         sql = (
             f"SELECT e.subject_id, e.t_s, e.kind, e.value_num, e.value_str "
-            f"FROM read_parquet('{paths['events']!s}') e "
+            f"FROM read_parquet('{ev_sql}') e "
             f"SEMI JOIN ids USING (subject_id) ORDER BY e.subject_id, e.t_s, e.kind"
         )
     else:
-        sql = f"SELECT subject_id, t_s, kind, value_num, value_str FROM read_parquet('{paths['events']!s}') ORDER BY subject_id, t_s, kind"
+        sql = f"SELECT subject_id, t_s, kind, value_num, value_str FROM read_parquet('{ev_sql}') ORDER BY subject_id, t_s, kind"
 
     grouped: dict[str, list[dict[str, Any]]] = {sid: [] for sid in (subject_ids or ())}
     for sid, t_s, kind, val_num, val_str in con.execute(sql).fetchall():
@@ -597,6 +600,7 @@ if __name__ == "__main__":
     for key in ("subjects", "numerics", "events", "peeg", "artifacts"):
         p = paths[key]
         if p.exists():
-            n = con.execute(f"SELECT COUNT(*) FROM read_parquet('{p}')").fetchone()[0]
+            p_sql = str(p).replace("'", "''")
+            n = con.execute(f"SELECT COUNT(*) FROM read_parquet('{p_sql}')").fetchone()[0]
             mb = p.stat().st_size / (1024 * 1024)
             print(f"Cached {key:10s}: {n:8d} rows ({mb:.2f} MB) -> {p}")

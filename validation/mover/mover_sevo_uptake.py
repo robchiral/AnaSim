@@ -28,6 +28,7 @@ from validation.mover.mover_data import (
     load_cohort,
     load_flowsheet_subset,
     mean_ci,
+    median_iqr,
     patient_from_mover,
     utc_date,
     write_results,
@@ -106,6 +107,12 @@ def _simulate_sevo_case(payload: dict[str, Any]) -> dict[str, Any] | None:
     on_idx = np.flatnonzero(fi_pct >= 0.3)
     if len(on_idx) == 0:
         return None
+    # Require a zero-agent pre-onset baseline (avoid mid-anesthetic recordings where EtSevo is already >= 0.2%).
+    if on_idx[0] == 0:
+        if np.isfinite(et_pct[0]) and et_pct[0] >= 0.2:
+            return None
+    elif np.isfinite(et_pct[on_idx[0] - 1]) and et_pct[on_idx[0] - 1] >= 0.2:
+        return None
     t_on = float(t_s[on_idx[0]])
     t_end = float(t_s[-1])
     if t_end - t_on < 1800.0:
@@ -121,6 +128,7 @@ def _simulate_sevo_case(payload: dict[str, Any]) -> dict[str, Any] | None:
 
     patient = patient_from_mover(row, baseline_map=90.0, baseline_hr=70.0, use_preop_labs=True)
     resp = RespiratoryModel(patient)
+    resp.set_airway_mode("ETT")
     pk = VolatilePK(
         patient,
         "Sevoflurane",
@@ -172,11 +180,10 @@ def _simulate_sevo_case(payload: dict[str, Any]) -> dict[str, Any] | None:
         "age": float(row["age"]),
         "bmi": float(row["bmi"]),
         "sex": str(row["sex"]),
+        "asa": int(row["asa"]) if row.get("asa") is not None else 0,
         "has_rec_vent": has_rec_vent,
         "med_vt_ml": med_vt_l * 1000.0,
         "med_rr": med_rr,
-        "all_bias": float(diff[obs_v >= 0.1].mean()),
-        "all_mae": float(np.abs(diff[obs_v >= 0.1]).mean()),
         "uptake_bias": float(diff[uptake].mean()) if uptake.sum() >= 3 else float("nan"),
         "uptake_mae": float(np.abs(diff[uptake]).mean()) if uptake.sum() >= 3 else float("nan"),
         "maint_bias": float(diff[maint].mean()),
@@ -200,7 +207,7 @@ def run(
     cohort = load_cohort(
         mover_dir,
         cache_dir,
-        where="has_cpb = 0 AND has_olv = 0 AND has_lma = 0 AND asa <= 3 AND t_induction IS NOT NULL",
+        where="has_cpb = 0 AND has_olv = 0 AND has_lma = 0 AND copd = 0 AND asa <= 3 AND t_induction IS NOT NULL",
     )
     rng = np.random.default_rng(seed)
     # Stratified oversampling so BMI >= 35 is heavily represented alongside lean/normal/overweight.
@@ -217,11 +224,17 @@ def run(
             buckets["ge35"].append(r)
 
     per_bucket = max(40, (max_cases * 2) // 4)
-    sampled: list[dict[str, Any]] = []
+    bucket_draws: list[list[dict[str, Any]]] = []
     for key in ("lt25", "25_30", "30_35", "ge35"):
         arr = buckets[key]
         perm = rng.permutation(len(arr))
-        sampled.extend(arr[int(i)] for i in perm[:per_bucket])
+        bucket_draws.append([arr[int(i)] for i in perm[:per_bucket]])
+    sampled: list[dict[str, Any]] = []
+    max_draw = max((len(draw) for draw in bucket_draws), default=0)
+    for idx in range(max_draw):
+        for draw in bucket_draws:
+            if idx < len(draw):
+                sampled.append(draw[idx])
 
     sampled_ids = [r["log_id"] for r in sampled]
     gas_rows = load_flowsheet_subset("Gas", sampled_ids, _GAS_NAMES, mover_dir=mover_dir)
@@ -234,8 +247,8 @@ def run(
             break
         lid = row["log_id"]
         t_ref = row["t_induction"]
-        fi_map: dict[float, float] = {}
-        et_map: dict[float, float] = {}
+        fi_vals: dict[float, list[float]] = {}
+        et_vals: dict[float, list[float]] = {}
         bad_gas = False
         for ts, name, val in gas_rows.get(lid, []):
             try:
@@ -254,13 +267,13 @@ def run(
             if not (-300.0 <= t_s <= 14400.0):
                 continue
             if name == "SEV In" and v <= 10.0:
-                fi_map[t_s] = v
+                fi_vals.setdefault(t_s, []).append(v)
             elif name == "SEV ET" and v <= 10.0:
-                et_map[t_s] = v
+                et_vals.setdefault(t_s, []).append(v)
         if bad_gas:
             exclusions["isoflurane, desflurane, or nitrous oxide exposure"] += 1
             continue
-        common_t = sorted(set(fi_map) & set(et_map))
+        common_t = sorted(set(fi_vals) & set(et_vals))
         if len(common_t) < 30:
             exclusions["less than 30 paired 1-min SEV In/ET samples"] += 1
             continue
@@ -268,8 +281,8 @@ def run(
         if np.max(np.diff(t_arr)) > 300.0:
             exclusions["gas recording gap over 5 min"] += 1
             continue
-        fi_arr = np.array([fi_map[t] for t in common_t], dtype=float)
-        et_arr = np.array([et_map[t] for t in common_t], dtype=float)
+        fi_arr = np.array([float(np.median(fi_vals[t])) for t in common_t], dtype=float)
+        et_arr = np.array([float(np.median(et_vals[t])) for t in common_t], dtype=float)
         if float(fi_arr.max()) < 0.6 or float(et_arr.max()) < 0.4:
             exclusions["insufficient sevoflurane administration"] += 1
             continue
@@ -296,7 +309,7 @@ def run(
     lines = [
         "# MOVER external evaluation: sevoflurane uptake and washout",
         "",
-        f"Generated {utc_date()}. External `VolatilePK` evaluation with fixed AnaSim parameters across BMI-stratified non-CPB, non-OLV, non-LMA ASA 1-3 cases without isoflurane, desflurane, or N₂O. Uses linearly interpolated 1-min `SEV In` vs `SEV ET`, recorded ventilation in {n_rec_vent}/{len(results)} cases (median VT {med_vt:.0f} mL and RR {med_rr:.1f}/min), and a fixed cardiac index of 2.6 L/min/m². Errors are predicted minus measured in vol% with 500-resample patient bootstrap 95% CIs.",
+        f"Generated {utc_date()}. External `VolatilePK` evaluation with fixed AnaSim parameters across BMI-stratified non-CPB, non-OLV, non-LMA, non-COPD ASA 1-3 cases without isoflurane, desflurane, or N₂O. Uses linearly interpolated 1-min `SEV In` vs `SEV ET`, recorded ventilation in {n_rec_vent}/{len(results)} cases (median VT {med_vt:.0f} mL and RR {med_rr:.1f}/min), and a fixed cardiac index of 2.6 L/min/m². Errors are predicted minus measured in vol% with 500-resample patient bootstrap 95% CIs.",
         "",
         f"Screened candidates: {len(sampled)}. Retained: {len(results)}.",
         "",
@@ -351,7 +364,24 @@ def run(
     exc_text = "; ".join(f"{reason}: {cnt}" for reason, cnt in sorted(exclusions.items()))
     lines.extend(["", f"Exclusions: {exc_text}.", "", SOURCE])
 
-    payload = {"generated": utc_date(), "retained": len(results), "groups": summary_groups, "exclusions": dict(exclusions)}
+    cohort_summary = {
+        "n": len(results),
+        "age_med_iqr": [round(x, 1) for x in median_iqr([r["age"] for r in results])],
+        "female_pct": round(
+            100.0 * sum(1 for r in results if str(r["sex"]).lower().startswith("f")) / max(1, len(results)),
+            1,
+        ),
+        "bmi_med_iqr": [round(x, 1) for x in median_iqr([r["bmi"] for r in results])],
+        "asa_1_2_n": int(sum(1 for r in results if r.get("asa") in (1, 2))),
+        "asa_3_plus_n": int(sum(1 for r in results if (r.get("asa") or 0) >= 3)),
+    }
+    payload = {
+        "generated": utc_date(),
+        "retained": len(results),
+        "cohort_summary": cohort_summary,
+        "groups": summary_groups,
+        "exclusions": dict(exclusions),
+    }
     write_results("mover_sevo_uptake", lines, payload, output_dir=output_dir)
     return payload
 

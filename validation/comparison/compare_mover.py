@@ -1,16 +1,13 @@
-"""Strictly out-of-sample external head-to-head comparison on MOVER (UCI Health, USA).
+"""Strictly out-of-sample external head-to-head TIVA comparison on MOVER (UCI Health, USA).
 
-None of AnaSim (TIVA induction / norepinephrine), PAS 2.0 (Su / VitalDB / Beloeil / Li),
-or AReS (Su / Joachim) was calibrated on MOVER. Evaluates both shared clinical endpoints:
-1. MOVER TIVA induction (propofol + remifentanil): MAP and HR errors across 1-10 min.
-2. MOVER isolated norepinephrine infusion starts (1-min invasive A-line): peak and late
-   dMAP and dHR responses.
+None of AnaSim, PAS 2.0 (Su / VitalDB), or AReS (Su) was calibrated on MOVER. Evaluates
+MOVER propofol + remifentanil TIVA induction MAP and HR errors across 1-10 min under
+identical demographics, baselines, and drug delivery trajectories.
 """
 
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from concurrent.futures import ProcessPoolExecutor
 from datetime import UTC, datetime
@@ -38,24 +35,16 @@ from validation.mover.mover_data import (  # noqa: E402
     DEFAULT_MOVER_DIR,
     DEFAULT_WORKERS,
     SOURCE,
-    load_cohort,
-    load_flowsheet_subset,
-    load_meds_for_logs,
     patient_from_mover,
 )
 from validation.mover.mover_induction import (  # noqa: E402
-    _sec_from,
     build_tiva_pulse_rates,
     collect_induction_tasks,
     parse_induction_meds,
     sample_mover_bp,
 )
-from validation.mover.mover_vasopressors import (  # noqa: E402
-    _COMPETING_DRUGS,
-    _extract_minute_series,
-    _settle_anesthetized_engine,
-)
-from validation.vitaldb.vitaldb_replay import STOP, step_headless  # noqa: E402
+from validation.stats import write_json_atomic  # noqa: E402
+from validation.vitaldb.vitaldb_replay import STOP  # noqa: E402
 
 TIVA_MODELS: list[tuple[str, str]] = [
     ("anasim_default", "AnaSim (calibrated)"),
@@ -64,14 +53,6 @@ TIVA_MODELS: list[tuple[str, str]] = [
     ("pas_su", "PAS 2.0 (Su)"),
     ("ares_shipped", "AReS (as released, t_s=5 s)"),
     ("ares_corrected", "AReS (anchored-base, exact 1 s)"),
-]
-
-NORE_MODELS: list[tuple[str, str]] = [
-    ("anasim", "AnaSim (Li PK + mechanistic alpha/beta)"),
-    ("pas_beloeil", "PAS 2.0 (Beloeil PK/PD)"),
-    ("pas_li", "PAS 2.0 (Li PK + Beloeil PD)"),
-    ("ares_shipped", "AReS (Joachim, as released, t_s=5 s)"),
-    ("ares_corrected", "AReS (Joachim, anchored-base exact 1 s)"),
 ]
 
 
@@ -90,7 +71,7 @@ def _spec_from_mover_row(row: dict[str, Any], baseline_map: float, baseline_hr: 
 
 
 # ---------------------------------------------------------------------------
-# Part 1: MOVER TIVA Induction
+# MOVER TIVA Induction
 # ---------------------------------------------------------------------------
 
 def _collect_mover_tiva_tasks(mover_dir: Path, cache_dir: Path, seed: int = 42) -> list[dict[str, Any]]:
@@ -218,174 +199,13 @@ def _eval_mover_tiva_case(payload: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-# ---------------------------------------------------------------------------
-# Part 2: MOVER Isolated Norepinephrine Infusion Starts (1-min A-line)
-# ---------------------------------------------------------------------------
-
-def _collect_mover_nore_tasks(mover_dir: Path, cache_dir: Path, seed: int = 42) -> list[dict[str, Any]]:
-    cohort = load_cohort(
-        mover_dir,
-        cache_dir,
-        where="has_cpb = 0 AND has_olv = 0 AND t_induction IS NOT NULL",
-    )
-    meds_by_log = load_meds_for_logs([r["log_id"] for r in cohort], mover_dir, cache_dir)
-    rng = np.random.default_rng(seed)
-    order = rng.permutation(len(cohort))
-    row_by_id = {r["log_id"]: r for r in cohort}
-
-    cands = []
-    for idx in order:
-        row = cohort[int(idx)]
-        if not row.get("has_aline"):
-            continue
-        meds = meds_by_log.get(row["log_id"], [])
-        t_ind = row["t_induction"]
-        t_emerg = row["t_emergence"] or row["t_an_stop"]
-        if t_emerg is None:
-            continue
-        nore_inf = [m for m in meds if m["drug"] == "norepinephrine" and m["kind"] == "infusion" and float(m["val"]) > 0]
-        if not nore_inf:
-            continue
-        m0 = nore_inf[0]
-        t0 = m0["ts"]
-        rate = float(m0["val"]) * (float(row["weight_kg"]) if m0["unit"] == "mcg/kg/min" else 1.0)
-        no_near_bolus = all(
-            abs(_sec_from(cm["ts"], t0)) > 180.0
-            for cm in meds
-            if cm["kind"] == "bolus" and cm["drug"] in _COMPETING_DRUGS
-        )
-        if 2.0 <= rate <= 12.0 and _sec_from(t0, t_ind) >= 900.0 and _sec_from(t_emerg, t0) >= 480.0 and no_near_bolus:
-            cands.append({"row": row, "t0": t0, "rate_ug_min": rate})
-
-    cand_ids = sorted({c["row"]["log_id"] for c in cands})
-    bp_rows = load_flowsheet_subset("BP", cand_ids, ("MAP-ART A-line", "Arterial Line MAP (ART)"), mover_dir=mover_dir)
-    hr_rows = load_flowsheet_subset("HR", cand_ids, ("Heart Rate", "Pulse"), mover_dir=mover_dir)
-    gas_rows = load_flowsheet_subset("Gas", cand_ids, ("SEV ET",), mover_dir=mover_dir)
-
-    tasks: list[dict[str, Any]] = []
-    for c in cands:
-        lid = c["row"]["log_id"]
-        t0 = c["t0"]
-        hr_min = _extract_minute_series(hr_rows.get(lid, []), t0, lo=35.0, hi=170.0, prefer_name="Heart Rate")
-        pre_hr = [hr_min[m] for m in (-3, -2, -1) if m in hr_min]
-        if len(pre_hr) < 2 or max(pre_hr) - min(pre_hr) > 10.0:
-            continue
-        post_hr = [hr_min.get(m, float("nan")) for m in range(1, 9)]
-        if sum(np.isfinite(post_hr[:6])) < 5:
-            continue
-        bp_min = _extract_minute_series(
-            [r for r in bp_rows.get(lid, []) if "ART" in r[1] or "A-line" in r[1]],
-            t0, lo=35.0, hi=170.0, prefer_name="MAP-ART A-line",
-        )
-        pre_map = [bp_min[m] for m in (-3, -2, -1) if m in bp_min]
-        if len(pre_map) < 2 or max(pre_map) - min(pre_map) > 10.0:
-            continue
-        post_map = [bp_min.get(m, float("nan")) for m in range(1, 9)]
-        if sum(np.isfinite(post_map[:6])) < 5:
-            continue
-        base_map = float(np.median(pre_map))
-        base_hr = float(np.median(pre_hr))
-        sev_min = _extract_minute_series(gas_rows.get(lid, []), t0, lo=0.0, hi=8.0)
-        sev_vals = [sev_min[m] for m in (-3, -2, -1, 0) if m in sev_min]
-        et_sevo = float(np.median(sev_vals)) if sev_vals else 1.5
-        if et_sevo < 0.2:
-            et_sevo = 1.2
-        tasks.append({
-            "row": row_by_id[lid],
-            "rate_ug_min": float(c["rate_ug_min"]),
-            "base_map": base_map,
-            "base_hr": base_hr,
-            "et_sevo": et_sevo,
-            "rec_dmap": [v - base_map if np.isfinite(v) else float("nan") for v in post_map],
-            "rec_dhr": [v - base_hr if np.isfinite(v) else float("nan") for v in post_hr],
-        })
-    return tasks
-
-
-def _eval_mover_nore_case(payload: dict[str, Any]) -> dict[str, Any]:
-    row = payload["row"]
-    rate_ug_min = float(payload["rate_ug_min"])
-    base_map = float(payload["base_map"])
-    base_hr = float(payload["base_hr"])
-    et_sevo = float(payload["et_sevo"])
-    rec_dmap = np.asarray(payload["rec_dmap"], dtype=float)
-    rec_dhr = np.asarray(payload["rec_dhr"], dtype=float)
-
-    spec = _spec_from_mover_row(row, base_map, base_hr)
-    u_zero = np.zeros(481, dtype=float)
-    u_nore = np.full(481, rate_ug_min / 60.0, dtype=float)
-    min_idx = np.array([60, 120, 180, 240, 300, 360, 420, 480])
-
-    # 1. AnaSim settled at patient's maintenance et_sevo, base_map, base_hr
-    eng = _settle_anesthetized_engine(row, target_map=base_map, target_hr=base_hr, et_sevo_pct=et_sevo)
-    m0, h0 = float(eng.state.map), float(eng.state.hr)
-    eng.infusion_rates["nore"] = rate_ug_min / 60.0
-    ana_dmap = np.empty(8, dtype=float)
-    ana_dhr = np.empty(8, dtype=float)
-    for minute in range(1, 9):
-        for _ in range(60):
-            step_headless(eng, 1.0)
-        ana_dmap[minute - 1] = float(eng.state.map) - m0
-        ana_dhr[minute - 1] = float(eng.state.hr) - h0
-
-    # 2. PAS (Beloeil & Li) and AReS (Joachim as shipped & anchored-baseline corrected)
-    pas_b = replay_hemo_pas(spec, u_zero, u_zero, u_nore_ug_s=u_nore, dt=1.0, hemo_model="Su", nore_pk_model="Beloeil", nore_pd_model="Beloeil")
-    pas_l = replay_hemo_pas(spec, u_zero, u_zero, u_nore_ug_s=u_nore, dt=1.0, hemo_model="Su", nore_pk_model="Li", nore_pd_model="Beloeil")
-    ares_s = replay_hemo_ares(spec, u_zero, u_zero, u_nore_ug_s=u_nore, dt=1.0, opiates=False, mode="as_shipped", t_s=5)
-    ares_c = replay_hemo_ares(spec, u_zero, u_zero, u_nore_ug_s=u_nore, dt=1.0, opiates=False, mode="corrected")
-
-    traces = {
-        "anasim": (ana_dmap, ana_dhr),
-        "pas_beloeil": (pas_b["map"][min_idx] - pas_b["map"][0], pas_b["hr"][min_idx] - pas_b["hr"][0]),
-        "pas_li": (pas_l["map"][min_idx] - pas_l["map"][0], pas_l["hr"][min_idx] - pas_l["hr"][0]),
-        "ares_shipped": (ares_s["map"][min_idx] - ares_s["map"][0], ares_s["hr"][min_idx] - ares_s["hr"][0]),
-        "ares_corrected": (ares_c["map"][min_idx] - ares_c["map"][0], ares_c["hr"][min_idx] - ares_c["hr"][0]),
-    }
-
-    def _agg(arr: np.ndarray, sl: slice, mode: str) -> float:
-        p = arr[sl]
-        p = p[np.isfinite(p)]
-        if not len(p):
-            return float("nan")
-        return float(p.max() if mode == "max" else (p.min() if mode == "min" else p.mean()))
-
-    rec_peak = _agg(rec_dmap, slice(0, 4), "max")
-    rec_late = _agg(rec_dmap, slice(5, 8), "mean")
-    rec_hr = _agg(rec_dhr, slice(0, 5), "min")
-
-    models_out: dict[str, Any] = {}
-    for key, (dm, dh) in traces.items():
-        mod_peak = _agg(dm, slice(0, 4), "max")
-        mod_late = _agg(dm, slice(5, 8), "mean")
-        mod_hr = _agg(dh, slice(0, 5), "min")
-        models_out[key] = {
-            "peak_dmap": mod_peak,
-            "peak_dmap_err": mod_peak - rec_peak,
-            "late_dmap": mod_late,
-            "late_dmap_err": mod_late - rec_late,
-            "peak_dhr": mod_hr,
-            "peak_dhr_err": mod_hr - rec_hr,
-        }
-
-    return {
-        "log_id": row["log_id"],
-        "rate_ug_min": rate_ug_min,
-        "rec_peak_dmap": rec_peak,
-        "rec_late_dmap": rec_late,
-        "rec_peak_dhr": rec_hr,
-        "models": models_out,
-    }
-
-
-def _render_report(tiva_rows: list[dict[str, Any]], nore_rows: list[dict[str, Any]]) -> tuple[str, dict[str, Any]]:
+def _render_report(tiva_rows: list[dict[str, Any]]) -> tuple[str, dict[str, Any]]:
     date = datetime.now(UTC).strftime("%Y-%m-%d")
     summary: dict[str, Any] = {
         "generated": date,
         "mover_tiva_n": len(tiva_rows),
-        "mover_nore_n": len(nore_rows),
         "tiva": {},
         "tiva_no_midaz": {},
-        "nore": {},
         # Anonymous per-patient errors allow paired comparisons between simulators.
         "tiva_per_patient": [
             {
@@ -400,7 +220,7 @@ def _render_report(tiva_rows: list[dict[str, Any]], nore_rows: list[dict[str, An
         "",
         f"Generated {date}. External evaluation for AnaSim, PAS 2.0, and AReS with identical demographics, pre-induction MAP and HR, and MAR propofol and remifentanil delivery (20-s bolus pulses without midazolam or fentanyl, censored at first vasoactive drug and under the `MAP < 65`, `SAP < 90`, or `HR < 45` stopping rule). Errors are predicted minus measured with 1,000-resample patient bootstrap 95% CIs.",
         "",
-        f"## 1. MOVER TIVA induction (propofol + remifentanil, n={len(tiva_rows)})",
+        f"## MOVER TIVA induction (propofol + remifentanil, n={len(tiva_rows)})",
         "",
         "| Model | Stopping-rule MAP err (mmHg) | MAE (mmHg) | RMSE (mmHg) | MDPE (%) | MDAPE (%) | 1-2 min | 2-5 min | 5-10 min | HR err (bpm) |",
         "|---|---|---|---|---|---|---|---|---|---|",
@@ -455,43 +275,6 @@ def _render_report(tiva_rows: list[dict[str, Any]], nore_rows: list[dict[str, An
             f"| {label} | {fmt_ci(*stop_ci, 1)} | {fmt_ci(*mae_ci, 1)} | {w25[0]:+.1f} | {w510[0]:+.1f} | {fmt_ci(*hr_ci, 1)} |"
         )
 
-    med_rate = float(np.median([r["rate_ug_min"] for r in nore_rows])) if nore_rows else float("nan")
-    rec_peak_med = float(np.median([r["rec_peak_dmap"] for r in nore_rows])) if nore_rows else float("nan")
-    rec_late_med = float(np.median([r["rec_late_dmap"] for r in nore_rows])) if nore_rows else float("nan")
-    rec_hr_med = float(np.median([r["rec_peak_dhr"] for r in nore_rows])) if nore_rows else float("nan")
-
-    lines += [
-        "",
-        f"## 2. MOVER isolated norepinephrine infusion starts (1-min arterial catheter, n={len(nore_rows)}, median {med_rate:.1f} µg/min)",
-        "",
-        "AnaSim starts settled at maintenance end-tidal sevoflurane; PAS 2.0 and AReS omit inhaled anesthetics and run from an unanesthetized baseline. "
-        f"Measured median response: Peak dMAP (+1 to +4 min) **{rec_peak_med:+.1f} mmHg**, "
-        f"Late dMAP (+6 to +8 min) **{rec_late_med:+.1f} mmHg**, Peak dHR (+1 to +5 min nadir) **{rec_hr_med:+.1f} bpm**.",
-        "",
-        "| Model | Peak dMAP pred (mmHg) | Peak dMAP err (95% CI) | Peak MAE (mmHg) | Late dMAP pred (mmHg) | Late dMAP err (95% CI) | Peak dHR pred (bpm) |",
-        "|---|---:|---|---|---:|---|---:|",
-    ]
-    for key, label in NORE_MODELS:
-        m = [r["models"][key] for r in nore_rows]
-        pk_mod = float(np.median([x["peak_dmap"] for x in m]))
-        pk_err = bootstrap_ci([x["peak_dmap_err"] for x in m], stat="mean")
-        pk_mae = bootstrap_ci([abs(x["peak_dmap_err"]) for x in m], stat="mean")
-        lt_mod = float(np.median([x["late_dmap"] for x in m]))
-        lt_err = bootstrap_ci([x["late_dmap_err"] for x in m], stat="mean")
-        hr_mod = float(np.median([x["peak_dhr"] for x in m]))
-        summary["nore"][key] = {
-            "peak_dmap_med": pk_mod,
-            "peak_dmap_err": pk_err,
-            "peak_mae": pk_mae,
-            "late_dmap_med": lt_mod,
-            "late_dmap_err": lt_err,
-            "peak_dhr_med": hr_mod,
-        }
-        lines.append(
-            f"| {label} | {pk_mod:+.1f} | {fmt_ci(*pk_err, 1)} | {fmt_ci(*pk_mae, 1)} "
-            f"| {lt_mod:+.1f} | {fmt_ci(*lt_err, 1)} | {hr_mod:+.1f} |"
-        )
-
     lines += ["", f"{SOURCE}", ""]
     return "\n".join(lines), summary
 
@@ -505,19 +288,14 @@ def main() -> None:
     args = parser.parse_args()
 
     tiva_tasks = _collect_mover_tiva_tasks(args.mover_dir, args.cache_dir)
-    nore_tasks = _collect_mover_nore_tasks(args.mover_dir, args.cache_dir)
 
     with ProcessPoolExecutor(max_workers=max(1, args.workers)) as pool:
         tiva_rows = [r for r in pool.map(_eval_mover_tiva_case, tiva_tasks) if r is not None]
-        nore_rows = list(pool.map(_eval_mover_nore_case, nore_tasks))
 
     args.output.mkdir(parents=True, exist_ok=True)
-    md, summary = _render_report(tiva_rows, nore_rows)
+    md, summary = _render_report(tiva_rows)
     (args.output / "compare_mover.md").write_text(md, encoding="utf-8")
-    (args.output / "compare_mover.json").write_text(
-        json.dumps(summary, indent=2, allow_nan=False) + "\n",
-        encoding="utf-8",
-    )
+    write_json_atomic(args.output / "compare_mover.json", summary)
     print(md)
 
 

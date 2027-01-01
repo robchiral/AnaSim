@@ -58,13 +58,17 @@ from validation.vitaldb.vitaldb_data import (  # noqa: E402
     DEFAULT_WORKERS,
     SOURCE,
     WAVE_DT,
+    Excluded,
     domain_cases,
+    held,
     is_legacy_core,
     kfold_splits,
     load_track,
+    numeric_track,
     patient_from_case,
     pft_group,
 )
+from validation.vitaldb.vitaldb_replay import step_headless  # noqa: E402
 
 __all__ = [
     "COMPLIANCE_TRACKS",
@@ -118,6 +122,7 @@ def window_settings(trk: dict[str, str], names: list[str], t0: float, t1: float)
     for name in names:
         t, v = load_track(trk[name])
         v = v[(t >= t0) & (t <= t1)]
+        v = v[np.isfinite(v)]
         if len(v) == 0 or (name.startswith("Primus/SET_") and np.ptp(v) > 1e-6):
             return None
         window[name.split("/")[1]] = float(np.median(v))
@@ -520,18 +525,35 @@ def fit_capnograph_subset(
 
 
 def rise_10_90(tpl: np.ndarray, ti: float) -> float:
+    if len(tpl) <= LEAD + 1:
+        return np.nan
     t = (np.arange(len(tpl)) - LEAD) * WAVE_DT
-    base = np.median(tpl[:LEAD])
-    plateau = np.median(tpl[(t > 0.5 * ti) & (t < 0.9 * ti)])
-    if plateau - base < 5:
+    base = float(np.median(tpl[:LEAD]))
+    plat_mask = (t > 0.5 * ti) & (t < 0.9 * ti)
+    if not np.any(plat_mask):
+        return np.nan
+    plateau = float(np.median(tpl[plat_mask]))
+    if not (np.isfinite(base) and np.isfinite(plateau)) or plateau - base < 5.0:
         return np.nan
 
-    def cross(fraction):
+    def cross(fraction: float) -> float:
         level = base + fraction * (plateau - base)
-        i = np.flatnonzero(tpl >= level)[0]
-        return t[i - 1] + (level - tpl[i - 1]) / (tpl[i] - tpl[i - 1]) * WAVE_DT
+        insp_end = min(len(tpl), LEAD + max(1, math.ceil(ti / WAVE_DT)) + 1)
+        hits = np.flatnonzero(tpl[LEAD:insp_end] >= level)
+        if len(hits) == 0:
+            return np.nan
+        i = LEAD + int(hits[0])
+        if i <= 0 or tpl[i - 1] >= level:
+            return float(t[i]) if i > 0 else np.nan
+        denom = float(tpl[i] - tpl[i - 1])
+        if denom <= 0.0:
+            return float(t[i])
+        return float(t[i - 1] + (level - tpl[i - 1]) / denom * WAVE_DT)
 
-    return cross(0.9) - cross(0.1)
+    t10, t90 = cross(0.1), cross(0.9)
+    if not (np.isfinite(t10) and np.isfinite(t90)) or t90 <= t10:
+        return np.nan
+    return float(t90 - t10)
 
 
 def pcv_rise_time(
@@ -546,13 +568,35 @@ def pcv_rise_time(
             t_mid = (float(case["opstart"]) + float(case["opend"])) / 2
         except ValueError:
             continue
-        settings = window_settings(trk, PCV_TRACKS[1:], t_mid - 60, t_mid + 60)
+        t0, t1 = t_mid - 60.0, t_mid + 60.0
+        # Exclude volume-control or AutoFlow windows with an active tidal-volume setting.
+        if "Primus/SET_TV_L" in trk:
+            t_tv, v_tv = load_track(trk["Primus/SET_TV_L"])
+            v_tv_win = v_tv[(t_tv >= t0) & (t_tv <= t1)]
+            v_tv_win = v_tv_win[np.isfinite(v_tv_win)]
+            if np.any(v_tv_win > 0.0):
+                continue
+        settings = window_settings(trk, PCV_TRACKS[1:], t0, t1)
         if settings is None:
             continue
+        if "Primus/RR_CO2" in trk:
+            rr_win = window_settings(trk, ["Primus/RR_CO2"], t0, t1)
+            if rr_win is None or abs(rr_win["RR_CO2"] - settings["SET_RR_IPPV"]) > 1.0:
+                continue
         t_wave, p_wave = load_track(trk["Primus/AWP"], wave=True)
-        p_win = p_wave[(t_wave >= t_mid - 60) & (t_wave <= t_mid + 60)] * CM_PER_MBAR
+        p_win = p_wave[(t_wave >= t0) & (t_wave <= t1)] * CM_PER_MBAR
         tpl = template(p_win, settings["SET_RR_IPPV"]) if len(p_win) > 3000 else None
-        rise = np.nan if tpl is None else rise_10_90(tpl, settings["SET_INSP_TM"])
+        if tpl is None:
+            continue
+        ti = settings["SET_INSP_TM"]
+        t_ax = (np.arange(len(tpl)) - LEAD) * WAVE_DT
+        mid_mask = (t_ax >= 0.4 * ti) & (t_ax <= 0.6 * ti)
+        end_mask = (t_ax >= 0.75 * ti) & (t_ax <= 0.95 * ti)
+        if not (np.any(mid_mask) and np.any(end_mask)):
+            continue
+        if abs(float(np.median(tpl[end_mask])) - float(np.median(tpl[mid_mask]))) > 2.5:
+            continue
+        rise = rise_10_90(tpl, ti)
         if np.isfinite(rise):
             recorded.append(float(rise))
             print(f"pressure control case {case['caseid']} ({len(recorded)}/{max_cases or 'all'})", flush=True)
@@ -607,23 +651,36 @@ def compliance_by_patient(
     def measure(item):
         case, trk = item
         try:
-            t0, t1 = float(case["anestart"]) + 600, float(case["opstart"])
+            t0, t1 = float(case["anestart"]) + 600.0, float(case["opstart"])
         except ValueError:
             return None
-        values = window_settings(trk, COMPLIANCE_TRACKS, t0, t1) if t1 - t0 >= 180 else None
-        if values is None:
+        if t1 - t0 < 180.0:
             return None
-        driving = (values["PPLAT_MBAR"] - values["PEEP_MBAR"]) * CM_PER_MBAR
-        if driving < 3 or values["TV"] < 200:
+        w0 = max(t0, t1 - 300.0)
+        grid = np.arange(w0, t1 + 1e-9, 5.0)
+        if len(grid) < 6:
+            return None
+        try:
+            tv_s = held(numeric_track(trk["Primus/TV"]), grid, 30.0)
+            pplat_s = held(numeric_track(trk["Primus/PPLAT_MBAR"]), grid, 30.0)
+            peep_s = held(numeric_track(trk["Primus/PEEP_MBAR"]), grid, 30.0)
+        except Excluded:
+            return None
+        driving_s = (pplat_s - peep_s) * CM_PER_MBAR
+        valid = (
+            np.isfinite(tv_s) & np.isfinite(pplat_s) & np.isfinite(peep_s)
+            & (tv_s >= 200.0) & (driving_s >= 3.0)
+        )
+        if int(valid.sum()) < 6:
             return None
         patient = patient_from_case(case)
         return {
             "caseid": int(case["caseid"]),
             "subjectid": case.get("subjectid", case["caseid"]),
-            "c": values["TV"] / driving,
-            "driving": driving,
-            "peep": values["PEEP_MBAR"] * CM_PER_MBAR,
-            "tv": values["TV"],
+            "c": float(np.median(tv_s[valid] / driving_s[valid])),
+            "driving": float(np.median(driving_s[valid])),
+            "peep": float(np.median(peep_s[valid] * CM_PER_MBAR)),
+            "tv": float(np.median(tv_s[valid])),
             "pbw": patient.predicted_body_weight(),
             "bmi": patient.bmi,
             "age": patient.age,
@@ -632,8 +689,11 @@ def compliance_by_patient(
             "patient": patient,
         }
 
-    with ThreadPoolExecutor(min(16, max(8, workers))) as pool:
-        rows = [r for r in pool.map(measure, pool_items) if r is not None]
+    if workers <= 1:
+        rows = [r for r in map(measure, pool_items) if r is not None]
+    else:
+        with ThreadPoolExecutor(min(16, max(8, workers))) as pool:
+            rows = [r for r in pool.map(measure, pool_items) if r is not None]
 
     def design(rs, peep=None):
         return np.column_stack([
@@ -772,7 +832,6 @@ def engine_eto2_gap(w: dict[str, Any]) -> tuple[float, float]:
     o2 = min(2.0, max(0.0, (2.0 * fresh - 0.42) / 0.79))
     engine.set_fgf(o2, 2.0 - o2, 0.0)
     engine.circuit.equilibrate(uptake)
-    from validation.vitaldb.vitaldb_replay import step_headless
 
     for _ in range(1200):
         step_headless(engine, 0.5)
@@ -899,8 +958,8 @@ def main() -> None:
         oof_pending: list[tuple[int, dict[str, float], tuple[int, tuple[tuple[str, float], ...]]]] = []
         for train_idx, val_idx in splits:
             fold_params, _ = fit_capnograph_subset(cases, train_idx, production_capno, capno_cache, executor=executor)
-            for name in capno_fold_choices:
-                capno_fold_choices[name].append(fold_params[name])
+            for name, choices in capno_fold_choices.items():
+                choices.append(fold_params[name])
             key_tail = tuple(sorted(fold_params.items()))
             for i in val_idx:
                 oof_pending.append((i, fold_params, (i, key_tail)))

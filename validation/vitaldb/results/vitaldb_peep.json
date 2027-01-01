@@ -1,15 +1,15 @@
 {
   "counts": {
-    "eligible_cases": 3640,
-    "cached_complete_cases": 548,
-    "cases_with_candidate_step": 349,
-    "candidate_steps": 396,
+    "eligible_cases": 3565,
+    "cached_complete_cases": 669,
+    "cases_with_candidate_step": 340,
+    "candidate_steps": 386,
     "numeric_eligible_steps": 20,
     "retained_steps": 15,
     "retained_patients": 15
   },
   "rejected": {
-    "unstable_or_missing_window": 346,
+    "unstable_or_missing_window": 336,
     "setting_gap": 18,
     "tidal_volume_changed": 2,
     "other_setting_changed": 10,
@@ -18,14 +18,14 @@
   "summary": {
     "mean_log_gain_per_cmh2o": 0.028880335195469294,
     "median_log_gain_per_cmh2o": 0.03190892218578194,
-    "anasim_mean_log_gain_per_cmh2o": 0.022366307331543187,
-    "anasim_median_log_gain_per_cmh2o": 0.027498820197740064,
+    "anasim_mean_log_gain_per_cmh2o": 0.022366307331543232,
+    "anasim_median_log_gain_per_cmh2o": 0.02749882019774057,
     "up_n": 12,
     "up_recorded_median": 0.03206889017328101,
-    "up_anasim_median": 0.02600855293380618,
+    "up_anasim_median": 0.026008552933806432,
     "down_n": 3,
     "down_recorded_median": 0.027169264993049013,
-    "down_anasim_median": 0.03231796579473838,
+    "down_anasim_median": 0.03231796579473843,
     "ci_95": [
       0.02083550534762228,
       0.03761549536178963
@@ -159,12 +159,6 @@
       "after": "Primus/SET_RR_IPPV: setting changed in window"
     },
     {
-      "case": 565,
-      "time": 442.016,
-      "before": "Primus/SET_INTER_PEEP: insufficient coverage or nonfinite values",
-      "after": "Primus/TV: numeric unstable in window"
-    },
-    {
       "case": 575,
       "time": 764.708,
       "before": "Primus/PPLAT_MBAR: numeric unstable in window",
@@ -274,12 +268,6 @@
       "case": 888,
       "time": 676.128,
       "before": "Primus/TV: numeric unstable in window",
-      "after": null
-    },
-    {
-      "case": 896,
-      "time": 706.656,
-      "before": "Primus/SET_RR_IPPV: setting changed in window",
       "after": null
     },
     {
@@ -437,12 +425,6 @@
       "time": 313.039,
       "before": "Primus/SET_INTER_PEEP: insufficient coverage or nonfinite values",
       "after": "Primus/TV: insufficient coverage or nonfinite values"
-    },
-    {
-      "case": 1360,
-      "time": 612.361,
-      "before": "Primus/SET_INTER_PEEP: insufficient coverage or nonfinite values",
-      "after": "Primus/SET_TV_L: setting changed in window"
     },
     {
       "case": 1374,
@@ -611,18 +593,6 @@
       "time": 3551.0,
       "before": "Primus/SET_INTER_PEEP: setting changed in window",
       "after": "Primus/SET_INTER_PEEP: insufficient coverage or nonfinite values"
-    },
-    {
-      "case": 1739,
-      "time": 713.079,
-      "before": null,
-      "after": "Primus/TV: numeric unstable in window"
-    },
-    {
-      "case": 1739,
-      "time": 1008.19,
-      "before": "Primus/SET_INTER_PEEP: insufficient coverage or nonfinite values",
-      "after": "Primus/SET_RR_IPPV: setting changed in window"
     },
     {
       "case": 1751,
@@ -995,12 +965,6 @@
       "time": 466.271,
       "before": "Primus/SET_INTER_PEEP: insufficient coverage or nonfinite values",
       "after": null
-    },
-    {
-      "case": 2719,
-      "time": 1261.33,
-      "before": "Primus/SET_RR_IPPV: setting changed in window",
-      "after": "Primus/PPLAT_MBAR: numeric unstable in window"
     },
     {
       "case": 2722,
@@ -1487,12 +1451,6 @@
       }
     },
     {
-      "case": 4160,
-      "time": 956.55,
-      "before": "Primus/SET_INTER_PEEP: insufficient coverage or nonfinite values",
-      "after": "Primus/SET_INTER_PEEP: insufficient coverage or nonfinite values"
-    },
-    {
       "case": 4174,
       "time": 292.951,
       "before": "Primus/SET_INTER_PEEP: insufficient coverage or nonfinite values",
@@ -1815,24 +1773,6 @@
       "time": 379.089,
       "before": "Primus/SET_INTER_PEEP: insufficient coverage or nonfinite values",
       "after": "Primus/SET_RR_IPPV: setting changed in window"
-    },
-    {
-      "case": 5493,
-      "time": 843.773,
-      "before": "Primus/PPLAT_MBAR: numeric unstable in window",
-      "after": "Primus/PPLAT_MBAR: numeric unstable in window"
-    },
-    {
-      "case": 5504,
-      "time": 470.656,
-      "before": "Primus/SET_INTER_PEEP: insufficient coverage or nonfinite values",
-      "after": "Primus/PPLAT_MBAR: numeric unstable in window"
-    },
-    {
-      "case": 5521,
-      "time": 435.213,
-      "before": "Primus/SET_INTER_PEEP: insufficient coverage or nonfinite values",
-      "after": "Primus/TV: numeric unstable in window"
     },
     {
       "case": 5535,
@@ -2309,9 +2249,9 @@
       },
       "log_gain_per_cmh2o": 0.04880140178982383,
       "anasim": {
-        "before_compliance": 35.272851049071534,
-        "after_compliance": 40.4718907233586,
-        "log_gain_per_cmh2o": 0.027498820197740064
+        "before_compliance": 35.27285104907151,
+        "after_compliance": 40.471890723358676,
+        "log_gain_per_cmh2o": 0.02749882019774057
       }
     },
     {
@@ -2674,8 +2614,8 @@
       "log_gain_per_cmh2o": 0.027169264993049013,
       "anasim": {
         "before_compliance": 44.26941561506659,
-        "after_compliance": 37.66398064569971,
-        "log_gain_per_cmh2o": 0.03231796579473838
+        "after_compliance": 37.6639806456997,
+        "log_gain_per_cmh2o": 0.03231796579473843
       }
     },
     {
@@ -2830,8 +2770,8 @@
       "log_gain_per_cmh2o": 0.07275021820409328,
       "anasim": {
         "before_compliance": 36.86686576098846,
-        "after_compliance": 30.76966359981045,
-        "log_gain_per_cmh2o": 0.036156788850534485
+        "after_compliance": 30.76966359981042,
+        "log_gain_per_cmh2o": 0.03615678885053467
       }
     },
     {

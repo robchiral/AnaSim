@@ -103,30 +103,40 @@ def _other_nmba_log_ids(mover_dir: Path, log_ids: list[str]) -> set[str]:
 def _eval_pip_case(payload: dict[str, Any]) -> dict[str, Any]:
     r = payload["row"]
     vent_mode = str(payload.get("vent_mode", "VCV"))
-    patient = patient_from_mover(r, baseline_map=90.0, baseline_hr=70.0, use_preop_labs=False)
-    eng = SimulationEngine(
-        patient,
-        SimulationConfig(mode="steady_state", maint_type="balanced", dt=2.0, rng_seed=1),
-    )
-    eng.start()
-    eng.set_vent_settings(
-        rr=payload["rr"],
-        vt=payload["vt_ml"] / 1000.0,
-        peep=payload["peep"],
-        ie="1:2",
-        mode=vent_mode,
-    )
-    for _ in range(60):
-        step_headless(eng, 2.0)
-    pip_open = float(eng.state.paw_peak)
-    pplat_open = float(eng.state.paw_plat)
+    rec_vent_mode = str(payload.get("rec_vent_mode", ""))
 
-    pip_pneumo = pip_open
-    if payload["is_lap"]:
-        eng.start_pneumoperitoneum(DEFAULT_IAP_MMHG)
-        for _ in range(120):
+    def _run_mode(mode_name: str) -> tuple[float, float, float]:
+        patient = patient_from_mover(r, baseline_map=90.0, baseline_hr=70.0, use_preop_labs=False)
+        eng = SimulationEngine(
+            patient,
+            SimulationConfig(mode="steady_state", maint_type="balanced", dt=2.0, rng_seed=1),
+        )
+        eng.start()
+        eng.set_vent_settings(
+            rr=payload["rr"],
+            vt=payload["vt_ml"] / 1000.0,
+            peep=payload["peep"],
+            ie="1:2",
+            mode=mode_name,
+        )
+        for _ in range(60):
             step_headless(eng, 2.0)
-        pip_pneumo = float(eng.state.paw_peak)
+        p_open = float(eng.state.paw_peak)
+        p_plat = float(eng.state.paw_plat)
+        p_pneumo = p_open
+        if payload["is_lap"]:
+            eng.start_pneumoperitoneum(DEFAULT_IAP_MMHG)
+            for _ in range(120):
+                step_headless(eng, 2.0)
+            p_pneumo = float(eng.state.paw_peak)
+        return p_open, p_plat, p_pneumo
+
+    pip_open, pplat_open, pip_pneumo = _run_mode(vent_mode)
+    # When Vent Mode is unrecorded, also evaluate PCV-VG so sensitivity to the missing mode is reported explicitly.
+    if not rec_vent_mode:
+        pip_open_alt, _, pip_pneumo_alt = _run_mode("PCV-VG")
+    else:
+        pip_open_alt, pip_pneumo_alt = pip_open, pip_pneumo
 
     bmi = float(r["weight_kg"]) / ((float(r["height_cm"]) / 100.0) ** 2)
     return {
@@ -136,11 +146,14 @@ def _eval_pip_case(payload: dict[str, Any]) -> dict[str, Any]:
         "rr": payload["rr"],
         "peep": payload["peep"],
         "vent_mode": vent_mode,
-        "rec_vent_mode": payload.get("rec_vent_mode", ""),
+        "rec_vent_mode": rec_vent_mode,
+        "position_group": str(payload.get("position_group", "Other")),
         "pip_obs": payload["pip_obs"],
         "pip_open": pip_open,
         "pplat_open": pplat_open,
         "pip_pneumo": pip_pneumo,
+        "pip_open_pcvvg_sens": pip_open_alt,
+        "pip_pneumo_pcvvg_sens": pip_pneumo_alt,
         "is_lap": payload["is_lap"],
         "is_supine": payload["is_supine"],
     }
@@ -175,6 +188,7 @@ def _run_pip_validation(
         "Set PEEP",
         "PIP Observed",
         "Patient Position",
+        "Table Position",
         "Expired Min Volume (MV)",
     ]
     v_map = load_flowsheet_subset("Extra", cand_ids, vent_names, mover_dir=mover_dir)
@@ -193,14 +207,30 @@ def _run_pip_validation(
         if not pts:
             continue
         pos_vals = [val.strip() for _, nm, val in pts if nm == "Patient Position" and val]
-        pos_raw = max(set(pos_vals), key=pos_vals.count) if pos_vals else ""
+        table_vals = [val.strip() for _, nm, val in pts if nm == "Table Position" and val]
+        pos_raw = max(sorted(set(pos_vals)), key=pos_vals.count) if pos_vals else ""
+        table_raw = max(sorted(set(table_vals)), key=table_vals.count) if table_vals else ""
         pos = pos_raw.lower()
+        table = table_raw.lower()
+        combined_pos = f"{pos} {table}".strip()
+        is_rev_trend = "reverse" in combined_pos
+        is_trend = ("trendelenb" in combined_pos) and not is_rev_trend
         is_supine = (
             ("supine" in pos)
-            and ("trendelenburg" not in pos)
-            and ("lithotomy" not in pos)
-            and ("reverse" not in pos)
+            and ("trendelenb" not in combined_pos)
+            and ("lithotomy" not in combined_pos)
+            and ("reverse" not in combined_pos)
         )
+        if is_rev_trend:
+            position_group = "Reverse Trendelenburg"
+        elif is_trend:
+            position_group = "Trendelenburg"
+        elif is_supine:
+            position_group = "Supine"
+        elif combined_pos:
+            position_group = "Other position"
+        else:
+            position_group = "Uncharted"
         # Restrict open arm to verified supine position for clean baseline compliance validation.
         if (not is_lap) and (not is_supine):
             continue
@@ -214,15 +244,37 @@ def _run_pip_validation(
             continue
         lo_s, hi_s = 0.25 * dur_s, 0.75 * dur_s
 
-        mid_modes = [
-            val.strip()
+        mode_events = sorted(
+            (sec_from(ts, t_ind), val.strip())
             for ts, _, val in mode_map.get(lid, [])
-            if val and lo_s <= sec_from(ts, t_ind) <= hi_s
-        ]
-        rec_vent_mode = max(sorted(set(mid_modes)), key=mid_modes.count) if mid_modes else ""
-        if rec_vent_mode in ("Spont", "PSP"):
-            continue
+            if val and val.strip()
+        )
+        # Causal step-function / time-weighted dominant mode over [lo_s, hi_s],
+        # seeded from the last recorded Vent Mode at dt <= lo_s.
+        cur_mode: str | None = None
+        in_win_modes: list[tuple[float, str]] = []
+        for dt_m, m_val in mode_events:
+            if dt_m <= lo_s:
+                cur_mode = m_val
+            elif dt_m < hi_s:
+                in_win_modes.append((dt_m, m_val))
+        mode_dur: dict[str, float] = defaultdict(float)
+        cur_t = lo_s
+        for dt_m, m_val in in_win_modes:
+            if cur_mode is not None and dt_m > cur_t:
+                mode_dur[cur_mode] += dt_m - cur_t
+            cur_mode = m_val
+            cur_t = dt_m
+        if cur_mode is not None and hi_s > cur_t:
+            mode_dur[cur_mode] += hi_s - cur_t
+        if not mode_dur:
+            at_hi = [m_val for dt_m, m_val in mode_events if dt_m == hi_s]
+            if at_hi:
+                mode_dur[at_hi[-1]] = 0.0
+        rec_vent_mode = max(sorted(mode_dur), key=lambda m: mode_dur[m]) if mode_dur else ""
         mode_norm = rec_vent_mode.upper().replace("_", "-").strip()
+        if mode_norm in ("SPONT", "PSP"):
+            continue
         is_decel_flow = (
             mode_norm.startswith(("PC", "PRVC", "VC+", "APV", "AUTOFLOW", "PRESSURE"))
             or "-PC" in mode_norm
@@ -275,6 +327,7 @@ def _run_pip_validation(
             "pip_obs": float(np.median(buckets["PIP Observed"])),
             "vent_mode": vent_mode,
             "rec_vent_mode": rec_vent_mode,
+            "position_group": position_group,
             "is_lap": is_lap,
             "is_supine": is_supine,
         }
@@ -334,7 +387,15 @@ def _run_pip_validation(
 
     open_groups: dict[str, Any] = {
         "All open supine": _summarize_group(open_res, "pip_open"),
+        "All open supine (PCV-VG when mode missing)": _summarize_group(open_res, "pip_open_pcvvg_sens"),
     }
+    open_known = [x for x in open_res if x["rec_vent_mode"]]
+    if len(open_known) >= 5:
+        open_groups["Recorded vent mode present"] = _summarize_group(open_known, "pip_open")
+    open_missing = [x for x in open_res if not x["rec_vent_mode"]]
+    if len(open_missing) >= 5:
+        open_groups["Recorded vent mode missing (assumed VCV)"] = _summarize_group(open_missing, "pip_open")
+        open_groups["Recorded vent mode missing (assumed PCV-VG)"] = _summarize_group(open_missing, "pip_open_pcvvg_sens")
     for lbl, lo, hi in bmi_strata:
         sub = [x for x in open_res if lo <= x["bmi"] < hi]
         if len(sub) >= 5:
@@ -342,8 +403,16 @@ def _run_pip_validation(
 
     lap_groups: dict[str, Any] = {
         "All laparoscopic (with pneumo 14 mmHg)": _summarize_group(lap_res, "pip_pneumo"),
+        "All laparoscopic (PCV-VG when mode missing)": _summarize_group(lap_res, "pip_pneumo_pcvvg_sens"),
         "All laparoscopic (open baseline, no pneumo)": _summarize_group(lap_res, "pip_open"),
     }
+    lap_known = [x for x in lap_res if x["rec_vent_mode"]]
+    if len(lap_known) >= 5:
+        lap_groups["Recorded vent mode present"] = _summarize_group(lap_known, "pip_pneumo")
+    for pos_lbl in ("Supine", "Trendelenburg", "Reverse Trendelenburg", "Other position", "Uncharted"):
+        sub = [x for x in lap_res if x.get("position_group") == pos_lbl]
+        if len(sub) >= 5:
+            lap_groups[f"Position: {pos_lbl}"] = _summarize_group(sub, "pip_pneumo")
     for lbl, lo, hi in bmi_strata:
         sub = [x for x in lap_res if lo <= x["bmi"] < hi]
         if len(sub) >= 5:
@@ -396,10 +465,6 @@ def _eval_tof_case(payload: dict[str, Any]) -> dict[str, Any]:
         mac_40=1.80,
     ).mac_age if has_sevo else 1.0
 
-    # Parallel unpotentiated (mac_sevo=0) copy for spontaneous recovery sensitivity check.
-    roc0 = RocuroniumPK(patient) if has_sevo else None
-    tof0 = TOFModel(patient) if has_sevo else None
-
     def sevo_mac_at(t_s: float) -> float:
         if not has_sevo:
             return 0.0
@@ -441,40 +506,26 @@ def _eval_tof_case(payload: dict[str, Any]) -> dict[str, Any]:
                 for _ in range(n_sub):
                     roc_pk.step(h, 0.0)
                     tof_pd.step_recovery(h, roc_pk, mac_sevo=nmj_s, neostigmine_ce=neo_ce)
-                    if roc0 is not None and tof0 is not None:
-                        roc0.step(h, 0.0)
-                        tof0.step_recovery(h, roc0, mac_sevo=0.0, neostigmine_ce=neo_ce)
             else:
                 roc_pk.step(step, 0.0)
                 tof_pd.step_recovery(step, roc_pk, mac_sevo=nmj_s, neostigmine_ce=neo_ce)
-                if roc0 is not None and tof0 is not None:
-                    roc0.step(step, 0.0)
-                    tof0.step_recovery(step, roc0, mac_sevo=0.0, neostigmine_ce=neo_ce)
             cur_t += step
             dt_rem -= step
 
         if kind == "sugammadex":
             last_sug_binding_t = cur_t
             tof_pd.give_sugammadex(float(val))
-            if tof0 is not None:
-                tof0.give_sugammadex(float(val))
         elif kind == "rocuronium":
             if tof_pd.sugammadex.state.c1 > 0.0 or tof_pd.complex.state.c1 > 0.0:
                 last_sug_binding_t = cur_t
             dose = float(val)
             roc_pk.state.c1 += dose / roc_pk.v1
-            if roc0 is not None:
-                roc0.state.c1 += dose / roc0.v1
         elif kind == "neostigmine":
             dose = float(val) * 1000.0
             neo_pk.state.c1 += dose / neo_pk.v1
         elif kind == "obs":
             mac_now = tof_pd.nmj_mac_sevo
             pred_c, _ = _model_tof_count(tof_pd, mac_now, neo_pk.state.ce_nmj)
-            if tof0 is not None:
-                pred0_c, _ = _model_tof_count(tof0, 0.0, neo_pk.state.ce_nmj)
-            else:
-                pred0_c = pred_c
             n_roc_given = sum(1 for rs in roc_secs if rs <= cur_t + 1e-6)
             records.append(
                 {
@@ -482,7 +533,6 @@ def _eval_tof_case(payload: dict[str, Any]) -> dict[str, Any]:
                     "t_min": cur_t / 60.0,
                     "obs": round(val),
                     "pred": pred_c,
-                    "pred_nosevo": pred0_c,
                     "mac_sevo": mac_now,
                     "first_roc_mg_kg": first_roc_mg_kg,
                     "is_spont_single": (cur_t < first_rev_s) and (n_roc_given == 1),
@@ -578,12 +628,14 @@ def _run_tof_validation(
             parsed_tof[lid] = pts
 
     # Take a deterministic pool large enough to yield `max_cases` pure-rocuronium cases after exclusions.
-    pool_ids = tof_cases[: int(max_cases * 1.6)]
+    pool_ids = tof_cases[: int(max_cases * 2.0)]
     other_nmba = _other_nmba_log_ids(mover_dir, pool_ids)
     meds_map = load_meds_for_logs(pool_ids, mover_dir=mover_dir, cache_dir=cache_dir)
-    gas_map = load_flowsheet_subset("Gas", pool_ids, ["SEV ET"], mover_dir=mover_dir)
+    gas_map = load_flowsheet_subset("Gas", pool_ids, ["SEV ET", "DES ET", "ISO ET"], mover_dir=mover_dir)
 
     jobs: list[dict[str, Any]] = []
+    n_excluded_redose_trigger = 0
+    n_excluded_other_volatile = 0
     for lid in pool_ids:
         if len(jobs) >= max_cases:
             break
@@ -616,23 +668,43 @@ def _run_tof_validation(
                 nmb_events.append((sec, d, float(m["val"])))
                 neo_secs.append(sec)
 
+        roc_secs = sorted(sec_from(m["ts"], t0) for m in roc_ev)
+        redose_secs = roc_secs[1:]
         obs_pts = []
+        case_redose_excluded = 0
         for ts, cnt in parsed_tof[lid]:
             sec = sec_from(ts, t0)
             if 0.0 <= sec <= 8.0 * 3600.0:
+                # Exclude TOF observations within [0, 60 s] after a subsequent rocuronium redose
+                # (retrospective charting artifact where a pre-redose TOF check triggered the bolus).
+                if any(0.0 <= sec - rs <= 60.0 for rs in redose_secs):
+                    case_redose_excluded += 1
+                    continue
                 obs_pts.append((sec, cnt))
         if len(obs_pts) < 3:
             continue
 
         g_pts = []
-        for ts, _, v in gas_map.get(lid, []):
+        has_other_volatile = False
+        for ts, nm, v in gas_map.get(lid, []):
             try:
                 fv = float(v)
             except ValueError:
                 continue
-            if 0.0 <= fv <= 8.0:
+            if not math.isfinite(fv):
+                continue
+            if nm == "DES ET" and fv >= 0.5:
+                has_other_volatile = True
+                break
+            if nm == "ISO ET" and fv >= 0.2:
+                has_other_volatile = True
+                break
+            if nm == "SEV ET" and 0.0 <= fv <= 8.0:
                 g_pts.append((sec_from(ts, t0), fv))
-        roc_secs = sorted(sec_from(m["ts"], t0) for m in roc_ev)
+        if has_other_volatile:
+            n_excluded_other_volatile += 1
+            continue
+        n_excluded_redose_trigger += case_redose_excluded
         first_roc_mg = min(roc_ev, key=lambda x: x["ts"])["val"]
         jobs.append(
             {
@@ -657,13 +729,11 @@ def _run_tof_validation(
 
     spont_windows = [(0, 15), (15, 30), (30, 45), (45, 60), (60, 90), (90, 120)]
     spont_summary: dict[str, Any] = {}
-    spont_nosevo_summary: dict[str, Any] = {}
     for lo, hi in spont_windows:
         sub = [rec for rec in spont_recs if lo <= rec["t_min"] < hi]
         if sub:
             lbl = f"{lo}-{hi} min"
             spont_summary[lbl] = _summarize_tof_bucket(sub, pred_key="pred")
-            spont_nosevo_summary[lbl] = _summarize_tof_bucket(sub, pred_key="pred_nosevo")
 
     rev_windows = [(-15.0, -0.01, "-15 to 0 min (pre-reversal)"), (0.01, 5.0, "0 to +5 min"), (5.0, 15.0, "+5 to +15 min"), (15.0, 30.0, "+15 to +30 min")]
     sug_summary: dict[str, Any] = {}
@@ -680,13 +750,13 @@ def _run_tof_validation(
         "n_unique_tof_eligible": len(tof_cases),
         "n_cases": len(case_results),
         "n_obs": len(all_recs),
+        "n_excluded_redose_trigger": n_excluded_redose_trigger,
+        "n_excluded_other_volatile": n_excluded_other_volatile,
         "n_sugammadex_cases": sum(1 for c in case_results if c["has_sug"]),
         "n_neostigmine_cases": sum(1 for c in case_results if c["has_neo"]),
         "median_first_roc_mg_kg": float(np.median([c["first_roc_mg_kg"] for c in case_results])) if case_results else float("nan"),
         "overall": _summarize_tof_bucket(all_recs, pred_key="pred"),
-        "overall_nosevo": _summarize_tof_bucket(all_recs, pred_key="pred_nosevo"),
         "spontaneous_single_bolus": spont_summary,
-        "spontaneous_single_bolus_nosevo": spont_nosevo_summary,
         "sugammadex_reversal": sug_summary,
         "neostigmine_reversal": neo_summary,
     }
@@ -782,16 +852,14 @@ def _render_md(pip_res: dict[str, Any], tof_res: dict[str, Any]) -> str:
         "",
         "### Spontaneous recovery after a single rocuronium bolus (before any reversal)",
         "",
-        "| Time post-bolus | Cases (obs) | Measured mean (TOF 0 / 4 %) | AnaSim + sevo (TOF 0 / 4 %) | AnaSim no-sevo sensitivity | Bias + sevo (95% CI) |",
-        "|---|---:|---|---|---|---|",
+        "| Time post-bolus | Cases (obs) | Measured mean (TOF 0 / 4 %) | Predicted mean (TOF 0 / 4 %) | Bias (95% CI) |",
+        "|---|---:|---|---|---|",
     ]
     for lbl, g in tof_res["spontaneous_single_bolus"].items():
-        g0 = tof_res["spontaneous_single_bolus_nosevo"][lbl]
         lines.append(
             f"| {lbl} | {g['n_cases']} ({g['n_obs']}) | "
             f"{g['obs_mean']:.2f} ({g['obs_tof0_pct']:.0f}% / {g['obs_tof4_pct']:.0f}%) | "
             f"{g['pred_mean']:.2f} ({g['pred_tof0_pct']:.0f}% / {g['pred_tof4_pct']:.0f}%) | "
-            f"{g0['pred_mean']:.2f} ({g0['pred_tof0_pct']:.0f}% / {g0['pred_tof4_pct']:.0f}%) | "
             f"{fmt_mean_ci(tuple(g['bias_ci']), 2)} |"
         )
     lines += ["", SOURCE]

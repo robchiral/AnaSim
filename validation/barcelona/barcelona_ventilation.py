@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import math
 import sys
+from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -148,6 +149,8 @@ def _align_uniform_pair(
 
     # Treat Philips disconnected rail sentinels (-10 cmH2O, -130 L/min) as invalid samples
     valid = np.isfinite(paw_grid) & np.isfinite(flw_grid) & (paw_grid > -9.5) & (flw_grid > -2.08)
+    paw_grid[~valid] = np.nan
+    flw_grid[~valid] = np.nan
     min_len = int(WINDOW_SEC * srate)
     segments: list[tuple[float, float, np.ndarray, np.ndarray, np.ndarray | None]] = []
 
@@ -1140,19 +1143,18 @@ def main() -> None:
 
     sessions_dir = args.cache / "sessions"
     cached_files = sorted(sessions_dir.glob("*.npz")) if sessions_dir.is_dir() else []
-    if args.download or len(cached_files) < 145:
-        if args.download:
-            user, pw = load_physionet_credentials()
-            client = PhysioNetClient(user, pw)
-            del user, pw
-            matched = discover_paired_ventilator_records(client, cache_dir=args.cache, workers=args.workers)
-            cached_files = stream_and_cache_ventilator_sessions(
-                client, matched, cache_dir=args.cache, workers=min(6, args.workers),
-            )
-        elif not cached_files:
-            raise FileNotFoundError(
-                f"No cached Barcelona sessions under {sessions_dir}. Run with --download first."
-            )
+    if args.download:
+        user, pw = load_physionet_credentials()
+        client = PhysioNetClient(user, pw)
+        del user, pw
+        matched = discover_paired_ventilator_records(client, cache_dir=args.cache, workers=args.workers)
+        cached_files = stream_and_cache_ventilator_sessions(
+            client, matched, cache_dir=args.cache, workers=min(6, args.workers),
+        )
+    elif not cached_files:
+        raise FileNotFoundError(
+            f"No cached Barcelona sessions under {sessions_dir}. Run with --download first."
+        )
 
     print(f"Screening {len(cached_files)} paired AWP_WAV + FLOW_WAV Barcelona SICU recordings...", flush=True)
     pool_ctx = ProcessPoolExecutor(max_workers=args.workers) if args.workers > 1 else nullcontext(None)
@@ -1174,7 +1176,7 @@ def main() -> None:
             sessions_with_passive += 1
             windows.extend(res["windows"])
         else:
-            top_reason = res["reasons"][0] if res["reasons"] else "no_window"
+            top_reason = Counter(res["reasons"]).most_common(1)[0][0] if res["reasons"] else "no_window"
             reason_counts[top_reason] = reason_counts.get(top_reason, 0) + 1
 
     vcv_wins = [w for w in windows if w.mode == "VCV"]

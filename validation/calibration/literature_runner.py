@@ -46,7 +46,7 @@ from validation.comparison.adapters import (  # noqa: E402
     PatientSpec,
     replay_hemo_anasim,
 )
-from validation.stats import sanitize_json, utc_date  # noqa: E402
+from validation.stats import utc_date, write_json_atomic  # noqa: E402
 from validation.vitaldb.vitaldb_replay import (  # noqa: E402
     INTUBATION_PROFILE,
     hemo_override_context,
@@ -71,16 +71,21 @@ def load_vitaldb_noise() -> dict[str, Any]:
     """Load frozen empirical VitalDB cuff and arterial SBP/MAP noise artifacts."""
     meta = json.loads(NOISE_JSON.read_text(encoding="utf-8"))
     npz = np.load(ART_NPZ)
-    return {
+    out: dict[str, Any] = {
         "cuff_within_sd": float(meta["cuff_vs_art_40s"]["combined"]["within_patient_sd_mmhg"]),
         "cuff_within_slope": float(meta["cuff_vs_art_40s"]["level_slope_60_110"]["within_patient_slope_per_mmhg"]),
-        "art_sbp_pre_bw60": np.asarray(npz["pre_sbp_res_bw60"], dtype=float),
         "art_sbp_pre_bw90": np.asarray(npz["pre_sbp_res_bw90"], dtype=float),
-        "art_sbp_pre_bw120": np.asarray(npz["pre_sbp_res_bw120"], dtype=float),
-        "art_sbp_maint_bw90": np.asarray(npz["maint_sbp_res_bw90"], dtype=float),
         "art_map_pre_bw90": np.asarray(npz["pre_map_res_bw90"], dtype=float),
         "art_map_1min_sd": float(meta["arterial_sbp_noise_pre_incision"]["bw_90s"]["map_1min_avg_sd_mmhg"]),
     }
+    for out_k, npz_k in (
+        ("art_sbp_pre_bw60", "pre_sbp_res_bw60"),
+        ("art_sbp_pre_bw120", "pre_sbp_res_bw120"),
+        ("art_sbp_maint_bw90", "maint_sbp_res_bw90"),
+    ):
+        if npz_k in npz:
+            out[out_k] = np.asarray(npz[npz_k], dtype=float)
+    return out
 
 
 def morley_nadir_operator(
@@ -330,11 +335,12 @@ def sjoen_2026_delivery(age: float, weight: float, height: float, propofol_mg_kg
     return _run(sw)
 
 
+@functools.lru_cache(maxsize=64)
 def _baseline_map_for_sbp(age: float, height_cm: float, weight_kg: float, sex: str, target_sbp: float, baseline_hr: float) -> float:
     """Solve initial baseline_map so AnaSim's awake state.sbp matches an SBP-only study's baseline."""
     guess = target_sbp * 0.72
     with hemo_override_context(None):
-        for _ in range(3):
+        for _ in range(4):
             spec = PatientSpec(age=age, height_cm=height_cm, weight_kg=weight_kg, sex=sex, baseline_map=guess, baseline_hr=baseline_hr)
             eng = SimulationEngine(spec.to_anasim_patient(), SimulationConfig(mode="awake", dt=1.0, rng_seed=1))
             eng.start()
@@ -381,8 +387,10 @@ class TivaArmSpec:
     preload_crystalloid_ml: float = 0.0
     preload_colloid_ml: float = 0.0
     preload_settle_s: float = 600.0
+    preload_after_baseline: bool = False
     maintenance_fluid_ml_hr: float = 0.0
     intub_s: float | None = None
+    intubation_profile: str = INTUBATION_PROFILE
     extra_boluses: tuple[tuple[float, str, float], ...] = ()
     baseline_slice: slice | None = None
     eval_slice: slice = slice(0, 1)
@@ -390,9 +398,10 @@ class TivaArmSpec:
     settle_vent_before_t0: bool = False
 
 
-@functools.lru_cache(maxsize=2)
+@functools.lru_cache(maxsize=4)
 def _build_tiva_arms_cached(
     sjoen_2023_schedule: str = "stepdown",
+    retain_colloid_preload: bool = False,
 ) -> tuple[TivaArmSpec, ...]:
     """Construct all 36 eligible primary TIVA arms (25 studies, total trial weight = 25.0)."""
     if sjoen_2023_schedule not in ("stepdown", "scaled"):
@@ -421,7 +430,6 @@ def _build_tiva_arms_cached(
         u_remi=u_r_bol,
         concomitant_opioids=True,
         vent_start_s=None,
-        preload_crystalloid_ml=400.0,  # ~50% fasting LR deficit
         eval_slice=slice(840, 1200),
     ))
 
@@ -497,14 +505,13 @@ def _build_tiva_arms_cached(
             peep=0.0,
             fgf_o2=6.0,
             fgf_air=0.0,
-            preload_crystalloid_ml=5.0 * wt,
-            preload_settle_s=900.0,
             extra_boluses=((float(bolus_s), "roc", 0.6 * wt),),
             eval_slice=slice(total_s - 10, total_s),
         ))
 
     # 8. Ebert 1992 (propofol 2.5 mg/kg + 200 mcg/kg/min, n=16, w=1.0)
-    spec_eb = PatientSpec(age=37.0, height_cm=176.0, weight_kg=81.0, sex="male", baseline_map=88.4, baseline_hr=61.5)
+    bmap_eb = _baseline_map_for_sbp(37.0, 176.0, 81.0, "male", 131.9, 61.5)
+    spec_eb = PatientSpec(age=37.0, height_cm=176.0, weight_kg=81.0, sex="male", baseline_map=bmap_eb, baseline_hr=61.5)
     u_p_eb = np.zeros(241, dtype=float)
     u_p_eb[:30] = 2.5 * 81.0 / 30.0
     u_p_eb[30:] = 0.200 * 81.0 / 60.0
@@ -531,13 +538,11 @@ def _build_tiva_arms_cached(
         peep=0.0,
         fgf_o2=6.0,
         fgf_air=0.0,
-        preload_crystalloid_ml=10.0 * 81.0,
-        preload_settle_s=600.0,
         extra_boluses=((30.0, "roc", 0.6 * 81.0),),
         eval_slice=slice(235, 241),
     ))
 
-    # 9. Carlier 1989 Group A (propofol 2.5 mg/kg over 45 s, 100% O2, 500 mL HES preload, n=10, w=1.0)
+    # 9. Carlier 1989 Group A (propofol 2.5 mg/kg over 45 s, 100% O2, baseline-matched euvolemic, n=10, w=1.0)
     spec_car = PatientSpec(age=46.2, height_cm=170.9, weight_kg=69.3, sex="male", baseline_map=99.0, baseline_hr=86.4)
     u_p_car = np.zeros(181, dtype=float)
     u_p_car[:45] = 2.5 * 69.3 / 45.0
@@ -564,8 +569,6 @@ def _build_tiva_arms_cached(
         peep=0.0,
         fgf_o2=6.0,
         fgf_air=0.0,
-        preload_colloid_ml=500.0,
-        preload_settle_s=900.0,
         extra_boluses=((45.0, "roc", 0.6 * 69.3),),
         eval_slice=slice(175, 181),
     ))
@@ -659,9 +662,11 @@ def _build_tiva_arms_cached(
         eval_slice=slice(60, 901),
     ))
 
-    # 13. Keyl 2000 (propofol 2.5 mg/kg + 100 mcg/kg/min, 500 mL crystalloid, ETT I:E 1:1, FiO2 0.40,
+    # 13. Keyl 2000 (propofol 2.5 mg/kg + 100 mcg/kg/min, awake control on pre-op afternoon before
+    # morning 500 mL crystalloid preload, ETT RR 15 I:E 1:1 FiO2 0.40 EtCO2 35 mmHg,
     # 3-min steady recording after 20 min [1200-1380 s], n=20, w=1.0; clorazepate 20-30 mg PO pre-op night)
-    spec_keyl = PatientSpec(age=37.0, height_cm=170.0, weight_kg=70.0, sex="male", baseline_map=87.7, baseline_hr=70.4)
+    bmap_keyl = _baseline_map_for_sbp(37.0, 170.0, 70.0, "male", 125.0, 70.4)
+    spec_keyl = PatientSpec(age=37.0, height_cm=170.0, weight_kg=70.0, sex="male", baseline_map=bmap_keyl, baseline_hr=70.4)
     u_p_keyl = np.zeros(1381, dtype=float)
     u_p_keyl[:30] = 2.5 * 70.0 / 30.0
     u_p_keyl[30:] = 0.100 * 70.0 / 60.0
@@ -687,16 +692,20 @@ def _build_tiva_arms_cached(
         airway_mode="ETT",
         peep=0.0,
         vent_rr=15,
+        vent_vt_l=0.43,
         vent_ie="1:1",
         fgf_o2=0.48,
         fgf_air=1.52,
         preload_crystalloid_ml=500.0,
         preload_settle_s=600.0,
+        preload_after_baseline=True,
         extra_boluses=((30.0, "roc", 0.6 * 70.0),),
         eval_slice=slice(1200, 1380),
     ))
 
-    # 14. Sitsen 2021 (Marsh TCI 1->6 mcg/mL, 500 mL HES preload, spontaneous O2 mask per Sitsen 2016, n=7, w=1.0)
+    # 14. Sitsen 2021 (Marsh TCI 1->6 mcg/mL, spontaneous O2 mask per Sitsen 2016, n=7, w=1.0;
+    # primary replay uses baseline-matched euvolemic init; retain_colloid_preload=True runs 500 mL
+    # colloid sensitivity approximated via give_albumin())
     spec_sit = PatientSpec(age=44.9, height_cm=177.6, weight_kg=77.9, sex="male", baseline_map=100.0, baseline_hr=70.0)
     u_p_sit = marsh_plasma_tci_rates(77.9, [(0, 1.0), (360, 2.5), (720, 4.0), (1080, 6.0), (1440, 0.0)], 2100)
     arms.append(TivaArmSpec(
@@ -718,7 +727,7 @@ def _build_tiva_arms_cached(
         u_remi=np.zeros(2100),
         concomitant_opioids=False,
         vent_start_s=None,
-        preload_colloid_ml=500.0,
+        preload_colloid_ml=500.0 if retain_colloid_preload else 0.0,
         # Sitsen 2016 p. 1342: 500 mL Voluven given 15 min before epidural + 30 min wait before propofol t=0.
         preload_settle_s=2700.0,
         eval_slice=slice(0, 2100),
@@ -800,12 +809,12 @@ def _build_tiva_arms_cached(
         ))
 
     # 19-20. Sjøen 2023 (Low & High propofol, n=34, 31, w=0.5 x 2)
-    # Calibrate awake t=0 to Table 2 start SAP (146 / 139) so 95-145 s pre-bolus baseline matches base SAP (136 / 128).
+    # Calibrate awake t=0 to Table 2 start SAP (146 / 139) and start HR (77 / 72).
     # Default schedule uses inferred 1->8->5 ng/mL remifentanil stepdown at LOC (matches both sedation and total Table 1
-    # doses); pass sjoen_2023_schedule="scaled" for the legacy flat 0.69x alternative-schedule sensitivity check.
+    # doses); pass sjoen_2023_schedule="scaled" for the historical flat 0.69x alternative-schedule sensitivity check.
     sjoen23_meta = (
-        (SJOEN_2023_ARMS[0], "sjoen_2023_low", "Sjøen 2023 low-dose (propofol 1.4 mg/kg + remi, age 35)", 34, 146.0, 71.0, -31.0, 1.13),
-        (SJOEN_2023_ARMS[1], "sjoen_2023_high", "Sjøen 2023 high-dose (propofol 2.7 mg/kg + remi, age 36)", 31, 139.0, 64.0, -36.0, 1.31),
+        (SJOEN_2023_ARMS[0], "sjoen_2023_low", "Sjøen 2023 low-dose (propofol 1.4 mg/kg + remi, age 35)", 34, 146.0, 77.0, -31.0, 1.13),
+        (SJOEN_2023_ARMS[1], "sjoen_2023_high", "Sjøen 2023 high-dose (propofol 2.7 mg/kg + remi, age 36)", 31, 139.0, 72.0, -36.0, 1.31),
     )
     delivery_fn = sjoen_2023_stepdown_delivery if sjoen_2023_schedule == "stepdown" else sjoen_delivery
     for arm, aid, aname, n_arm, sbp0, hr0, obs_pct, se_pct in sjoen23_meta:
@@ -843,11 +852,11 @@ def _build_tiva_arms_cached(
             eval_slice=slice(150, 450),
         ))
 
-    # 21-23. Sjøen 2024 (Low, Med, High remifentanil, n=31, 33, 30, w=1/3 x 3; Table 2 start SAP 138 / 144 / 138)
+    # 21-23. Sjøen 2024 (Low, Med, High remifentanil, n=31, 33, 30, w=1/3 x 3; Table 2 start SAP 138/144/138, start HR 75/71/71)
     sjoen24_meta = (
-        (SJOEN_ARMS[0], "sjoen_2024_low", "Sjøen 2024 low-remi (propofol 1.8 mg/kg + remi Ce 2, age 36)", 31, 138.0, 68.0, -30.0, 1.19),
-        (SJOEN_ARMS[1], "sjoen_2024_med", "Sjøen 2024 med-remi (propofol 1.8 mg/kg + remi Ce 4, age 36)", 33, 144.0, 66.0, -32.0, 1.17),
-        (SJOEN_ARMS[2], "sjoen_2024_high", "Sjøen 2024 high-remi (propofol 1.8 mg/kg + remi Ce 8, age 35)", 30, 138.0, 64.0, -32.0, 1.17),
+        (SJOEN_ARMS[0], "sjoen_2024_low", "Sjøen 2024 low-remi (propofol 1.8 mg/kg + remi Ce 2, age 36)", 31, 138.0, 75.0, -30.0, 1.19),
+        (SJOEN_ARMS[1], "sjoen_2024_med", "Sjøen 2024 med-remi (propofol 1.8 mg/kg + remi Ce 4, age 36)", 33, 144.0, 71.0, -32.0, 1.17),
+        (SJOEN_ARMS[2], "sjoen_2024_high", "Sjøen 2024 high-remi (propofol 1.8 mg/kg + remi Ce 8, age 35)", 30, 138.0, 71.0, -32.0, 1.17),
     )
     for arm, aid, aname, n_arm, sbp0, hr0, obs_pct, se_pct in sjoen24_meta:
         sw = float(
@@ -884,10 +893,10 @@ def _build_tiva_arms_cached(
             eval_slice=slice(150, 450),
         ))
 
-    # 24. Sjøen 2026 placebo (n=32, w=1.0, Table 2 start SAP 141, prop 6->2 and remi 8->5 at LOC, 0-285 s window)
+    # 24. Sjøen 2026 placebo (n=32, w=1.0, Table 2 start SAP 141, start HR 75, prop 6->2 and remi 8->5 at LOC, 0-285 s window)
     rates26 = sjoen_2026_delivery(41.0, 71.0, 167.0, propofol_mg_kg=1.79)
-    bmap26 = _baseline_map_for_sbp(41.0, 167.0, 71.0, "female", 141.0, 67.0)
-    spec_s26 = PatientSpec(age=41.0, height_cm=167.0, weight_kg=71.0, sex="female", baseline_map=bmap26, baseline_hr=67.0)
+    bmap26 = _baseline_map_for_sbp(41.0, 167.0, 71.0, "female", 141.0, 75.0)
+    spec_s26 = PatientSpec(age=41.0, height_cm=167.0, weight_kg=71.0, sex="female", baseline_map=bmap26, baseline_hr=75.0)
     arms.append(TivaArmSpec(
         arm_id="sjoen_2026_placebo",
         name="Sjøen 2026 placebo (propofol 1.8 mg/kg + remi 8->5, age 41)",
@@ -942,9 +951,11 @@ def _build_tiva_arms_cached(
         # FiO2 0.40 in air (0.48 O2 + 1.52 air = 40.0% O2)
         fgf_o2=0.48,
         fgf_air=1.52,
-        preload_colloid_ml=500.0,
+        # Baseline-matched primary replay; retain_colloid_preload=True runs 500 mL HES sensitivity via give_albumin().
+        preload_colloid_ml=500.0 if retain_colloid_preload else 0.0,
         preload_settle_s=600.0,
         intub_s=105.0,
+        intubation_profile="stim_intubation_pulse",
         extra_boluses=((60.0, "roc", 0.6 * 81.0),),
         eval_slice=slice(570, 600),
     ))
@@ -1074,8 +1085,8 @@ def _build_tiva_arms_cached(
         eval_slice=slice(2095, 2101),
     ))
 
-    # 30-31. Larsen 1994 Group J (<65 yr, 48 yr) & Group A (>=65 yr, 72 yr): 500 mL crystalloid preload,
-    # propofol 2 mg/kg bolus + 12 mg/kg/h x 10 min, controlled mask normoventilation 100% O2, radial A-line (w=0.5 x 2)
+    # 30-31. Larsen 1994 Group J (<65 yr, 48 yr) & Group A (>=65 yr, 72 yr): baseline-matched (pre-baseline 500 mL LR
+    # completed before Stage I awake reference), propofol 2 mg/kg bolus + 12 mg/kg/h x 10 min, controlled mask normoventilation 100% O2, radial A-line (w=0.5 x 2)
     larsen_meta = (
         ("young", "Group J (age 48)", 48.0, 172.0, 76.0, "male", 102.0, 66.0, 82.0, 12.0),
         ("elderly", "Group A (age 72)", 72.0, 163.0, 66.0, "female", 117.0, 77.0, 91.0, 14.0),
@@ -1109,8 +1120,6 @@ def _build_tiva_arms_cached(
             peep=0.0,
             fgf_o2=6.0,
             fgf_air=0.0,
-            preload_crystalloid_ml=500.0,
-            preload_settle_s=1800.0,
             maintenance_fluid_ml_hr=0.0,
             eval_slice=slice(585, 601),
         ))
@@ -1175,11 +1184,13 @@ def _build_tiva_arms_cached(
         vent_start_s=90.0,
         airway_mode="ETT",
         peep=0.0,
-        vent_rr=12,
-        vent_vt_l=0.010 * 57.0,
+        # Inada 1999 p. 2 targets EtCO2 4.0-4.6 kPa (30.0-34.5 mmHg); RR 10, VT 0.46 L holds ~34.1 mmHg.
+        vent_rr=10,
+        vent_vt_l=0.46,
         fgf_o2=1.0,
         fgf_air=3.0,
         intub_s=120.0,
+        intubation_profile="stim_intubation_pulse",
         extra_boluses=((60.0, "roc", 0.6 * 57.0),),
         maintenance_fluid_ml_hr=5.0 * 57.0,
         eval_slice=slice(1740, 1801),
@@ -1251,8 +1262,14 @@ def _build_tiva_arms_cached(
         u_prop=u_p_sny,
         u_remi=np.zeros(301),
         concomitant_opioids=False,
-        vent_start_s=None,
+        # Sneyd 1992 p. 1: 100% O2 via face mask; apnea >30 s treated by gentle manual inflation.
+        vent_start_s=float(ind_s_sny + 30),
         airway_mode="Mask",
+        peep=0.0,
+        vent_rr=10,
+        vent_vt_l=0.45,
+        fgf_o2=6.0,
+        fgf_air=0.0,
         initial_fgf_o2=6.0,
         initial_fgf_air=0.0,
         maintenance_fluid_ml_hr=0.0,
@@ -1268,9 +1285,15 @@ def _build_tiva_arms_cached(
 def build_tiva_arms(
     *,
     sjoen_2023_schedule: str = "stepdown",
+    retain_colloid_preload: bool = False,
 ) -> list[TivaArmSpec]:
     """Return cached list of all 36 eligible primary TIVA arms (25 studies)."""
-    return list(_build_tiva_arms_cached(sjoen_2023_schedule=sjoen_2023_schedule))
+    return list(
+        _build_tiva_arms_cached(
+            sjoen_2023_schedule=sjoen_2023_schedule,
+            retain_colloid_preload=retain_colloid_preload,
+        )
+    )
 
 
 def score_tiva_trace(
@@ -1556,8 +1579,10 @@ def _replay_tiva_anasim_arm(
         preload_crystalloid_ml=arm.preload_crystalloid_ml,
         preload_colloid_ml=arm.preload_colloid_ml,
         preload_settle_s=arm.preload_settle_s,
+        preload_after_baseline=arm.preload_after_baseline,
         maintenance_fluid_ml_hr=arm.maintenance_fluid_ml_hr,
         intub_s=arm.intub_s,
+        intubation_profile=arm.intubation_profile,
         extra_boluses=list(arm.extra_boluses) if arm.extra_boluses else None,
         concomitant_opioids=arm.concomitant_opioids,
     )
@@ -1663,7 +1688,7 @@ def _run_sevo_engine_protocol(
                 eng.infusion_rates["propofol"] = 0.0
 
             if intub_s is not None and not intub_fired and now >= intub_s:
-                eng.start_disturbance(INTUBATION_PROFILE)
+                eng.start_disturbance("stim_intubation_pulse")
                 intub_fired = True
 
             # PI vaporizer controller driving state.et_sevo cleanly to target_et (0-8% dial range)
@@ -1747,7 +1772,6 @@ def _run_sevo_study_task(task: tuple[str, dict[str, Any] | None, float]) -> list
             peep=0.0,
             fgf_o2=6.0,
             fgf_air=0.0,
-            preload_crystalloid_ml=5.0 * 75.0,
             maintenance_fluid_ml_hr=75.0,
             propofol_bolus_mg=2.0 * 75.0,
             intub_s=720,
@@ -2086,10 +2110,11 @@ def _score_tiva_row(
     if arm.operator == "sjoen_art":
         chan = "sbp" if "sbp" in res else "map"
         for bw_key in ("art_sbp_pre_bw60", "art_sbp_pre_bw120", "art_sbp_maint_bw90"):
-            op_bw = sjoen_nadir_operator(
-                res[chan], arm.baseline_slice or slice(95, 145), arm.eval_slice, art_residuals=noise[bw_key],
-            )
-            row[f"pct_{bw_key}"] = op_bw["pct"]
+            if bw_key in noise:
+                op_bw = sjoen_nadir_operator(
+                    res[chan], arm.baseline_slice or slice(95, 145), arm.eval_slice, art_residuals=noise[bw_key],
+                )
+                row[f"pct_{bw_key}"] = op_bw["pct"]
     if arm.operator == "sitsen_1min":
         op_n = sitsen_1min_nadir_operator(res["map"], scored["ref_mmhg"], art_1min_sd=noise["art_map_1min_sd"])
         row["sitsen_noisy_pct"] = op_n["pct"]
@@ -2114,6 +2139,7 @@ def evaluate_anasim_literature(
     include_tiva: bool = True,
     include_sevo: bool = True,
     sjoen_2023_schedule: str = "stepdown",
+    retain_colloid_preload: bool = False,
     malan_preload_ml: float = 0.0,
     executor: ProcessPoolExecutor | None = None,
 ) -> dict[str, Any]:
@@ -2125,7 +2151,10 @@ def evaluate_anasim_literature(
     work_items: list[tuple[float, tuple[str, Any, dict[str, Any] | None, float]]] = []
     tiva_order: list[str] = []
     if include_tiva:
-        arms = build_tiva_arms(sjoen_2023_schedule=sjoen_2023_schedule)
+        arms = build_tiva_arms(
+            sjoen_2023_schedule=sjoen_2023_schedule,
+            retain_colloid_preload=retain_colloid_preload,
+        )
         tiva_order = [a.arm_id for a in arms]
         for arm in arms:
             work_items.append((float(len(arm.u_prop)), ("tiva", arm, hemo_overrides, malan_preload_ml)))
@@ -2232,6 +2261,7 @@ def main() -> None:
         help="Sjøen 2023 remifentanil schedule ('stepdown' inferred 1->8->5 at LOC, or legacy 'scaled' 0.69x).",
     )
     parser.add_argument("--workers", type=int, default=min(12, os.cpu_count() or 8))
+    parser.add_argument("--retain-colloid-preload", action="store_true", help="Sensitivity: retain 500 mL HES preload (via give_albumin) in Poterman 2017 and Sitsen 2021.")
     parser.add_argument("--malan-preload", type=float, default=0.0, help="Optional LR preload (mL) for Malan 1995.")
     parser.add_argument("--out", type=Path, default=None, help="Optional JSON output path.")
     args = parser.parse_args()
@@ -2242,6 +2272,7 @@ def main() -> None:
         workers=args.workers,
         include_sevo=True,
         sjoen_2023_schedule=args.sjoen_2023_schedule,
+        retain_colloid_preload=args.retain_colloid_preload,
         malan_preload_ml=args.malan_preload,
     )
     print(format_literature_table(cal, "AnaSim (calibrated default)"))
@@ -2253,14 +2284,14 @@ def main() -> None:
             workers=args.workers,
             include_sevo=True,
             sjoen_2023_schedule=args.sjoen_2023_schedule,
+            retain_colloid_preload=args.retain_colloid_preload,
             malan_preload_ml=args.malan_preload,
         )
         print("\n" + format_literature_table(ref, "AnaSim (Su 2023 reference)"))
         payload["reference"] = ref
 
     if args.out is not None:
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(json.dumps(sanitize_json(payload), indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        write_json_atomic(args.out, payload)
 
 
 if __name__ == "__main__":

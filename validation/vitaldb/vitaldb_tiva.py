@@ -3,15 +3,16 @@
 Covers all eligible unique-subject oral single-lumen general anesthetics inside
 AnaSim's supported domain (ASA 1-3, normotensive and hypertensive, all surgical
 departments without vasoactive infusions or transfusion), passing recorded preop
-hemoglobin and creatinine clearance into ``Patient``. Reports both full-cohort
-and legacy-core breakdowns, plus optional k-fold cross-validated override sweeps.
-Only deidentified case summaries are saved in Git.
+hemoglobin, creatinine clearance, and type 2 diabetes status into ``Patient``.
+Reports both full-cohort and legacy-core breakdowns, plus optional k-fold
+cross-validated override sweeps. Only deidentified case summaries are saved in Git.
 """
 
 from __future__ import annotations
 
 import functools
 import json
+import math
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -38,12 +39,14 @@ from validation.vitaldb.vitaldb_replay import (  # noqa: E402
     BOOTSTRAP,
     CUFF_WINDOW_S,
     INTUBATION_PROFILE,
+    check_induction_volume_integrity,
     course_table,
     cv_grid_lines,
     cv_stability_lines,
     delivery,
     estimate,
     format_vent_note,
+    gas_clean_end,
     hemo_period_line,
     hemo_subgroup_rows,
     hemo_summary_table_lines,
@@ -53,14 +56,16 @@ from validation.vitaldb.vitaldb_replay import (  # noqa: E402
     is_tiva_anesthetic,
     maint_open_supine_only,
     mean_ci,
-    pre_induction,
+    pre_anesthetic_baseline,
     procedure,
     readings,
+    remifentanil_onset,
     report_footer,
     report_header,
     run_hemo_cli,
     run_hemodynamic_replay,
     score_cuff_summary,
+    series_gap_free_end,
     surgery_subgroup_table_lines,
     treated,
     window_medians,
@@ -78,9 +83,36 @@ def eligible(case: dict[str, str], tracks: dict[str, str]) -> bool:
     return is_base_hemo_case(case, tracks) and is_tiva_anesthetic(case, tracks, require_tracks=False)
 
 
-def peak(series: np.ndarray, samples: int = 15) -> float:
-    """Highest rolling median over ``samples`` consecutive values (30 s of 2-s HR)."""
-    return float(np.median(np.lib.stride_tricks.sliding_window_view(series, samples), axis=1).max())
+def peak_window_mask(times: np.ndarray, samples: int = 15, max_span_s: float = 30.0) -> np.ndarray:
+    """Boolean mask for ``samples``-point windows spanning at most ``max_span_s`` seconds."""
+    t_arr = np.asarray(times, dtype=float)
+    if len(t_arr) < samples:
+        return np.zeros(0, dtype=bool)
+    return (t_arr[samples - 1 :] - t_arr[: len(t_arr) - samples + 1]) <= float(max_span_s)
+
+
+def peak(
+    series: np.ndarray,
+    samples: int = 15,
+    *,
+    times: np.ndarray | None = None,
+    max_span_s: float = 30.0,
+) -> float:
+    """Highest rolling median over ``samples`` consecutive values (30 s of 2-s HR).
+
+    When ``times`` is provided, only windows whose first and last timestamps span at most
+    ``max_span_s`` seconds are eligible so recording gaps cannot be bridged.
+    """
+    arr = np.asarray(series, dtype=float)
+    if len(arr) < samples:
+        return float("nan")
+    medians = np.median(np.lib.stride_tricks.sliding_window_view(arr, samples), axis=1)
+    if times is not None:
+        valid = peak_window_mask(times, samples=samples, max_span_s=max_span_s)
+        if len(valid) != len(medians) or not np.any(valid):
+            return float("nan")
+        return float(medians[valid].max())
+    return float(medians.max())
 
 
 def prepare_tiva_case(
@@ -89,41 +121,82 @@ def prepare_tiva_case(
     *,
     dt: float = 1.0,
     induction_only: bool = False,
+    maint_open_supine: bool | None = None,
     track_loader: Callable[[str], tuple[np.ndarray, np.ndarray]] = numeric_track,
 ) -> dict[str, Any]:
-    """Validate and prepare TIVA delivery, cuff readings, baseline, and drug rate arrays."""
-    rate, volume, remi, remi_name, start, end, onset, stop = delivery(tracks, track_loader=track_loader)
+    """Validate and prepare TIVA delivery, cuff readings, pre-anesthetic baseline, and drug rate arrays.
+
+    Induction eligibility is validated strictly on ``[replay_start, incision]`` (including local
+    first-5-min rate-volume reconciliation and ramp-down screening), while maintenance eligibility
+    is assessed separately on ``[incision, maint_end]`` so late pump artifacts or gaps never
+    discard an otherwise clean induction.
+    """
     opstart, opend = float(case["opstart"]), float(case["opend"])
+    raw_volume = track_loader(tracks["Orchestra/PPF20_VOL"])
+    rate, volume, remi, remi_name, start, end, onset, stop = delivery(
+        tracks, horizon_end=opstart, track_loader=track_loader,
+    )
     incision = min(opstart, stop, end)
     if incision - onset < 300:
         raise Excluded("less than five minutes from induction to incision")
+    check_induction_volume_integrity(rate, raw_volume, volume, start, onset, incision)
+
+    remi_t0 = remifentanil_onset(remi, onset)
+    replay_start = max(start, min(onset - 60.0, remi_t0 - 5.0))
+    ind_grid = time_grid(replay_start, incision, dt)
+    propofol_mg_ind = delivered_volume(rate, ind_grid) * 20.0
+    measured_ind = float(np.interp(ind_grid[-1], *volume) - np.interp(ind_grid[0], *volume))
+    if abs(propofol_mg_ind[-1] - propofol_mg_ind[0] - 20.0 * measured_ind) > 20.0 * max(0.5, 0.05 * measured_ind):
+        raise Excluded("infusion rate and volume disagree by more than five percent or 0.5 mL")
+
     times, cuff_map, cuff_sbp, cuff_hr = readings(tracks, onset, incision, track_loader=track_loader)
     if not len(times):
         raise Excluded("no cuff reading between induction and incision")
-    baseline_map, baseline_hr = pre_induction(tracks, onset, track_loader=track_loader)
+    baseline_map, baseline_hr, baseline_timing, pre_baseline_remi_ug = pre_anesthetic_baseline(
+        tracks, onset, remi, remi_name, track_loader=track_loader,
+    )
     patient = patient_from_case(case, baseline_map=baseline_map, baseline_hr=baseline_hr)
-    maintenance = (opstart + 900.0, min(opend, stop, end))
-    has_maintenance = incision == opstart and maintenance[1] - maintenance[0] >= 600
-    full_end = maintenance[1] if has_maintenance else incision
-    check_grid = time_grid(max(start, onset - 60.0), full_end, dt)
-    propofol_mg_full = delivered_volume(rate, check_grid) * 20.0
-    measured = np.interp(check_grid[-1], *volume) - np.interp(check_grid[0], *volume)
-    if abs(propofol_mg_full[-1] - propofol_mg_full[0] - 20.0 * measured) > 20.0 * max(0.5, 0.05 * measured):
-        raise Excluded("infusion rate and volume disagree by more than five percent or 0.5 mL")
-    if has_maintenance and maint_open_supine_only():
-        if treated(case) or procedure(case) != "Open, supine":
-            has_maintenance = False
-    if (induction_only or not has_maintenance) and full_end > incision:
-        has_maintenance = False
-        grid = time_grid(max(start, onset - 60.0), incision, dt)
-        propofol_mg = delivered_volume(rate, grid) * 20.0
-    else:
-        grid = check_grid
+
+    # Assess maintenance separately so a late gap, gas spike, or volume drift only disables maintenance.
+    has_maintenance = False
+    maint_end = incision
+    maintenance = (opstart + 900.0, incision)
+    open_supine_only = maint_open_supine_only() if maint_open_supine is None else bool(maint_open_supine)
+    want_maint = (
+        not induction_only
+        and incision == opstart
+        and not treated(case)
+        and (not open_supine_only or procedure(case) == "Open, supine")
+    )
+    if want_maint:
+        gases = {name: track_loader(tracks[name]) for name in ("Primus/MAC", "Primus/FIN2O")}
+        valid_maint_end = min(
+            opend,
+            stop,
+            series_gap_free_end((rate, volume, remi), replay_start, end, 30.0),
+            gas_clean_end(gases, replay_start, end),
+        )
+        if valid_maint_end - (opstart + 900.0) >= 600.0:
+            full_grid = time_grid(replay_start, valid_maint_end, dt)
+            propofol_mg_full = delivered_volume(rate, full_grid) * 20.0
+            measured_full = float(np.interp(full_grid[-1], *volume) - np.interp(full_grid[0], *volume))
+            if abs(propofol_mg_full[-1] - propofol_mg_full[0] - 20.0 * measured_full) <= 20.0 * max(0.5, 0.05 * measured_full):
+                has_maintenance = True
+                maint_end = valid_maint_end
+                maintenance = (opstart + 900.0, valid_maint_end)
+
+    full_end = maint_end if has_maintenance else incision
+    if has_maintenance:
+        grid = full_grid
         propofol_mg = propofol_mg_full
+    else:
+        grid = ind_grid
+        propofol_mg = propofol_mg_ind
     remi_ug = delivered_volume(remi, grid) * REMI_UG_PER_ML[remi_name]
     step_dt = np.diff(grid)
     return {
         "onset": onset,
+        "remi_onset": remi_t0,
         "opstart": opstart,
         "opend": opend,
         "incision": incision,
@@ -134,6 +207,8 @@ def prepare_tiva_case(
         "cuff_hr": cuff_hr,
         "baseline_map": baseline_map,
         "baseline_hr": baseline_hr,
+        "baseline_timing": baseline_timing,
+        "pre_baseline_remi_ug": pre_baseline_remi_ug,
         "patient": patient,
         "maintenance": maintenance,
         "has_maintenance": has_maintenance,
@@ -203,16 +278,22 @@ def evaluate(
             "ett_source": vent_prof["ett_source"],
             "vent_tracks_used": vent_prof["vent_tracks_used"],
             "initial_peep": float(vent_prof["initial_peep"]),
+            "baseline_timing": prep["baseline_timing"],
+            "pre_baseline_remi_ug": round(float(prep["pre_baseline_remi_ug"]), 2),
         },
     )
     hr_time, hr_value = load(tracks["Solar8000/HR"])
     window = (hr_time >= onset + 180.0) & (hr_time < min(onset + 600.0, incision)) & (hr_value >= 40) & (hr_value <= 160)
     if window.sum() >= 30:
-        model_hr = np.interp(hr_time[window], grid, predicted[:, 1])
-        summary["hr"] = dict(
-            median_error=float(np.median(model_hr - hr_value[window])),
-            peak_error=peak(model_hr) - peak(hr_value[window]),
-        )
+        t_win = hr_time[window]
+        obs_hr = hr_value[window]
+        model_hr = np.interp(t_win, grid, predicted[:, 1])
+        hr_summary: dict[str, Any] = dict(median_error=float(np.median(model_hr - obs_hr)))
+        mod_pk = peak(model_hr, times=t_win, max_span_s=30.0)
+        obs_pk = peak(obs_hr, times=t_win, max_span_s=30.0)
+        if math.isfinite(mod_pk) and math.isfinite(obs_pk):
+            hr_summary["peak_error"] = mod_pk - obs_pk
+        summary["hr"] = hr_summary
     pre_intub_end = min(float(vent_prof["intub_s"]), incision)
     pre_win = (hr_time >= onset + 60.0) & (hr_time < pre_intub_end) & (hr_value >= 40) & (hr_value <= 160)
     if pre_win.sum() >= 12:
@@ -252,11 +333,12 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
         lines += course_table([r for r in rows if r["age"] >= 70], ", patients aged 70 and over", rng=rng)
     hr = [r["hr"] for r in untreated if "hr" in r]
     if hr:
+        hr_peaks = [h["peak_error"] for h in hr if h.get("peak_error") is not None]
+        peak_txt = f"; highest 30-s median {mean_ci(hr_peaks, rng)}" if hr_peaks else ""
         lines += [
             "",
             f"ECG HR error 3-10 minutes after propofol, without vasoactive drugs: per-patient median "
-            f"{mean_ci([h['median_error'] for h in hr], rng)}; highest 30-s median "
-            f"{mean_ci([h['peak_error'] for h in hr], rng)} bpm.",
+            f"{mean_ci([h['median_error'] for h in hr], rng)}{peak_txt} bpm.",
         ]
     paired = [r for r in untreated if r.get("maintenance") and r.get("before_incision")]
     if paired:

@@ -18,9 +18,10 @@ from __future__ import annotations
 
 import argparse
 import functools
-import json
+import math
 import sys
 from collections import Counter
+from collections.abc import Iterable
 from concurrent.futures import ProcessPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
@@ -32,6 +33,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from validation.calibration.target_suite import cohort_caseids_sha256  # noqa: E402
 from validation.comparison.adapters import (  # noqa: E402
     RESULTS_DIR,
     SU_2023_HEMO_OVERRIDES,
@@ -42,6 +44,7 @@ from validation.comparison.adapters import (  # noqa: E402
     replay_hemo_ares,
     replay_hemo_pas,
 )
+from validation.stats import write_json_atomic  # noqa: E402
 from validation.vitaldb.vitaldb_data import (  # noqa: E402
     CACHE,
     DEFAULT_WORKERS,
@@ -132,11 +135,15 @@ def _score_model(
     hr_time, hr_value = load(tracks["Solar8000/HR"])
     win = (hr_time >= onset + 180.0) & (hr_time < min(onset + 600.0, incision)) & (hr_value >= 40) & (hr_value <= 160)
     if win.sum() >= 30:
-        model_hr = np.interp(hr_time[win], grid, hr_arr)
-        summary["hr"] = dict(
-            median_error=float(np.median(model_hr - hr_value[win])),
-            peak_error=peak(model_hr) - peak(hr_value[win]),
-        )
+        t_win = hr_time[win]
+        obs_hr = hr_value[win]
+        model_hr = np.interp(t_win, grid, hr_arr)
+        hr_summary: dict[str, Any] = dict(median_error=float(np.median(model_hr - obs_hr)))
+        mod_pk = peak(model_hr, times=t_win, max_span_s=30.0)
+        obs_pk = peak(obs_hr, times=t_win, max_span_s=30.0)
+        if math.isfinite(mod_pk) and math.isfinite(obs_pk):
+            hr_summary["peak_error"] = mod_pk - obs_pk
+        summary["hr"] = hr_summary
     if has_maintenance:
         summary["before_incision"] = window_medians(tracks, grid, pred_2d, onset + 600.0, incision, track_loader=load)
         summary["maintenance"] = window_medians(tracks, grid, pred_2d, *maintenance, track_loader=load)
@@ -158,7 +165,9 @@ def _evaluate_case(args: tuple[tuple[dict[str, Any], dict[str, str]], bool]) -> 
     )
     load = functools.cache(numeric_track)
     try:
-        prep = prepare_tiva_case(case, tracks, dt=1.0, induction_only=False, track_loader=load)
+        prep = prepare_tiva_case(
+            case, tracks, dt=1.0, induction_only=False, maint_open_supine=True, track_loader=load,
+        )
         onset = prep["onset"]
         opstart, opend = prep["opstart"], prep["opend"]
         incision, full_end = prep["incision"], prep["full_end"]
@@ -179,8 +188,11 @@ def _evaluate_case(args: tuple[tuple[dict[str, Any], dict[str, str]], bool]) -> 
         vent_rel = onset + 90.0 - t0
         ebl = amount(case, "intraop_ebl")
         bleed_rate = ebl / max(1.0, (opend - opstart) / 60.0) if ebl else 0.0
-        duration_h = max(1.0, (float(case["aneend"]) - float(case["anestart"])) / 3600.0)
-        fluid_rate = amount(case, "intraop_crystalloid") / duration_h
+        span_start = min(float(case["anestart"]), opstart)
+        span_end = max(float(case["aneend"]), opend)
+        duration_h = max(1.0, (span_end - span_start) / 3600.0)
+        cryst_opt = optional_float(case, "intraop_crystalloid")
+        fluid_rate = (1.0 * patient.weight) if cryst_opt is None else (cryst_opt / duration_h)
 
         sex = "male" if case["sex"] == "M" else "female"
         spec = PatientSpec(
@@ -302,10 +314,9 @@ def _summarize_model(rows: list[dict[str, Any]], key: str, rng: np.random.Genera
 
 def _render_report(rows: list[dict[str, Any]], exclusions: Counter[str], eligible_count: int) -> tuple[str, dict[str, Any]]:
     date = datetime.now(UTC).strftime("%Y-%m-%d")
-    rng = np.random.default_rng(20261128)
     models_summary: dict[str, Any] = {}
     for key, _, _ in MODEL_SPECS:
-        s = _summarize_model(rows, key, rng)
+        s = _summarize_model(rows, key, np.random.default_rng(20261128))
         if s:
             models_summary[key] = s
 
@@ -372,14 +383,70 @@ def _render_report(rows: list[dict[str, Any]], exclusions: Counter[str], eligibl
         )
 
     lines += ["", f"Source: {SOURCE}", ""]
+    caseids_sha = cohort_caseids_sha256(int(r["caseid"]) for r in rows)
     payload = {
         "generated": date,
         "eligible": eligible_count,
         "retained": len(rows),
+        "caseids_sha256": caseids_sha,
         "exclusions": dict(exclusions),
         "models": models_summary,
     }
     return "\n".join(lines), payload
+
+
+def _work_duration(ct: tuple[dict[str, Any], dict[str, str]]) -> float:
+    """Estimated replay duration (s): only untreated Open, supine cases replay surgical maintenance."""
+    case = ct[0]
+    end_key = "opend" if (not treated(case) and procedure(case) == "Open, supine") else "opstart"
+    return float(case.get(end_key) or 0) - float(case.get("anestart") or 0)
+
+
+def _evaluate_case_indexed(
+    args: tuple[int, tuple[dict[str, Any], dict[str, str]], bool],
+) -> tuple[int, dict[str, Any]]:
+    orig_idx, candidate, include_ares = args
+    return orig_idx, _evaluate_case((candidate, include_ares))
+
+
+def _evaluate_candidates(
+    candidates: list[tuple[dict[str, Any], dict[str, str]]],
+    *,
+    include_ares: bool,
+    workers: int,
+    limit: int = 0,
+) -> tuple[list[dict[str, Any]], Counter[str]]:
+    """Evaluate candidates longest-first for worker balance while restoring original candidate order."""
+    orig_order = list(enumerate(candidates))
+    scheduled = sorted(orig_order, key=lambda item: _work_duration(item[1]), reverse=True)
+    work = [(orig_idx, cand, include_ares) for orig_idx, cand in scheduled]
+
+    retained_by_idx: dict[int, dict[str, Any]] = {}
+    exclusions: Counter[str] = Counter()
+
+    def _consume(results_iter: Iterable[tuple[int, dict[str, Any]]]) -> None:
+        for screened, (orig_idx, res) in enumerate(results_iter, 1):
+            if "exclusion" in res:
+                exclusions[res["exclusion"]] += 1
+            else:
+                retained_by_idx[orig_idx] = res
+                if len(retained_by_idx) % 50 == 0:
+                    print(
+                        f"progress: retained={len(retained_by_idx)} screened={screened}/{len(candidates)}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                if limit and len(retained_by_idx) >= limit:
+                    break
+
+    if workers <= 1:
+        _consume(_evaluate_case_indexed(item) for item in work)
+    else:
+        with ProcessPoolExecutor(max_workers=workers) as pool:
+            _consume(pool.map(_evaluate_case_indexed, work, chunksize=1))
+
+    rows = [retained_by_idx[idx] for idx in sorted(retained_by_idx)]
+    return rows, exclusions
 
 
 def main() -> None:
@@ -390,35 +457,18 @@ def main() -> None:
     parser.add_argument("--output", type=Path, default=RESULTS_DIR)
     args = parser.parse_args()
 
-    candidates = [
-        (case, tracks)
-        for case, tracks in domain_cases(REQUIRED, open_supine_only=False, cache=CACHE)
-        if eligible(case, tracks)
-    ]
-    # Schedule longest cases first (chunksize=1) to prevent straggler workers on multi-hour surgeries.
-    candidates.sort(
-        key=lambda ct: float(ct[0].get("opend") or 0) - float(ct[0].get("anestart") or 0),
-        reverse=True,
+    candidates = domain_cases(REQUIRED, open_supine_only=False, eligible_fn=eligible, cache=CACHE)
+    rows, exclusions = _evaluate_candidates(
+        candidates,
+        include_ares=not args.skip_ares,
+        workers=args.workers,
+        limit=args.limit,
     )
-    rows: list[dict[str, Any]] = []
-    exclusions: Counter[str] = Counter()
-
-    work = [(cand, not args.skip_ares) for cand in candidates]
-    with ProcessPoolExecutor(max_workers=max(1, args.workers)) as pool:
-        for idx, res in enumerate(pool.map(_evaluate_case, work, chunksize=1), 1):
-            if "exclusion" in res:
-                exclusions[res["exclusion"]] += 1
-            else:
-                rows.append(res)
-                if len(rows) % 50 == 0:
-                    print(f"progress: retained={len(rows)} screened={idx}/{len(candidates)}", file=sys.stderr, flush=True)
-                if args.limit and len(rows) >= args.limit:
-                    break
 
     args.output.mkdir(parents=True, exist_ok=True)
     md, payload = _render_report(rows, exclusions, len(candidates))
     (args.output / "compare_vitaldb_tiva.md").write_text(md, encoding="utf-8")
-    (args.output / "compare_vitaldb_tiva.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    write_json_atomic(args.output / "compare_vitaldb_tiva.json", payload)
     print(md)
 
 

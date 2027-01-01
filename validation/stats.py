@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import copy
+import hashlib
 import json
 import math
+import os
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -40,6 +43,8 @@ def mean_ci(
     stat: str = "mean",
 ) -> tuple[float, float, float]:
     """Point estimate (mean or median) and percentile bootstrap 95% CI."""
+    if stat not in ("mean", "median"):
+        raise ValueError(f"stat must be 'mean' or 'median', got {stat!r}")
     arr = np.asarray(values, dtype=float)
     arr = arr[np.isfinite(arr)]
     if len(arr) == 0:
@@ -61,15 +66,17 @@ def simulate_thermal_response(
     elapsed_since_ind_s: float,
     fluid_ml_hr: float,
     active_warming: bool,
+    warmer_target_c: float = 43.0,
     fluid_temp_c: float = 22.0,
     horizons_min: Sequence[int] = (30, 60),
 ) -> tuple[float, ...]:
     """Advance ThermalModel from induction through t_eq and return temperature deltas at each horizon."""
     from anasim.physiology.thermal import ThermalModel
 
-    patient.baseline_temp = t0
-    model = ThermalModel(patient)
-    warmer_target = 38.0 if active_warming else 0.0
+    sim_patient = copy.copy(patient)
+    sim_patient.baseline_temp = t0
+    model = ThermalModel(sim_patient)
+    warmer_target = float(warmer_target_c) if active_warming else 0.0
     dt = 10.0
     temp = t0
     for _ in range(max(0, round(elapsed_since_ind_s / dt))):
@@ -104,11 +111,12 @@ def median_iqr(values: Sequence[float] | np.ndarray) -> tuple[float, float, floa
     return (float(q50), float(q25), float(q75))
 
 
-def fmt_mean_ci(triple: tuple[float, float, float], digits: int = 1) -> str:
+def fmt_mean_ci(triple: tuple[float, float, float], digits: int = 1, *, signed: bool = False) -> str:
     m, lo, hi = triple
     if not math.isfinite(m):
         return "-"
-    return f"{m:.{digits}f} ({lo:.{digits}f} to {hi:.{digits}f})"
+    sign = "+" if signed else ""
+    return f"{m:{sign}.{digits}f} ({lo:{sign}.{digits}f} to {hi:{sign}.{digits}f})"
 
 
 def fmt_med_iqr(triple: tuple[float, float, float], digits: int = 1, suffix: str = "") -> str:
@@ -119,15 +127,33 @@ def fmt_med_iqr(triple: tuple[float, float, float], digits: int = 1, suffix: str
 
 
 def sanitize_json(obj: Any) -> Any:
-    """Replace non-finite floats with None so emitted JSON is strict RFC 8259."""
+    """Replace non-finite floats with None and normalize NumPy scalars/arrays for strict RFC 8259 JSON."""
+    if isinstance(obj, bool | np.bool_):
+        return bool(obj)
+    if isinstance(obj, np.integer):
+        return int(obj)
     if isinstance(obj, float | np.floating):
         val = float(obj)
         return val if math.isfinite(val) else None
+    if isinstance(obj, np.ndarray):
+        return [sanitize_json(v) for v in obj.tolist()]
     if isinstance(obj, dict):
         return {k: sanitize_json(v) for k, v in obj.items()}
     if isinstance(obj, list | tuple):
         return [sanitize_json(v) for v in obj]
     return obj
+
+
+def write_json_atomic(path: Path, payload: Any, *, indent: int = 2, default: Any = None) -> None:
+    """Atomically write strict RFC 8259 JSON using a PID-scoped temporary file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    text = json.dumps(sanitize_json(payload), indent=indent, default=default, allow_nan=False) + "\n"
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def write_results(
@@ -142,12 +168,90 @@ def write_results(
     md_path = output_dir / f"{stem}.md"
     json_path = output_dir / f"{stem}.json"
     md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    json_path.write_text(
-        json.dumps(sanitize_json(payload), indent=2, default=str, allow_nan=False) + "\n",
-        encoding="utf-8",
-    )
+    write_json_atomic(json_path, payload, default=str)
     return md_path, json_path
 
 
 def utc_date() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%d")
+
+
+_STATS_REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _find_hpc_scripts_dir(repo_root: Path) -> Path | None:
+    """Locate hpc_scripts in either local (repo/hpc/hpc_scripts) or deployed Minerva (../hpc_scripts) layout."""
+    local_dir = repo_root / "hpc" / "hpc_scripts"
+    if local_dir.is_dir():
+        return local_dir
+    deployed_dir = repo_root.parent / "hpc_scripts"
+    if deployed_dir.is_dir() and (deployed_dir / "verify_phase8_provenance.py").is_file():
+        return deployed_dir
+    return None
+
+
+def compute_phase8_execution_fingerprint(repo_root: Path | None = None) -> str:
+    """Hash all deployed simulation, validation, literature-replay, manuscript, HPC scripts, and frozen calibration artifacts."""
+    root = (_STATS_REPO_ROOT if repo_root is None else Path(repo_root)).resolve()
+    entries: dict[str, str] = {}
+
+    def _sha(path: Path) -> str:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def _walk_py(sub: str, *, skip_results: bool = False) -> None:
+        base = root / sub
+        if not base.is_dir():
+            return
+        for dirpath, dirnames, filenames in os.walk(base):
+            dirnames[:] = sorted(
+                d
+                for d in dirnames
+                if d != "__pycache__"
+                and not d.startswith(".")
+                and not (skip_results and d == "results")
+            )
+            cur = Path(dirpath)
+            for fname in sorted(filenames):
+                if not fname.endswith(".py"):
+                    continue
+                fpath = cur / fname
+                if fpath.is_file():
+                    entries[fpath.relative_to(root).as_posix()] = _sha(fpath)
+
+    _walk_py("anasim", skip_results=False)
+    _walk_py("validation", skip_results=True)
+
+    intub_replays = root / "tests" / "intubation_replays.py"
+    if intub_replays.is_file():
+        entries["tests/intubation_replays.py"] = _sha(intub_replays)
+
+    ms_scripts = root / "manuscript" / "scripts"
+    if ms_scripts.is_dir():
+        for fpath in sorted(ms_scripts.glob("*.py")):
+            if fpath.is_file():
+                entries[fpath.relative_to(root).as_posix()] = _sha(fpath)
+
+    hpc_scripts_dir = _find_hpc_scripts_dir(root)
+    if hpc_scripts_dir is not None:
+        for pat in ("*.py", "*.sh"):
+            for fpath in sorted(hpc_scripts_dir.glob(pat)):
+                if fpath.is_file():
+                    entries[f"hpc/hpc_scripts/{fpath.name}"] = _sha(fpath)
+
+    cal_dir = root / "validation" / "calibration" / "results"
+    for frozen_name in (
+        "calibration_reference.json",
+        "vitaldb_bp_noise.json",
+        "vitaldb_art_sbp_residuals.npz",
+    ):
+        fpath = cal_dir / frozen_name
+        if fpath.is_file():
+            entries[f"validation/calibration/results/{frozen_name}"] = _sha(fpath)
+
+    digest = hashlib.sha256()
+    for rel in sorted(entries):
+        digest.update(rel.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(entries[rel].encode("ascii"))
+        digest.update(b"\n")
+    return digest.hexdigest()[:20]

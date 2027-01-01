@@ -40,7 +40,7 @@ from validation.vitaldb.vitaldb_data import cockcroft_gault_crcl
 PACKAGE_DIR = Path(__file__).resolve().parent
 DEFAULT_MOVER_DIR = Path(os.environ.get("MOVER_DATA_DIR", str(PACKAGE_DIR.parent / "MOVER")))
 CACHE_DIR = PACKAGE_DIR / ".mover_cache"
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 RESULTS_DIR = PACKAGE_DIR / "results"
 DEFAULT_WORKERS = max(1, os.cpu_count() or 1)
 SOURCE = (
@@ -55,6 +55,14 @@ _BP_PAIR_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)\s*$")
 _LAP_RE = re.compile(
     r"LAPAROSCOP|ROBOT(?:IC|\s*-?\s*ASSIST)|GASTRECTOMY.*SLEEVE|SLEEVE\s+GASTRECTOMY|"
     r"CHOLECYSTECTOMY.*LAP|COLECTOMY.*LAP|PROSTATECTOMY.*ROBOT|NEPHRECTOMY.*ROBOT",
+    re.IGNORECASE,
+)
+_NON_ABD_ROBOT_RE = re.compile(
+    r"CRANI|STEREOTACT|DEEP\s+BRAIN|DBS|BRAIN|NEURO|SEEG|SHUNT|"
+    r"THORAC|LUNG|LOBECTOMY|WEDGE\s+RESECTION|THYMECTOMY|VATS|ESOPHAGECTOMY|MEDIASTIN|"
+    r"TRANSORAL|TORS|THYROID|PARATHYROID|TONSIL|BASE\s+OF\s+TONGUE|NECK\s+DISSECTION|"
+    r"SPINE|SPINAL|LAMINECTOMY|VERTEBR|LUMBAR|CERVICAL\s+FUSION|PEDICLE\s+SCREW|"
+    r"KNEE|HIP|ARTHROPLASTY|JOINT\s+REPLACEMENT|MAKO|TKA|THA|ORTHOPED",
     re.IGNORECASE,
 )
 _NON_PNEUMO_SCOPE_RE = re.compile(
@@ -73,6 +81,14 @@ VASOACTIVE_DRUGS = frozenset(
         "vasopressin",
         "esmolol",
         "labetalol",
+        "metoprolol",
+        "propranolol",
+        "diltiazem",
+        "verapamil",
+        "amiodarone",
+        "adenosine",
+        "enalaprilat",
+        "nitroprusside",
         "atropine",
         "glycopyrrolate",
         "nitroglycerin",
@@ -230,6 +246,8 @@ def classify_approach(proc_name: str | None) -> str:
     if not name:
         return "Other"
     if _LAP_RE.search(name):
+        if "LAPAROSCOP" not in name.upper() and _NON_ABD_ROBOT_RE.search(name):
+            return "Other"
         return "Laparoscopic or robotic"
     if _NON_PNEUMO_SCOPE_RE.search(name):
         return "Endoscopic/other"
@@ -262,8 +280,8 @@ def classify_medication(
     action = mar_action.strip()
     unit = (dose_unit or "").strip().lower()
 
-    is_bolus = action == "Given"
-    is_inf = action in ("New Bag", "Rate Change", "Restarted", "Stopped")
+    is_bolus = action in ("Given", "Bolus", "Bolus From Bag")
+    is_inf = action in ("New Bag", "Rate Change", "Restarted", "Stopped", "Paused")
     if not (is_bolus or is_inf):
         return None
 
@@ -295,6 +313,14 @@ def classify_medication(
         ("vasopressin", "vasopressin"),
         ("esmolol", "esmolol"),
         ("labetalol", "labetalol"),
+        ("metoprolol", "metoprolol"),
+        ("propranolol", "propranolol"),
+        ("diltiazem", "diltiazem"),
+        ("verapamil", "verapamil"),
+        ("amiodarone", "amiodarone"),
+        ("adenosine", "adenosine"),
+        ("enalaprilat", "enalaprilat"),
+        ("nitroprusside", "nitroprusside"),
         ("dexmedetomidine", "dexmedetomidine"),
         ("nitroglycerin", "nitroglycerin"),
         ("nicardipine", "nicardipine"),
@@ -310,7 +336,7 @@ def classify_medication(
     if drug is None:
         return None
 
-    if action == "Stopped":
+    if action in ("Stopped", "Paused"):
         return (drug, "infusion", 0.0, unit or "stopped")
 
     if raw_value is None or not math.isfinite(raw_value) or raw_value < 0:
@@ -330,13 +356,15 @@ def classify_medication(
                 return (drug, "infusion", raw_value / 60.0, "units/min")
         if unit in ("mcg/kg/min", "ug/kg/min"):
             return (drug, "infusion", raw_value, "mcg/kg/min")
+        if unit == "mg/kg/min":
+            return (drug, "infusion", raw_value * 1000.0, "mcg/kg/min")
         if unit in ("mcg/min", "ug/min"):
             return (drug, "infusion", raw_value, "mcg/min")
         if unit in ("units/min", "unit/min"):
             return (drug, "infusion", raw_value, "units/min")
         if unit == "mg/min":
             return (drug, "infusion", raw_value * 1000.0, "mcg/min")
-        # Infusion rows without rate units (e.g. New Bag with NULL or mL) are skipped unless Stopped.
+        # Infusion rows without rate units (e.g. New Bag with NULL or mL) are skipped unless Stopped/Paused.
         return None
 
     # Bolus dose normalization
@@ -482,7 +510,7 @@ def _ensure_raw_flowsheet_table(
     con.execute(
         f"""
         CREATE OR REPLACE TEMP TABLE _mover_raw_flows AS
-        SELECT trim(f.LOG_ID) AS LOG_ID,
+        SELECT DISTINCT trim(f.LOG_ID) AS LOG_ID,
                trim(f.MRN) AS MRN,
                f.FLO_DISPLAY_NAME,
                f.RECORDED_TIME,
@@ -514,8 +542,9 @@ def ensure_cache(
     cohort_path = cache_dir / "cohort.parquet"
     meds_path = cache_dir / "meds.parquet"
     meta_path = cache_dir / "cache_meta.json"
-    # When raw EMR CSVs are absent, reuse an existing pre-built Parquet cache alongside
-    # prepared flowsheet subsets without requiring the multi-gigabyte raw EMR tree.
+    # When raw EMR CSVs are absent (e.g., offline compute nodes), reuse an existing pre-built
+    # Parquet cache alongside prepared flowsheet subsets, but fail loudly if cache_meta.json
+    # is missing or does not match the current CACHE_VERSION so stale caches are never used silently.
     if (
         not rebuild
         and mover_dir.exists()
@@ -525,7 +554,37 @@ def ensure_cache(
         and not (mover_dir / "patient_information.csv").exists()
         and _flowsheet_subset_source(mover_dir, "BP", "intraop") is not None
     ):
+        existing_ver = None
+        if meta_path.exists():
+            try:
+                existing_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                existing_ver = existing_meta.get("cache_version") if isinstance(existing_meta, dict) else None
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                existing_ver = None
+        if existing_ver != CACHE_VERSION:
+            raise RuntimeError(
+                f"Stale or unversioned MOVER cache at {cache_dir} (cache_version={existing_ver!r}, "
+                f"expected {CACHE_VERSION}) while raw EMR CSVs are absent. Rebuild .mover_cache "
+                f"locally with raw EMR present and sync cache_meta.json + parquet files before running."
+            )
         return cohort_path, meds_path
+
+    if (
+        not rebuild
+        and mover_dir.exists()
+        and cohort_path.exists()
+        and meds_path.exists()
+        and not (mover_dir / "EMR").exists()
+        and (mover_dir / "patient_information.csv").exists()
+        and not (mover_dir / "patient_procedure events.csv").exists()
+    ):
+        raise FileNotFoundError(
+            f"Found standalone patient_information.csv inside offline MOVER directory {mover_dir} without the "
+            "remaining EMR CSVs (patient_procedure events.csv, patient_history.csv, patient_labs.csv, "
+            "patient_medications.csv). Placing patient_information.csv inside an offline validation directory "
+            "disables the v3 cache-only path; keep raw flowsheets and patient_information.csv in a separate "
+            "extraction directory (or pass --patient-info and --output-dir to prepare_flowsheets.py)."
+        )
 
     manifest, emr_files, bp_resolved, raw_parts = _cache_manifest(mover_dir)
     if not rebuild and cohort_path.exists() and meds_path.exists() and meta_path.exists():
@@ -576,7 +635,12 @@ def ensure_cache(
                             TRY_CAST(IN_OR_DTTM AS TIMESTAMP)) AS t_in_or,
                    COALESCE(TRY_STRPTIME(CAST(OUT_OR_DTTM AS VARCHAR), '%m/%d/%y %H:%M'),
                             TRY_CAST(OUT_OR_DTTM AS TIMESTAMP)) AS t_out_or,
-                   ROW_NUMBER() OVER (PARTITION BY LOG_ID ORDER BY AN_START_DATETIME) AS log_rn
+                   ROW_NUMBER() OVER (
+                       PARTITION BY LOG_ID
+                       ORDER BY AN_START_DATETIME NULLS LAST,
+                                IN_OR_DTTM NULLS LAST,
+                                PRIMARY_PROCEDURE_NM NULLS LAST
+                   ) AS log_rn
             FROM read_csv_auto('{info_sql}', ignore_errors=true)
             WHERE PRIMARY_ANES_TYPE_NM = 'General'
               AND ASA_RATING_C IN (1.0, 2.0, 3.0, 4.0)
@@ -642,9 +706,18 @@ def ensure_cache(
         ),
         prelabs AS (
             SELECT l.LOG_ID,
-                   ARG_MAX(CASE WHEN l."Lab Code" IN ('30350-3', '718-7') AND val BETWEEN 4 AND 22 THEN val END, ts) AS preop_hb,
-                   ARG_MAX(CASE WHEN l."Lab Code" = '2160-0' AND val BETWEEN 0.2 AND 15 THEN val END, ts) AS preop_cr,
-                   ARG_MAX(CASE WHEN l."Lab Code" IN ('2345-7', '2339-0') AND val BETWEEN 40 AND 600 THEN val END, ts) AS preop_glucose
+                   ARG_MAX(
+                       CASE WHEN l."Lab Code" IN ('30350-3', '718-7') AND val BETWEEN 4 AND 22 THEN val END,
+                       struct_pack(ts := ts, val := val)
+                   ) AS preop_hb,
+                   ARG_MAX(
+                       CASE WHEN l."Lab Code" = '2160-0' AND val BETWEEN 0.2 AND 15 THEN val END,
+                       struct_pack(ts := ts, val := val)
+                   ) AS preop_cr,
+                   ARG_MAX(
+                       CASE WHEN l."Lab Code" IN ('2345-7', '2339-0') AND val BETWEEN 40 AND 600 THEN val END,
+                       struct_pack(ts := ts, val := val)
+                   ) AS preop_glucose
             FROM (
                 SELECT LOG_ID, "Lab Code",
                        TRY_CAST("Observation Value" AS DOUBLE) AS val,
@@ -764,7 +837,7 @@ def ensure_cache(
             FROM read_csv('{meds_csv_sql}', header=true, all_varchar=true, ignore_errors=true, strict_mode=false) m
             JOIN cohort c ON m.LOG_ID = c.log_id
             WHERE m.MED_ROUTE_NM = 'IntraVENOUS'
-              AND m.MAR_ACTION_NM IN ('Given', 'New Bag', 'Rate Change', 'Restarted', 'Stopped')
+              AND m.MAR_ACTION_NM IN ('Given', 'Bolus', 'Bolus From Bag', 'New Bag', 'Rate Change', 'Restarted', 'Stopped', 'Paused')
               AND TRY_CAST(m.MED_ACTION_TIME AS TIMESTAMP) BETWEEN
                   c.t_an_start - INTERVAL 90 MINUTE AND c.t_an_stop + INTERVAL 15 MINUTE
             """
@@ -818,7 +891,8 @@ def load_cohort(
     """Query rows from `cohort.parquet` as a list of dicts."""
     cohort_path, _ = ensure_cache(mover_dir, cache_dir)
     con = _duckdb_conn()
-    cur = con.execute(f"SELECT * FROM read_parquet('{cohort_path!s}') WHERE {where} ORDER BY log_id")
+    cohort_sql = str(cohort_path).replace("'", "''")
+    cur = con.execute(f"SELECT * FROM read_parquet('{cohort_sql}') WHERE {where} ORDER BY log_id")
     cols = [d[0] for d in cur.description]
     return [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
 
@@ -834,10 +908,11 @@ def load_meds_for_logs(
     _, meds_path = ensure_cache(mover_dir, cache_dir)
     con = _duckdb_conn()
     con.execute("CREATE OR REPLACE TEMP TABLE ids AS SELECT unnest(?::VARCHAR[]) AS log_id", [list(log_ids)])
+    meds_sql = str(meds_path).replace("'", "''")
     cur = con.execute(
         f"""
         SELECT m.log_id, m.ts, m.drug, m.kind, m.val, m.unit, m.action
-        FROM read_parquet('{meds_path!s}') m
+        FROM read_parquet('{meds_sql}') m
         SEMI JOIN ids USING (log_id)
         ORDER BY m.log_id, m.ts, m.drug
         """
@@ -919,12 +994,12 @@ def load_flowsheet_subset(
         name_filter = f"AND f.FLO_DISPLAY_NAME IN ({quoted})"
     rows = con.execute(
         f"""
-        SELECT trim(f.LOG_ID) AS LOG_ID, TRY_CAST(f.RECORDED_TIME AS TIMESTAMP) AS ts,
+        SELECT DISTINCT trim(f.LOG_ID) AS LOG_ID, TRY_CAST(f.RECORDED_TIME AS TIMESTAMP) AS ts,
                f.FLO_DISPLAY_NAME, f.MEAS_VALUE
         FROM {source_sql} f
         SEMI JOIN ids ON trim(f.LOG_ID) = ids.LOG_ID
         WHERE f.MEAS_VALUE IS NOT NULL AND trim(f.MEAS_VALUE) <> '' {split_filter} {name_filter}
-        ORDER BY 1, ts
+        ORDER BY 1, ts, f.FLO_DISPLAY_NAME, f.MEAS_VALUE
         """
     ).fetchall()
     out: dict[str, list[tuple[datetime, str, str]]] = {lid: [] for lid in log_ids}
@@ -975,48 +1050,130 @@ def load_flowsheet_values_all_splits(
     *,
     mover_dir: Path = DEFAULT_MOVER_DIR,
     splits: Sequence[str] = ("preop", "intraop", "postop", "unknown"),
+    an_windows: dict[str, tuple[datetime, datetime]] | None = None,
 ) -> dict[str, list[tuple[str, str]]]:
     """Read `(display_name, meas_value)` pairs across multiple Parquet splits for checklist-style fields.
 
     Useful for EPIC Anesthesia Checklist fields (e.g., `Active warming device`, `Fluid Warmer`)
     whose rows are frequently date-stamped at midnight (`00:00:00`) and therefore fall into
-    `preop`, `postop`, or `unknown` splits rather than `intraop`.
+    `preop`, `postop`, or `unknown` splits rather than `intraop`. When `an_windows` is
+    provided (`log_id -> (t_an_start, t_an_stop)`), `preop`/`unknown` rows are restricted to
+    `[t_an_start - 24 h, t_an_stop + 4 h]` (retaining same-day midnight checklist rows) and
+    `postop` rows to `<= t_an_stop + 4 h`, preventing cross-stay leakage from other encounters.
     """
     if not log_ids or not display_names:
         return {}
+    from validation.mover.prepare_flowsheets import VALID_SPLITS
+
+    for s in splits:
+        if s not in VALID_SPLITS:
+            raise ValueError(f"Unsupported MOVER flowsheet split {s!r}; choose from {VALID_SPLITS}")
+
     base = mover_dir / "Flowsheets" / "Subset" / folder
-    pq_files = [base / f"{s}.parquet" for s in splits if (base / f"{s}.parquet").exists()]
-    csv_files = [base / f"{s}.csv" for s in splits if (base / f"{s}.csv").exists()]
-    if pq_files:
-        files_sql = "[" + ",".join("'" + str(p).replace("'", "''") + "'" for p in pq_files) + "]"
-        source_sql = f"read_parquet({files_sql})"
-    elif csv_files:
-        files_sql = "[" + ",".join("'" + str(p).replace("'", "''") + "'" for p in csv_files) + "]"
-        source_sql = (
-            f"read_csv({files_sql}, header=true, all_varchar=true, ignore_errors=true, "
-            f"strict_mode=false, union_by_name=true)"
-        )
-    else:
-        raw_parts = _raw_flowsheet_files(mover_dir)
-        if not raw_parts:
-            return {lid: [] for lid in log_ids}
-        parts_sql = "[" + ",".join("'" + str(p).replace("'", "''") + "'" for p in raw_parts) + "]"
-        source_sql = (
-            f"read_csv({parts_sql}, header=true, all_varchar=true, ignore_errors=true, "
-            f"strict_mode=false, union_by_name=true)"
-        )
-    con = _duckdb_conn()
-    con.execute("CREATE OR REPLACE TEMP TABLE ids AS SELECT unnest(?::VARCHAR[]) AS LOG_ID", [list(log_ids)])
     quoted = ",".join("'" + n.replace("'", "''") + "'" for n in display_names)
-    rows = con.execute(
-        f"""
-        SELECT DISTINCT trim(f.LOG_ID) AS LOG_ID, f.FLO_DISPLAY_NAME, trim(f.MEAS_VALUE) AS val
-        FROM {source_sql} f
-        SEMI JOIN ids ON trim(f.LOG_ID) = ids.LOG_ID
-        WHERE f.MEAS_VALUE IS NOT NULL AND trim(f.MEAS_VALUE) <> ''
-          AND f.FLO_DISPLAY_NAME IN ({quoted})
-        """
-    ).fetchall()
+    con = _duckdb_conn()
+
+    if an_windows is None:
+        pq_files = [base / f"{s}.parquet" for s in splits if (base / f"{s}.parquet").exists()]
+        csv_files = [base / f"{s}.csv" for s in splits if (base / f"{s}.csv").exists()]
+        if pq_files:
+            files_sql = "[" + ",".join("'" + str(p).replace("'", "''") + "'" for p in pq_files) + "]"
+            source_sql = f"read_parquet({files_sql})"
+        elif csv_files:
+            files_sql = "[" + ",".join("'" + str(p).replace("'", "''") + "'" for p in csv_files) + "]"
+            source_sql = (
+                f"read_csv({files_sql}, header=true, all_varchar=true, ignore_errors=true, "
+                f"strict_mode=false, union_by_name=true)"
+            )
+        else:
+            raw_parts = _raw_flowsheet_files(mover_dir)
+            if not raw_parts:
+                return {lid: [] for lid in log_ids}
+            parts_sql = "[" + ",".join("'" + str(p).replace("'", "''") + "'" for p in raw_parts) + "]"
+            source_sql = (
+                f"read_csv({parts_sql}, header=true, all_varchar=true, ignore_errors=true, "
+                f"strict_mode=false, union_by_name=true)"
+            )
+        con.execute("CREATE OR REPLACE TEMP TABLE ids AS SELECT unnest(?::VARCHAR[]) AS LOG_ID", [list(log_ids)])
+        rows = con.execute(
+            f"""
+            SELECT DISTINCT trim(f.LOG_ID) AS LOG_ID, f.FLO_DISPLAY_NAME, trim(f.MEAS_VALUE) AS val
+            FROM {source_sql} f
+            SEMI JOIN ids ON trim(f.LOG_ID) = ids.LOG_ID
+            WHERE f.MEAS_VALUE IS NOT NULL AND trim(f.MEAS_VALUE) <> ''
+              AND f.FLO_DISPLAY_NAME IN ({quoted})
+            ORDER BY 1, f.FLO_DISPLAY_NAME, val
+            """
+        ).fetchall()
+    else:
+        split_sources: list[tuple[str, str]] = []
+        for s in splits:
+            pq = base / f"{s}.parquet"
+            csv_p = base / f"{s}.csv"
+            if pq.exists():
+                p_sql = str(pq).replace("'", "''")
+                split_sources.append((s, f"read_parquet('{p_sql}')"))
+            elif csv_p.exists():
+                p_sql = str(csv_p).replace("'", "''")
+                split_sources.append(
+                    (
+                        s,
+                        f"read_csv('{p_sql}', header=true, all_varchar=true, ignore_errors=true, strict_mode=false)",
+                    )
+                )
+        if split_sources:
+            union_sql = " UNION ALL ".join(
+                f"SELECT trim(LOG_ID) AS LOG_ID, FLO_DISPLAY_NAME, trim(MEAS_VALUE) AS val, "
+                f"TRY_CAST(RECORDED_TIME AS TIMESTAMP) AS ts, '{s}' AS split_name "
+                f"FROM {src} "
+                f"WHERE MEAS_VALUE IS NOT NULL AND trim(MEAS_VALUE) <> '' AND FLO_DISPLAY_NAME IN ({quoted})"
+                for s, src in split_sources
+            )
+        else:
+            raw_parts = _raw_flowsheet_files(mover_dir)
+            if not raw_parts:
+                return {lid: [] for lid in log_ids}
+            parts_sql = "[" + ",".join("'" + str(p).replace("'", "''") + "'" for p in raw_parts) + "]"
+            union_sql = (
+                f"SELECT trim(LOG_ID) AS LOG_ID, FLO_DISPLAY_NAME, trim(MEAS_VALUE) AS val, "
+                f"TRY_CAST(RECORDED_TIME AS TIMESTAMP) AS ts, 'unknown' AS split_name "
+                f"FROM read_csv({parts_sql}, header=true, all_varchar=true, ignore_errors=true, "
+                f"strict_mode=false, union_by_name=true) "
+                f"WHERE MEAS_VALUE IS NOT NULL AND trim(MEAS_VALUE) <> '' AND FLO_DISPLAY_NAME IN ({quoted})"
+            )
+
+        win_lids = list(log_ids)
+        win_starts = [an_windows[lid][0] if lid in an_windows else None for lid in win_lids]
+        win_stops = [an_windows[lid][1] if lid in an_windows else None for lid in win_lids]
+        con.execute(
+            "CREATE OR REPLACE TEMP TABLE win_ids AS SELECT "
+            "unnest(?::VARCHAR[]) AS LOG_ID, "
+            "unnest(?::TIMESTAMP[]) AS t_an_start, "
+            "unnest(?::TIMESTAMP[]) AS t_an_stop",
+            [win_lids, win_starts, win_stops],
+        )
+        rows = con.execute(
+            f"""
+            SELECT DISTINCT f.LOG_ID, f.FLO_DISPLAY_NAME, f.val
+            FROM ({union_sql}) f
+            JOIN win_ids w USING (LOG_ID)
+            WHERE w.t_an_start IS NULL OR w.t_an_stop IS NULL
+               OR f.split_name = 'intraop'
+               OR (
+                   f.split_name IN ('preop', 'unknown')
+                   AND f.ts IS NOT NULL
+                   AND f.ts >= w.t_an_start - INTERVAL 24 HOUR
+                   AND f.ts <= w.t_an_stop + INTERVAL 4 HOUR
+               )
+               OR (
+                   f.split_name = 'postop'
+                   AND f.ts IS NOT NULL
+                   AND f.ts <= w.t_an_stop + INTERVAL 4 HOUR
+               )
+            ORDER BY 1, f.FLO_DISPLAY_NAME, f.val
+            """
+        ).fetchall()
+
     out: dict[str, list[tuple[str, str]]] = {lid: [] for lid in log_ids}
     for lid, name, val in rows:
         if lid in out:
@@ -1061,13 +1218,13 @@ def extract_vent_series(
     t_max_s: float = 900.0,
 ) -> dict[str, list[float]]:
     """Extract sorted 1-min recorded ventilation, capnography, and fresh gas tracks relative to `t_ref`."""
-    by_t: dict[float, dict[str, float]] = {}
+    by_t: dict[float, dict[str, list[float]]] = {}
 
     def _put(ts: datetime, key: str, val: float) -> None:
         t_s = sec_from(ts, t_ref)
         if not (t_min_s <= t_s <= t_max_s):
             return
-        by_t.setdefault(t_s, {})[key] = val
+        by_t.setdefault(t_s, {}).setdefault(key, []).append(val)
 
     for ts, name, raw in extra_rows:
         try:
@@ -1107,7 +1264,10 @@ def extract_vent_series(
     fields = ("exh_tv_l", "set_tv_l", "set_rr", "mv_l_min", "peep", "pip", "etco2", "o2_fgf", "air_fgf")
     out: dict[str, list[float]] = {"t_s": times}
     for fld in fields:
-        out[fld] = [by_t[t].get(fld, float("nan")) for t in times]
+        out[fld] = [
+            float(np.median(by_t[t][fld])) if fld in by_t[t] else float("nan")
+            for t in times
+        ]
     return out
 
 
@@ -1373,6 +1533,7 @@ def classify_warming_and_temp_site(
         "has_forced_air": has_forced_air,
         "has_fluid_warmer": has_fluid_warmer,
         "has_warmed_room": has_warmed_room,
+        "has_warming_charted": bool(warm_pairs),
         "temp_site_group": site_group,
         "temp_sources": srcs,
     }
@@ -1418,7 +1579,9 @@ if __name__ == "__main__":
     args = parser.parse_args()
     c_path, m_path = ensure_cache(args.mover_dir, args.cache, rebuild=args.rebuild)
     con = _duckdb_conn()
-    n_c = con.execute(f"SELECT COUNT(*) FROM read_parquet('{c_path}')").fetchone()[0]
-    n_m = con.execute(f"SELECT COUNT(*) FROM read_parquet('{m_path}')").fetchone()[0]
+    c_sql = str(c_path).replace("'", "''")
+    m_sql = str(m_path).replace("'", "''")
+    n_c = con.execute(f"SELECT COUNT(*) FROM read_parquet('{c_sql}')").fetchone()[0]
+    n_m = con.execute(f"SELECT COUNT(*) FROM read_parquet('{m_sql}')").fetchone()[0]
     print(f"Cached {n_c} screened unique-MRN GA patients -> {c_path}")
     print(f"Cached {n_m} normalized IV medication events -> {m_path}")

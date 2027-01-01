@@ -1,37 +1,39 @@
 # VitalDB cardiac output, stroke volume, and SVR
 
-Generated 2026-12-27.
+Generated 2027-01-01.
 
 EV1000 and Vigileo continuous CO and SV replays in ASA 1-3 cases without vasoactive infusions, transfusion, or EBL over 500 mL. Because pulse contour CO is uncalibrated, the primary endpoint is the mean paired pre-incision to surgery percentage change at least 15 min after incision; derived SVR uses MAP / CO in Wood units. Errors are predicted minus measured with 500-resample patient bootstrap 95% CIs.
 
-Eligible candidates: 286. Retained: 66 (TIVA: 42, Sevoflurane: 24; without vasoactive drugs: 27, paired pre-incision and surgery: 22).
+Eligible candidates: 294. Retained: 153 (TIVA: 139, Sevoflurane: 14; without vasoactive drugs: 71, paired pre-incision and surgery: 62).
 
 ## Pre-incision to surgery mean relative changes (without vasoactive drugs, paired)
 
-| Subgroup | n | dMAP meas / pred (%) | dHR meas / pred (%) | dCO meas / pred (%) | dSV meas / pred (%) | dSVR meas / pred (%) |
+| Subgroup | n | dMAP meas / pred (%) | dHR meas / pred (%) | dCO meas / pred (%) | dSV meas / pred (%) | d(MAP/CO) meas / pred (%) |
 |---|---:|---|---|---|---|---|
-| All paired without vasoactive drugs | 22 | +16.9% / +10.8% | +6.3% / -3.6% | +4.6% / -0.7% | +0.5% / +3.1% | +15.1% / +11.8% |
-| TIVA, all | 14 | +18.5% / +13.4% | +6.4% / -2.4% | +3.8% / -1.8% | -0.2% / +0.7% | +18.0% / +15.4% |
-| TIVA, Open supine | 7 | +29.6% / +14.0% | +1.0% / -2.9% | +6.1% / -1.7% | +7.5% / +1.2% | +22.6% / +15.9% |
-| TIVA, Other positions | 7 | +7.3% / +12.9% | +11.8% / -1.9% | +1.6% / -1.9% | -7.9% / +0.2% | +13.4% / +14.8% |
-| Sevoflurane, all | 8 | +14.2% / +6.2% | +6.0% / -5.6% | +6.1% / +1.1% | +1.7% / +7.2% | +10.0% / +5.4% |
+| All paired without vasoactive drugs | 62 | +18.9% / +13.7% | +16.5% / -1.9% | +24.6% / -1.6% | +7.5% / +0.3% | +1.8% / +15.8% |
+| TIVA, all | 58 | +19.8% / +14.1% | +16.3% / -1.7% | +25.5% / -1.9% | +8.4% / -0.2% | +2.2% / +16.4% |
+| TIVA, Open supine | 31 | +20.7% / +14.4% | +11.4% / -2.0% | +24.7% / -1.6% | +12.0% / +0.4% | +2.5% / +16.5% |
+| TIVA, Laparoscopic/robotic supine | 6 | +21.1% / +13.8% | +21.1% / -2.0% | +43.6% / -1.4% | +18.2% / +0.4% | -10.7% / +15.3% |
+| TIVA, Other positions | 21 | +18.2% / +13.6% | +22.3% / -1.1% | +21.6% / -2.4% | +0.2% / -1.3% | +5.5% / +16.4% |
+| Sevoflurane, all | 4 | +5.5% / +8.4% | +18.4% / -5.1% | +10.6% / +1.8% | -4.7% / +7.3% | -4.0% / +7.0% |
 
-Open supine TIVA MAP % change error (predicted minus measured): -15.6 (-23.5 to -9.6), n=7 percentage points.
-Open supine TIVA CO % change error (predicted minus measured): -7.8 (-17.9 to 1.2), n=7 percentage points.
-Open supine TIVA SV % change error (predicted minus measured): -6.3 (-14.7 to 2.4), n=7 percentage points.
-Open supine TIVA SVR (MAP/CO) % change error (predicted minus measured): -6.7 (-27.4 to 7.4), n=7 percentage points.
+Open supine TIVA MAP % change error (predicted minus measured): -6.3 (-12.8 to 0.5), n=31 percentage points.
+Open supine TIVA CO % change error (predicted minus measured): -26.3 (-42.4 to -12.5), n=31 percentage points.
+Open supine TIVA SV % change error (predicted minus measured): -11.6 (-20.9 to -1.5), n=31 percentage points.
+Open supine TIVA MAP/CO % change error (predicted minus measured): 14.0 (3.7 to 22.8), n=31 percentage points.
 
 ## Steady-state surgery medians (without vasoactive drugs; uncalibrated pulse contour values)
 
 | Subgroup | n | CO meas / pred (L/min) | SV meas / pred (mL) | MAP/CO meas / pred (Wood) | MAP err (mmHg) |
 |---|---:|---|---|---|---|
-| All without vasoactive drugs | 27 | 4.20 / 3.74 | 63 / 58 | 19.2 / 22.6 | -1.4 (-6.7 to 4.2) |
-| TIVA, Open supine | 9 | 3.70 / 3.41 | 63 / 56 | 25.3 / 25.8 | -5.7 (-12.4 to 0.8) |
-| TIVA, Other positions | 10 | 4.40 / 3.73 | 64 / 59 | 18.5 / 23.5 | 1.0 (-6.1 to 8.9) |
-| Sevoflurane, all | 8 | 4.60 / 3.94 | 65 / 60 | 18.1 / 19.3 | 0.5 (-11.4 to 12.3) |
+| All without vasoactive drugs | 71 | 5.00 / 3.83 | 69 / 60 | 18.2 / 21.6 | -4.0 (-6.7 to -1.1) |
+| TIVA, Open supine | 36 | 4.25 / 3.64 | 64 / 59 | 19.2 / 22.0 | -4.8 (-8.9 to -0.7) |
+| TIVA, Laparoscopic/robotic supine | 6 | 6.50 / 3.64 | 84 / 56 | 13.5 / 21.2 | -1.1 (-13.7 to 15.7) |
+| TIVA, Other positions | 25 | 5.10 / 3.94 | 69 / 63 | 17.4 / 20.7 | -4.0 (-8.4 to 0.5) |
+| Sevoflurane, all | 4 | 4.90 / 4.07 | 66 / 62 | 18.1 / 20.9 | -0.5 (-7.8 to 5.2) |
 
-EV1000 direct SVR during surgery (without vasoactive drugs, n=2): median measured 2056 vs predicted 1958 dyn*s/cm^5.
+EV1000 direct SVR during surgery (without vasoactive drugs, n=13, predicted as (MAP - RAP)/CO * 80): median measured 1273 vs predicted 1690 dyn*s/cm^5.
 
-Exclusions: incomplete input history: 39; infusion rate and volume disagree: 85; insufficient HR before induction: 1; insufficient induction or surgery duration: 6; insufficient valid surgery CO/SV readings: 1; less than thirty seconds of zero delivery before induction: 8; no cuff MAP within 15 minutes before induction: 16; propofol delivery began before recording: 19; recorded volatile or nitrous oxide exposure: 44; short surgery window: 1.
+Exclusions: baseline measured after remifentanil onset: 23; incomplete input history: 12; infusion rate and volume disagree: 1; insufficient HR before induction: 1; insufficient induction or surgery duration: 9; insufficient valid surgery CO/SV readings: 1; less than thirty seconds of zero delivery before induction: 8; no cuff MAP within 15 minutes before induction: 23; propofol delivery began before recording: 19; propofol rate and volume disagree in first 5 min: 1; propofol volume ramp-down during induction: 9; recorded desflurane exposure: 14; recorded volatile or nitrous oxide exposure: 13; remifentanil delivery began before recording: 6; short surgery window: 1.
 
 Source: [VitalDB](https://doi.org/10.1038/s41597-022-01411-5), Lee et al., *Scientific Data* 2022, CC BY 4.0.

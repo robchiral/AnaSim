@@ -64,6 +64,10 @@ SU_2023_TURNOVER_HALF_TIME_MIN = math.log(2.0) / 0.072
 # AnaSim hemodynamic overrides restoring uncalibrated Su 2023 propofol-remifentanil parameters
 # (removing all VitalDB-calibrated hemodynamic adjustments while preserving Su's kout=0.072/min
 # equilibration timescale inside AnaSim's engine).
+# Note: anasim/physiology/hemo_drugs.py clamps net remifentanil SV and HR effects to <= 0.0,
+# so the positive Su 2023 slopes (sl_remi_hr=0.0327, sl_remi_sv=0.0581) only offset the negative
+# propofol-remifentanil interaction terms (int_hr, int_sv) rather than raising HR/SV above baseline
+# during remifentanil-only infusions.
 SU_2023_HEMO_OVERRIDES: dict[str, Any] = {
     "fb": -0.661,
     "emax_prop_tpr": -0.778,
@@ -273,7 +277,7 @@ def replay_bis_anasim(
     *,
     concomitant_opioids: bool = True,
 ) -> np.ndarray:
-    """AnaSim Eleveld propofol PK + BIS with 2 s display filter (matching vitaldb_anesthetics.py)."""
+    """AnaSim Eleveld propofol PK + BIS with 2 s display filter (matching vitaldb_replay.py)."""
     n = len(u_prop_mg_s)
     patient = spec.to_anasim_patient()
     pk = PropofolPKEleveld(patient, concomitant_opioids=concomitant_opioids)
@@ -331,7 +335,7 @@ def _ares_bis_exact_1s(
     u_remi_ug_s: np.ndarray | None,
     *,
     interaction_name: str = "SURFACE",
-    remi_model_name: str = "MINTO",
+    remi_model_name: str = "ELEVELD",
     opiates: bool = True,
 ) -> np.ndarray:
     """Diagnostic AReS BIS using AReS's exact state-space classes in continuous 1-s ``lsim``.
@@ -410,6 +414,8 @@ def replay_bis_ares(
     """
     if abs(dt - 1.0) > 1e-6:
         raise ValueError("replay_bis_ares expects dt = 1.0 s input grids")
+    if mode not in ("as_shipped", "exact_1s"):
+        raise ValueError(f"replay_bis_ares mode must be 'as_shipped' or 'exact_1s', got {mode!r}")
     n = len(u_prop_mg_s)
     if mode == "exact_1s":
         return _ares_bis_exact_1s(
@@ -502,7 +508,9 @@ def replay_hemo_anasim(
     preload_crystalloid_ml: float = 0.0,
     preload_colloid_ml: float = 0.0,
     preload_settle_s: float = 600.0,
+    preload_after_baseline: bool = False,
     intub_s: float | None = None,
+    intubation_profile: str = INTUBATION_PROFILE,
     surgery_start_s: float | None = None,
     surgery_end_s: float | None = None,
     extra_boluses: list[tuple[float, str, float]] | None = None,
@@ -528,16 +536,22 @@ def replay_hemo_anasim(
         eng.set_airway_mode("Mask")
         eng.set_fgf(initial_fgf_o2, initial_fgf_air)
 
-        # Administer pre-induction IV preload before t=0 so baseline reflects the preloaded state
-        # while carrying the intravascular volume reserve into induction.
-        if preload_crystalloid_ml > 0.0 or preload_colloid_ml > 0.0:
-            if preload_crystalloid_ml > 0.0:
-                eng.give_fluid(preload_crystalloid_ml)
-            if preload_colloid_ml > 0.0:
-                eng.give_albumin(preload_colloid_ml)
-            settle_steps = max(1, round(preload_settle_s / dt))
-            for _ in range(settle_steps):
-                step_headless(eng, dt)
+        def _apply_preload() -> None:
+            if preload_crystalloid_ml > 0.0 or preload_colloid_ml > 0.0:
+                if preload_crystalloid_ml > 0.0:
+                    eng.give_fluid(preload_crystalloid_ml)
+                if preload_colloid_ml > 0.0:
+                    # Colloid preloads (including 6% HES / Voluven) are approximated via albumin.
+                    eng.give_albumin(preload_colloid_ml)
+                settle_steps = max(1, round(preload_settle_s / dt))
+                for _ in range(settle_steps):
+                    step_headless(eng, dt)
+
+        # When preload precedes baseline measurement, settle before recording t=0; when baseline
+        # was recorded before preload (e.g., preoperative afternoon in Keyl 2000), capture awake
+        # reference values first and then administer the preload before induction starts.
+        if not preload_after_baseline:
+            _apply_preload()
 
         vt = vent_vt_l if vent_vt_l is not None else min(0.6, 0.008 * pat.predicted_body_weight())
         pending = sorted(extra_boluses or [], key=lambda x: x[0])
@@ -559,6 +573,9 @@ def replay_hemo_anasim(
         out_sv[0] = eng.state.sv
         out_bis[0] = eng.state.bis
 
+        if preload_after_baseline:
+            _apply_preload()
+
         for i in range(1, n):
             now = (i - 1) * dt
             while pending and pending[0][0] <= now:
@@ -577,7 +594,7 @@ def replay_hemo_anasim(
                     eng.set_vent_power(True)
                     eng.set_fgf(fgf_o2, fgf_air)
                     vent_on = True
-                eng.start_disturbance(INTUBATION_PROFILE)
+                eng.start_disturbance(intubation_profile)
                 intub_done = True
             if not surg_started and surgery_start_s is not None and now >= surgery_start_s:
                 eng.start_disturbance("stim_sustained_surgery")
@@ -661,6 +678,18 @@ def replay_hemo_pas(
 
     dist_hemo = np.zeros((n, 3), dtype=float)
     if dist_profile == "VitalDB":
+        if intub_s is not None and intub_s < 0.0:
+            raise ValueError(
+                f"replay_hemo_pas received negative intub_s={intub_s}; "
+                "upstream PAS Disturbances silently drops negative intubation indices"
+            )
+        if surgery_start_s is not None and surgery_start_s < 0.0:
+            raise ValueError(
+                f"replay_hemo_pas received negative surgery_start_s={surgery_start_s}; "
+                "upstream PAS Disturbances indexes negative start times from the end of its buffer"
+            )
+        # Upstream PAS Disturbances precomputes a fixed 10,000-s disturbance horizon; omitted
+        # events are parked at 10,000 s (and any event >= 10,000 s is clamped to that horizon).
         t_int = round(intub_s) if intub_s is not None else 10000
         t_surg = round(surgery_start_s) if surgery_start_s is not None else 10000
         dist_obj = pas["Disturbances"](
@@ -727,7 +756,7 @@ def _ares_hemo_corrected_1s(
     u_remi_ug_s: np.ndarray,
     u_nore_ug_s: np.ndarray | None,
     *,
-    remi_model_name: str = "MINTO",
+    remi_model_name: str = "ELEVELD",
     opiates: bool = True,
     sv_base_ml: float | None = None,
     intub_s: float | None = None,
@@ -808,14 +837,17 @@ def _ares_hemo_corrected_1s(
     hr_arr[0] = y[2] + pd_hemo.base_hr * pd_hemo.ltde_hr
     sv_arr[0] = y[1] + pd_hemo.base_sv * pd_hemo.ltde_sv
 
+    # Apply each scheduled disturbance once beforehand (cp_p and cp_r are already precomputed);
+    # firing inside the overlapping [start, end] 5-s ODE blocks would double-apply multiples of 5 s.
+    if dist_model is not None and stimuli is not None:
+        for k in sorted(stimuli):
+            if 0 <= k < n:
+                dist_model.get_disturbances(k, float(cp_p[k]), float(cp_r[k]))
+
     # Integrate in 5-s blocks with 1-s evaluation using block-mean concentrations.
     block = 5
     for start in range(0, n - 1, block):
         end = min(start + block, n - 1)
-        if dist_model is not None and stimuli is not None:
-            for k in range(start, end + 1):
-                if k in stimuli:
-                    dist_model.get_disturbances(k, float(cp_p[k]), float(cp_r[k]))
         cp_m = float(np.mean(cp_p[start : end + 1]))
         cr_m = float(np.mean(cp_r[start : end + 1]))
         t_eval = np.arange(start, end + 1, dtype=float)
@@ -874,6 +906,8 @@ def replay_hemo_ares(
     """
     if abs(dt - 1.0) > 1e-6:
         raise ValueError("replay_hemo_ares expects dt = 1.0 s input grids")
+    if mode not in ("as_shipped", "corrected"):
+        raise ValueError(f"replay_hemo_ares mode must be 'as_shipped' or 'corrected', got {mode!r}")
     if mode == "corrected":
         return _ares_hemo_corrected_1s(
             spec,

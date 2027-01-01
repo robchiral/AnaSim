@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 import functools
-import json
 import math
 import sys
 from collections import Counter
@@ -30,6 +29,7 @@ from anasim.core.monitors import BIS_DISPLAY_TAU_S  # noqa: E402
 from anasim.patient.pd.anesthesia import BISModel  # noqa: E402
 from anasim.patient.pk_models import RemifentanilPKEleveld  # noqa: E402
 from anasim.patient.volatile_pk import VolatilePK  # noqa: E402
+from validation.stats import write_json_atomic  # noqa: E402
 from validation.vitaldb import vitaldb_data  # noqa: E402
 from validation.vitaldb.vitaldb_data import (  # noqa: E402
     CACHE,
@@ -46,6 +46,8 @@ from validation.vitaldb.vitaldb_data import (  # noqa: E402
 )
 from validation.vitaldb.vitaldb_replay import (  # noqa: E402
     SAMPLE_SECONDS,
+    delivered_volume_zeropad,
+    has_desflurane,
     mean_ci,
     report_footer,
     report_header,
@@ -66,6 +68,14 @@ def eligible(case: dict[str, str], tracks: dict[str, str]) -> bool:
     if "Orchestra/PPF20_RATE" in tracks:
         return False
     if any(f"Orchestra/{d}_RATE" in tracks for d in ("DEX2", "DEX4")):
+        return False
+    if case.get("asa") not in ("1", "2", "3"):
+        return False
+    opname = (case.get("opname") or "").lower()
+    dept = (case.get("department") or "").lower()
+    if "transplant" in opname or "transplant" in dept:
+        return False
+    if "cesarean" in opname or "c-section" in opname:
         return False
     return amount(case, "intraop_mdz") == 0.0
 
@@ -139,26 +149,40 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str]], dt: float) -> dic
             raise Excluded("short usable BIS/sevoflurane overlap")
 
         grid = time_grid(start, end, dt)
-        exp_sevo = held(exp_track, grid, 30.0)
-        if float(np.mean(np.isfinite(exp_sevo))) < 0.85:
+        raw_exp = held(exp_track, grid, 30.0)
+        exp_valid = np.isfinite(raw_exp)
+        if float(np.mean(exp_valid)) < 0.85:
             raise Excluded("incomplete EtSevo track")
-        exp_sevo = np.nan_to_num(exp_sevo, nan=0.0)
-        exp_sevo = np.clip(exp_sevo, 0.0, 10.0)
+        # Forward-hold brief (< 60 s) EtSevo gaps so transient dropouts do not zero-fill p_brain;
+        # exclude cases with >= 60 s dropouts during surgical maintenance.
+        exp_held = held(exp_track, grid, 60.0)
+        if np.any((grid >= opstart) & (grid <= opend) & ~np.isfinite(exp_held)):
+            raise Excluded("large EtSevo dropout during maintenance")
+        exp_sevo = np.clip(np.nan_to_num(exp_held, nan=0.0), 0.0, 10.0)
 
         n2o_vals = held(n2o_track, grid, 30.0)
-        if np.any(np.nan_to_num(n2o_vals, nan=0.0) > 5.0):
+        if np.any(np.nan_to_num(n2o_vals, nan=0.0) > 1.0):
             raise Excluded("nitrous oxide exposure")
+
+        if has_desflurane(tracks, start, end, track_loader=load):
+            raise Excluded("desflurane co-exposure")
 
         remi_ug_s = None
         has_remi = False
+        step_dt = np.diff(grid)
         for rname in REMI_RATES:
             if rname in tracks:
-                rtrack = load(tracks[rname])
-                rrate = np.nan_to_num(held(rtrack, grid[:-1], 60.0), nan=0.0)
-                if float(np.max(rrate)) > 0.5:
-                    remi_ug_s = np.clip(rrate, 0.0, 100.0) * REMI_UG_PER_ML[rname] / 3600.0
+                try:
+                    rtrack = load(tracks[rname])
+                except Excluded:
+                    continue
+                if np.any((rtrack[1] < 0.0) | (rtrack[1] > 1500.0)):
+                    raise Excluded("invalid remifentanil delivery")
+                if float(np.max(rtrack[1])) > 0.5:
+                    remi_vol = delivered_volume_zeropad(rtrack, grid)
+                    remi_ug_s = np.diff(remi_vol) / step_dt * REMI_UG_PER_ML[rname]
                     has_remi = True
-                break
+                    break
 
         pred_bis, brain_mac = replay_sevo_bis(patient, grid, exp_sevo, remi_ug_s=remi_ug_s)
 
@@ -167,12 +191,23 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str]], dt: float) -> dic
             raise Excluded("short maintenance window")
         obs_bis = held(bis_track, sample, 5.0)
         obs_sqi = held(sqi_track, sample, 5.0)
-        s_exp = np.interp(sample, grid, exp_sevo)
+        s_raw_exp = held(exp_track, sample, 30.0)
+        s_exp_valid = np.isfinite(s_raw_exp)
+        s_exp = np.clip(np.nan_to_num(s_raw_exp, nan=0.0), 0.0, 10.0)
         s_pred = np.interp(sample, grid, pred_bis)
         s_mac = np.interp(sample, grid, brain_mac)
 
+        dropout_times = grid[~exp_valid]
+        if len(dropout_times):
+            idx_d = np.searchsorted(dropout_times, sample, side="right") - 1
+            after_dropout = (idx_d >= 0) & ((sample - dropout_times[np.maximum(idx_d, 0)]) <= 60.0)
+        else:
+            after_dropout = np.zeros(len(sample), dtype=bool)
+
         maint_mask = (
             (sample <= opend)
+            & s_exp_valid
+            & ~after_dropout
             & np.isfinite(obs_bis) & (obs_bis > 5.0) & (obs_bis <= 100.0)
             & np.isfinite(obs_sqi) & (obs_sqi >= SQI_MIN)
             & (s_exp >= 0.4)
@@ -185,9 +220,21 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str]], dt: float) -> dic
         med_mac = float(np.median(s_mac[maint_mask]))
         med_sevo = float(np.median(s_exp[maint_mask]))
 
+        etco2_ok = np.ones(len(sample), dtype=bool)
+        if "Primus/ETCO2" in tracks:
+            try:
+                etco2_track = load(tracks["Primus/ETCO2"])
+                obs_etco2 = held(etco2_track, sample, 30.0)
+                etco2_ok = np.isfinite(obs_etco2) & (obs_etco2 >= 10.0)
+            except Excluded:
+                etco2_ok = np.zeros(len(sample), dtype=bool)
+
         # Optional emergence/washout window (after surgery ends while EtSevo washes out).
         emerge_mask = (
             (sample > opend)
+            & s_exp_valid
+            & ~after_dropout
+            & etco2_ok
             & np.isfinite(obs_bis) & (obs_bis > 5.0) & (obs_bis <= 100.0)
             & np.isfinite(obs_sqi) & (obs_sqi >= SQI_MIN)
         )
@@ -285,7 +332,7 @@ def main() -> None:
     args = parser.parse_args()
     vitaldb_data.CACHE = args.cache
 
-    candidates = [c for c in domain_cases((), open_supine_only=False) if eligible(*c)]
+    candidates = domain_cases((), open_supine_only=False, eligible_fn=eligible, cache=args.cache)
     results = run_hemo_pool(evaluate, candidates, args.dt, args.workers, {}, args.cache)
     rows = [r for r in results if "exclusion" not in r]
     exclusions = [r for r in results if "exclusion" in r]
@@ -295,7 +342,7 @@ def main() -> None:
     md_path = args.output / "vitaldb_sevo_bis.md"
     json_path = args.output / "vitaldb_sevo_bis.json"
     md_path.write_text(report(data, settings) + "\n")
-    json_path.write_text(json.dumps({"settings": settings, **data}, indent=2, allow_nan=False) + "\n")
+    write_json_atomic(json_path, {"settings": settings, **data})
     print(f"Report: {md_path} (retained {len(rows)}/{len(candidates)}, excl {dict(Counter(r['exclusion'] for r in exclusions))})", flush=True)
 
 

@@ -1,6 +1,6 @@
 # Barcelona surgical ICU respiratory waveform validation
 
-Generated 2026-12-27. External evaluation of fixed AnaSim models against 125 Hz `AWP_WAV`/`FLOW_WAV` and 62.5 Hz `CO2` from [Barcelona SICU 1.0.0](https://physionet.org/content/barcelona-sicu-signals/1.0.0/), CC BY 4.0. Values are median (IQR).
+Generated 2027-01-01. External evaluation of fixed AnaSim models against 125 Hz `AWP_WAV`/`FLOW_WAV` and 62.5 Hz `CO2` from [Barcelona SICU 1.0.0](https://physionet.org/content/barcelona-sicu-signals/1.0.0/), CC BY 4.0. Values are median (IQR).
 
 Screened **145** paired sessions out of 4,349. Excluded 33 disconnected or under 2 min, 30 HFNC, 53 spontaneous weaning, and 8 effort, leak, or non-stationary sessions, leaving **21** sessions and **24** steady 2-minute windows: **19** VCV and **5** PCV.
 

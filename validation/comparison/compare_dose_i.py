@@ -13,7 +13,6 @@ published propofol-only studies.
 from __future__ import annotations
 
 import argparse
-import json
 import math
 import sys
 from concurrent.futures import ProcessPoolExecutor
@@ -50,6 +49,7 @@ from validation.dose_i.dose_i_sedation import (  # noqa: E402
     _in_intervals,
     collect_sedation_tasks,
 )
+from validation.stats import write_json_atomic  # noqa: E402
 from validation.vitaldb.vitaldb_replay import (  # noqa: E402
     STOP,
     cuff_model,
@@ -110,8 +110,8 @@ def _replay_dose_i_anasim(
         else:
             eng.set_airway_mode("Mask")
             eng.set_bag_mask_ventilation(False, p_max=0.0)
-            o2_flow = float(np.clip(6.0 * (fio2 - 0.21) / 0.79, 0.2, 6.0))
-            air_flow = max(0.0, 6.0 - o2_flow)
+            o2_flow = float(np.clip(15.0 * (fio2 - 0.21) / 0.79, 0.2, 15.0))
+            air_flow = max(0.0, 15.0 - o2_flow)
             eng.set_fgf(o2_flow, air_flow)
 
         n = len(grid)
@@ -141,8 +141,9 @@ def _eval_dose_i_case(payload: dict[str, Any]) -> dict[str, Any]:
     baseline_map = float(payload["baseline_map"])
     baseline_hr = float(payload["baseline_hr"])
 
-    # Uniform 1-s grid aligned to multiples of 5 s so AReS t_s=5 s receives identical propofol mass.
-    t_start = -60.0
+    # Uniform 1-s grid aligned to multiples of 5 s so AReS t_s=5 s receives identical propofol mass,
+    # starting 120 s pre-bolus so open-mask FiO2 equilibrates cleanly before propofol.
+    t_start = -120.0
     t_stop = float(math.ceil((t_record_end + 10.0) / 5.0) * 5.0)
     grid = np.arange(t_start, t_stop + 1.0, 1.0, dtype=float)
     n = len(grid)
@@ -484,22 +485,6 @@ def _build_markdown(out: dict[str, Any]) -> str:
             f"{_fmt_ci(m['hr_mae_all'])} |"
         )
 
-    if "cuff" in out:
-        c = out["cuff"]
-        lines += [
-            "",
-            f"## 3. Cuff-window baseline sensitivity (last reading `t <= +30 s`, n={c['n_map']})",
-            "",
-            "| Simulator | Stopping-rule bias (95% CI) | Unstopped bias (95% CI) | Stopping-rule MAE (95% CI) |",
-            "|---|---|---|---|",
-        ]
-        for key, label in DOSE_I_MODELS:
-            m = c["models"][key]
-            lines.append(
-                f"| {label} | {_fmt_ci(m['map_bias_stop'], signed=True)} | "
-                f"{_fmt_ci(m['map_bias_all'], signed=True)} | {_fmt_ci(m['map_mae_stop'])} |"
-            )
-
     lines += ["", SOURCE]
     return "\n".join(lines) + "\n"
 
@@ -510,7 +495,6 @@ def run(
     raw_dir: Path = DEFAULT_RAW_DIR,
     output_dir: Path = RESULTS_DIR,
     workers: int = DEFAULT_WORKERS,
-    include_cuff_sensitivity: bool = True,
 ) -> dict[str, Any]:
     out: dict[str, Any] = {
         "generated": datetime.now(UTC).strftime("%Y-%m-%d"),
@@ -519,35 +503,25 @@ def run(
         "fio2_anasim": DEFAULT_FIO2,
     }
 
-    windows = ("strict", "cuff") if include_cuff_sensitivity else ("strict",)
-    for bw in windows:
-        tasks, total_n, exclusions = collect_sedation_tasks(
-            cache_dir=cache_dir,
-            raw_dir=raw_dir,
-            baseline_window=bw,
-            fio2=DEFAULT_FIO2,
-            bolus_dur_s=0.0,
-            endoscopy_stimulus="none",
-            use_observed_baseline_rr=True,
-            position_mode="clinical",
-        )
-        if bw == "cuff":
-            # Only subjects with MAP evaluation needed for cuff-window MAP sensitivity.
-            tasks = [t for t in tasks if t["has_map_eval"]]
-        if workers > 1 and len(tasks) > 1:
-            with ProcessPoolExecutor(max_workers=workers) as pool:
-                rows = list(pool.map(_eval_dose_i_case, tasks, chunksize=4))
-        else:
-            rows = [_eval_dose_i_case(t) for t in tasks]
-        summary = _summarize_models(rows, seed=42)
-        summary["total_subjects_screened"] = total_n
-        summary["exclusions"] = dict(sorted(exclusions.items()))
-        out[bw] = summary
+    tasks, total_n, exclusions = collect_sedation_tasks(
+        cache_dir=cache_dir,
+        raw_dir=raw_dir,
+        fio2=DEFAULT_FIO2,
+    )
+    if workers > 1 and len(tasks) > 1:
+        with ProcessPoolExecutor(max_workers=workers) as pool:
+            rows = list(pool.map(_eval_dose_i_case, tasks, chunksize=4))
+    else:
+        rows = [_eval_dose_i_case(t) for t in tasks]
+    summary = _summarize_models(rows, seed=42)
+    summary["total_subjects_screened"] = total_n
+    summary["exclusions"] = dict(sorted(exclusions.items()))
+    out["strict"] = summary
 
     output_dir.mkdir(parents=True, exist_ok=True)
     json_path = output_dir / "compare_dose_i.json"
     md_path = output_dir / "compare_dose_i.md"
-    json_path.write_text(json.dumps(out, indent=2, allow_nan=False) + "\n")
+    write_json_atomic(json_path, out)
     md_path.write_text(_build_markdown(out))
     return out
 
@@ -558,14 +532,12 @@ def main() -> None:
     parser.add_argument("--raw-dir", type=Path, default=DEFAULT_RAW_DIR)
     parser.add_argument("--output-dir", type=Path, default=RESULTS_DIR)
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
-    parser.add_argument("--strict-only", action="store_true")
     args = parser.parse_args()
     out = run(
         cache_dir=args.cache_dir,
         raw_dir=args.raw_dir,
         output_dir=args.output_dir,
         workers=args.workers,
-        include_cuff_sensitivity=not args.strict_only,
     )
     print(
         f"Wrote compare_dose_i report: strict n_map={out['strict']['n_map']} "

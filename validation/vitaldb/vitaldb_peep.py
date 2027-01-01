@@ -30,14 +30,17 @@ if str(REPO_ROOT) not in sys.path:
 from anasim.machine.ventilator import AnesthesiaVentilator  # noqa: E402
 from anasim.physiology.lung import LungAeration  # noqa: E402
 from anasim.physiology.resp_mech import RespiratoryMechanics  # noqa: E402
+from validation.stats import write_json_atomic  # noqa: E402
 from validation.vitaldb import vitaldb_data  # noqa: E402
 from validation.vitaldb.vitaldb_data import (  # noqa: E402
     CACHE,
     CM_PER_MBAR,
     WAVE_DT,
+    Excluded,
     domain_cases,
     is_track_cached,
     load_track,
+    numeric_track,
     patient_from_case,
     pft_group,
     prefetch_tracks,
@@ -173,7 +176,10 @@ def audit(cache: Path = CACHE, *, fetch_missing: bool = False, workers: int = 16
             continue
         if not fetch_missing:
             counts["cached_complete_cases"] += 1
-        times, peep = load_track(peep_tid, cache=cache)
+        try:
+            times, peep = numeric_track(peep_tid, cache=cache)
+        except Excluded:
+            continue
         try:
             settled, incision = float(case["anestart"]) + 600, float(case["opstart"])
         except ValueError:
@@ -183,10 +189,14 @@ def audit(cache: Path = CACHE, *, fetch_missing: bool = False, workers: int = 16
         if not candidates:
             continue
         counts["cases_with_candidate_step"] += 1
-        series = {
-            name: (times, peep) if name == "Primus/SET_INTER_PEEP" else load_track(tracks[name], cache=cache)
-            for name in required
-        }
+        try:
+            series = {
+                name: (times, peep) if name == "Primus/SET_INTER_PEEP" else numeric_track(tracks[name], cache=cache)
+                for name in required
+            }
+        except Excluded:
+            rejected["insufficient_numeric_track"] += 1
+            continue
         wave = None
         for i in candidates:
             counts["candidate_steps"] += 1
@@ -288,7 +298,7 @@ if __name__ == "__main__":
     result = audit(args.cache, fetch_missing=args.fetch, seed=args.seed)
     args.output.mkdir(parents=True, exist_ok=True)
     out = args.output / "vitaldb_peep.json"
-    out.write_text(json.dumps(result, indent=2) + "\n")
+    write_json_atomic(out, result)
     print(json.dumps({key: value for key, value in result.items() if key != "rows"}, indent=2))
     for row in result["rows"]:
         print(

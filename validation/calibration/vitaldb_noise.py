@@ -6,10 +6,9 @@ Model-free extraction used to freeze measurement-noise operators for nadir liter
    within-patient (reading-to-reading) SD, MAP level-dependent slope (60-110 mmHg), and
    independent cross-check from repeated pre-induction cuff readings.
 2. Empirical detrended 6-min Solar8000/ART_SBP and ART_MBP residual segments from clean
-   post-intubation, pre-incision windows (plus surgical maintenance sensitivity check) at
-   60 s, 90 s, and 120 s Gaussian smoothing bandwidths, preserving short-lag autocorrelation
-   for Sjøen's 10-s window / 5-s slide nadir operator, plus 1-min ART_MBP fluctuation SD for
-   Sitsen 2021.
+   post-intubation, pre-incision windows at a 90 s Gaussian smoothing bandwidth, preserving
+   short-lag autocorrelation for Sjøen's 10-s window / 5-s slide nadir operator, plus 1-min
+   ART_MBP fluctuation SD for Sitsen 2021.
 
 Writes:
   - validation/calibration/results/vitaldb_bp_noise.json
@@ -30,15 +29,23 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from validation.stats import sanitize_json, utc_date  # noqa: E402
+from validation.stats import utc_date, write_json_atomic  # noqa: E402
+from validation.vitaldb import vitaldb_sevo  # noqa: E402
 from validation.vitaldb.vitaldb_data import (  # noqa: E402
     CACHE,
+    REMI_RATES,
     Excluded,
     _load_catalog,
+    amount,
     is_track_cached,
     numeric_track,
 )
-from validation.vitaldb.vitaldb_replay import CUFF_WINDOW_S, delivery, fit  # noqa: E402
+from validation.vitaldb.vitaldb_replay import (  # noqa: E402
+    CUFF_WINDOW_S,
+    delivery,
+    fit,
+    remifentanil_onset,
+)
 
 RESULTS_DIR = Path(__file__).resolve().parent / "results"
 TIVA_JSON = REPO_ROOT / "validation" / "vitaldb" / "results" / "vitaldb_tiva.json"
@@ -110,9 +117,9 @@ def _detect_cuff_cycles(tracks: dict[str, str]) -> tuple[np.ndarray, np.ndarray]
     staggered 2-4 s multi-field monitor packets from the same cuff inflation.
     """
     t_m, v_m = numeric_track(tracks["Solar8000/NIBP_MBP"])
-    if len(t_m) < 2:
+    if len(t_m) < 1:
         return np.empty(0), np.empty(0)
-    changed = np.r_[False, np.diff(v_m) != 0]
+    changed = np.r_[True, np.diff(v_m) != 0]
 
     # Incorporate SBP and DBP transitions mapped onto the MBP timeline so exact-repeat MBP cycles remain.
     for extra_key in ("Solar8000/NIBP_SBP", "Solar8000/NIBP_DBP"):
@@ -183,19 +190,25 @@ def _extract_cuff_pairs_for_case(tracks: dict[str, str]) -> tuple[np.ndarray, np
         if len(vm_w) > 1 and float(np.max(np.abs(np.diff(vm_w)))) > 8.0:
             continue
 
-        # Check arterial pulse pressure >= 15 mmHg across the 40-s window.
+        # Check arterial pulse pressure >= 15 mmHg across the 40-s window on aligned timestamps.
         s0 = int(np.searchsorted(t_sbp, t_c - CUFF_WINDOW_S, side="left"))
         s1 = int(np.searchsorted(t_sbp, t_c, side="right"))
         d0 = int(np.searchsorted(t_dbp, t_c - CUFF_WINDOW_S, side="left"))
         d1 = int(np.searchsorted(t_dbp, t_c, side="right"))
         if s1 - s0 < 15 or d1 - d0 < 15:
             continue
-        sbp_w = v_sbp[s0:s1]
-        dbp_w = v_dbp[d0:d1]
+        ts_w, sbp_w = t_sbp[s0:s1], v_sbp[s0:s1]
+        td_w, dbp_w = t_dbp[d0:d1], v_dbp[d0:d1]
+        if (
+            ts_w[0] > t_c - CUFF_WINDOW_S + 6.0 or ts_w[-1] < t_c - 6.0 or np.any(np.diff(ts_w) > 6.0)
+            or td_w[0] > t_c - CUFF_WINDOW_S + 6.0 or td_w[-1] < t_c - 6.0 or np.any(np.diff(td_w) > 6.0)
+        ):
+            continue
         if np.any((sbp_w < 50.0) | (sbp_w > 240.0)) or np.any((dbp_w < 20.0) | (dbp_w > 140.0)):
             continue
-        n_pp = min(len(sbp_w), len(dbp_w))
-        if float(np.min(sbp_w[:n_pp] - dbp_w[:n_pp])) < 15.0:
+        sbp_at_m = np.interp(tm_w, ts_w, sbp_w)
+        dbp_at_m = np.interp(tm_w, td_w, dbp_w)
+        if float(np.min(sbp_at_m - dbp_at_m)) < 15.0:
             continue
 
         art_mean = float(np.mean(vm_w))
@@ -209,31 +222,69 @@ def _extract_cuff_pairs_for_case(tracks: dict[str, str]) -> tuple[np.ndarray, np
     return np.asarray(art_vals, dtype=float), np.asarray(err_vals, dtype=float), n_outliers
 
 
+def _case_induction_onset(
+    cid: int,
+    tm: dict[str, str],
+    case: dict[str, str] | None,
+    *,
+    sevo_onset_by_id: dict[int, float] | None = None,
+) -> tuple[float | None, bool]:
+    """Return (propofol_onset_s, is_tiva) using shared pump or BIS-derived Sevo reconstruction."""
+    opstart: float | None = None
+    if case is not None:
+        try:
+            opstart = float(case["opstart"])
+        except (KeyError, TypeError, ValueError):
+            opstart = None
+    if "Orchestra/PPF20_RATE" in tm and is_track_cached(tm["Orchestra/PPF20_RATE"]):
+        try:
+            _, _, _, _, _, _, onset, _ = delivery(tm, horizon_end=opstart, track_loader=numeric_track)
+            return float(onset), True
+        except Excluded:
+            return None, True
+    if sevo_onset_by_id is not None and cid in sevo_onset_by_id:
+        return float(sevo_onset_by_id[cid]), False
+    if case is not None and "BIS/BIS" in tm and is_track_cached(tm["BIS/BIS"]):
+        try:
+            return vitaldb_sevo.reconstruct_sevo_onset(case, tm, track_loader=numeric_track), False
+        except Excluded:
+            return None, False
+    return None, False
+
+
 def _extract_preinduction_cuff_pairs(
     case_ids: list[int],
     trks: dict[int, dict[str, str]],
+    case_by_id: dict[int, dict[str, str]],
+    *,
+    sevo_onset_by_id: dict[int, float] | None = None,
 ) -> dict[str, Any]:
-    """Cross-check within-patient cuff SD from repeated pre-induction NIBP readings."""
+    """Cross-check within-patient cuff SD from repeated strictly pre-induction NIBP readings."""
     diffs: list[float] = []
     n_cases = 0
     for cid in case_ids:
         tm = trks.get(cid, {})
         if "Solar8000/NIBP_MBP" not in tm or not is_track_cached(tm["Solar8000/NIBP_MBP"]):
             continue
-        # Determine propofol onset from Orchestra/PPF20_RATE; skip cases without a valid delivery onset.
-        onset: float | None = None
-        if "Orchestra/PPF20_RATE" in tm and is_track_cached(tm["Orchestra/PPF20_RATE"]):
-            try:
-                _, _, _, _, _, _, onset, _ = delivery(tm, track_loader=numeric_track)
-            except Exception:
-                onset = None
+        case = case_by_id.get(cid)
+        onset, is_tiva = _case_induction_onset(cid, tm, case, sevo_onset_by_id=sevo_onset_by_id)
         if onset is None:
             continue
+        cutoff = onset if is_tiva else onset - vitaldb_sevo.BIS_LAG_S
+        if case is not None and amount(case, "intraop_ftn") > 0:
+            cutoff = min(cutoff, onset - vitaldb_sevo.FENTANYL_LEAD_S)
+        remi_name = next((name for name in REMI_RATES if name in tm and is_track_cached(tm[name])), None)
+        if remi_name is not None:
+            try:
+                remi = numeric_track(tm[remi_name])
+                cutoff = min(cutoff, remifentanil_onset(remi, onset))
+            except Excluded:
+                pass
         try:
             tn, vn = _detect_cuff_cycles(tm)
         except Excluded:
             continue
-        mask = (tn >= onset - 900.0) & (tn <= onset) & (vn >= 45.0) & (vn <= 160.0)
+        mask = (tn >= cutoff - 900.0) & (tn <= cutoff) & (vn >= 45.0) & (vn <= 160.0)
         keep_t, keep_v = tn[mask], vn[mask]
         if len(keep_v) < 2:
             continue
@@ -262,6 +313,7 @@ def _extract_clean_arterial_segments(
     *,
     window_mode: str,
     seg_len_s: int = 360,
+    sevo_onset_by_id: dict[int, float] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, list[int]]:
     """Extract clean 1-s interpolated ART_SBP and ART_MBP segments of length ``seg_len_s`` (6 min).
 
@@ -285,14 +337,8 @@ def _extract_clean_arterial_segments(
         except (KeyError, TypeError, ValueError):
             continue
 
-        onset: float | None = None
-        if "Orchestra/PPF20_RATE" in tm and is_track_cached(tm["Orchestra/PPF20_RATE"]):
-            try:
-                _, _, _, _, _, _, onset, _ = delivery(tm, track_loader=numeric_track)
-            except Exception:
-                onset = None
-
         if window_mode == "post_intub_pre_incision":
+            onset, _ = _case_induction_onset(cid, tm, case, sevo_onset_by_id=sevo_onset_by_id)
             if onset is None:
                 continue
             win_start = onset + 300.0
@@ -335,7 +381,7 @@ def _extract_clean_arterial_segments(
                     and tm_w[0] <= t0 + 6.0 and tm_w[-1] >= t1 - 6.0 and not np.any(np.diff(tm_w) > 6.0)
                 )
                 if ok_cov:
-                    grid = np.arange(t0, t1, 1.0, dtype=float)
+                    grid = t0 + np.arange(seg_len_s, dtype=float)
                     s_g = np.interp(grid, ts_w, vs_w)
                     d_g = np.interp(grid, td_w, vd_w)
                     m_g = np.interp(grid, tm_w, vm_w)
@@ -369,9 +415,9 @@ def _extract_clean_arterial_segments(
 def _analyze_arterial_residuals(
     sbp_segs: np.ndarray,
     map_segs: np.ndarray,
-    bandwidths: tuple[int, ...] = (60, 90, 120),
+    bandwidths: tuple[int, ...] = (90,),
 ) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
-    """Detrend 360-s arterial segments at multiple bandwidths and quantify Sjøen/Sitsen noise stats."""
+    """Detrend 360-s arterial segments at the configured smoothing bandwidth(s) and quantify Sjøen/Sitsen noise stats."""
     summary: dict[str, Any] = {"n_segments": len(sbp_segs), "seg_len_s": int(sbp_segs.shape[1]) if len(sbp_segs) else 0}
     arrays: dict[str, np.ndarray] = {}
     if len(sbp_segs) == 0:
@@ -423,6 +469,11 @@ def main() -> None:
     sevo_rows = json.loads(SEVO_JSON.read_text(encoding="utf-8"))["rows"]
     tiva_ids = sorted({int(r["caseid"]) for r in tiva_rows})
     sevo_ids = sorted({int(r["caseid"]) for r in sevo_rows})
+    sevo_onset_by_id = {
+        int(r["caseid"]): float(r["onset_s"])
+        for r in sevo_rows
+        if r.get("onset_s") is not None and math.isfinite(float(r["onset_s"]))
+    }
     retained_ids = sorted(set(tiva_ids) | set(sevo_ids))
 
     trks, cases = _load_catalog(CACHE, 0, 0)
@@ -487,19 +538,28 @@ def main() -> None:
             "sd_err_mmhg": float(all_err[m].std(ddof=1)) if m.sum() > 1 else math.nan,
         }
 
-    # Independent cross-check from repeated pre-induction cuff readings across all 511 TIVA cases
-    preind_check = _extract_preinduction_cuff_pairs(tiva_ids, trks)
-
-    # 2. Clean 6-min arterial segments (post-intubation pre-incision primary; maintenance sensitivity)
-    sbp_pre, map_pre, cids_pre = _extract_clean_arterial_segments(
-        retained_ids, trks, case_by_id, window_mode="post_intub_pre_incision", seg_len_s=360
+    # Independent cross-check from repeated pre-induction cuff readings across all retained TIVA + Sevo cases
+    preind_check = _extract_preinduction_cuff_pairs(
+        retained_ids, trks, case_by_id, sevo_onset_by_id=sevo_onset_by_id,
     )
-    art_pre_summary, art_pre_arrays = _analyze_arterial_residuals(sbp_pre, map_pre)
+
+    # 2. Clean 6-min arterial segments (post-intubation pre-incision primary; 90-s Gaussian bandwidth)
+    sbp_pre, map_pre, cids_pre = _extract_clean_arterial_segments(
+        retained_ids, trks, case_by_id, window_mode="post_intub_pre_incision", seg_len_s=360,
+        sevo_onset_by_id=sevo_onset_by_id,
+    )
+    art_pre_summary, art_pre_arrays = _analyze_arterial_residuals(sbp_pre, map_pre, bandwidths=(90,))
 
     sbp_maint, map_maint, cids_maint = _extract_clean_arterial_segments(
-        retained_ids, trks, case_by_id, window_mode="maintenance", seg_len_s=360
+        retained_ids, trks, case_by_id, window_mode="maintenance", seg_len_s=360,
+        sevo_onset_by_id=sevo_onset_by_id,
     )
-    art_maint_summary, art_maint_arrays = _analyze_arterial_residuals(sbp_maint, map_maint)
+    art_maint_summary, art_maint_arrays = _analyze_arterial_residuals(sbp_maint, map_maint, bandwidths=(90,))
+    use_pre_primary = len(sbp_pre) >= 30
+    if not use_pre_primary and "bw_90s" not in art_maint_summary:
+        raise RuntimeError(
+            f"Insufficient clean arterial noise segments: pre_incision={len(sbp_pre)} (<30) and maintenance={len(sbp_maint)}"
+        )
 
     payload: dict[str, Any] = {
         "generated": utc_date(),
@@ -532,24 +592,24 @@ def main() -> None:
         "recommended_fixed_operators": {
             "morley_cuff_reading_sd_mmhg": cuff_all["within_patient_sd_mmhg"],
             "morley_cuff_within_slope_per_mmhg": within_slope,
-            "sjoen_primary_residual_source": "pre_incision_bw90" if len(sbp_pre) >= 30 else "maintenance_bw90",
+            "sjoen_primary_residual_source": "pre_incision_bw90" if use_pre_primary else "maintenance_bw90",
             "sjoen_primary_bandwidth_s": 90,
             "sitsen_1min_art_map_sd_mmhg": (
                 art_pre_summary["bw_90s"]["map_1min_avg_sd_mmhg"]
-                if len(sbp_pre) >= 30
+                if use_pre_primary
                 else art_maint_summary["bw_90s"]["map_1min_avg_sd_mmhg"]
             ),
         },
     }
 
-    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
-    OUT_JSON.write_text(json.dumps(sanitize_json(payload), indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    write_json_atomic(OUT_JSON, payload)
 
     npz_dict: dict[str, np.ndarray] = {}
     for k, v in art_pre_arrays.items():
         npz_dict[f"pre_{k}"] = v
-    for k, v in art_maint_arrays.items():
-        npz_dict[f"maint_{k}"] = v
+    if not use_pre_primary:
+        for k, v in art_maint_arrays.items():
+            npz_dict[f"maint_{k}"] = v
     npz_dict["pre_caseids"] = np.asarray(cids_pre, dtype=np.int32)
     npz_dict["maint_caseids"] = np.asarray(cids_maint, dtype=np.int32)
     savez_compressed: Any = np.savez_compressed
