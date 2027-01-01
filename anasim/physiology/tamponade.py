@@ -123,7 +123,7 @@ class CardiacTamponadeModel:
 
     @property
     def diastolic_filling_keep(self) -> float:
-        """Direct biventricular diastolic constraint factor (0.22-1.0) on Starling stroke volume."""
+        """Direct biventricular diastolic constraint factor (0.32-1.0) on Starling stroke volume."""
         p_peri = self.pericardial_pressure_mmhg
         if p_peri <= 4.0:
             return 1.0
@@ -142,7 +142,7 @@ class CardiacTamponadeModel:
 
     @property
     def cvp_x_descent_scale(self) -> float:
-        """CVP x-descent amplitude multiplier (1.0 normal -> 1.38 prominent systolic x descent)."""
+        """CVP x-descent amplitude multiplier (1.0 normal -> 1.36 prominent systolic x descent)."""
         return 1.0 + 0.38 * (1.0 - self.cvp_y_descent_scale)
 
     @property

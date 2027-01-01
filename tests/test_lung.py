@@ -169,6 +169,7 @@ def test_acute_asthma_oxygen_exchange_matches_ballester_1989(
     model.vco2, model.rq = vco2, vco2 / vo2
     model.baseline_co_l_min = flow
     model.low_vq_awake = low_flow
+    model.moderate_vq_awake = 0.0
     model.state.p_alveolar_co2 = paco2
     model.equilibrate_oxygen(fio2)
     model.equilibrate_blood_gases(flow, vco2 / 1000.0)
@@ -966,8 +967,8 @@ def test_reinius_2009_and_talab_2009_morbid_obesity_recollapse_and_peep_protecti
     reinius_peep10 = copy.deepcopy(reinius_zeep)
     reinius_zeep.set_vent_settings(mode="VCV", vt=0.55, rr=12.0, peep=0.0, ie="1:2")
     reinius_peep10.set_vent_settings(mode="VCV", vt=0.55, rr=12.0, peep=10.0, ie="1:2")
-    advance_time(reinius_zeep, 900.0, dt=5.0, monitors=False)
-    advance_time(reinius_peep10, 900.0, dt=5.0, monitors=False)
+    advance_time(reinius_zeep, 900.0, dt=10.0, monitors=False)
+    advance_time(reinius_peep10, 900.0, dt=10.0, monitors=False)
     assert reinius_zeep.aeration.atelectatic > 0.25
     assert reinius_zeep.state.pao2 / reinius_zeep.state.fio2 < 275.0
     assert reinius_peep10.aeration.atelectatic < 0.12
@@ -980,8 +981,8 @@ def test_reinius_2009_and_talab_2009_morbid_obesity_recollapse_and_peep_protecti
     talab_10.set_vent_settings(mode="VCV", vt=0.50, rr=12.0, peep=10.0, ie="1:2")
     talab_5.start_pneumoperitoneum(13.0)
     talab_10.start_pneumoperitoneum(13.0)
-    advance_time(talab_5, 900.0, dt=5.0, monitors=False)
-    advance_time(talab_10, 900.0, dt=5.0, monitors=False)
+    advance_time(talab_5, 900.0, dt=10.0, monitors=False)
+    advance_time(talab_10, 900.0, dt=10.0, monitors=False)
     assert talab_5.aeration.atelectatic > talab_10.aeration.atelectatic + 0.10
     assert (talab_10.state.pao2 / talab_10.state.fio2) > (talab_5.state.pao2 / talab_5.state.fio2) + 80.0
 
@@ -998,8 +999,8 @@ def test_reinius_2009_and_talab_2009_morbid_obesity_recollapse_and_peep_protecti
     ob42_p10 = copy.deepcopy(ob42_p5)
     ob42_p5.set_vent_settings(mode="VCV", vt=0.50, rr=12.0, peep=5.0, ie="1:2")
     ob42_p10.set_vent_settings(mode="VCV", vt=0.50, rr=12.0, peep=10.0, ie="1:2")
-    advance_time(ob42_p5, 720.0, dt=5.0, monitors=False)
-    advance_time(ob42_p10, 720.0, dt=5.0, monitors=False)
+    advance_time(ob42_p5, 720.0, dt=10.0, monitors=False)
+    advance_time(ob42_p10, 720.0, dt=10.0, monitors=False)
     assert ob42_p5.aeration.atelectatic > 0.18
     assert ob42_p10.aeration.atelectatic < 0.08
     assert (ob42_p10.state.pao2 / ob42_p10.state.fio2) > (ob42_p5.state.pao2 / ob42_p5.state.fio2) + 60.0
@@ -1209,3 +1210,175 @@ def test_lundh_1984_dantzker_1975_high_fio2_closure_shunt_and_eep_absorption(eng
             ae.advance(1.0, 8.2, end_expiratory_pressure=5.0)
     assert lean_ae.atelectatic == pytest.approx(0.25, abs=1e-6)
     assert ob_ae.atelectatic > 0.32
+
+
+@pytest.mark.clinical
+@pytest.mark.invariant
+def test_hyperoxic_absorption_shunt_transitions_and_emergence_recovery(engine_factory, advance_time):
+    """Hyperoxic absorption shunt stays zero awake, builds smoothly under GA at high FiO2
+    (attenuated by PEEP and age/BMI susceptibility), decays cleanly on FiO2 step-down, and
+    clears back to zero on emergence while restoring awake PaO2."""
+    # 1. Awake preoxygenation (FiO2 0.21 -> 1.0, unconscious = 0) produces zero hyperoxic shunt.
+    ae_awake = LungAeration(Patient(age=65.0, weight=85.0, height=170.0, sex="male"))
+    ae_awake.unconscious = 0.0
+    ae_awake.inert_fraction = 0.0
+    for _ in range(1200):
+        ae_awake.advance(1.0, 2.0, end_expiratory_pressure=0.0)
+    assert ae_awake.hyperoxic_absorption_shunt == 0.0
+
+    # 2. Under GA at FiO2 1.0: susceptibility scales with age/BMI, PEEP 12 attenuates vs PEEP 5,
+    #    zero perfusion halts growth, and dynamics are dt-invariant.
+    ae_young = LungAeration(Patient(age=25.0, weight=64.0, height=170.0, sex="male"))
+    ae_old_p5 = LungAeration(Patient(age=65.0, weight=85.0, height=170.0, sex="male"))
+    ae_old_p12 = LungAeration(Patient(age=65.0, weight=85.0, height=170.0, sex="male"))
+    ae_no_perf = LungAeration(Patient(age=65.0, weight=85.0, height=170.0, sex="male"))
+    ae_no_perf.pulmonary_circulation = 0.0
+    for ae, peep in ((ae_young, 5.0), (ae_old_p5, 5.0), (ae_old_p12, 12.0), (ae_no_perf, 5.0)):
+        ae.unconscious = 1.0
+        ae.inert_fraction = 0.0
+        for _ in range(1800):
+            ae.advance(1.0, (peep + 4.0), end_expiratory_pressure=peep)
+    assert ae_no_perf.hyperoxic_absorption_shunt == 0.0
+    assert ae_old_p5.hyperoxic_absorption_shunt > 0.045
+    assert ae_young.hyperoxic_absorption_shunt < ae_old_p5.hyperoxic_absorption_shunt * 0.35
+    assert ae_old_p12.hyperoxic_absorption_shunt < ae_old_p5.hyperoxic_absorption_shunt * 0.25
+
+    dt_vals = []
+    for dt in (0.05, 0.2, 1.0):
+        ae_dt = LungAeration(Patient(age=65.0, weight=85.0, height=170.0, sex="male"))
+        ae_dt.unconscious = 1.0
+        ae_dt.inert_fraction = 0.0
+        for _ in range(round(900.0 / dt)):
+            ae_dt.advance(dt, 9.0 * dt, end_expiratory_pressure=5.0)
+        dt_vals.append(ae_dt.hyperoxic_absorption_shunt)
+    assert dt_vals[1] == pytest.approx(dt_vals[0], abs=1e-6)
+    assert dt_vals[2] == pytest.approx(dt_vals[0], abs=1e-6)
+
+    # 3. Intraoperative FiO2 step-down (1.0 -> 0.40 -> 0.21 under GA) decays smoothly with no NaN/overshoot.
+    peak_ga = ae_old_p5.hyperoxic_absorption_shunt
+    ae_old_p5.inert_fraction = 0.60  # FiO2 0.40
+    for _ in range(1200):
+        ae_old_p5.advance(1.0, 9.0, end_expiratory_pressure=5.0)
+    after_040 = ae_old_p5.hyperoxic_absorption_shunt
+    assert 0.0 < after_040 < peak_ga * 0.25
+    ae_old_p5.inert_fraction = 0.79  # FiO2 0.21
+    for _ in range(1200):
+        ae_old_p5.advance(1.0, 9.0, end_expiratory_pressure=5.0)
+    after_021_ga = ae_old_p5.hyperoxic_absorption_shunt
+    assert 0.0 <= after_021_ga < after_040
+
+    # 4. Emergence and awake recovery (unconscious 1 -> 0 on room air) clears hyperoxic shunt cleanly.
+    ae_emerg = LungAeration(Patient(age=65.0, weight=85.0, height=170.0, sex="male"))
+    ae_emerg.unconscious = 1.0
+    ae_emerg.inert_fraction = 0.0
+    for _ in range(1800):
+        ae_emerg.advance(1.0, 9.0, end_expiratory_pressure=5.0)
+    peak_emerg = ae_emerg.hyperoxic_absorption_shunt
+    assert peak_emerg > 0.045
+    ae_emerg.unconscious = 0.0
+    ae_emerg.inert_fraction = 0.79
+    for _ in range(1800):
+        ae_emerg.advance(1.0, 1.0, end_expiratory_pressure=0.0)
+    assert ae_emerg.hyperoxic_absorption_shunt < 1e-4
+
+    # 5. Full engine integration: awake -> GA induction FiO2 1.0 -> step down to FiO2 0.40 -> awake recovery.
+    eng = engine_factory(
+        config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1),
+        start=True, age=65.0, weight=85.0, height=170.0, sex="male",
+    )
+    advance_time(eng, 60.0, dt=5.0, monitors=False)
+    pao2_awake = eng.state.pao2
+    assert eng.aeration.hyperoxic_absorption_shunt == 0.0
+    assert 65.0 < pao2_awake < 100.0
+    eng.give_drug_bolus("propofol", 150.0)
+    eng.set_vaporizer(2.0)
+    eng.give_drug_bolus("roc", 50.0)
+    eng.set_airway_mode("ETT")
+    eng.set_vent_settings(mode="VCV", vt=0.52, rr=12.0, peep=5.0, ie="1:2")
+    eng.set_vent_power(True)
+    eng.set_fgf(12.0, 0.0, 0.0)  # FiO2 1.0
+    advance_time(eng, 1800.0, dt=5.0, monitors=False)
+    shunt_hi = eng.aeration.hyperoxic_absorption_shunt
+    pao2_hi = eng.state.pao2
+    assert shunt_hi > 0.040
+    assert math.isfinite(pao2_hi) and 250.0 < pao2_hi < 520.0
+    eng.set_fgf(3.0, 9.0, 0.0)  # FiO2 ~0.40
+    advance_time(eng, 1200.0, dt=5.0, monitors=False)
+    shunt_040 = eng.aeration.hyperoxic_absorption_shunt
+    assert shunt_040 < shunt_hi * 0.35
+    assert math.isfinite(eng.state.pao2) and 110.0 < eng.state.pao2 < 240.0
+    # Emergence to room air clears hyperoxic absorption shunt back to zero.
+    eng.set_vaporizer(0.0)
+    eng.give_drug_bolus("sugammadex", 4.0 * 85.0)
+    eng.set_fgf(0.0, 12.0, 0.0)
+    advance_time(eng, 900.0, dt=5.0, monitors=False)
+    eng.set_vent_power(False)
+    eng.set_airway_mode("None")
+    advance_time(eng, 1800.0, dt=5.0, monitors=False)
+    assert eng.state.loc < 0.05
+    assert eng.aeration.hyperoxic_absorption_shunt < 1e-3
+    assert math.isfinite(eng.state.pao2) and eng.state.pao2 > pao2_awake - 15.0
+    # Verify 3-unit V/Q distribution conservation (shares sum to _low_vq_share <= 1.0).
+    assert len(eng.resp._low_vq_units) == 3
+    assert sum(u.share for u in eng.resp._low_vq_units) == pytest.approx(eng.resp._low_vq_share, abs=1e-12)
+
+
+@pytest.mark.clinical
+@pytest.mark.invariant
+def test_hyperoxic_shunt_copd_peep_anchor_rm_n2o_and_nan_sanitization(engine_factory, advance_time):
+    """Hyperoxic absorption shunt reflects COPD obesity attenuation (ob_copd_keep), closing-pressure-
+    anchored PEEP relief under morbid obesity + pneumoperitoneum, high-pressure recruitment clearance,
+    zero-N2 N2O gas absorption, and NaN sanitization in shunt_fraction."""
+    # 1. COPD hyperinflation attenuates obesity-driven hyperoxic susceptibility (ob_copd_keep).
+    ae_ob = LungAeration(Patient(age=45.0, weight=130.0, height=170.0, sex="male", copd_severity=0.0))
+    ae_ob_copd = LungAeration(Patient(age=45.0, weight=130.0, height=170.0, sex="male", copd_severity=1.0))
+    assert ae_ob_copd._hyperox_suscept < ae_ob._hyperox_suscept - 0.15
+    for ae in (ae_ob, ae_ob_copd):
+        ae.unconscious = 1.0
+        ae.inert_fraction = 0.0
+        for _ in range(1800):
+            ae.advance(1.0, 9.0, end_expiratory_pressure=5.0)
+    assert ae_ob_copd.hyperoxic_absorption_shunt < ae_ob.hyperoxic_absorption_shunt * 0.70
+
+    # 2. Closing-pressure-anchored PEEP relief under morbid obesity + pneumoperitoneum.
+    ae_p10 = LungAeration(Patient(age=45.0, weight=130.0, height=170.0, sex="male"))
+    ae_p18 = LungAeration(Patient(age=45.0, weight=130.0, height=170.0, sex="male"))
+    for ae, peep in ((ae_p10, 10.0), (ae_p18, 18.0)):
+        ae.unconscious = 1.0
+        ae.inert_fraction = 0.0
+        ae.closing_pressure_add = 4.5  # Pneumoperitoneum raises closing pressure
+        for _ in range(1800):
+            ae.advance(1.0, peep + 4.0, end_expiratory_pressure=peep)
+    assert ae_p10.hyperoxic_absorption_shunt > 0.045
+    assert ae_p18.hyperoxic_absorption_shunt < ae_p10.hyperoxic_absorption_shunt * 0.45
+
+    # 3. High-pressure recruitment maneuver clears hyperoxic absorption shunt even at inert_fraction=0.0.
+    before_rm = ae_p10.hyperoxic_absorption_shunt
+    for _ in range(30):
+        ae_p10.advance(1.0, 42.0, end_expiratory_pressure=15.0)
+    assert ae_p10.hyperoxic_absorption_shunt < before_rm * 0.45
+
+    # 4. Zero-N2 N2O/O2 (30% O2 + 70% N2O) builds hyperoxic absorption shunt unlike 30% O2 + Air.
+    eng_n2o = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="tiva", dt=2.0, rng_seed=1),
+        start=True, age=65.0, weight=85.0, height=170.0, sex="male",
+    )
+    eng_n2o.set_vent_settings(mode="VCV", vt=0.52, rr=12.0, peep=5.0, ie="1:2")
+    eng_air = copy.deepcopy(eng_n2o)
+    eng_n2o.set_fgf(3.0, 0.0, 7.0)  # 30% O2 + 70% N2O -> zero alveolar N2
+    eng_air.set_fgf(1.2, 8.8, 0.0)  # ~30% O2 + Air -> ~70% alveolar N2
+    advance_time(eng_n2o, 1800.0, dt=10.0, monitors=False)
+    advance_time(eng_air, 1800.0, dt=10.0, monitors=False)
+    assert eng_n2o.aeration.inert_fraction < 0.05
+    assert eng_n2o.aeration.hyperoxic_absorption_shunt > 0.040
+    assert eng_air.aeration.hyperoxic_absorption_shunt < 0.005
+
+    # 5. shunt_fraction sanitizes NaN inputs cleanly.
+    ae_nan = LungAeration(Patient())
+    ae_nan.atelectatic = math.nan
+    ae_nan.flooded = math.nan
+    ae_nan.hpv_keep_factor = math.nan
+    ae_nan.vasodilator_hpv_inhib = math.nan
+    ae_nan.prone_vq_homogenization = math.nan
+    shunt = ae_nan.shunt_fraction
+    assert math.isfinite(shunt) and 0.0 <= shunt <= 0.95

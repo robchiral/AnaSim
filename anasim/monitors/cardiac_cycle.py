@@ -166,7 +166,7 @@ class CardiacCycle:
         self._rhythm_type = rhythm_type
         self._paced_capture = bool(paced_capture)
         self._rhythm_organized = rhythm_type is RhythmType.SINUS or rhythm_type in ORGANIZED_RHYTHMS
-        self._organized = self._rhythm_organized and safe_hr > 0.0
+        self._organized = self._rhythm_organized and safe_hr >= 1e-3
         self._elapsed_s = 0.0
         self._stroke_fraction = 1.0
         if self._organized:

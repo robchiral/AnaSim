@@ -72,11 +72,11 @@ def run_headless(args):
     print(f"Starting headless simulation for {args.duration:g} seconds")
 
     try:
-        config_data = json.loads(Path(args.config).read_text()) if args.config else {}
+        config_data = json.loads(Path(args.config).read_text(encoding="utf-8")) if args.config else {}
         patient, sim_config = build_models_from_config(config_data)
         engine = SimulationEngine(patient, sim_config)
     except (OSError, TypeError, ValueError) as e:
-        print(f"Error loading config: {e}")
+        print(f"Error loading config: {e}", file=sys.stderr)
         raise SystemExit(1) from e
 
     start_real = time.perf_counter()
@@ -105,7 +105,7 @@ def run_headless(args):
                 if i % 100 == 0:
                     state = engine.state
                     hr_text, map_text, spo2_text = _format_status_vitals(
-                        state, sim_config.arterial_line_enabled,
+                        state, engine.config.arterial_line_enabled,
                     )
                     print(f"Time: {state.time:.2f}s | HR: {hr_text} | MAP: {map_text} | SpO2: {spo2_text}")
             else:
@@ -135,7 +135,7 @@ def run_headless(args):
         print(f"Stopped at {engine.state.time:.1f}s: irreversible cardiac arrest ({engine.state.arrest_reason})")
     state = engine.state
     final_hr_text, final_map_text, final_spo2_text = _format_status_vitals(
-        state, sim_config.arterial_line_enabled,
+        state, engine.config.arterial_line_enabled,
     )
     final_etco2_text = (
         f"{state.display_etco2:.1f}"
@@ -162,7 +162,7 @@ def main():
     parser.add_argument("--port", type=int, default=0, help="Local UI port (default: choose a free port)")
     parser.add_argument("--no-browser", action="store_true", help="Print the local URL without opening a browser")
     parser.add_argument("--duration", type=float, default=10.0, help="Duration for headless mode in seconds")
-    parser.add_argument("--config", type=str, help="Path to JSON configuration file")
+    parser.add_argument("--config", type=str, help="Path to JSON configuration file (headless only)")
     parser.add_argument("--record", action="store_true", help="Enable CSV recording (headless only)")
     parser.add_argument("--record-dir", type=str, default="recordings", help="Output directory for recordings")
     parser.add_argument("--record-interval", type=float, default=1.0, help="Sample interval in seconds for CSV")
@@ -179,6 +179,11 @@ def main():
         parser.error(f"--duration must be 0 or at least {MIN_DT_S:g} seconds")
     if 0.0 < args.record_interval < MIN_DT_S:
         parser.error(f"--record-interval must be 0 or at least {MIN_DT_S:g} seconds")
+    if args.mode == "ui":
+        if args.config is not None:
+            parser.error("--config is only supported in --mode headless")
+        if args.record:
+            parser.error("--record is only supported in --mode headless")
 
     if args.mode == "headless":
         run_headless(args)

@@ -13,10 +13,22 @@ if TYPE_CHECKING:
     from .lung import LungAeration
 
 
+_EIGEN_E = -1.0
+_EIGEN_E2 = -1.0
+_EIGEN_RT = -1.0
+_EIGEN_TAU = -1.0
+_EIGEN_VAL: tuple[float, float, float, float, float, float, float, float, float] = (
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+)
+
+
 def _viscoelastic_eigen(
     e: float, e2: float, rt: float, tau: float,
 ) -> tuple[float, float, float, float, float, float, float, float, float]:
     """Return 2x2 viscoelastic state-matrix entries and spectral parameters."""
+    global _EIGEN_E, _EIGEN_E2, _EIGEN_RT, _EIGEN_TAU, _EIGEN_VAL
+    if e == _EIGEN_E and e2 == _EIGEN_E2 and rt == _EIGEN_RT and tau == _EIGEN_TAU:
+        return _EIGEN_VAL
     inv_rt = 1.0 / rt
     inv_tau = 1.0 / tau
     a11 = -e * inv_rt
@@ -26,7 +38,13 @@ def _viscoelastic_eigen(
     s = 0.5 * (a11 + a22)
     disc = s * s - e * inv_rt * inv_tau
     w = math.sqrt(disc) if disc > 0.0 else 0.0
-    return a11, a12, a21, a22, s, w, s + w, s - w, (0.5 / w if w > 0.0 else 0.0)
+    val = (a11, a12, a21, a22, s, w, s + w, s - w, (0.5 / w if w > 0.0 else 0.0))
+    _EIGEN_E = e
+    _EIGEN_E2 = e2
+    _EIGEN_RT = rt
+    _EIGEN_TAU = tau
+    _EIGEN_VAL = val
+    return val
 
 
 def _viscoelastic_cg(
@@ -164,6 +182,14 @@ class RespiratoryMechanics:
             vol_pos = self.volume if self.volume > 0.0 else 0.0
             if vol_pos < self._prev_ee_excess_l:
                 self._prev_ee_excess_l = vol_pos
+        if dt <= 0.0:
+            return 0.0
+        new_elapsed = aeration.elapsed + dt
+        if new_elapsed < aeration.INTERVAL - 1e-12:
+            aeration.elapsed = new_elapsed
+            aeration.pressure_area += pressure_area
+            aeration._eep_area += (200.0 if peep > 200.0 else peep) * dt
+            return 0.0
         if not aeration.advance(dt, pressure_area, end_expiratory_pressure=peep):
             return 0.0
         recoil, compliance = aeration.static_mechanics(absolute)
@@ -793,12 +819,20 @@ class PressureSegment:
         self._smw = smw
         self._half_inv_w = half_inv_w
         # Slow drive changes leave V lagging by (R + R2) / E behind D/E.
-        e2_tau = e2 * tau
-        slope = self.slope = self.d1 * inv_e
-        self.pv = self.d0 * inv_e - (rt + e2_tau) * slope * inv_e
-        self.pp = e2_tau * slope
-        y1 = self.y1 = v0 - self.pv
-        y2 = self.y2 = p20 - self.pp
+        d1 = self.d1
+        if d1 == 0.0:
+            self.slope = 0.0
+            self.pv = self.d0 * inv_e
+            self.pp = 0.0
+            y1 = self.y1 = v0 - self.pv
+            y2 = self.y2 = p20
+        else:
+            e2_tau = e2 * tau
+            slope = self.slope = d1 * inv_e
+            self.pv = self.d0 * inv_e - (rt + e2_tau) * slope * inv_e
+            self.pp = e2_tau * slope
+            y1 = self.y1 = v0 - self.pv
+            y2 = self.y2 = p20 - self.pp
         z1 = self.z1 = a11 * y1 + a12 * y2
         z2 = a21 * y1 + a22 * y2
         az1 = self.az1 = a11 * z1 + a12 * z2
@@ -818,12 +852,21 @@ class PressureSegment:
         if t == self.last_t and self.last is not None:
             return self.last
         c, g = _viscoelastic_cg(t, self.s, self.w, self._spw, self._smw, self._half_inv_w)
-        res = (
-            c * self.y1 + g * self.gy1 + self.pv + self.slope * t,
-            c * self.y2 + g * self.gy2 + self.pp,
-            c * self.z1 + g * self.gz1 + self.slope,
-            c * self.az1 + g * self.gaz1,
-        )
+        slope = self.slope
+        if slope == 0.0:
+            res = (
+                c * self.y1 + g * self.gy1 + self.pv,
+                c * self.y2 + g * self.gy2,
+                c * self.z1 + g * self.gz1,
+                c * self.az1 + g * self.gaz1,
+            )
+        else:
+            res = (
+                c * self.y1 + g * self.gy1 + self.pv + slope * t,
+                c * self.y2 + g * self.gy2 + self.pp,
+                c * self.z1 + g * self.gz1 + slope,
+                c * self.az1 + g * self.gaz1,
+            )
         self.last_t = t
         self.last = res
         return res

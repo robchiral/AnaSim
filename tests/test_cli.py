@@ -59,7 +59,7 @@ def test_config_builder_rejects_invalid_documents(tmp_path, capsys):
     )
     with pytest.raises(SystemExit, match="1"):
         run_headless(args)
-    assert "Error loading config: dist_profile" in capsys.readouterr().out
+    assert "Error loading config: disturbance_profile" in capsys.readouterr().err
 
 
 def test_headless_prints_arterial_map_during_arrest_and_blanks_failed_nibp(tmp_path, capsys, monkeypatch):
@@ -403,12 +403,50 @@ def test_cli_zero_duration_record_logs_initial_row(tmp_path):
             ["--mode", "headless", "--record-interval", str(MIN_DT_S / 10)],
             "error: --record-interval must be 0 or at least",
         ),
+        (
+            ["--mode", "ui", "--config", "cfg.json"],
+            "error: --config is only supported in --mode headless",
+        ),
+        (
+            ["--mode", "ui", "--record"],
+            "error: --record is only supported in --mode headless",
+        ),
     ],
 )
 def test_cli_rejects_invalid_arguments(monkeypatch, capsys, argv, expected_error):
-    """CLI main() enforces port, duration (including the 12-hour cap), and record-interval bounds."""
+    """CLI main() enforces port, duration (including the 12-hour cap), record-interval, and mode-only flags."""
     monkeypatch.setattr(sys, "argv", ["anasim", *argv])
     with pytest.raises(SystemExit) as err:
         main()
     assert err.value.code == 2
     assert expected_error in capsys.readouterr().err
+
+
+@pytest.mark.invariant
+def test_headless_max_time_reached_stops_cleanly_and_flushes_csv(tmp_path, monkeypatch):
+    """run_headless stops cleanly when max_time_reached triggers and flushes the final CSV row."""
+    orig_start = SimulationEngine.start
+
+    def _near_cap_start(self):
+        orig_start(self)
+        self.state.time = MAX_SIMULATION_TIME_S - 0.5
+
+    monkeypatch.setattr(SimulationEngine, "start", _near_cap_start)
+    cfg_path = tmp_path / "cap.json"
+    cfg_path.write_text('{"dt": 0.5, "rng_seed": 1}')
+    out_dir = tmp_path / "rec"
+    run_headless(
+        SimpleNamespace(
+            config=str(cfg_path),
+            duration=10.0,
+            record=True,
+            record_dir=str(out_dir),
+            record_interval=60.0,
+        )
+    )
+    csvs = list(out_dir.glob("*.csv"))
+    assert len(csvs) == 1
+    with open(csvs[0], newline="", encoding="utf-8") as fh:
+        rows = list(csv.DictReader(fh))
+    assert rows
+    assert float(rows[-1]["time"]) == pytest.approx(MAX_SIMULATION_TIME_S, abs=1e-6)

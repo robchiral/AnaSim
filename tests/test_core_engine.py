@@ -18,7 +18,11 @@ from anasim.core.action_log import (
 from anasim.core.drug_registry import DRUG_REGISTRY
 from anasim.core.engine import SimulationEngine
 from anasim.core.enums import RhythmType
-from anasim.core.projection import stimulus_tolerance, sync_state_from_models
+from anasim.core.projection import (
+    reference_arterial_pressures,
+    stimulus_tolerance,
+    sync_state_from_models,
+)
 from anasim.core.runtime import step_simulation
 from anasim.core.state import SimulationConfig
 from anasim.core.units import convert_rate
@@ -307,6 +311,7 @@ def test_average_retains_ramps_and_plateaus_across_step_boundaries(profile, inte
         assert _as_tuple(dist.compute_average(plateau_start, plateau_start + 3000.0)) == pytest.approx(plateau)
 
 
+@pytest.mark.clinical
 def test_clinical_intubation_keeps_the_literature_peak_and_decays_more_slowly():
     """The VitalDB-fitted clinical response shares the Ebert 1992/1995 peaks (HR at 35 s; BIS/SVR/SV at 45 s)
     and decays more slowly."""
@@ -575,7 +580,7 @@ def test_invalid_simulation_config_is_rejected(engine_factory):
         ({"maintenance_fluid_ml_hr": -10.0}, "maintenance_fluid_ml_hr"),
         ({"maintenance_fluid_ml_hr": 99999.0}, "maintenance_fluid_ml_hr"),
         ({"rng_seed": True}, "rng_seed"),
-        ({"disturbance_profile": "nonexistent_profile"}, "dist_profile"),
+        ({"disturbance_profile": "nonexistent_profile"}, "disturbance_profile"),
     )
     for config_kwargs, field_name in invalid_values:
         with pytest.raises(ValueError, match=field_name):
@@ -1375,3 +1380,69 @@ def test_reinitialization_rotates_recorder_resets_devices_and_exports_full_telem
         second_rows = list(csv.DictReader(fh))
     assert len(second_rows) == 10
     assert [float(r["time"]) for r in second_rows] == pytest.approx([float(i) for i in range(1, 11)])
+
+
+@pytest.mark.invariant
+def test_simulation_engine_copies_config_on_init():
+    """SimulationEngine clones SimulationConfig so runtime mutations do not leak to caller or siblings."""
+    cfg = SimulationConfig(mode="awake", arterial_line_enabled=False, rng_seed=1)
+    e1 = SimulationEngine(Patient(), cfg)
+    e2 = SimulationEngine(Patient(), cfg)
+    e1.set_arterial_line(True)
+    assert e1.config.arterial_line_enabled is True
+    assert cfg.arterial_line_enabled is False
+    assert e2.config.arterial_line_enabled is False
+
+
+@pytest.mark.invariant
+def test_sync_cardiac_state_updates_sbp_dbp_while_running_without_rhythm_flip():
+    """_sync_cardiac_state refreshes state.sbp/dbp even when running=True and rhythm stays SINUS."""
+    eng = SimulationEngine(Patient(), SimulationConfig(mode="steady_state", dt=1.0, rng_seed=7))
+    eng.start()
+    eng.step(1.0)
+    pre_sbp = eng.state.sbp
+    pre_map = eng.state.map
+    assert eng.running is True
+    assert eng.hemo.state.rhythm_type is RhythmType.SINUS
+
+    # Severe tamponade drops MAP immediately while keeping rhythm SINUS (should_reseed=False).
+    eng.start_tamponade(initial_volume_ml=350.0)
+    hemo_state = eng.hemo.state
+    assert hemo_state.rhythm_type is RhythmType.SINUS
+    assert eng.state.map < pre_map - 5.0
+    ref_sbp, ref_dbp = reference_arterial_pressures(eng, hemo_state)
+    assert eng.state.sbp == pytest.approx(max(ref_sbp, eng.state.map), abs=1e-9)
+    assert eng.state.dbp == pytest.approx(min(ref_dbp, eng.state.map), abs=1e-9)
+    assert eng.state.sbp < pre_sbp - 5.0
+
+
+@pytest.mark.invariant
+def test_rv_ischemia_cleared_on_pe_protamine_and_stop_events(advance_time):
+    """stop_pulmonary_embolism and stop_protamine_reaction clear _rv_ischemia in non-PH patients,
+    preserve it in chronic PH patients, and stop_events clears it unconditionally."""
+    eng = SimulationEngine(Patient(), SimulationConfig(mode="steady_state", dt=1.0, rng_seed=7))
+    eng.start()
+    eng.start_pulmonary_embolism(obstruction=0.85)
+    advance_time(eng, 90.0, dt=1.0, monitors=False)
+    assert eng.hemo._rv_ischemia > 0.05
+    eng.stop_pulmonary_embolism()
+    assert eng.hemo._rv_ischemia == 0.0
+
+    eng.start_protamine_reaction()
+    eng.hemo._rv_ischemia = 0.35
+    eng.stop_protamine_reaction()
+    assert eng.hemo._rv_ischemia == 0.0
+
+    ph_eng = SimulationEngine(
+        Patient(pulmonary_hypertension=True),
+        SimulationConfig(mode="steady_state", dt=1.0, rng_seed=7),
+    )
+    ph_eng.start()
+    assert ph_eng.hemo._pulmonary_hypertension is True
+    ph_eng.hemo._rv_ischemia = 0.35
+    ph_eng.stop_pulmonary_embolism()
+    assert ph_eng.hemo._rv_ischemia == pytest.approx(0.35)
+    ph_eng.stop_protamine_reaction()
+    assert ph_eng.hemo._rv_ischemia == pytest.approx(0.35)
+    ph_eng.stop_events()
+    assert ph_eng.hemo._rv_ischemia == 0.0

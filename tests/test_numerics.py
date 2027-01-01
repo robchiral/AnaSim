@@ -67,7 +67,7 @@ def test_type_checking_annotations_are_py312_safe():
     repo = Path(__file__).resolve().parents[1]
     tc_offenders: list[str] = []
     callable_union_offenders: list[str] = []
-    for folder in ("anasim", "tests", "validation", "scripts"):
+    for folder in ("anasim", "tests", "validation", "scripts", "manuscript"):
         base = repo / folder
         if not base.exists():
             continue
@@ -223,7 +223,7 @@ def test_brentq_matches_scipy_and_guards_invalid_inputs():
         (lambda x: x**3 - 2.0 * x - 5.0, 1.0, 3.0),
         (lambda x: math.exp(-x) - x, 0.0, 2.0),
         (lambda x: 1.4 * (x ** -0.45) - x, 0.01, 5.0),
-        (lambda x: math.sin(x), 2.5, 4.0),
+        (math.sin, 2.5, 4.0),
     ]
     for fn, lo, hi in cases:
         got = brentq(fn, lo, hi)
@@ -240,9 +240,18 @@ def test_brentq_matches_scipy_and_guards_invalid_inputs():
     with pytest.raises(ValueError):
         brentq(lambda x: x - 1.0, float("nan"), 2.0)
     with pytest.raises(ValueError):
-        brentq(lambda x: x - 0.5, False, True)
+        brentq(lambda x: x - 1.0, 0.0, float("inf"))
     with pytest.raises(ValueError):
+        brentq(lambda x: x - 0.5, False, True)
+    with pytest.raises(ValueError, match="endpoint"):
         brentq(lambda x: float("nan") if x > 0.5 else x - 1.0, 0.0, 2.0)
+    with pytest.raises(RuntimeError, match="non-finite"):
+        brentq(lambda x: float("nan") if 0.2 < x < 1.8 else x - 1.0, 0.0, 2.0)
+    with pytest.raises(RuntimeError, match="non-finite"):
+        brentq(lambda x: float("inf") if 0.2 < x < 1.8 else x - 1.0, 0.0, 2.0)
+    for kw in ({"xtol": 0.0}, {"xtol": -1.0}, {"rtol": -1.0}, {"maxiter": 0}, {"maxiter": True}):
+        with pytest.raises(ValueError):
+            brentq(lambda x: x - 1.0, 0.0, 2.0, **kw)
 
 
 @pytest.mark.invariant
@@ -365,3 +374,67 @@ def test_minimize_bounded_tight_and_extreme_boxes_converge_cleanly():
         )
         assert math.isfinite(x_wide[0])
         assert x_wide[0] == pytest.approx(1.5, abs=1e-6)
+
+
+@pytest.mark.invariant
+def test_expm_rejects_invalid_shapes_nonfinite_and_norm_overflow():
+    """expm rejects non-square/non-2D arrays, NaN/Inf inputs, and float64 L1-norm overflow."""
+    for bad_shape in (np.array([1.0, 2.0]), np.zeros((2, 3)), np.zeros((2, 2, 2))):
+        with pytest.raises(ValueError, match="square 2D array"):
+            expm(bad_shape)
+
+    for bad_val in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError, match="non-finite"):
+            expm(np.array([[bad_val]]))
+        with pytest.raises(ValueError, match="non-finite"):
+            expm(np.array([[0.0, bad_val], [0.0, 0.0]]))
+
+    with np.errstate(over="ignore"), pytest.raises(OverflowError, match="L1 norm overflows"):
+        expm(np.full((2, 2), 1e308))
+
+    assert math.isinf(expm(np.array([[710.0]])).item())
+    diag_over = expm(np.diag([710.0, -1.0]))
+    assert math.isinf(diag_over[0, 0]) and diag_over[1, 1] == pytest.approx(math.exp(-1.0), rel=1e-15)
+
+
+@pytest.mark.invariant
+def test_minimize_bounded_fixed_and_asymmetric_bounds():
+    """minimize_bounded handles fixed (lo == hi), wide asymmetric, semi-infinite, and unbounded boxes."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+
+        # Fixed-bound 1D coordinate stays pinned whether x0 starts inside or outside [lo, hi].
+        assert minimize_bounded(lambda x: float((x[0] - 5.0) ** 2), [2.0], [(2.0, 2.0)])[0] == 2.0
+        assert minimize_bounded(lambda x: float((x[0] - 5.0) ** 2), [9.0], [(2.0, 2.0)])[0] == 2.0
+
+        # Mixed fixed + free 2D box pins the fixed axis and minimizes the free axis cleanly.
+        def quad_2d(x: np.ndarray) -> float:
+            return float(2.0 * (x[0] - 0.5) ** 2 + (x[1] - 12.0) ** 2)
+
+        mixed_bounds = ((2.0, 2.0), (-10.0, 25.0))
+        got_mixed = minimize_bounded(quad_2d, (0.0, 0.0), mixed_bounds)
+        ref_mixed = scipy_minimize(quad_2d, (0.0, 0.0), bounds=mixed_bounds, method="L-BFGS-B").x
+        assert got_mixed[0] == 2.0
+        np.testing.assert_allclose(got_mixed, ref_mixed, atol=1e-6)
+
+        # Wide asymmetric finite box spanning 8 orders of magnitude across opposing signs.
+        asym_bounds = ((-1e-2, 1e6), (-1e6, 1e2))
+        got_asym = minimize_bounded(quad_2d, (5.0, -5.0), asym_bounds)
+        ref_asym = scipy_minimize(quad_2d, (5.0, -5.0), bounds=asym_bounds, method="L-BFGS-B").x
+        np.testing.assert_allclose(got_asym, ref_asym, atol=1e-5)
+
+        # Semi-infinite asymmetric bounds (both interior optimum and finite-face clipping).
+        semi_bounds = ((-math.inf, 10.0), (-5.0, math.inf))
+        got_semi = minimize_bounded(quad_2d, (-20.0, 40.0), semi_bounds)
+        ref_semi = scipy_minimize(quad_2d, (-20.0, 40.0), bounds=semi_bounds, method="L-BFGS-B").x
+        np.testing.assert_allclose(got_semi, ref_semi, atol=1e-6)
+
+        def clipped_obj(x: np.ndarray) -> float:
+            return float((x[0] - 25.0) ** 2 + (x[1] + 20.0) ** 2)
+
+        got_clip = minimize_bounded(clipped_obj, (0.0, 0.0), semi_bounds)
+        np.testing.assert_allclose(got_clip, (10.0, -5.0), atol=1e-12)
+
+        # Fully unbounded 1D optimization.
+        got_unb = minimize_bounded(lambda x: float((x[0] - 3.0) ** 2), [0.0], [(-math.inf, math.inf)])
+        assert got_unb[0] == pytest.approx(3.0, abs=1e-6)

@@ -264,6 +264,8 @@ class ECGMonitor:
         self._next_lead_s = _INF
         self._latest_rr_s = 0.0
         self._waves: list[tuple[float, float, float, float, float]] = []
+        self._waves_curr: list[tuple[float, float, float, float, float]] = []
+        self._waves_next: list[tuple[float, float, float, float, float]] = []
         self._waves_min_t = _INF
         self._waves_max_t = -_INF
         self._tp_gap_start = _INF
@@ -402,6 +404,8 @@ class ECGMonitor:
             self._vulnerable_window = (0.075, 0.185)
         beats = ((-rr_into_current, rr_into_prev), (0.0, rr_into_current), (rr_to_next, rr_to_next))
         waves: list[tuple[float, float, float, float, float]] = []
+        waves_curr: list[tuple[float, float, float, float, float]] = []
+        waves_next: list[tuple[float, float, float, float, float]] = []
         spike_times: list[float] = []
         min_t = _INF
         max_t = -_INF
@@ -441,16 +445,20 @@ class ECGMonitor:
                 low = center - cutoff
                 high = center + cutoff
                 if high > 0.0 and low < rr_to_next:
-                    waves.append((low, high, center, amplitude, -0.5 / (width * width)))
+                    entry = (low, high, center, amplitude, -0.5 / (width * width))
+                    waves.append(entry)
                     if low < min_t:
                         min_t = low
                     if high > max_t:
                         max_t = high
                     if is_next:
+                        waves_next.append(entry)
                         if low < next_min_t:
                             next_min_t = low
-                    elif high > curr_max_t:
-                        curr_max_t = high
+                    else:
+                        waves_curr.append(entry)
+                        if high > curr_max_t:
+                            curr_max_t = high
             # Shift all pacing spikes uniformly ahead of the P-wave for atrial-only
             # pacing (AAI, including N:1 exit-block spikes) so fixed-rate inter-spike
             # intervals stay uniform while intrinsic AV conduction prolongs PR.
@@ -472,6 +480,8 @@ class ECGMonitor:
         self._last_ionized_calcium = ionized_calcium if ionized_calcium < 1.10 else 1.20
         self._last_adenosine_av_block = adenosine_av_block if adenosine_av_block > 0.0 else 0.0
         self._waves = waves
+        self._waves_curr = waves_curr
+        self._waves_next = waves_next
         self._waves_min_t = min_t
         self._waves_max_t = max_t
         self._tp_gap_start = curr_max_t
@@ -707,9 +717,9 @@ class ECGMonitor:
         ionized_calcium: float = 1.20,
         previous_rr_s: float | None = None,
         adenosine_av_block: float = 0.0,
-        *,
         invariants_dirty: bool | None = None,
         atrial_hr: float | None = None,
+        *,
         atrial_paced_spike: bool = False,
     ) -> float:
         """Fast scalar path for batched and single-sample monitor steps."""
@@ -825,14 +835,22 @@ class ECGMonitor:
             return shock_spike
 
         val = 0.0
-        if self._waves_min_t < elapsed_s < self._waves_max_t and not (
-            self._tp_gap_start <= elapsed_s <= self._tp_gap_end
-        ):
-            _exp = _EXP
-            for low, high, center, amplitude, neg_half_inv_var in self._waves:
-                if low < elapsed_s < high:
-                    offset = elapsed_s - center
-                    val += amplitude * _exp(neg_half_inv_var * offset * offset)
+        if self._waves_min_t < elapsed_s < self._waves_max_t:
+            tp_start = self._tp_gap_start
+            tp_end = self._tp_gap_end
+            if elapsed_s < tp_start:
+                waves_scan = self._waves_curr if elapsed_s <= tp_end else self._waves
+                _exp = _EXP
+                for low, high, center, amplitude, neg_half_inv_var in waves_scan:
+                    if low < elapsed_s < high:
+                        offset = elapsed_s - center
+                        val += amplitude * _exp(neg_half_inv_var * offset * offset)
+            elif elapsed_s > tp_end:
+                _exp = _EXP
+                for low, high, center, amplitude, neg_half_inv_var in self._waves_next:
+                    if low < elapsed_s < high:
+                        offset = elapsed_s - center
+                        val += amplitude * _exp(neg_half_inv_var * offset * offset)
         if self._spike_times:
             half_dt = 0.5 * (dt if dt > 1e-4 else 1e-4)
             t_low = elapsed_s - half_dt
@@ -926,14 +944,22 @@ class ECGMonitor:
         )
         elapsed_s = cycle.elapsed_s
         val = 0.0
-        if self._waves_min_t < elapsed_s < self._waves_max_t and not (
-            self._tp_gap_start <= elapsed_s <= self._tp_gap_end
-        ):
-            _exp = _EXP
-            for low, high, center, amplitude, neg_half_inv_var in self._waves:
-                if low < elapsed_s < high:
-                    offset = elapsed_s - center
-                    val += amplitude * _exp(neg_half_inv_var * offset * offset)
+        if self._waves_min_t < elapsed_s < self._waves_max_t:
+            tp_start = self._tp_gap_start
+            tp_end = self._tp_gap_end
+            if elapsed_s < tp_start:
+                waves_scan = self._waves_curr if elapsed_s <= tp_end else self._waves
+                _exp = _EXP
+                for low, high, center, amplitude, neg_half_inv_var in waves_scan:
+                    if low < elapsed_s < high:
+                        offset = elapsed_s - center
+                        val += amplitude * _exp(neg_half_inv_var * offset * offset)
+            elif elapsed_s > tp_end:
+                _exp = _EXP
+                for low, high, center, amplitude, neg_half_inv_var in self._waves_next:
+                    if low < elapsed_s < high:
+                        offset = elapsed_s - center
+                        val += amplitude * _exp(neg_half_inv_var * offset * offset)
         if st_depression_mv != 0.0 or self._hypok_st_mv > 0.0:
             safe_st = (
                 st_depression_mv

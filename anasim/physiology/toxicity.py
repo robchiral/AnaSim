@@ -310,6 +310,11 @@ class LocalAnestheticToxicity:
             ga = 39.0
         self.gestational_age_weeks = clamp(ga, 0.0, 42.0)
         self.pregnant = self.gestational_age_weeks > 0.0
+        self._preg_aag_scale = (
+            pregnancy_factors(self.gestational_age_weeks).aag_scale
+            if self.gestational_age_weeks > 6.0
+            else 1.0
+        )
         self.lipid_ml = 0.0
         self.total_lipid_ml = 0.0
         self.lipid_effect = 0.0
@@ -558,11 +563,7 @@ class LocalAnestheticToxicity:
         # raising unbound amide LA exposure for both CNS and cardiac endpoints without
         # stacking a separate cardiac-only multiplier (consistent with blinded ovine
         # Santos 1995 vs unblinded Morishima 1985 and ASRA Neal 2018).
-        preg_aag = (
-            pregnancy_factors(self.gestational_age_weeks).aag_scale
-            if self.gestational_age_weeks > 6.0
-            else 1.0
-        )
+        preg_aag = self._preg_aag_scale
 
         alb_val = clamp_finite(float(albumin_g_l), 10.5, 63.0, 42.0)
         aag_val = clamp_finite(float(aag_scale) * preg_aag, 0.25, 2.5, 1.0)

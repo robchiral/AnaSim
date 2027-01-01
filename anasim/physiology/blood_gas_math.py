@@ -72,12 +72,12 @@ def acid_base_p50(
     P50 via allosteric coupling.
     """
     if at_37:
-        if not math.isfinite(ph_37 + pco2_37):
+        if not (-_INF < ph_37 + pco2_37 < _INF):
             if not (math.isfinite(ph_37) and math.isfinite(pco2_37)):
                 raise ValueError("ph_37 and pco2_37 must be finite")
         ph, pco2, t_p50 = ph_37, pco2_37, 26.8
     else:
-        if not math.isfinite(ph_37 + pco2_37 + temp_c):
+        if not (-_INF < ph_37 + pco2_37 + temp_c < _INF):
             if not (math.isfinite(ph_37) and math.isfinite(pco2_37)):
                 raise ValueError("ph_37 and pco2_37 must be finite")
             if not math.isfinite(temp_c):
@@ -93,7 +93,7 @@ def acid_base_p50(
     ph_factor = 26.8 + delta_ph * (-25.535 + delta_ph * (10.646 - 1.764 * delta_ph))
     co2_factor = 26.8 + delta_co2 * (0.1273 + 0.0001083 * delta_co2)
     p50 = t_p50 * ph_factor * co2_factor * _INV_P50_STD_SQ
-    if not math.isnan(methb_fraction) and methb_fraction > 0.0:
+    if methb_fraction > 0.0:
         p50 *= 1.0 - 0.55 * (0.70 if methb_fraction >= 0.70 else methb_fraction)
     return p50 if p50 > 0.5 else 0.5
 
@@ -297,7 +297,47 @@ def resolve_blood_contents(
             ph, pco2, temp_c,
             temp_p50=t_p50, pco2_scale=c_scale, methb_fraction=methb_fraction,
         )
-    po2, sat = po2_and_sat_from_content(o2_l_l, hb_g_dl, p50, po2_guess, solubility=sol)
+    po2_resolved = False
+    po2 = po2_guess
+    sat = 0.0
+    if (
+        1e-6 <= po2_guess < _INF
+        and 0.0 < hb_g_dl < _INF
+        and 0.0 < o2_l_l < _INF
+        and 0.0 < p50 < _INF
+        and 0.0 < sol < _INF
+        and sol * po2_guess <= o2_l_l
+    ):
+        bound_cap = O2_PER_HB * hb_g_dl
+        corr = 1.20 * _EXP(-po2_guess * O2_EXP_DECAY)
+        expn = 2.82 - corr
+        log_p_over_p50 = _LOG(po2_guess) - _LOG(p50)
+        log_ratio = -expn * log_p_over_p50
+        if -700.0 < log_ratio < 700.0:
+            s0 = 1.0 / (1.0 + _EXP(log_ratio))
+            res0 = bound_cap * s0 + sol * po2_guess - o2_l_l
+            abs_tol = 1e-12 if 1e-12 < 1e-9 * o2_l_l else 1e-9 * o2_l_l
+            if -abs_tol <= res0 <= abs_tol:
+                po2 = po2_guess
+                sat = s0
+                po2_resolved = True
+            else:
+                raw_slope = expn / po2_guess + O2_EXP_DECAY * corr * log_p_over_p50
+                if raw_slope > 0.0:
+                    deriv0 = bound_cap * s0 * (1.0 - s0) * raw_slope + sol
+                    step0 = res0 / deriv0
+                    p_cand = po2_guess - step0
+                    if (
+                        0.0 < p_cand
+                        and sol * p_cand < o2_l_l
+                        and abs(step0) <= 1e-4 * (po2_guess if po2_guess > 1e-3 else 1e-3)
+                    ):
+                        sat_next = (o2_l_l - sol * p_cand) / bound_cap
+                        sat = 0.0 if sat_next <= 0.0 else (1.0 if sat_next >= 1.0 else sat_next)
+                        po2 = p_cand
+                        po2_resolved = True
+    if not po2_resolved:
+        po2, sat = po2_and_sat_from_content(o2_l_l, hb_g_dl, p50, po2_guess, solubility=sol)
     hco3 = 24.5
     iterate_fast = chemistry.iterate_contents_fast
     for _ in range(24):

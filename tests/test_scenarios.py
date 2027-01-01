@@ -1542,6 +1542,7 @@ def test_emergence_does_not_credit_sga_exchange_as_extubation():
     assert _require_tube_removed(em.engine)[0] is True
 
 
+@pytest.mark.clinical
 def test_cardiac_arrest_credits_qualifying_va_ecmo_ecpr(advance_case):
     """Cardiac arrest credits qualifying VA-ECMO eCPR (Richardson 2021: >= 3 L/min, MAP >= 60, upper SaO2 >= 92%)
     across POST_ARREST and outcomes, prompting stop compressions while CPR remains active."""
@@ -1918,6 +1919,7 @@ def test_va_ecmo_restart_preserves_harlequin_regional_blood_gases():
     assert outcomes["stability"] is False
 
 
+@pytest.mark.clinical
 def test_last_contraindicated_drugs_avoided_rules(engine_factory, advance_time):
     """LAST contraindicated-drug scoring flags vasopressin, calcium channel blockers (nicardipine),
     neuraxial local anesthetics, epinephrine > 1 mcg/kg, and propofol once cardiovascular

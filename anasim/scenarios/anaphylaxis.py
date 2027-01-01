@@ -85,7 +85,7 @@ def create_anaphylaxis_scenario() -> Scenario:
         equilibrate_maintenance_fio2(engine, target_fio2=0.40, min_air_l_min=1.4, air_vo2_factor=5.0)
         baseline_map = float(engine.state.map)
         baseline_ppeak = float(engine.state.paw_peak)
-        # Set high-pressure alarm ~15 cmH2O above baseline (as in routine OR setup)
+        # Set high-pressure alarm ~14 cmH2O above baseline (as in routine OR setup)
         # so severe anaphylactic bronchospasm triggers a visible Ppeak alarm.
         engine.alarms.thresholds["Ppeak_max"] = min(40, max(34, round(baseline_ppeak + 14)))
 

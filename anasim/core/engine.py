@@ -85,7 +85,6 @@ from anasim.patient.pk_models import (
     RemimazolamPK,
     SuccinylcholinePK,
     _EpiduralAbsorptionPK,
-    _lean_weight_kg,
     janmahasatian_ffm,
 )
 from anasim.patient.variability import sample_variability
@@ -384,7 +383,7 @@ class SimulationEngine(DrugControllerMixin):
             patient = copy.copy(patient)
             patient.variability = sample_variability(config.rng_seed)
         self.patient = patient
-        self.config = config
+        self.config = copy.copy(config)
         self._initial_config_fields = (
             bool(config.arterial_line_enabled),
             bool(config.central_line_enabled),
@@ -837,7 +836,7 @@ class SimulationEngine(DrugControllerMixin):
             renal_function=self.patient.renal_function,
             renal_clearance_factor=self.patient.renal_clearance_factor,
             hepatic_function=self.patient.hepatic_function,
-            insulin_lean_mass_kg=_lean_weight_kg(self.patient),
+            insulin_lean_mass_kg=self.patient.lean_weight_kg(),
             insulin_v1_l=insulin_pk.v1_base,
             pregnancy_insulin_clearance=self.patient.pregnancy.insulin_clearance,
             pregnancy_insulin_sensitivity=self.patient.pregnancy.insulin_sensitivity,
@@ -1085,6 +1084,23 @@ class SimulationEngine(DrugControllerMixin):
                 self._applied_remim_remi_c1 = self._inter_remi_c1
         if key in self._pk_step_by_key:
             self._active_pk_step.add(key)
+
+    def sync_pk_hemodynamics_for_check(self, key: str) -> None:
+        """Apply deferred hemodynamic PK scaling for a read-only check without activating the drug."""
+        all_idx = self._pk_all_idx_by_key.get(key)
+        if all_idx is None:
+            return
+        if self._pk_hemo_applied_gen[all_idx] != self._pk_hemo_gen:
+            pending = self._pk_hemo_pending
+            if pending is not None:
+                model = self._pk_adenosine if key == "adenosine" else self.pk.peek(key)
+                v_ratio, co_ratio, renal_perf, bv_l, temp_c, temp_met, temp_dist = pending
+                model.update_hemodynamics(
+                    v_ratio, co_ratio, renal_perf,
+                    blood_volume_l=bv_l, temp_c=temp_c,
+                    temp_met=temp_met, temp_dist=temp_dist,
+                )
+            self._pk_hemo_applied_gen[all_idx] = self._pk_hemo_gen
 
     def consume_auto_feedback(self) -> list[tuple[float, ActionFeedback]]:
         """Return and clear automatic safety holds triggered during simulation stepping."""
@@ -2405,6 +2421,7 @@ class SimulationEngine(DrugControllerMixin):
         self.bis.clear_disturbance_history()
         self.resp._nociceptive_drive = 0.0
         self.resp._resting_pco2 = None
+        self.hemo._rv_ischemia = 0.0
         self._resync_after_crisis_teardown(clear_circulation_caches=True)
 
     def _resync_after_crisis_teardown(self, *, clear_circulation_caches: bool = False) -> None:
@@ -2704,6 +2721,8 @@ class SimulationEngine(DrugControllerMixin):
         """Clear an active pulmonary thromboembolism."""
         self._log_event("pulmonary_embolism", False)
         self.embolism.stop_pe()
+        if not self.hemo._pulmonary_hypertension:
+            self.hemo._rv_ischemia = 0.0
         self._sync_thoracic_crisis_state()
 
     def give_thrombolysis(self):
@@ -3365,6 +3384,9 @@ class SimulationEngine(DrugControllerMixin):
     def stop_protamine_reaction(self):
         """Stop an active Type III protamine pulmonary vasoconstriction reaction."""
         self._set_protamine_reaction(False)
+        if not self.hemo._pulmonary_hypertension and self.hemo._rv_ischemia != 0.0:
+            self.hemo._rv_ischemia = 0.0
+            self.hemo.invalidate_state_cache()
 
     def arm_protamine_reaction(self, armed: bool = True):
         """Arm a Type III protamine reaction to fire automatically on the next protamine dose."""
@@ -5116,6 +5138,9 @@ class SimulationEngine(DrugControllerMixin):
         self._sync_coagulation_now()
         projection_core.step_coronary_from_state(self, 0.0, hemo_state, self.resp.state.sao2)
         projection_core.project_hemodynamics(self, hemo_state)
+        sbp, dbp = projection_core.reference_arterial_pressures(self, hemo_state)
+        self.state.sbp = float(max(sbp, self.state.map))
+        self.state.dbp = float(min(dbp, self.state.map))
         if not self.running:
             connected = projection_core.circuit_connected(self)
             esophageal = projection_core.is_esophageal_intubation(self)
@@ -5132,9 +5157,6 @@ class SimulationEngine(DrugControllerMixin):
         if pulseless_now:
             self.state.display_hr = 0.0
         if should_reseed:
-            sbp, dbp = projection_core.reference_arterial_pressures(self, hemo_state)
-            self.state.sbp = float(max(sbp, self.state.map))
-            self.state.dbp = float(min(dbp, self.state.map))
             cardiac_sample = projection_core.seed_arterial_monitors(self, hemo_state)
             self.state.display_cvp = float(self.state.cvp)
             if not pulseless_now:

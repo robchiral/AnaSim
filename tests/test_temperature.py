@@ -124,6 +124,7 @@ def test_zero_flow_arrest_accelerates_passive_core_cooling(engine_factory, advan
     assert arrested.state.temp_c < perfused.state.temp_c - 0.05
 
 
+@pytest.mark.clinical
 @pytest.mark.invariant
 def test_thermal_etomidate_age_invariance(engine_factory):
     """Etomidate thermal redistribution equivalent does not double-scale with BIS age_factor,
@@ -869,3 +870,34 @@ def test_thermal_extreme_fluid_heat_depth_caps_settle_shell_and_huge_dt():
         tf = tm_1cpt_fine.step_temperature(10.0, tf, 43.0)
     tc = tm_1cpt_coarse.step_temperature(300.0, tc, 43.0)
     assert abs(tc - tf) < 0.05
+
+
+@pytest.mark.invariant
+def test_thermal_warmer_threshold_passive_floor_continuity_and_pure_depth():
+    """warmer_target_c=0.1 matches 0.0 (no discontinuity below 32 °C), passive cooling across
+    25.0 °C vs 24.99 °C stays continuous, and depth_and_metabolism() does not mutate state."""
+    # 1. warmer_target_c=0.1 matches 0.0 exactly (warmer only shields/heats at >= 32 °C).
+    tm_off = ThermalModel(Patient())
+    tm_low = ThermalModel(Patient())
+    t_off = tm_off.step_temperature(60.0, 36.0, warmer_target_c=0.0)
+    t_low = tm_low.step_temperature(60.0, 36.0, warmer_target_c=0.1)
+    assert t_low == pytest.approx(t_off, abs=1e-12)
+    assert tm_low.peripheral_temp_c == pytest.approx(tm_off.peripheral_temp_c, abs=1e-12)
+
+    # 2. Passive cooling (extracorporeal_heat_w=0.0) stays continuous across 25.0 vs 24.99 °C.
+    tm_hi = ThermalModel(Patient())
+    tm_lo = ThermalModel(Patient())
+    tm_hi.update_depth(25.0, 3.5, 0.0)
+    tm_lo.update_depth(24.99, 3.5, 0.0)
+    t_25 = tm_hi.step_temperature(60.0, 25.0, warmer_target_c=0.0, surface_cooling=True)
+    t_2499 = tm_lo.step_temperature(60.0, 24.99, warmer_target_c=0.0, surface_cooling=True)
+    assert abs(t_25 - t_2499) < 0.02
+
+    # 3. depth_and_metabolism() is pure and does not mutate metabolic_depth_index.
+    tm_pure = ThermalModel(Patient())
+    before = tm_pure.metabolic_depth_index
+    depth_val, met_val = tm_pure.depth_and_metabolism(37.0, 4.0, 1.0)
+    assert depth_val > 0.0 and 0.12 <= met_val < 1.0
+    assert tm_pure.metabolic_depth_index == before
+    tm_pure.update_depth(37.0, 4.0, 1.0)
+    assert tm_pure.metabolic_depth_index > before

@@ -2092,7 +2092,7 @@ class WebSession:
         max_spinal_mg = 675.0 if drug_norm == "lidocaine" else (200.0 if drug_norm == "ropivacaine" else 150.0)
         dose = domain.bounded_number("spinal dose", dose_mg, 1.0, max_spinal_mg, unit="mg")
         feedback = combine_feedback(
-            check_drug_administration(self.engine, drug_norm, amount=dose),
+            check_drug_administration(self.engine, drug_norm),
             check_neuraxial_coagulation(self.engine, action="placement"),
             check_neuraxial_hemodynamics(self.engine),
         )
@@ -2132,7 +2132,7 @@ class WebSession:
         conc = domain.bounded_number("epidural concentration", concentration_pct, 0.05, max_conc, unit="%")
         had_catheter = self.engine.neuraxial.epidural_catheter
         feedback = combine_feedback(
-            check_drug_administration(self.engine, drug_norm, amount=vol * conc * 10.0),
+            check_drug_administration(self.engine, drug_norm),
             check_neuraxial_coagulation(self.engine, action="placement") if not had_catheter else None,
             check_neuraxial_hemodynamics(self.engine),
         )
@@ -2169,7 +2169,7 @@ class WebSession:
         )
         had_catheter = self.engine.neuraxial.epidural_catheter
         feedback = combine_feedback(
-            check_drug_administration(self.engine, eff_drug_norm, amount=rate * conc * 10.0)
+            check_drug_administration(self.engine, eff_drug_norm)
             if rate > 0.0 and escalating
             else None,
             check_neuraxial_coagulation(self.engine, action="placement")
@@ -2392,6 +2392,8 @@ class WebSession:
 
     def _cmd_drug_rate(self, key: str, rate: float):
         spec = get_drug_spec(key)
+        if not spec.has_infusion:
+            raise ValueError(f"{spec.generic_name} has no infusion")
         rate = domain.bounded_number("infusion rate", rate, 0.0, _max_display_rate(spec))
         if rate <= 1e-9:
             rate = 0.0
@@ -2399,7 +2401,7 @@ class WebSession:
         if not prev["is_tci"] and abs(prev["rate"] - rate) <= 1e-12:
             return self._clinical_result(None)
         reducing = (not prev["is_tci"]) and prev["rate"] > 0.0 and 0.0 < rate < prev["rate"] - 1e-12
-        if spec.has_infusion and rate > 0.0:
+        if rate > 0.0:
             pre_fb = check_drug_administration(self.engine, spec.key)
             if pre_fb is not None and pre_fb.blocked and (not reducing or pre_fb.code == "protamine_on_bypass"):
                 return self._clinical_result(pre_fb)
@@ -2444,7 +2446,12 @@ class WebSession:
         )
         text = (
             f"{spec.generic_name} effect site target {applied['target']:g} {spec.tci_unit}"
-            if applied["is_tci"] else f"{spec.generic_name} TCI stopped"
+            if applied["is_tci"]
+            else (
+                f"{spec.generic_name} TCI stopped"
+                if prev["is_tci"]
+                else f"{spec.generic_name} infusion stopped"
+            )
         )
         return self._clinical_result(feedback, self._medication_receipt(spec.key, text))
 
@@ -2690,7 +2697,7 @@ class WebSession:
             fb = check_fluid_administration(self.engine, "crystalloid")
             if fb is not None:
                 return self._clinical_result(fb)
-        return None
+        return self._clinical_result(None)
 
     def _cmd_disturbance_profile(self, profile: str | None):
         if profile is None:

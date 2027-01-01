@@ -7,6 +7,7 @@ import pytest
 
 from anasim.core.action_log import ACTION_AIRWAY, ACTION_INTUBATION_ATTEMPT
 from anasim.core.clinical_actions import (
+    _time_to_induction_hypnosis,
     check_airway_removal,
     check_drug_administration,
     check_extracorporeal_start,
@@ -17,6 +18,7 @@ from anasim.core.clinical_actions import (
     check_shock,
     check_sugammadex_dose,
     check_ventilation_withdrawal,
+    has_monitored_overlap_inputs,
 )
 from anasim.core.enums import RhythmType
 from anasim.core.projection import cardiovascular_hypnotic_ce, loss_of_response
@@ -387,6 +389,7 @@ def test_drug_contraindication_warnings_and_arrest_exemption(case, engine_factor
         assert fb_last is not None and fb_last.code == "vasopressin_in_last"
 
 
+@pytest.mark.clinical
 def test_sub_mac_volatile_blocks_unparalyzed_intubation_and_light_sedation_warns_awareness(
     engine_factory,
 ):
@@ -1038,6 +1041,7 @@ def test_furosemide_and_adenosine_advisories_and_central_model_ceiling(engine_fa
     assert check_drug_administration(dant, "clevidipine", rate_per_s=2.0 / 3600.0) is None
 
 
+@pytest.mark.clinical
 def test_remimazolam_ysite_txa_renal_and_clevidipine_extracorporeal_advisories(
     engine_factory, advance_time,
 ):
@@ -1435,8 +1439,9 @@ def test_pk_model_ceiling_enforced_across_arrest_and_allows_post_rosc_restart(ad
     manual_hold = WebSession({"mode": "steady_state"})
     manual_hold.engine.start()
     manual_hold.engine.hemo.rhythm_type = RhythmType.ASYSTOLE
+    manual_hold.engine.pk["phenyl"].state.c1 = 260.0
     command(manual_hold, "drug_rate", key="phenyl", rate=500.0)
-    advance_time(manual_hold.engine, 200.0, dt=1.0, monitors=False)
+    advance_time(manual_hold.engine, 40.0, dt=1.0, monitors=False)
     hold_snap = manual_hold.snapshot()
     assert 295.0 <= manual_hold.engine.pk["phenyl"].state.c1 <= 300.0 + 1e-6
     assert manual_hold.engine.infusion_rates["phenyl"] == 0.0
@@ -1709,3 +1714,101 @@ def test_last_contraindicated_exposure_persists_after_stopping_preexisting_infus
     paused.engine.set_epidural_infusion(10.0, drug="bupivacaine", concentration_pct=0.25)
     paused.engine.set_epidural_infusion(0.0, drug="bupivacaine", concentration_pct=0.25)
     assert _contraindicated_drugs_avoided(paused.engine) is True
+
+
+@pytest.mark.invariant
+def test_dormant_pk_v1_ceiling_blocks_during_severe_hemorrhage_without_activating(
+    engine_factory, advance_time,
+):
+    """check_drug_administration syncs deferred hemodynamic v1 shrinkage for dormant PK models
+    (midazolam, insulin, heparin, adenosine) without activating them."""
+    eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True)
+    # Doses below baseline v1 ceiling but above shrunken v1 ceiling after severe hemorrhage.
+    test_cases = (
+        ("midazolam", 50.0),
+        ("insulin", 150.0),
+        ("heparin", 150000.0),
+        ("adenosine", 180.0),
+    )
+    for key, dose in test_cases:
+        assert key not in eng._active_pk_step
+        assert eng._pk_all_idx_by_key[key] not in eng._active_pk_all
+        fb_base = check_drug_administration(eng, key, amount=dose)
+        assert fb_base is None or not any(item.code == "drug_model_ceiling" for item in fb_base.all_items())
+
+    eng.start_hemorrhage(900.0)
+    advance_time(eng, 180.0, dt=2.0, monitors=False)
+    eng.stop_hemorrhage()
+    assert eng.hemo.blood_volume < 0.55 * eng.hemo.blood_volume_0
+
+    for key, dose in test_cases:
+        assert key not in eng._active_pk_step
+        assert eng._pk_all_idx_by_key[key] not in eng._active_pk_all
+        fb_hem = check_drug_administration(eng, key, amount=dose)
+        assert fb_hem is not None and fb_hem.blocked
+        assert any(item.code == "drug_model_ceiling" for item in fb_hem.all_items())
+        # Read-only ceiling check must leave dormant PK models inactive.
+        assert key not in eng._active_pk_step
+        assert eng._pk_all_idx_by_key[key] not in eng._active_pk_all
+
+
+@pytest.mark.invariant
+def test_time_to_induction_hypnosis_pregnant_no_double_count_propofol_c50(engine_factory):
+    """_time_to_induction_hypnosis uses mb_div (not prop_div) against engine.bis.c50 so
+    pregnancy.propofol_c50_factor is not applied twice in TCI onset checks."""
+    eng = engine_factory(
+        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=7, tci_enabled=True),
+        start=True,
+        age=30,
+        weight=75,
+        height=165,
+        sex="female",
+        gestational_age_weeks=38.0,
+    )
+    preg_factor = eng.patient.pregnancy.propofol_c50_factor
+    assert preg_factor < 0.95
+    c50 = float(eng.bis.c50)
+
+    # Target strictly below 0.95 * bis.c50 (but above 0.95 * bis.c50 * preg_factor):
+    # must NOT falsely satisfy the TCI induction-target onset exception.
+    sub_target = 0.90 * c50
+    assert sub_target < 0.95 * c50
+    assert sub_target / preg_factor > 0.95 * c50
+    eng.set_drug_target("propofol", sub_target)
+    eng._pk_propofol.state.ce_response = 0.0
+    t_sub = _time_to_induction_hypnosis(eng, max_horizon_s=60.0)
+    assert t_sub is None or t_sub > 45.0
+
+    # At an induction-level target (>= 0.95 * bis.c50), remaining fraction uses mb_div * 0.95 * c50.
+    ind_target = 1.25 * c50
+    eng.set_drug_target("propofol", ind_target)
+    eng._pk_propofol.state.ce_response = 0.50 * 0.95 * c50
+    t_ind = _time_to_induction_hypnosis(eng, max_horizon_s=60.0)
+    assert t_ind == pytest.approx(22.5, abs=0.5)
+
+
+@pytest.mark.invariant
+def test_has_monitored_overlap_inputs_skips_routine_propofol_and_gates_last_crisis(
+    engine_factory, advance_time,
+):
+    """Routine propofol TIVA/TCI returns False from has_monitored_overlap_inputs, while
+    active LAST returns True and still flags high-dose propofol during CV compromise."""
+    eng = engine_factory(
+        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=7, tci_enabled=True),
+        start=True,
+    )
+    eng.infusion_rates["propofol"] = 0.15
+    eng.infusion_rates["remi"] = 0.20
+    eng.infusion_rates["nore"] = 0.05
+    assert has_monitored_overlap_inputs(eng) is False
+
+    eng.infusion_rates["propofol"] = 0.0
+    eng.set_drug_target("propofol", 4.0)
+    assert has_monitored_overlap_inputs(eng) is False
+
+    eng.set_drug_target("propofol", 0.0)
+    eng.set_drug_rate("propofol", 125.0)
+    eng.trigger_last_crisis("bupivacaine", 90.0)
+    assert has_monitored_overlap_inputs(eng) is True
+    advance_time(eng, 35.0, dt=1.0, monitors=False)
+    assert "propofol_in_last_cv" in eng._active_overlap_warnings

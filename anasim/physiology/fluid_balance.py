@@ -1012,31 +1012,48 @@ class FluidBalance:
         if not math.isfinite(vascular_change_ml) or vascular_change_ml == 0.0:
             return
         running_blood_base = self._ensure_running_blood_base()
-        sync = self._blood_sync
         volume = vascular_change_ml / 1000.0
+        pl = self.plasma_l
+        active_pl = pl if pl > 1e-3 else 1e-3
         if volume < 0.0:
-            volume = max(volume, -(max(0.0, self.active_plasma_l - 1e-3)))
+            max_out = active_pl - 1e-3
+            if max_out <= 0.0:
+                return
+            if volume < -max_out:
+                volume = -max_out
         else:
-            volume = min(volume, max(0.0, self.interstitial_l - 1e-3))
-        if volume == 0.0:
-            return
-        ecf = self.active_ecf_l
-        vc0 = self._central_strong_ion_vol_l if self._has_strong_ion_unmixed() else 0.0
-        vca0 = self._central_ca_vol_l if self.calcium_unmixed_mmol > 0.0 else 0.0
-        frac = clamp01(protein_fraction)
-        if volume < 0.0:
-            protein = min(self.active_plasma_albumin_g, -volume * self.plasma_albumin_g_l * frac)
+            max_in = (self.ecf_l - pl) - 1e-3
+            if max_in <= 0.0:
+                return
+            if volume > max_in:
+                volume = max_in
+        has_si = self._has_strong_ion_unmixed()
+        has_ca = self.calcium_unmixed_mmol > 0.0
+        if has_si or has_ca:
+            ecf = self.active_ecf_l
+            vc0 = self._central_strong_ion_vol_l if has_si else 0.0
+            vca0 = self._central_ca_vol_l if has_ca else 0.0
         else:
-            protein = -min(self.interstitial_albumin_g, volume * self.interstitial_albumin_g / self.interstitial_l * frac)
-        self.plasma_albumin_g = max(0.0, self.plasma_albumin_g - protein)
-        self.interstitial_albumin_g = max(0.0, self.interstitial_albumin_g + protein)
-        self.plasma_l = max(1e-3, self.plasma_l + volume)
+            ecf = vc0 = vca0 = 0.0
+        sync = self._blood_sync
+        if protein_fraction != 0.0:
+            frac = clamp01(protein_fraction)
+            if frac > 0.0:
+                if volume < 0.0:
+                    protein = min(self.active_plasma_albumin_g, -volume * self.plasma_albumin_g_l * frac)
+                else:
+                    isf = self.ecf_l - pl
+                    protein = -min(self.interstitial_albumin_g, volume * self.interstitial_albumin_g / isf * frac)
+                self.plasma_albumin_g = max(0.0, self.plasma_albumin_g - protein)
+                self.interstitial_albumin_g = max(0.0, self.interstitial_albumin_g + protein)
+                sync.albumin_shift_total_g -= protein
+                sync.albumin_shift_retained_g -= protein
+        new_pl = pl + volume
+        self.plasma_l = new_pl if new_pl > 1e-3 else 1e-3
         if vc0 > 0.0 or vca0 > 0.0:
             self._rescale_unmixed_pools(vc0, vca0, ecf_for_expand=ecf, zero_small=True)
         sync.water_shift_total_l += volume
         sync.water_shift_retained_l += volume
-        sync.albumin_shift_total_g -= protein
-        sync.albumin_shift_retained_g -= protein
         self._running_blood_base_meq = running_blood_base + volume * self.blood_base_meq_l
 
     def _deduct_urine_volume(self, amount_ml: float) -> float:

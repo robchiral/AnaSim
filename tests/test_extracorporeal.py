@@ -3548,3 +3548,72 @@ def test_regional_blood_composition_propagation_and_scalar_batch_settings_parity
     assert [(r.label, r.amount) for r in s_batch.actions.records] == [
         (r.label, r.amount) for r in s_scalar.actions.records
     ]
+
+
+@pytest.mark.invariant
+def test_del_nido_last_violation_low_flow_blend_scaling_and_oxygenator_warm_start_reset(
+    engine_factory, advance_time,
+):
+    """Immediate del Nido cardioplegia lidocaine flags _last_contraindicated_violation during last_crisis,
+    blend_last_pass_for_low_flow scales O2/CO2 transfer by w, and stop()/_begin_session() reset warm starts."""
+    # 1. Immediate del Nido cardioplegia lidocaine during last_crisis sets _last_contraindicated_violation.
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=81), start=True)
+    eng.give_drug_bolus("heparin", 25000.0)
+    eng.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
+    eng.set_cpb_cross_clamp(True)
+    eng.trigger_last_crisis("bupivacaine", 80.0)
+    advance_time(eng, 15.0, dt=0.5, monitors=False)
+    assert eng._last_contraindicated_violation is False
+    eng.give_cardioplegia("del_nido")
+    advance_time(eng, 10.0, dt=0.5, monitors=False)
+    assert eng._last_contraindicated_violation is True
+
+    # 2. blend_last_pass_for_low_flow scales o2_transfer_l_min/co2_removal_l_min and state.*_ml_min by w.
+    ecmo_eng = _vent_engine(engine_factory, seed=82)
+    ecmo_eng.start_va_ecmo(blood_flow_l_min=4.0, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
+    advance_time(ecmo_eng, 5.0, dt=0.5, monitors=False)
+    ecmo = ecmo_eng.extracorporeal
+    lp_before = ecmo._last_pass
+    assert lp_before is not None
+    orig_o2 = lp_before.o2_transfer_l_min
+    orig_co2 = lp_before.co2_removal_l_min
+    assert orig_o2 > 0.0 and orig_co2 > 0.0
+    w = 0.35
+    ecmo.blend_last_pass_for_low_flow(
+        w,
+        pre_co2_mmol_l=24.0,
+        pre_o2_l_l=0.14,
+        base_meq_l=0.0,
+        hb_g_dl=13.0,
+        temp_c=37.0,
+        chemistry=ecmo_eng.resp.chemistry,
+    )
+    lp_after = ecmo._last_pass
+    assert lp_after is not None
+    assert lp_after.o2_transfer_l_min == pytest.approx(orig_o2 * w, rel=1e-12)
+    assert lp_after.co2_removal_l_min == pytest.approx(orig_co2 * w, rel=1e-12)
+    assert ecmo.state.o2_transfer_ml_min == pytest.approx(orig_o2 * w * 1000.0, rel=1e-12)
+    assert ecmo.state.co2_removal_ml_min == pytest.approx(orig_co2 * w * 1000.0, rel=1e-12)
+
+    # 3. stop() and _begin_session() clear all oxygenator warm-start caches.
+    oxy = ecmo.oxygenator
+    default_stage = (35.0, 7.42, 400.0, 0.98, 0.0)
+    oxy._last_out_pco2 = 62.0
+    oxy._stage_warm = [(55.0, 7.20, 120.0, 0.85, 1.0) for _ in range(oxy.STAGES)]
+    oxy._vv_warm_start = (22.0, 0.15)
+    oxy._last_vv_pre = (24.0, 0.14, 0.20)
+    ecmo.stop()
+    assert oxy._last_out_pco2 == 35.0
+    assert oxy._stage_warm == [default_stage for _ in range(oxy.STAGES)]
+    assert oxy._vv_warm_start is None
+    assert oxy._last_vv_pre is None
+
+    oxy._last_out_pco2 = 58.0
+    oxy._stage_warm = [(50.0, 7.25, 150.0, 0.90, 0.5) for _ in range(oxy.STAGES)]
+    oxy._vv_warm_start = (20.0, 0.16)
+    oxy._last_vv_pre = (23.0, 0.13, 0.15)
+    ecmo.start_va_ecmo(blood_flow_l_min=4.0, sweep_gas_l_min=3.0)
+    assert oxy._last_out_pco2 == 35.0
+    assert oxy._stage_warm == [default_stage for _ in range(oxy.STAGES)]
+    assert oxy._vv_warm_start is None
+    assert oxy._last_vv_pre is None

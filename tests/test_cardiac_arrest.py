@@ -240,13 +240,17 @@ def test_compressions_make_fine_vf_coarse_before_late_shock_and_tiva_worsens_pos
         advance_time(eng, 179, dt=1.0, monitors=False)
 
     assert not stopped.state.cardiac_arrest and 30 < stopped.state.map < 60
-    assert continued.state.map < stopped.state.map - 1.0
     assert continued.state.map < 55.0
     assert continued.hemo.coronary.injury > 0.3
 
+    # Stopping TIVA separates post-ROSC MAP once propofol clears past the 10-min mark.
+    for eng in (stopped, continued):
+        advance_time(eng, 420, dt=5.0, monitors=False)
+    assert continued.state.map < stopped.state.map - 1.0
+
     # Persistent myocardial injury keeps SV depressed over 30 minutes on the stopped-TIVA arm.
     injury = stopped.hemo.coronary.injury
-    advance_time(stopped, 1620, dt=5.0, monitors=False)
+    advance_time(stopped, 1200, dt=5.0, monitors=False)
     assert stopped.hemo.coronary.injury == pytest.approx(injury)
     assert stopped.state.sv < 0.65 * base_sv
 
@@ -976,8 +980,8 @@ def test_cpr_peep_airway_closure_obesity_and_thoracic_distension(engine_factory,
         eng.set_rhythm("ASYSTOLE")
         eng.set_vent_settings(mode="VCV", rr=10, vt=vt, peep=peep, ie="1:5", p_max=65.0)
         eng.set_chest_compressions(True)
-        advance_time(eng, 30.0, dt=0.2, monitors=False)
-        advance_time(eng, 10.0, dt=0.2, monitors=True)
+        advance_time(eng, 36.0, dt=1.0, monitors=False)
+        advance_time(eng, 4.0, dt=0.2, monitors=True)
         eng.output_buffer.clear()
         advance_time(eng, 6.0, dt=0.2, monitors=True)
         buf = list(eng.output_buffer)

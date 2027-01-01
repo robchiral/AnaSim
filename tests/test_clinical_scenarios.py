@@ -183,9 +183,9 @@ def test_tiva_emergence_recovers_ventilation_and_wakefulness(anesthetized_engine
     assert engine.aeration.shunt_fraction >= shunt
 
 
-def test_class_iii_hemorrhage_and_blood_rescue(anesthetized_engine, advance_time):
+def test_class_iii_hemorrhage_and_blood_rescue(engine_factory, advance_time):
     """A 30-40% loss should cause shock; hemostasis and blood should restore pressure."""
-    engine = anesthetized_engine
+    engine = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=1), start=True)
     initial_volume = engine.hemo.blood_volume
     initial_v1 = engine.pk["propofol"].v1
     initial_cp = engine.state.propofol_cp
@@ -248,7 +248,10 @@ def test_stepwise_blood_loss_matches_awake_response_johnson_2014(engine_factory,
 def test_stepwise_blood_loss_under_volatile_n2o_pizov_2012(engine_factory, advance_time):
     """Pizov 2012 (n=118; isoflurane ~0.4 MAC + 50% N2O, replayed with matched-MAC sevoflurane):
     20% ECBV withdrawal leaves HR nearly flat."""
-    pizov = engine_factory(start=True, age=60, height=172, weight=77, baseline_hr=73, baseline_map=88)
+    pizov = engine_factory(
+        config=SimulationConfig(mode="awake", rng_seed=1),
+        start=True, age=60, height=172, weight=77, baseline_hr=73, baseline_map=88,
+    )
     pizov.set_continuous_fluid_rate(0.0)
     pizov.set_airway_mode("ETT")
     pizov.set_vent_settings(mode="VCV", rr=10.0, vt=0.55, peep=5.0, ie="1:2")
@@ -359,9 +362,9 @@ def test_awake_hemorrhage_follows_atls_classes(awake_engine, advance_time):
     assert 100.0 < hr < 140.0
 
 
-def test_septic_shock_and_guideline_resuscitation(anesthetized_engine, advance_time):
+def test_septic_shock_and_guideline_resuscitation(engine_factory, advance_time):
     """Sepsis should produce warm shock that fluid and norepinephrine reverse."""
-    engine = anesthetized_engine
+    engine = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=1), start=True)
     baseline_svr = engine.state.svr
     baseline_milrinone_clearance = engine.pk["milri"].cl1
     baseline_fentanyl_clearance = engine.pk["fentanyl"].cl1
@@ -734,7 +737,7 @@ def test_propofol_remifentanil_respiratory_depression_and_bag_mask_rescue(awake_
 @pytest.mark.clinical
 def test_ongoing_surgery_keeps_tiva_pressure_raised(engine_factory, advance_time):
     """VitalDB TIVA (validation/vitaldb/results/vitaldb_tiva.md): in untreated
-    patients, MAP rose 11.0 mmHg (95% CI 9.5 to 12.7, n=182) from the 10 minutes
+    patients, MAP rose 11.0 mmHg (95% CI 9.8 to 12.2, n=378) from the 10 minutes
     before incision to surgery and stayed raised. Typical values: age 55,
     pre-induction MAP 101 and HR 74, propofol and remifentanil near 4.
     """
@@ -914,13 +917,13 @@ def test_atrial_fibrillation_then_sinus_bradycardia(engine_factory, advance_time
 
 @pytest.mark.clinical
 def test_propofol_fentanyl_sevoflurane_induction_intubation_and_incision(engine_factory, advance_time):
-    """The typical VitalDB bolus induction with sevoflurane (n=136 in
+    """The typical VitalDB bolus induction with sevoflurane (n=259 in
     validation/vitaldb/results/vitaldb_sevo.md): age 55, 63 kg, fentanyl
     1.4 mcg/kg, then propofol 1.8 mg/kg, end-tidal sevoflurane about 1.6%
     before incision and 1.9% during surgery, incision at 24 min. Recorded
-    medians (IQR): MAP -17% (-25 to -6) at 1-2 min, -15% (-25 to -5) at
-    2-5 min, lowest reading -29% (-36 to -20) in the first 10 min, -27%
-    (-32 to -18) before incision; 1-2 min, 10-min lowest, and pre-incision
+    medians (IQR): MAP -17% (-26 to -7) at 1-2 min, -16% (-26 to -5) at
+    2-5 min, lowest reading -28% (-37 to -19) in the first 10 min, -26%
+    (-33 to -18) before incision; 1-2 min, 10-min lowest, and pre-incision
     bounds stay within those IQRs, while the 2-5 min bound widens (-3% to 26%)
     for the 330 s intubation surge.
     In untreated cases, the highest reading in the 10 min after incision was
@@ -964,8 +967,8 @@ def test_tiva_induction_intubation_and_maintenance(engine_factory, advance_time)
     """Remifentanil effect-site 3 ng/mL, then propofol effect-site 4 mcg/mL;
     intubation 3 min after propofol starts, ending at pre-incision (15 min
     after propofol). Recorded VitalDB
-    TIVA medians (n=511 in validation/vitaldb/results/vitaldb_tiva.md): -18%
-    at 1-2 min, -22% at 2-5 min, lowest reading -33% in the first 10 min,
+    TIVA medians (n=945 in validation/vitaldb/results/vitaldb_tiva.md): -16%
+    at 1-2 min, -21% at 2-5 min, lowest reading -32% in the first 10 min,
     -29% over the 10 min before incision. Remifentanil 3 ng/mL leaves most of
     the intubation response (Albertin 2005: 5 ng/mL blocked a 15% rise in half
     of patients at propofol 3.4 mcg/mL).
@@ -995,13 +998,13 @@ def test_tiva_induction_intubation_and_maintenance(engine_factory, advance_time)
 
 @pytest.mark.clinical
 def test_tiva_induction_in_an_older_patient(engine_factory, advance_time):
-    """VitalDB TIVA patients aged 70 and over (n=85 in
+    """VitalDB TIVA patients aged 70 and over (n=152 in
     validation/vitaldb/results/vitaldb_tiva.md) received the same weight-based
     delivery as younger patients: remifentanil 1.1 mcg/kg over 3 min, then
     propofol 1.3 mg/kg, 240 mcg/kg/min from 2 to 5 min, and 150 after. Recorded
-    medians (IQR) of cuff MAP change: -17% (-24 to -6) at 1-2 min, -26% (-32 to
-    -16) at 2-5 min, lowest reading -37% (-45 to -26) in the first 10 min, -32%
-    (-39 to -24) before incision at 15 min. The 1-2 min and 2-5 min slices lead
+    medians (IQR) of cuff MAP change: -15% (-25 to -6) at 1-2 min, -23% (-31 to
+    -13) at 2-5 min, lowest reading -35% (-43 to -24) in the first 10 min, -33%
+    (-42 to -24) before incision at 15 min. The 1-2 min and 2-5 min slices lead
     by 20 s, while the lowest-reading rolling window and pre-incision window use
     a 40 s cuff lead.
     """

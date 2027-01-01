@@ -430,12 +430,12 @@ def minimize_bounded(
         return x
     with np.errstate(invalid="ignore"):
         half_span_all = 0.5 * hi - 0.5 * lo
-    finite_half = np.where(np.isfinite(half_span_all), half_span_all, 0.5)
-    bound_tol = np.where(
-        np.isfinite(half_span_all),
-        np.minimum(np.maximum(1e-12, 2e-12 * finite_half), 2e-6 * finite_half),
-        1e-12,
-    )
+    finite_span = np.isfinite(half_span_all)
+    finite_half = np.where(finite_span, half_span_all, 0.5)
+    lo_tol_raw = np.where(np.isfinite(lo), 1e-12 * np.maximum(1.0, np.abs(lo)), 1e-12)
+    hi_tol_raw = np.where(np.isfinite(hi), 1e-12 * np.maximum(1.0, np.abs(hi)), 1e-12)
+    lo_tol = np.where(finite_span, np.minimum(lo_tol_raw, 2e-6 * finite_half), lo_tol_raw)
+    hi_tol = np.where(finite_span, np.minimum(hi_tol_raw, 2e-6 * finite_half), hi_tol_raw)
 
     def _grad(pt: np.ndarray, f_pt: float) -> np.ndarray:
         g = np.zeros(n, dtype=float)
@@ -496,8 +496,8 @@ def minimize_bounded(
         return g
 
     def _projected_grad(pt: np.ndarray, g: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        at_lo = np.isfinite(lo) & (pt <= lo + bound_tol) & (g > 0.0)
-        at_hi = np.isfinite(hi) & (pt >= hi - bound_tol) & (g < 0.0)
+        at_lo = np.isfinite(lo) & (pt <= lo + lo_tol) & (g > 0.0)
+        at_hi = np.isfinite(hi) & (pt >= hi - hi_tol) & (g < 0.0)
         free = (hi > lo) & ~(at_lo | at_hi)
         pg = np.where(free, g, 0.0)
         return pg, free

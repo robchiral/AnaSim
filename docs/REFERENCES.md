@@ -1,8 +1,10 @@
 # Model references
 
-These studies are the sources for the model parameters, calibrations, and
-scenario guidance. The sections follow the [model guide](MODELS.md), which
-explains how the studies are used.
+These studies are the sources for the model parameters, core calibrations, and
+scenario guidance. Additional clinical trial arms used in the hemodynamic
+calibration benchmark are cited in `validation/calibration/literature_runner.py`.
+The sections broadly follow the [model guide](MODELS.md), which explains how
+the studies are used.
 
 Abbreviations: PK, pharmacokinetics; PD, pharmacodynamics; IV, intravenous; HR,
 heart rate; BIS, bispectral index; MAC, minimum alveolar concentration; TCI,
@@ -502,7 +504,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Dewachter et al. (2009). *Anesthesiology*. [Perioperative anaphylaxis pathophysiology and management](https://pubmed.ncbi.nlm.nih.gov/19858877/).
 - Harper et al. (2018). *Br J Anaesth*. [Epidemiology and clinical features of perioperative anaphylaxis in NAP6](https://pubmed.ncbi.nlm.nih.gov/29935567/).
 - Brown et al. (2004). *Emerg Med J*. [IV epinephrine and rapid saline for sting anaphylaxis](https://pubmed.ncbi.nlm.nih.gov/14988337/).
-- Bautista et al. (2002). *Int Arch Allergy Immunol*. [Bolus epinephrine hemodynamics in canine anaphylactic shock](https://doi.org/10.1159/000059406).
+- Bautista et al. (2002). *Int Arch Allergy Immunol*. [Bolus epinephrine hemodynamics in canine anaphylactic shock](https://pubmed.ncbi.nlm.nih.gov/12065916/).
 - Mink et al. (2004). *Clin Exp Allergy*. [Continuous infusion versus bolus epinephrine in canine anaphylactic shock](https://pubmed.ncbi.nlm.nih.gov/15544604/).
 - Schotola et al. (2012). *Crit Care*. [Acidosis and the adrenergic response of human failing myocardium](https://pubmed.ncbi.nlm.nih.gov/22889236/).
 - Teplinsky et al. (1990). *Am J Physiol*. [Canine left ventricular mechanics and hemodynamics during lactic acidosis](https://pubmed.ncbi.nlm.nih.gov/2331007/).

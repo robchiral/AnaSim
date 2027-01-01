@@ -631,7 +631,7 @@ def test_nibp_regular_vvi_paced_afib_avoids_afib_oscillometric_scatter(engine_fa
 @pytest.mark.invariant
 def test_nibp_and_capno_nonfinite_guards_and_light_breath_index_resync(engine_factory, advance_time):
     """NIBP and step_capno_batch sanitize non-finite inputs, and light-to-full resync keeps breath_index aligned."""
-    nibp = NIBPMonitor()
+    nibp = NIBPMonitor(rng=np.random.default_rng(1))
     nibp.trigger()
     nibp.step(1.0, math.nan, 75.0, true_sys=95.0, true_dia=65.0, rhythm_type=RhythmType.SINUS)
     nibp.step(25.0, 26.0, 75.0, true_sys=95.0, true_dia=65.0, rhythm_type=RhythmType.SINUS)
@@ -757,6 +757,78 @@ def test_capno_sub_deadspace_washout_and_obstructive_phase_ii_batch_parity():
         t90 = next(i * 0.01 for i, v in enumerate(trace) if v >= 0.90 * hi)
         rise_times.append(t90 - t10)
     assert rise_times[1] > rise_times[0] + 0.12
+
+
+@pytest.mark.invariant
+@pytest.mark.parametrize("obstruction", [0.0, 0.6])
+@pytest.mark.parametrize("cpr_oscillating", [False, True])
+@pytest.mark.parametrize("accept_decaying", [False, True])
+def test_step_capno_batch_matches_single_step_across_modes(
+    obstruction: float, cpr_oscillating: bool, accept_decaying: bool,
+):
+    """Multi-substep step_capno_batch matches Capnograph.step + EtCO2Readout.update across modes and clefts."""
+    breath_samples: list[tuple[float, float]] = (
+        [(0.01, 0.55 / 150.0)] * 150      # 1.5 s inspiration (0.55 L)
+        + [(0.01, -0.35 / 140.0)] * 140   # 1.4 s exhalation part 1
+        + [(0.01, 0.04 / 10.0)] * 10      # 0.1 s sub-dead-space cleft
+        + [(0.01, -0.24 / 120.0)] * 120   # 1.2 s re-exhalation
+        + [(0.01, 0.0)] * 80              # 0.8 s expiratory pause
+        + [(0.01, 0.50 / 100.0)] * 100    # second breath inspiration
+        + [(0.01, -0.50 / 100.0)] * 100   # second breath exhalation
+    )
+    et_gases = (0.45, 1.8, 0.0, 0.9)
+    end_tidal = 0.0 if accept_decaying else 38.0
+
+    ref_capno, ref_readout = Capnograph(0.15), EtCO2Readout()
+    batch_capno, batch_readout = Capnograph(0.15), EtCO2Readout()
+
+    chunk_size = 100
+    for start in range(0, len(breath_samples), chunk_size):
+        chunk = breath_samples[start : start + chunk_size]
+        ref_waves: list[float] = []
+        for d, dv in chunk:
+            val = ref_capno.step(
+                d, dv, end_tidal, obstruction=obstruction, cpr_oscillating=cpr_oscillating,
+            )
+            ref_readout.update(
+                d, ref_capno.exhaling, val,
+                inhaled_l=ref_capno._inhaled,
+                exhaled_l=ref_capno._exhaled_alveolar,
+                dead_space_l=ref_capno.dead_space,
+                breath_index=ref_capno.breath_index,
+                et_gases=et_gases,
+                expected_period_s=5.0,
+                cpr_oscillating=cpr_oscillating,
+                accept_decaying=accept_decaying,
+            )
+            ref_waves.append(val)
+
+        batch_waves = step_capno_batch(
+            batch_capno,
+            batch_readout,
+            chunk,
+            dt=len(chunk) * 0.01,
+            substeps=len(chunk),
+            port_share=1.0,
+            end_tidal=end_tidal,
+            obstruction=obstruction,
+            et_gases=et_gases,
+            expected_period_s=5.0,
+            cpr_oscillating=cpr_oscillating,
+            accept_decaying=accept_decaying,
+            coalesce=False,
+            emit_waves=True,
+        )
+        assert batch_waves == pytest.approx(ref_waves, abs=1e-12)
+        assert batch_capno.co2 == pytest.approx(ref_capno.co2, abs=1e-12)
+        assert batch_capno.breath_index == ref_capno.breath_index
+        assert batch_capno.exhaling == ref_capno.exhaling
+        assert batch_readout.value == pytest.approx(ref_readout.value, abs=1e-12)
+        assert batch_readout.et_gases == ref_readout.et_gases
+        assert batch_readout.valid == ref_readout.valid
+        assert batch_readout.gas_valid == ref_readout.gas_valid
+        assert batch_readout._latched == ref_readout._latched
+        assert batch_readout._breath_was_full == ref_readout._breath_was_full
 
 
 @pytest.fixture(scope="module")
@@ -1010,3 +1082,72 @@ def test_capnograph_does_not_latch_curare_cleft_reentry_after_prolonged_apnea():
     assert _run_scalar(2.0) == 0.0
     assert _run_batch(0.5) > 0.0
     assert _run_batch(2.0) == 0.0
+
+
+@pytest.mark.invariant
+def test_spo2_reacquisition_parity_etco2_seed_nan_and_batch_has_exh_vol_false_parity():
+    """SpO2Monitor.step_raw matches step_light across dt > _reacquire_s, EtCO2Readout.seed
+    sanitizes non-finite values, and step_capno_batch matches EtCO2Readout.update when _has_exh_vol=False."""
+    from anasim.monitors.spo2 import SpO2Monitor
+
+    # 1. SpO2Monitor.step_raw vs step_light exact parity when dt=0.10 straddles _reacquire_s=0.04.
+    s_raw, s_light = SpO2Monitor(), SpO2Monitor()
+    for mon in (s_raw, s_light):
+        mon.signal_valid = True
+        mon.display_saturation = 85.0
+        mon._transit = [98.0, 98.0, 98.0, 98.0]
+        mon._reacquire_s = 0.04
+    _, disp_raw = s_raw.step_raw(0.10, True, False, 0.3, 0.85, 1.0, 98.0, 0.9, 1.0)
+    disp_light = s_light.step_light(0.10, True, 0.3, 0.85, 1.0, 98.0, 0.9, 1.0)
+    assert disp_raw == pytest.approx(disp_light, abs=1e-12)
+    assert s_raw._reacquire_s == 0.0 and s_light._reacquire_s == 0.0
+
+    # 2. EtCO2Readout.seed sanitizes NaN / Inf / negative values cleanly.
+    for bad in (math.nan, -math.inf, -5.0):
+        ro_bad = EtCO2Readout()
+        ro_bad.seed(bad)
+        assert math.isfinite(ro_bad.value) and ro_bad.value == 0.0
+        assert ro_bad.valid is False
+        assert not ro_bad._recent_peaks
+    ro_inf = EtCO2Readout()
+    ro_inf.seed(math.inf)
+    assert math.isfinite(ro_inf.value) and ro_inf.value == pytest.approx(200.0)
+
+    # 3. step_capno_batch parity with EtCO2Readout.update when _has_exh_vol=False (both end-pause and breath-index transitions).
+    for transition in ("end_pause", "new_breath"):
+        c_ref, r_ref = Capnograph(0.15), EtCO2Readout()
+        c_bat, r_bat = Capnograph(0.15), EtCO2Readout()
+        for cap, ro in ((c_ref, r_ref), (c_bat, r_bat)):
+            ro.seed(40.0)
+            ro._last_full_breath_clock = 0.0
+            ro._last_breath_index = cap.breath_index
+            ro._exhaling = True
+            ro._breath_was_full = True
+            ro._had_shallow_insp = False
+            ro._peak = 22.0
+            ro._latched = False
+            ro._has_exh_vol = False
+            ro._exh_max_l = 0.0
+        if transition == "end_pause":
+            seg = (0.1, 0.0, 0.0, 0.0, 0.0)
+            val = c_ref.step(0.1, 0.0, 22.0, 0.0)
+            r_ref.update(
+                0.1, c_ref.exhaling, val, inhaled_l=c_ref.inhaled_l,
+                exhaled_l=None, dead_space_l=c_ref.dead_space, breath_index=c_ref.breath_index,
+            )
+            step_capno_batch(
+                c_bat, r_bat, [seg], dt=0.1, substeps=1, port_share=1.0, end_tidal=22.0,
+            )
+        else:
+            # Force a breath_index change via > dead_space inspiration so breath_idx != r_last_breath_idx fires.
+            seg = (0.5, 0.40, 0.0, 0.0, 0.0)
+            val = c_ref.step(0.5, 0.40, 22.0, 0.0)
+            r_ref.update(
+                0.5, c_ref.exhaling, val, inhaled_l=c_ref.inhaled_l,
+                exhaled_l=None, dead_space_l=c_ref.dead_space, breath_index=c_ref.breath_index,
+            )
+            step_capno_batch(
+                c_bat, r_bat, [seg], dt=0.5, substeps=1, port_share=1.0, end_tidal=22.0,
+            )
+        assert r_bat.value == pytest.approx(22.0, abs=1e-9)
+        assert r_bat.value == pytest.approx(r_ref.value, abs=1e-9)

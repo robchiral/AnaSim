@@ -406,7 +406,7 @@ def test_dexmedetomidine_bis_curve_arousal_age_loc_and_remi_dissociation(engine_
     # Adding remifentanil deepens BIS on a clone without increasing solo dex LOC.
     eng_remi = copy.deepcopy(eng_2)
     eng_remi.enable_tci("remi", 4.0, mode="effect_site")
-    advance_time(eng_remi, 5.0 * 60.0, dt=1.0, monitors=False)
+    advance_time(eng_remi, 5.0 * 60.0, dt=5.0, monitors=False)
     assert bis_quiet - eng_remi.state.bis >= 12.0
     assert eng_remi.state.loc == pytest.approx(eng_2.state.loc, abs=0.05)
 
@@ -417,7 +417,7 @@ def test_dexmedetomidine_bis_curve_arousal_age_loc_and_remi_dissociation(engine_
         advance_time(eng_2, 1.0, dt=1.0, monitors=False)
         bis_peak = max(bis_peak, eng_2.state.bis)
     eng_2.stop_disturbance()
-    advance_time(eng_2, 5.0 * 60.0, dt=2.0, monitors=False)
+    advance_time(eng_2, 5.0 * 60.0, dt=5.0, monitors=False)
     assert bis_peak - bis_quiet >= 12.0
     assert bis_peak - eng_2.state.bis >= 10.0
 

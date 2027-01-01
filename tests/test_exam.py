@@ -120,7 +120,6 @@ def test_chest_exam_detects_airway_pleural_rigidity_and_cpb_findings(engine_fact
     assert normal.status == "normal"
     assert "clear, symmetric" in normal.summary.lower()
 
-    # Esophageal intubation.
     eng.set_esophageal_intubation(True, gastric_co2_mmhg=10.0)
     esoph = eng.perform_exam("chest")
     assert esoph.status == "critical"

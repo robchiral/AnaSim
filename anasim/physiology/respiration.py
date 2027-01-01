@@ -175,6 +175,7 @@ class RespiratoryModel:
     WAKEFULNESS_TAU_S = 12.0  # s; brainstem wakefulness-drive washout lag
     LOW_VQ_RATIO = 0.05  # Age, airway closure, and bronchospasm; fitted to Gunnarsson 1991
     COPD_VQ_RATIO = 0.1  # Low V/Q mode in COPD (Wagner 1977, Figs. 3-4)
+    AWAKE_VQ_RATIO = 0.30  # Moderate age/BMI-related V/Q dispersion in awake lungs (Cardús 1997; Wagner 1974)
     LOW_VQ_AIRWAY = 0.2  # Linear base term for airway V/Q mismatch (0.30 on room air at full mismatch, PaO2 ~54 mmHg at age 40)
     RESTING_PCO2_MAX = 100.0  # mmHg; search ceiling for the anesthetized resting PaCO2
     RESTING_PCO2_INTERVAL_S = 1.0  # Drug effects change slowly; recompute the threshold this often
@@ -363,12 +364,17 @@ class RespiratoryModel:
         # units with little shunt (Wagner 1977), 14% of output at severity 1 for
         # a room-air PaO2 near 70 mmHg at age 65.
         self.aa_grad_base = 5.0
-        # Dependent airway closure rises with age and BMI (Hedenstierna 2020; Santesson 1976; Bluth 2019),
-        # blunted when COPD hyperinflation offsets obesity's FRC loss (Ora 2009).
+        # Dependent airway closure and moderate V/Q dispersion rise with age and BMI
+        # (Hedenstierna 2020; Santesson 1976; Cardús 1997; Bluth 2019), blunted when COPD
+        # hyperinflation offsets obesity's FRC loss (Ora 2009).
         ob_copd_keep = 1.0 - patient.copd_severity
+        self.moderate_vq_awake = (
+            0.0014 * max(0.0, patient.age - 34.0)
+            + 0.0010 * max(0.0, min(patient.bmi, 50.0) - 25.0) * ob_copd_keep
+        )
         self.low_vq_awake = (
-            0.001 * max(0.0, patient.age - 34.0)
-            + 0.0006 * max(0.0, min(patient.bmi, 50.0) - 25.0) * ob_copd_keep
+            0.00035 * max(0.0, patient.age - 34.0)
+            + 0.00020 * max(0.0, min(patient.bmi, 50.0) - 25.0) * ob_copd_keep
         )
         self.low_vq_copd = 0.14 * patient.copd_severity
         # Basal PEEP-resistant low-V/Q dispersion under GA (Gunnarsson 1991; Pelosi 1999).
@@ -377,7 +383,11 @@ class RespiratoryModel:
         self.postoperative_closure = SURGICAL_SITE_CLOSURE[patient.surgical_site]
         self._anesthetized = 0.0  # Deepest unconsciousness so far; surgery follows it
         self.airway_opening_pressure = airway_opening_pressure_cmh2o(patient)
-        self._low_vq_units = (_LowVQUnit(self.LOW_VQ_RATIO), _LowVQUnit(self.COPD_VQ_RATIO))
+        self._low_vq_units = (
+            _LowVQUnit(self.LOW_VQ_RATIO),
+            _LowVQUnit(self.COPD_VQ_RATIO),
+            _LowVQUnit(self.AWAKE_VQ_RATIO),
+        )
         self._p50 = self._temperature_p50(patient.baseline_temp)
         self._temperature_p50_now = self._p50
         self._o2_solubility_now = _blood_temperature_o2_solubility(patient.baseline_temp)
@@ -432,7 +442,8 @@ class RespiratoryModel:
         self.alveolar_fn2 = 0.79
         self.equilibrate_oxygen(0.21)
         self.equilibrate_blood_gases(self.baseline_co_l_min, self.vco2 / 1000.0 * self._init_awake_metabolism)
-        self._resting_pco2: float | None = None
+        self._resting_pco2_val: float | None = None
+        self._resting_pco2_pending: tuple | None = None
         self._rate_pco2_reference = self.paco2_setpoint
         self._resting_age_s = 0.0
         self._last_va_ratio = 1.0
@@ -440,6 +451,97 @@ class RespiratoryModel:
         self._resting_pco2_cache: tuple[tuple[float, ...], float] | None = None
         # Perfusion effect on deadspace fraction (low flow increases VD/VT).
         self.perfusion_deadspace_gain = 0.25
+
+    @property
+    def _resting_pco2(self) -> float | None:
+        pending = self._resting_pco2_pending
+        if pending is not None:
+            self._resting_pco2_pending = None
+            self._resting_pco2_val = self._resolve_pending_resting_pco2(pending)
+        return self._resting_pco2_val
+
+    @_resting_pco2.setter
+    def _resting_pco2(self, value: float | None) -> None:
+        self._resting_pco2_val = value
+        self._resting_pco2_pending = None
+
+    def _resolve_pending_resting_pco2(self, pending: tuple) -> float:
+        (
+            met_comp, central_drive, temp_c, pco2_temp_scale_now,
+            long_opioid_keep, long_opioid_rate, long_opioid_shift,
+            baseline_gain, metabolic_factor, mac_sevo, mac_n2o,
+            raw_opioid, co2_shift_eq, prop_keep, sevo_keep,
+            unconscious, gain, opioid_shift_eq, remi_c50_ratio,
+            dex_hcvr_keep, dex_rate,
+        ) = pending
+        orig_state = (
+            self._metabolic_compensation,
+            self._central_drive_fraction,
+            self._temp_c,
+            self._pco2_temp_scale_now,
+        )
+        saved_state = (met_comp, central_drive, temp_c, pco2_temp_scale_now)
+        restore = orig_state != saved_state
+        if restore:
+            (
+                self._metabolic_compensation,
+                self._central_drive_fraction,
+                self._temp_c,
+                self._pco2_temp_scale_now,
+            ) = saved_state
+        try:
+            # The RR curve includes the infusion's CO2 rise. Extra rate feedback
+            # starts above the resting PCO2 predicted for the long opioid alone.
+            self._rate_pco2_reference = self.paco2_setpoint
+            curr_awake_metabolism = max(0.25, TEMP_METABOLIC_COEFFICIENT ** (37.0 - self._temp_c))
+            common_state = (
+                round(self._metabolic_compensation, 4), round(self._central_drive_fraction, 4),
+                self.vco2, self.rr_0, self.vt_0, self.vd_deadspace, self._vd_device_delta,
+                self.paco2_setpoint, self.hcvr_slope_baseline, round(curr_awake_metabolism, 4),
+                round(self._temp_c, 2),
+            )
+            if long_opioid_keep < 1.0:
+                rate_key = (
+                    *common_state, round(baseline_gain, 4),
+                    round(long_opioid_keep, 4), round(long_opioid_rate, 4),
+                )
+                if self._rate_pco2_cache is not None and self._rate_pco2_cache[0] == rate_key:
+                    self._rate_pco2_reference = self._rate_pco2_cache[1]
+                else:
+                    self._rate_pco2_reference = self._solve_resting_pco2(
+                        1.0, 1.0, 0.0, baseline_gain,
+                        long_opioid_shift, curr_awake_metabolism, long_opioid_keep, long_opioid_rate,
+                    )
+                    self._rate_pco2_cache = (rate_key, self._rate_pco2_reference)
+            met_for_resting = min(curr_awake_metabolism, metabolic_factor)
+            sevo_rate_eq = self._sevo_rate_factor(mac_sevo, mac_n2o, raw_opioid)
+            resting_key = (
+                *common_state, round(self._rate_pco2_reference, 3),
+                round(prop_keep, 4), round(sevo_keep, 4), round(unconscious, 4),
+                round(gain, 4), round(opioid_shift_eq, 4), round(met_for_resting, 4),
+                round(long_opioid_keep, 4), round(long_opioid_rate, 4), round(sevo_rate_eq, 4),
+                round(raw_opioid, 4), round(remi_c50_ratio, 4),
+                round(dex_hcvr_keep, 4), round(dex_rate, 4), round(co2_shift_eq, 4),
+            )
+            if self._resting_pco2_cache is not None and self._resting_pco2_cache[0] == resting_key:
+                return self._resting_pco2_cache[1]
+            val = self._solve_resting_pco2(
+                prop_keep, sevo_keep, unconscious, gain,
+                opioid_shift_eq, met_for_resting,
+                long_opioid_keep, long_opioid_rate, sevo_rate=sevo_rate_eq,
+                eff_opioid=raw_opioid, raw_opioid=raw_opioid, remi_c50_ratio=remi_c50_ratio,
+                dex_hcvr_keep=dex_hcvr_keep, dex_rate=dex_rate, co2_shift=co2_shift_eq,
+            )
+            self._resting_pco2_cache = (resting_key, val)
+            return val
+        finally:
+            if restore:
+                (
+                    self._metabolic_compensation,
+                    self._central_drive_fraction,
+                    self._temp_c,
+                    self._pco2_temp_scale_now,
+                ) = orig_state
 
     @property
     def _reference_buffer_base(self) -> float:
@@ -1382,11 +1484,13 @@ class RespiratoryModel:
             + closure_vq
             + bronch_vq,
         )
-        self.low_vq_fraction = min(0.85, airway + self.low_vq_copd)
+        denom = airway + self.low_vq_copd + self.moderate_vq_awake
+        self.low_vq_fraction = min(0.85, denom)
         self._low_vq_share = min(1.0, self.low_vq_fraction / max(1e-6, 1.0 - self.shunt_fraction))
-        scale = self._low_vq_share / self.low_vq_fraction if self.low_vq_fraction else 0.0
+        scale = self._low_vq_share / denom if denom > 0.0 else 0.0
         self._low_vq_units[0].share = airway * scale
         self._low_vq_units[1].share = self.low_vq_copd * scale
+        self._low_vq_units[2].share = self.moderate_vq_awake * scale
 
     def _seed_capillary_oxygen(self, extraction: float) -> tuple[float, float, float]:
         """Capillary O2 content, and the PO2 and saturation of the mixed blood, at a venous extraction."""
@@ -3421,52 +3525,33 @@ class RespiratoryModel:
             fent_shift = self._fent_shift
             sevo_rate = self._sevo_rate_factor(mac_sevo, mac_n2o, eff_opioid)
             self._resting_age_s += sub_dt
-            if self._resting_pco2 is None or self._resting_age_s >= self.RESTING_PCO2_INTERVAL_S:
-                # The RR curve includes the infusion's CO2 rise. Extra rate feedback
-                # starts above the resting PCO2 predicted for the long opioid alone.
-                self._rate_pco2_reference = self.paco2_setpoint
-                curr_awake_metabolism = max(0.25, TEMP_METABOLIC_COEFFICIENT ** (37.0 - self._temp_c))
-                common_state = (
-                    round(self._metabolic_compensation, 4), round(self._central_drive_fraction, 4),
-                    self.vco2, self.rr_0, self.vt_0, self.vd_deadspace, self._vd_device_delta,
-                    self.paco2_setpoint, self.hcvr_slope_baseline, round(curr_awake_metabolism, 4),
-                    round(self._temp_c, 2),
+            if (
+                (self._resting_pco2_val is None and self._resting_pco2_pending is None)
+                or self._resting_age_s >= self.RESTING_PCO2_INTERVAL_S
+            ):
+                self._resting_pco2_pending = (
+                    self._metabolic_compensation,
+                    self._central_drive_fraction,
+                    self._temp_c,
+                    self._pco2_temp_scale_now,
+                    long_opioid_keep,
+                    long_opioid_rate,
+                    long_opioid_shift,
+                    baseline_gain,
+                    metabolic_factor,
+                    mac_sevo,
+                    mac_n2o,
+                    raw_opioid,
+                    ket_co2_shift + dex_co2_shift,
+                    prop_keep,
+                    sevo_keep,
+                    unconscious,
+                    gain,
+                    opioid_shift_eq,
+                    remi_c50_ratio,
+                    dex_hcvr_keep,
+                    dex_rate,
                 )
-                if long_opioid_keep < 1.0:
-                    rate_key = (
-                        *common_state, round(baseline_gain, 4),
-                        round(long_opioid_keep, 4), round(long_opioid_rate, 4),
-                    )
-                    if self._rate_pco2_cache is not None and self._rate_pco2_cache[0] == rate_key:
-                        self._rate_pco2_reference = self._rate_pco2_cache[1]
-                    else:
-                        self._rate_pco2_reference = self._solve_resting_pco2(
-                            1.0, 1.0, 0.0, baseline_gain,
-                            long_opioid_shift, curr_awake_metabolism, long_opioid_keep, long_opioid_rate,
-                        )
-                        self._rate_pco2_cache = (rate_key, self._rate_pco2_reference)
-                met_for_resting = min(curr_awake_metabolism, metabolic_factor)
-                sevo_rate_eq = self._sevo_rate_factor(mac_sevo, mac_n2o, raw_opioid)
-                co2_shift_eq = ket_co2_shift + dex_co2_shift
-                resting_key = (
-                    *common_state, round(self._rate_pco2_reference, 3),
-                    round(prop_keep, 4), round(sevo_keep, 4), round(unconscious, 4),
-                    round(gain, 4), round(opioid_shift_eq, 4), round(met_for_resting, 4),
-                    round(long_opioid_keep, 4), round(long_opioid_rate, 4), round(sevo_rate_eq, 4),
-                    round(raw_opioid, 4), round(remi_c50_ratio, 4),
-                    round(dex_hcvr_keep, 4), round(dex_rate, 4), round(co2_shift_eq, 4),
-                )
-                if self._resting_pco2_cache is not None and self._resting_pco2_cache[0] == resting_key:
-                    self._resting_pco2 = self._resting_pco2_cache[1]
-                else:
-                    self._resting_pco2 = self._solve_resting_pco2(
-                        prop_keep, sevo_keep, unconscious, gain,
-                        opioid_shift_eq, met_for_resting,
-                        long_opioid_keep, long_opioid_rate, sevo_rate=sevo_rate_eq,
-                        eff_opioid=raw_opioid, raw_opioid=raw_opioid, remi_c50_ratio=remi_c50_ratio,
-                        dex_hcvr_keep=dex_hcvr_keep, dex_rate=dex_rate, co2_shift=co2_shift_eq,
-                    )
-                    self._resting_pco2_cache = (resting_key, self._resting_pco2)
                 self._resting_age_s = 0.0
             pao2_for_hvr = (
                 extracorporeal.state.upper_body_pao2
@@ -3483,21 +3568,28 @@ class RespiratoryModel:
             # and trigger PSV, while deep paralysis (<=12.5%) silences transmission.
             nmba_exp = 1.0 - 0.30 * clamp01((nmba_factor - 0.50) / 0.35)
             nmba_transmission = (nmba_factor ** nmba_exp) * clamp01((nmba_factor - 0.125) / 0.035)
-            neural_rr, neural_vt, drive_central = self._unassisted(
-                eff_sensed_paco2, prop_keep, sevo_keep, nmba_transmission,
-                unconscious, opioid_reference,
-                controller=self._ventilatory_drive - fent_shift,
-                resting_pco2=self._resting_pco2,
-                hypoxic_drive=hypoxic_drive,
-                opioid_controller_fraction=long_opioid_keep, opioid_rate_fraction=long_opioid_rate,
-                sevo_rate=sevo_rate,
-                eff_opioid=eff_opioid, raw_opioid=raw_opioid, remi_c50_ratio=remi_c50_ratio,
-                apneic_unconscious=self._apneic_unconscious,
-                nociceptive_drive=noc_drive,
-                apply_apnea_cutoff=False,
-                dex_hcvr_keep=dex_hcvr_keep,
-                dex_rate=dex_rate,
-            )
+            raw_ctrl_now = self._ventilatory_drive - fent_shift
+            noc_clamped = 0.0 if noc_drive == 0.0 else clamp01(noc_drive)
+            noc_ctrl_now = 0.42 * noc_clamped * opioid_reference if noc_clamped > 0.0 else 0.0
+            if raw_ctrl_now + hypoxic_drive + noc_ctrl_now <= 0.0:
+                neural_rr = neural_vt = drive_central = 0.0
+            else:
+                resting_now = self._resting_pco2
+                neural_rr, neural_vt, drive_central = self._unassisted(
+                    eff_sensed_paco2, prop_keep, sevo_keep, nmba_transmission,
+                    unconscious, opioid_reference,
+                    controller=raw_ctrl_now,
+                    resting_pco2=resting_now,
+                    hypoxic_drive=hypoxic_drive,
+                    opioid_controller_fraction=long_opioid_keep, opioid_rate_fraction=long_opioid_rate,
+                    sevo_rate=sevo_rate,
+                    eff_opioid=eff_opioid, raw_opioid=raw_opioid, remi_c50_ratio=remi_c50_ratio,
+                    apneic_unconscious=self._apneic_unconscious,
+                    nociceptive_drive=noc_drive,
+                    apply_apnea_cutoff=False,
+                    dex_hcvr_keep=dex_hcvr_keep,
+                    dex_rate=dex_rate,
+                )
             effort_rr = neural_rr
             effort_vt = (
                 neural_vt * (nmba_factor / max(1e-6, nmba_transmission)) * fatigue_keep
@@ -4564,6 +4656,7 @@ class RespiratoryModel:
         dex_hcvr_keep: float = 1.0,
         dex_rate: float = 1.0,
         co2_shift: float = 0.0,
+        warm_guess: float | None = None,
     ) -> float:
         """Sensed alveolar PCO2 at which unassisted breathing removes the CO2 produced.
 
@@ -4592,12 +4685,40 @@ class RespiratoryModel:
             return rr * max(0.0, vt * 0.001 - dead_space) * alv_keep * (sensed * inv_comp + co2_shift)
 
         low, high = setpoint, self.RESTING_PCO2_MAX
-        f_low = removed(low) - produced
-        if f_low >= 0.0:
-            return low
-        f_high = removed(high) - produced
-        if f_high < 0.0:
-            return high
+        if warm_guess is not None and low < warm_guess < high:
+            w_lo = warm_guess - 1.0
+            if w_lo < low:
+                w_lo = low
+            w_hi = warm_guess + 1.0
+            if w_hi > high:
+                w_hi = high
+            f_wlo = removed(w_lo) - produced
+            if f_wlo >= 0.0:
+                if w_lo == low:
+                    return low
+                high, f_high = w_lo, f_wlo
+                f_low = removed(low) - produced
+                if f_low >= 0.0:
+                    return low
+            else:
+                f_whi = removed(w_hi) - produced
+                if f_whi >= 0.0:
+                    low, f_low = w_lo, f_wlo
+                    high, f_high = w_hi, f_whi
+                else:
+                    if w_hi == high:
+                        return high
+                    low, f_low = w_hi, f_whi
+                    f_high = removed(high) - produced
+                    if f_high < 0.0:
+                        return high
+        else:
+            f_low = removed(low) - produced
+            if f_low >= 0.0:
+                return low
+            f_high = removed(high) - produced
+            if f_high < 0.0:
+                return high
         # Bracketed Illinois secant with bisection fallback (bisect across the apnea jump).
         side = 0
         for _ in range(36):
@@ -4653,9 +4774,12 @@ class RespiratoryModel:
         to raise VT under sevoflurane (Ferguson and Drummond 2006). Morphine and
         hydromorphone use separate Olofsen 2026 controller and rate curves.
         """
-        pco2 *= self._metabolic_compensation
         raw_ctrl = self._ventilatory_drive if controller is None else controller
-        noc = clamp01(nociceptive_drive)
+        noc = 0.0 if nociceptive_drive == 0.0 else clamp01(nociceptive_drive)
+        noc_ctrl = 0.42 * noc * opioid_reference if noc > 0.0 else 0.0
+        if raw_ctrl + hypoxic_drive + noc_ctrl <= 0.0:
+            return 0.0, 0.0, 0.0
+        pco2 *= self._metabolic_compensation
         params = self._build_vent_control_params(
             prop_keep, sevo_keep, unconscious, opioid_controller_fraction, opioid_rate_fraction,
             sevo_rate, eff_opioid=eff_opioid, raw_opioid=raw_opioid,

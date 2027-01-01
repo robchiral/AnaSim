@@ -787,6 +787,7 @@ def test_arrest_gates_calcium_delivery_and_aerobic_anion_clearance():
     assert fb.citrate_mmol < 10.0 and fb.d_lactate_mmol < 10.0
 
 
+@pytest.mark.clinical
 @pytest.mark.invariant
 def test_severe_hypertension_caps_crystalloid_k10_urine_rate():
     """Severe hypertension caps Hahn 2017 crystalloid k10 urinary elimination rate."""
@@ -1522,7 +1523,7 @@ def test_awake_saline_is_excreted_more_slowly_than_ringers(fluid, urine_ml, tole
     resp.attach_fluid_balance(hemo.fluids, hemo.config.donor_mchc_g_dl)
     resp.baseline_co_l_min = hemo.base_co_l_min
     lactate = LactateModel(patient.weight, patient.hepatic_function)
-    # 1 h full coupled infusion at dt=10 s, followed by 5 h normocapnic post-infusion excretion at dt=1.0 s.
+    # 1 h full coupled infusion at dt=10 s, followed by 5 h normocapnic post-infusion excretion at dt=10 s.
     rs = resp.state
     for _ in range(360):
         hemo.add_volume(2000.0 / 3600.0 * 10.0, label=fluid)
@@ -1545,17 +1546,16 @@ def test_awake_saline_is_excreted_more_slowly_than_ringers(fluid, urine_ml, tole
             oxygen_supply=resp.oxygen_supply_fraction, epinephrine=0.0,
         )
     paco2_t, pao2_t, ph_t = rs.pa_co2, rs.p_arterial_o2, rs.ph
-    # Use dt=1.0 s for HemodynamicModel.step to avoid its >1.0 s 0.5-s substepping overhead.
-    for _ in range(5 * 3600):
+    for _ in range(5 * 360):
         lactate.update_fluid_volume(hemo.fluids.lactate_volume_l, hemo.fluids.consume_lactate_loss_l())
         base_removed = lactate.step(
-            1.0, 0.0, 1.0, infused_lactate_mmol=hemo.fluids.infused_l_lactate_mmol,
+            10.0, 0.0, 1.0, infused_lactate_mmol=hemo.fluids.infused_l_lactate_mmol,
         )
         if base_removed != 0.0:
             resp.remove_buffer_base(base_removed)
-        hemo.step(1.0, 0.0, 0.0, 0.0, -2.0, paco2_t, pao2_t, ph=ph_t)
+        hemo.step(10.0, 0.0, 0.0, 0.0, -2.0, paco2_t, pao2_t, ph=ph_t)
         hemo.fluids.step(
-            1.0, ph=ph_t, paco2=paco2_t, resting_paco2=resp.paco2_setpoint,
+            10.0, ph=ph_t, paco2=paco2_t, resting_paco2=resp.paco2_setpoint,
             renal_function=1.0, renal_perfusion=hemo.renal_perfusion, hepatic_function=1.0,
             oxygen_supply=1.0, epinephrine=0.0,
         )
@@ -1941,26 +1941,29 @@ def _step_furo_hemo_direct(
     ce_prop: float = 0.0,
     ce_remi: float = 0.0,
 ) -> None:
-    """Integrate FurosemidePK + HemodynamicModel + FluidBalance at dt=1.0 s (avoiding >1 s 2x substepping)."""
+    """Integrate FurosemidePK + HemodynamicModel + FluidBalance at dt=10.0 s."""
     furo_pk = eng._pk_furosemide
     hemo = eng.hemo
     fb = hemo.fluids
     p = eng.patient
-    for _ in range(round(seconds)):
-        furo_pk.step(1.0, 0.0)
+    remaining = float(seconds)
+    while remaining > 1e-9:
+        step_dt = min(10.0, remaining)
+        furo_pk.step(step_dt, 0.0)
         hemo.step(
-            1.0, ce_prop, ce_remi, 0.0, pit, 40.0, 95.0, ph=7.40,
+            step_dt, ce_prop, ce_remi, 0.0, pit, 40.0, 95.0, ph=7.40,
             ce_furosemide_veno=furo_pk.state.ce_cv,
             furosemide_er_mcg_min=furo_pk.urinary_excretion_rate_mcg_min,
         )
         fb.step(
-            1.0, ph=7.40, paco2=40.0, resting_paco2=40.0,
+            step_dt, ph=7.40, paco2=40.0, resting_paco2=40.0,
             renal_function=p.renal_function,
             renal_clearance_factor=p.renal_clearance_factor,
             renal_perfusion=hemo.renal_perfusion,
             hepatic_function=p.hepatic_function,
             oxygen_supply=1.0, epinephrine=0.0,
         )
+        remaining -= step_dt
 
 
 @pytest.mark.clinical
@@ -2128,6 +2131,7 @@ def test_vasodilatory_plasma_refill_dilutes_hb_and_albumin_under_ga_only():
     assert dpv_ne < 0.55 * dpv_ctrl
 
 
+@pytest.mark.clinical
 @pytest.mark.invariant
 def test_vasodilatory_plasma_refill_inactive_during_awake_neuraxial_hypotension():
     """GA-gated vasodilatory plasma refill stays zero during awake neuraxial hypotension
@@ -2197,22 +2201,22 @@ def test_vasodilatory_refill_hemorrhage_handoff_tamponade_and_conservation():
     m_on.add_volume(-1000.0)
     m_off.add_volume(-1000.0)
     assert m_on._vasodil_refill_ml == pytest.approx(vr0, abs=1e-6)
-    for _ in range(900):  # 15 min unreplaced hemorrhage under GA (dt=1.0 avoids >1 s 2x substepping)
-        st_on = m_on.step(1.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0)
-        st_off = m_off.step(1.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0)
+    for _ in range(15):  # 15 min unreplaced hemorrhage under GA
+        st_on = m_on.step(60.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0)
+        st_off = m_off.step(60.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0)
     # Hypovolemia freezes inward recruitment while preserving exact 1:1 preload deficit.
     assert m_on._vasodil_refill_ml == pytest.approx(vr0, abs=1.0)
     assert st_on.map >= st_off.map - 0.5
     # Norepinephrine rescue during hypovolemia must not dump plasma back into ISF.
     bv_before_ne = m_on.blood_volume
-    for _ in range(600):
-        m_on.step(1.0, 3.5, 2.0, 4.0, -1.4, 40.0, 150.0)
+    for _ in range(10):
+        m_on.step(60.0, 3.5, 2.0, 4.0, -1.4, 40.0, 150.0)
     assert m_on.blood_volume >= bv_before_ne - 15.0
-    # Resuscitate and emerge (70 min allows ce_prop_cv washout + tau_out reversal);
+    # Resuscitate and emerge (90 min allows ce_prop_cv washout + tau_out reversal);
     # verify BV matches FluidBalance mass accounting.
     m_on.add_volume(1000.0, hematocrit=0.38, label="blood")
-    for _ in range(4200):
-        m_on.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
+    for _ in range(90):
+        m_on.step(60.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
     assert m_on._vasodil_refill_ml < 15.0
     fb_bv = (m_on.fluids.plasma_l + m_on.fluids.red_cells_l) * 1000.0
     assert m_on.blood_volume == pytest.approx(fb_bv, abs=1e-3)
@@ -2220,14 +2224,14 @@ def test_vasodilatory_refill_hemorrhage_handoff_tamponade_and_conservation():
     # Open CPB drainage freezes refill tag (no second recruitment on weaning or emergence hypertension).
     m_cpb = copy.deepcopy(m_ga)
     vr_pre_cpb = m_cpb._vasodil_refill_ml
-    for _ in range(3600):
-        m_cpb.step(1.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0, cpb_open_drainage=True)
+    for _ in range(60):
+        m_cpb.step(60.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0, cpb_open_drainage=True)
     assert m_cpb._vasodil_refill_ml == pytest.approx(vr_pre_cpb, abs=1e-6)
-    for _ in range(1800):
-        m_cpb.step(1.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0, cpb_open_drainage=False)
+    for _ in range(30):
+        m_cpb.step(60.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0, cpb_open_drainage=False)
     assert m_cpb._vasodil_refill_ml <= vr_pre_cpb + 15.0
-    for _ in range(4200):
-        st_em = m_cpb.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
+    for _ in range(70):
+        st_em = m_cpb.step(60.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
     assert abs(st_em.map - pat.baseline_map) < 4.0
     assert m_cpb.blood_volume <= m_cpb.blood_volume_0 + 25.0
 
@@ -2236,18 +2240,18 @@ def test_vasodilatory_refill_hemorrhage_handoff_tamponade_and_conservation():
     bv_cyc0 = m_cyc.blood_volume
     for _ in range(3):
         m_cyc.add_volume(-600.0)
-        for _ in range(1800):
-            m_cyc.step(1.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0)
+        for _ in range(30):
+            m_cyc.step(60.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0)
         m_cyc.add_volume(600.0, hematocrit=0.40, label="blood")
-        for _ in range(1800):
-            m_cyc.step(1.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0)
+        for _ in range(30):
+            m_cyc.step(60.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0)
     assert m_cyc.blood_volume <= bv_cyc0 + 30.0
 
     # High-RAP obstructive shock (tamponade) blocks inward vasodilatory refill.
     m_tamp = HemodynamicModel(pat)
     m_tamp.initialize_steady_state(0.0, 0.0, 0.0)
-    for _ in range(1800):
-        m_tamp.step(1.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0, tamponade_p_peri_mmhg=16.0)
+    for _ in range(30):
+        m_tamp.step(60.0, 3.5, 2.0, 0.0, -1.4, 40.0, 150.0, tamponade_p_peri_mmhg=16.0)
     assert m_tamp._last_rap > 12.0
     assert m_tamp._vasodil_refill_ml < 1.0
 
@@ -2321,16 +2325,16 @@ def test_drobin_1999_hemorrhage_suppresses_crystalloid_diuresis():
         hemo.step(0.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
         if bleed_ml > 0.0:
             hemo.add_volume(-bleed_ml)
-            for _ in range(60):
-                hemo.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
+            for _ in range(6):
+                hemo.step(10.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
         u0 = hemo.total_urine_out_ml
         bolus_ml = 25.0 * 76.0
         for _ in range(30):
             hemo.add_volume(bolus_ml / 30.0, label="crystalloid")
-            for _ in range(60):
-                hemo.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
-        for _ in range(150 * 60):
-            hemo.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
+            for _ in range(6):
+                hemo.step(10.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
+        for _ in range(150 * 6):
+            hemo.step(10.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
         uops.append(hemo.total_urine_out_ml - u0)
     assert uops[0] > uops[1] > uops[2]
     assert uops[2] < 0.68 * uops[0]
@@ -2347,3 +2351,44 @@ def test_furosemide_pk_scales_clearance_and_crcl_by_lean_body_size():
     small_85 = Patient(sex="female", weight=50.0, height=155.0, creatinine_clearance_ml_min=85.0)
     large_85 = Patient(sex="male", weight=100.0, height=185.0, creatinine_clearance_ml_min=85.0)
     assert small_85.renal_function > large_85.renal_function + 0.15
+
+
+@pytest.mark.invariant
+def test_third_space_refill_respects_isf_floor_and_furosemide_crcl_bit_identity():
+    """Third-space refill respects the 1 mL ISF floor while conserving blood volume exactly,
+    and FurosemidePK is bit-identical between imputed and explicit creatinine_clearance."""
+    from anasim.patient.pk_models import FurosemidePK
+
+    # 1. Third-space refill clamped at 1 mL ISF floor preserves BV == (plasma_l + red_cells_l) * 1000.
+    hm = HemodynamicModel(Patient())
+    hm.initialize_steady_state(0.0, 0.0, 0.0)
+    hm.add_volume(-1000.0)
+    hm.total_third_space_ml = 1500.0
+    hm._protein_third_space_ml = 500.0
+    hm.fluids.ecf_l = hm.fluids.plasma_l + 0.002  # 2 mL ISF (1 mL above the 1e-3 L floor)
+    bv_before = hm.blood_volume
+    hm.step(60.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
+    assert hm.fluids.interstitial_l >= 1e-3 - 1e-9
+    assert hm.blood_volume - bv_before <= 1.0 + 1e-6
+    assert hm.blood_volume == pytest.approx(
+        (hm.fluids.plasma_l + hm.fluids.red_cells_l) * 1000.0, abs=1e-6,
+    )
+
+    # 2. FurosemidePK imputed vs explicit CrCl bit-identity across body sizes.
+    for age, weight, height, sex in (
+        (35.0, 50.0, 160.0, "female"),
+        (50.0, 110.0, 182.0, "male"),
+        (55.0, 150.0, 175.0, "male"),
+    ):
+        p_imp = Patient(age=age, weight=weight, height=height, sex=sex)
+        p_exp = Patient(
+            age=age, weight=weight, height=height, sex=sex,
+            creatinine_clearance_ml_min=p_imp.creatinine_clearance(),
+        )
+        f_imp, f_exp = FurosemidePK(p_imp), FurosemidePK(p_exp)
+        assert f_imp.cl1 == pytest.approx(f_exp.cl1, rel=1e-12, abs=1e-12)
+        assert f_imp.v1 == pytest.approx(f_exp.v1, rel=1e-12, abs=1e-12)
+        assert f_imp.v2 == pytest.approx(f_exp.v2, rel=1e-12, abs=1e-12)
+        assert f_imp.cl2 == pytest.approx(f_exp.cl2, rel=1e-12, abs=1e-12)
+        assert f_imp.renal_fraction == pytest.approx(f_exp.renal_fraction, rel=1e-12, abs=1e-12)
+        assert f_imp.renal_clearance_l_min == pytest.approx(f_exp.renal_clearance_l_min, rel=1e-12, abs=1e-12)

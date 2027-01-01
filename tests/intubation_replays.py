@@ -129,9 +129,9 @@ class SjoenArm:
 
 # Sjøen 2024 Tables 1-2: remifentanil doses giving peak effect-site concentrations of 2, 4, and 8 ng/mL.
 SJOEN_ARMS = (
-    SjoenArm(0.5, 36, 72, 169, -30.0, -20.0, start_sbp=138.0, start_hr=68.0),
-    SjoenArm(1.0, 36, 74, 169, -32.0, -21.0, start_sbp=144.0, start_hr=66.0),
-    SjoenArm(2.0, 35, 67, 166, -32.0, -21.0, start_sbp=138.0, start_hr=64.0),
+    SjoenArm(0.5, 36, 72, 169, -30.0, -20.0, start_sbp=138.0, start_hr=75.0),
+    SjoenArm(1.0, 36, 74, 169, -32.0, -21.0, start_sbp=144.0, start_hr=71.0),
+    SjoenArm(2.0, 35, 67, 166, -32.0, -21.0, start_sbp=138.0, start_hr=71.0),
 )
 
 # Sjøen 2023 Tables 1-2: shared 5 mcg/mL propofol and 8 ng/mL remifentanil targets with 10 or 20 mg/mL propofol gave
@@ -139,10 +139,10 @@ SJOEN_ARMS = (
 # (matching both sedation and total Table 1 doses); remifentanil_factor=0.69 is used by
 # sjoen_delivery() for the --sjoen-2023-schedule scaled sensitivity option in literature_runner.py.
 SJOEN_2023_ARMS = (
-    SjoenArm(0.69, 35, 74, 166, -31.0, -24.0, start_sbp=146.0, start_hr=71.0,
+    SjoenArm(0.69, 35, 74, 166, -31.0, -24.0, start_sbp=146.0, start_hr=77.0,
              propofol_target=5.0, remifentanil_target=8.0, propofol_mg_kg=1.41,
              remifentanil_post_loc_target=5.0),
-    SjoenArm(0.69, 36, 69, 166, -36.0, -20.0, start_sbp=139.0, start_hr=64.0,
+    SjoenArm(0.69, 36, 69, 166, -36.0, -20.0, start_sbp=139.0, start_hr=72.0,
              propofol_factor=2.0, propofol_target=5.0, remifentanil_target=8.0,
              propofol_mg_kg=2.74, remifentanil_post_loc_target=5.0),
 )
@@ -388,10 +388,11 @@ def _ce_tci_schedule(pk: MammillaryPK, target: float, max_rate: float, total_s: 
     return rates
 
 
-def replay_poterman(arm: PotermanArm, dt: float = 1.0) -> tuple[float, float]:
+def replay_poterman(arm: PotermanArm, dt: float = 1.0, *, preload_colloid_ml: float = 0.0) -> tuple[float, float]:
     """MAP and HR change from induction (T0) to 10 min (30-s median) in Poterman 2017.
 
-    Aligned with validation/calibration/literature_runner.py: 500 mL colloid preload,
+    Aligned with validation/calibration/literature_runner.py: baseline-matched primary replay
+    (pass preload_colloid_ml=500.0 for the retained-volume HES-via-albumin sensitivity),
     Schnider Ce 2.5 + Minto Ce 8.0 TCI, atropine for methylatropine, rocuronium at 60 s,
     ETT PEEP 5 at 90 s (40% O2), intubation stimulus at 105 s, and 30-s median over 570-600 s.
     """
@@ -425,9 +426,10 @@ def replay_poterman(arm: PotermanArm, dt: float = 1.0) -> tuple[float, float]:
     engine.start()
     engine.set_airway_mode("Mask")
     engine.set_fgf(6.0, 0.0)
-    engine.give_albumin(500.0)
-    for _ in range(round(600.0 / dt)):  # Preload completed before induction.
-        _step_physiology(engine, dt)
+    if preload_colloid_ml > 0.0:
+        engine.give_albumin(preload_colloid_ml)
+        for _ in range(round(600.0 / dt)):  # Preload completed before induction.
+            _step_physiology(engine, dt)
     map_t0, hr_t0 = engine.state.map, engine.state.hr
     if arm.atropine_mg:
         engine.give_drug_bolus("atropine", arm.atropine_mg)

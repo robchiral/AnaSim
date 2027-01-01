@@ -10,7 +10,7 @@ from anasim.core.enums import RhythmType
 from anasim.core.state import SimulationConfig
 from anasim.monitors.bis_display import emg_power_db, signal_quality, suppression_ratio
 from anasim.monitors.cardiac_cycle import CardiacCycle
-from anasim.monitors.cvp import cvp_pressure
+from anasim.monitors.cvp import cvp_pressure, cvp_pressure_raw
 from anasim.monitors.ecg import ECGMonitor
 from anasim.monitors.neuromuscular import NeuromuscularMonitor
 from anasim.monitors.spo2 import PERFUSION_INDEX_REF_PCT, SpO2Monitor
@@ -199,6 +199,37 @@ def test_cvp_waveform_fast_hr_continuity_nonfinite_guards_and_pea_cpr(engine_fac
 
 
 @pytest.mark.invariant
+def test_cvp_pressure_raw_matches_cvp_pressure_bit_for_bit():
+    """cvp_pressure_raw matches cvp_pressure identically across rates, atrial weights, and tamponade scales."""
+    for mean in (-2.0, 2.0, 8.0, 18.0):
+        mean_norm = max(0.0, min(1.0, mean * 0.125))
+        for mech in (0.3, 1.0):
+            scale = mech * (0.5 + 0.5 * mean_norm)
+            for rr_curr, rr_prev in ((1.33, 1.33), (0.80, 0.80), (0.50, 0.65), (0.30, 0.28)):
+                for a_weight in (0.0, 0.45, 1.0):
+                    for x_scale, y_scale in ((1.0, 1.0), (1.4, 0.2), (0.7, 1.6)):
+                        for phase in np.linspace(0.0, rr_curr * 1.2, 25):
+                            t = float(phase)
+                            ref = cvp_pressure(
+                                mean,
+                                True,
+                                t,
+                                rr_curr,
+                                rr_prev,
+                                atrial=a_weight > 0.0,
+                                atrial_scale=a_weight,
+                                mechanical_scale=mech,
+                                x_descent_scale=x_scale,
+                                y_descent_scale=y_scale,
+                            )
+                            raw = cvp_pressure_raw(
+                                mean, scale, t, rr_curr, rr_prev, a_weight, x_scale, y_scale,
+                            )
+                            assert math.isfinite(raw)
+                            assert raw == ref
+
+
+@pytest.mark.invariant
 def test_spo2_seeded_at_t0_light_stepping_tracks_hr_and_outage_clears_pulses(engine_factory, advance_time):
     """SpO2 seeds PR/PI at t=0, tracks HR in light mode across 60-180 bpm, and clears pulses during prolonged PEA."""
     for mode in ("awake", "steady_state"):
@@ -334,7 +365,8 @@ def test_ptc_mode_timing_and_lockout(engine_factory, advance_time):
     engine.give_drug_bolus("rocuronium", 35.0)
     advance_time(engine, 120.0, dt=2.0, monitors=False)
     engine.nmb.set_mode("ptc", engine.state.time)
-    advance_time(engine, 65.0, dt=1.0)
+    advance_time(engine, 60.0, dt=1.0, monitors=False)
+    advance_time(engine, 5.0, dt=1.0, monitors=True)
     reading = engine.nmb.reading
     assert reading is not None
     assert reading.mode == "ptc"
@@ -368,7 +400,8 @@ def test_ptc_reports_zero_under_succinylcholine_with_subthreshold_residual_rocur
     eng.give_drug_bolus("succinylcholine", 100.0)
     advance_time(eng, 45.0, dt=1.0, monitors=False)
     eng.nmb.set_mode("ptc", eng.state.time)
-    advance_time(eng, 65.0, dt=0.5)
+    advance_time(eng, 60.0, dt=1.0, monitors=False)
+    advance_time(eng, 5.0, dt=0.5, monitors=True)
     assert eng.nmb.reading is not None
     assert eng.nmb.reading.mode == "ptc"
     assert eng.nmb.reading.count == 0
@@ -497,6 +530,92 @@ def test_spo2_step_light_matches_step_delay_scale_fallback_and_rejects_bool_dt()
     assert light.display_saturation == pytest.approx(full.display_saturation, abs=0.25)
     with pytest.raises(ValueError):
         light.step_light(True, True, 0.0, 0.8, 1.0, 98.0, 1.0, 1.0)
+
+
+@pytest.mark.invariant
+def test_spo2_step_light_low_perfusion_recovery_matches_step_raw():
+    """step_light preserves trailing pending beats during organized low perfusion like step_raw."""
+    hr = 75.0  # RR = 0.80 s; peripheral_delay_s = 0.18 s
+    sub_dt = 0.01
+    coarse_dt = 0.50
+    sub_per_coarse = round(coarse_dt / sub_dt)
+
+    raw_cycle = CardiacCycle(np.random.default_rng(21))
+    light_cycle = CardiacCycle(np.random.default_rng(21))
+    raw_cycle.seed(hr, RhythmType.SINUS)
+    light_cycle.seed(hr, RhythmType.SINUS)
+
+    raw_mon = SpO2Monitor()
+    light_mon = SpO2Monitor()
+
+    # Phase 1: steady perfusing rhythm (4.0 s) to establish pulses.
+    for _ in range(8):
+        for _ in range(sub_per_coarse):
+            s = raw_cycle.step(sub_dt, hr, RhythmType.SINUS)
+            raw_mon.step_raw(
+                sub_dt, s.organized, s.beat_started, s.elapsed_s,
+                s.rr_interval_s, s.stroke_fraction, 98.0, 1.0, 1.0,
+            )
+        ls = light_cycle.step(coarse_dt, hr, RhythmType.SINUS)
+        light_mon.step_light(
+            coarse_dt, ls.organized, ls.elapsed_s, ls.rr_interval_s,
+            ls.stroke_fraction, 98.0, 1.0, 1.0,
+            beat_events=list(light_cycle._last_beat_events),
+        )
+    assert raw_mon.signal_valid and light_mon.signal_valid
+    assert len(raw_mon._pulse_times) == len(light_mon._pulse_times)
+
+    # Phase 2: step under low perfusion (perf=0.05) until a beat falls within peripheral_delay_s of step end.
+    saw_pending_low_perf = False
+    for _ in range(5):
+        for _ in range(sub_per_coarse):
+            s = raw_cycle.step(sub_dt, hr, RhythmType.SINUS)
+            raw_mon.step_raw(
+                sub_dt, s.organized, s.beat_started, s.elapsed_s,
+                s.rr_interval_s, s.stroke_fraction, 98.0, 0.05, 1.0,
+            )
+        ls = light_cycle.step(coarse_dt, hr, RhythmType.SINUS)
+        light_mon.step_light(
+            coarse_dt, ls.organized, ls.elapsed_s, ls.rr_interval_s,
+            ls.stroke_fraction, 98.0, 0.05, 1.0,
+            beat_events=list(light_cycle._last_beat_events),
+        )
+        assert light_mon._beat_pending == raw_mon._beat_pending
+        assert len(light_mon._pulse_times) == len(raw_mon._pulse_times)
+        if raw_mon._beat_pending:
+            saw_pending_low_perf = True
+            assert light_mon._pending_pulse_t is not None
+            assert light_mon._pending_pulse_t > light_mon._clock
+            break
+    assert saw_pending_low_perf
+
+    # Phase 3: perfusion recovers; the pending beat from low perfusion registers identically in both paths.
+    pulses_before = len(raw_mon._pulse_times)
+    for _ in range(sub_per_coarse):
+        s = raw_cycle.step(sub_dt, hr, RhythmType.SINUS)
+        raw_mon.step_raw(
+            sub_dt, s.organized, s.beat_started, s.elapsed_s,
+            s.rr_interval_s, s.stroke_fraction, 98.0, 1.0, 1.0,
+        )
+    ls = light_cycle.step(coarse_dt, hr, RhythmType.SINUS)
+    light_mon.step_light(
+        coarse_dt, ls.organized, ls.elapsed_s, ls.rr_interval_s,
+        ls.stroke_fraction, 98.0, 1.0, 1.0,
+        beat_events=list(light_cycle._last_beat_events),
+    )
+    assert len(raw_mon._pulse_times) == pulses_before + 1
+    assert len(light_mon._pulse_times) == len(raw_mon._pulse_times)
+    assert light_mon.pulse_rate == pytest.approx(raw_mon.pulse_rate, abs=1e-6)
+    assert light_mon.perfusion_index == pytest.approx(raw_mon.perfusion_index, abs=1e-9)
+
+    # Disorganized or CPR signal loss still clears pending beats.
+    light_mon._beat_pending = True
+    light_mon._pending_pulse_t = light_mon._clock + 0.1
+    light_mon.step_light(
+        coarse_dt, True, 0.05, 0.8, 1.0, 98.0, 0.05, 1.0,
+        cpr_artifact=True, beat_events=[(0.45, 0.8, 1.0)],
+    )
+    assert not light_mon._beat_pending and light_mon._pending_pulse_t is None
 
 
 @pytest.mark.invariant

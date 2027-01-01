@@ -66,7 +66,7 @@ class SimulationConfig:
         if self.disturbance_profile is not None:
             if not isinstance(self.disturbance_profile, str) or self.disturbance_profile not in PROFILE_SPECS:
                 choices = ", ".join(PROFILE_SPECS)
-                raise ValueError(f"dist_profile must be one of {choices} or None")
+                raise ValueError(f"disturbance_profile must be one of {choices} or None")
         for field_name, supported in CONFIG_CHOICES.items():
             value = getattr(self, field_name)
             if not isinstance(value, str) or value not in supported:

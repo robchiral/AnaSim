@@ -643,7 +643,7 @@ def test_beating_heart_cpr_pressure_is_continuous_at_zero_weight(engine_factory)
 
     with pytest.raises(ValueError):
         ArterialWaveformConfig(compliance_pressure_ref_mmhg=0.0)
-    cyc = CardiacCycle().seed(70.0, RhythmType.SINUS)
+    cyc = CardiacCycle(np.random.default_rng(1)).seed(70.0, RhythmType.SINUS)
     assert ArterialWaveformRenderer(40.0).seed(cyc, math.nan, 70.0).pressure == 0.0
 
     cpr = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=74), start=True)
@@ -684,3 +684,51 @@ def test_aortic_stenosis_pulsus_parvus_et_tardus_waveform():
     assert float(np.ptp(as_vals)) < float(np.ptp(norm_vals)) - 4.0
     assert as_peak > norm_peak + 0.025
     assert float(np.mean(as_vals)) == pytest.approx(90.0, abs=0.5)
+
+
+@pytest.mark.clinical
+@pytest.mark.invariant
+def test_high_pressure_compliance_exponent_continuous_and_asymmetric():
+    """High-pressure arterial stiffening leaves compliance bit-identical at MAP <= 93 mmHg,
+    stays continuous at 93 mmHg, and steepens stiffening above 93 mmHg."""
+    r_def = ArterialWaveformRenderer(age=55, bsa=1.8, bmi=24.0, baseline_map=90.0)
+    r_sym = ArterialWaveformRenderer(
+        age=55, bsa=1.8, bmi=24.0, baseline_map=90.0,
+        config=ArterialWaveformConfig(compliance_high_pressure_exponent=0.5),
+    )
+    # Bit-identical below and at 93 mmHg; continuous across 93 mmHg.
+    for p in (50.0, 70.0, 93.0):
+        assert r_def.compliance_at(p) == r_sym.compliance_at(p)
+    assert r_def.compliance_at(93.0 + 1e-6) == pytest.approx(r_def.compliance_at(93.0 - 1e-6), rel=1e-6)
+    # Steeper stiffening (lower compliance -> wider pulse pressure) above 93 mmHg.
+    assert r_def.compliance_at(125.0) < r_sym.compliance_at(125.0)
+    assert r_def.reference_pulse_pressure(125.0, 70.0, 70.0) > r_sym.reference_pulse_pressure(125.0, 70.0, 70.0) + 2.0
+    for bad_val in (-0.1, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="compliance_high_pressure_exponent"):
+            ArterialWaveformConfig(compliance_high_pressure_exponent=bad_val)
+
+
+@pytest.mark.invariant
+def test_compliance_zero_high_exp_nan_clamping_and_hypertensive_waveform_mean_pp():
+    """compliance_high_pressure_exponent=0.0 flattens high-pressure compliance, compliance_at
+    sanitizes NaN/Inf and clamps extremes, and hypertensive MAP=145 mmHg waveform conserves mean
+    with widened pulse pressure."""
+    r_flat = ArterialWaveformRenderer(
+        age=55, config=ArterialWaveformConfig(compliance_high_pressure_exponent=0.0),
+    )
+    assert r_flat.compliance_at(145.0) == pytest.approx(r_flat.arterial_compliance, rel=1e-12)
+    assert r_flat.compliance_at(93.0) == pytest.approx(r_flat.arterial_compliance, rel=1e-12)
+
+    r_def = ArterialWaveformRenderer(age=55)
+    c_ref = r_def.compliance_at(93.0)
+    assert r_def.compliance_at(math.nan) == pytest.approx(c_ref, rel=1e-12)
+    assert r_def.compliance_at(math.inf) == pytest.approx(r_def.compliance_at(1000.0), rel=1e-12)
+    assert r_def.compliance_at(-math.inf) == pytest.approx(r_def.compliance_at(20.0), rel=1e-12)
+    assert r_def.compliance_at(5.0) == pytest.approx(r_def.compliance_at(20.0), rel=1e-12)
+    assert r_def.compliance_at(5000.0) == pytest.approx(r_def.compliance_at(1000.0), rel=1e-12)
+
+    # Hypertensive waveform (MAP 145 mmHg) conserves mean MAP and widens PP vs normotensive MAP 90 mmHg.
+    vals_90, _ = _render_beat(age=55, map_value=90.0, hr=70.0, sv=75.0, dt=0.001)
+    vals_145, _ = _render_beat(age=55, map_value=145.0, hr=70.0, sv=75.0, dt=0.001)
+    assert float(np.mean(vals_145)) == pytest.approx(145.0, abs=0.5)
+    assert float(np.ptp(vals_145)) > float(np.ptp(vals_90)) + 15.0

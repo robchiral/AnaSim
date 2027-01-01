@@ -637,6 +637,7 @@ def test_independent_emergence_hint_advances_past_extubation_step(advance_case, 
     assert session.case_run is not None
     engine = session.engine
     engine.config.dt = 1.0
+    command(session, "nmb_repeat", seconds=0)
     initial_hint = command(session, "case_hint")["hint"]
     assert "neuromuscular" in initial_hint.lower()
 

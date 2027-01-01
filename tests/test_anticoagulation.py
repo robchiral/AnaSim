@@ -1269,6 +1269,7 @@ def test_protamine_type_iii_heparin_complex_gating_resolution_and_dt_invariance(
     assert abs(pvr_end[0] - pvr_end[1]) < 0.05
 
 
+@pytest.mark.clinical
 @pytest.mark.invariant
 def test_ffp_factor_retention_cannot_exceed_normal_in_esrd(engine_factory, advance_time):
     """FFP with 90% factor activity (ICU dosing basis in Chowdhury 2004) cannot concentrate factors
@@ -1497,3 +1498,45 @@ def test_protamine_reaction_restart_resets_quiet_timer(engine_factory, advance_t
     advance_time(p_eng, 2.0, dt=0.5, monitors=False)
     assert p_eng.coagulation.reaction_active is True
     assert p_eng.coagulation.reaction_severity > sev_before
+
+
+@pytest.mark.invariant
+@pytest.mark.parametrize("circulation", [1.0, 0.5])
+def test_refresh_post_physiology_handles_capillary_leak_identically_to_step(circulation):
+    """CoagulationModel.refresh_post_physiology applies capillary_leak_ml identically to single-pass step()."""
+    patient = Patient(age=45, weight=75, height=175, sex="male")
+    cm_single, cm_split = CoagulationModel(), CoagulationModel()
+    hep_s, prot_s = HeparinPK(patient), ProtaminePK(patient)
+    hep_p, prot_p = HeparinPK(patient), ProtaminePK(patient)
+    for cm, hep, prot in ((cm_single, hep_s, prot_s), (cm_split, hep_p, prot_p)):
+        cm.step(
+            1.0, hep, prot,
+            plasma_volume_ml=3000.0, blood_volume_ml=5000.0,
+            capillary_leak_ml=0.0, circulation=1.0,
+        )
+
+    dt = 2.0
+    st_single = cm_single.step(
+        dt, hep_s, prot_s,
+        temp_c=36.5, ph=7.35, hematocrit=0.38, baseline_hct=0.40, ionized_calcium_mmol_l=1.15,
+        plasma_volume_ml=2500.0, blood_volume_ml=4500.0,
+        capillary_leak_ml=500.0, circulation=circulation, refresh_outputs=True,
+    )
+    cm_split.step(
+        dt, hep_p, prot_p,
+        temp_c=36.5, ph=7.35, hematocrit=0.38, baseline_hct=0.40, ionized_calcium_mmol_l=1.15,
+        plasma_volume_ml=3000.0, blood_volume_ml=5000.0,
+        capillary_leak_ml=0.0, circulation=circulation, refresh_outputs=False,
+    )
+    st_split = cm_split.refresh_post_physiology(
+        dt,
+        temp_c=36.5, ph=7.35, hematocrit=0.38, baseline_hct=0.40, ionized_calcium_mmol_l=1.15,
+        plasma_volume_ml=2500.0, blood_volume_ml=4500.0,
+        capillary_leak_ml=500.0, circulation=circulation,
+    )
+    assert st_split.fibrinogen_g_l == pytest.approx(st_single.fibrinogen_g_l, rel=1e-9, abs=1e-9)
+    assert st_split.platelets_10e9_l == pytest.approx(st_single.platelets_10e9_l, rel=1e-9, abs=1e-9)
+    assert st_split.factor_activity_pct == pytest.approx(st_single.factor_activity_pct, rel=1e-9, abs=1e-9)
+    assert st_split.act_s == pytest.approx(st_single.act_s, rel=1e-9, abs=1e-9)
+    assert cm_split._last_capillary_leak_ml == pytest.approx(cm_single._last_capillary_leak_ml, abs=1e-9)
+    assert cm_split._last_target_leak_ml == pytest.approx(cm_single._last_target_leak_ml, abs=1e-9)

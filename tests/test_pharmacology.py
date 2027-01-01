@@ -705,20 +705,20 @@ class TestNeuromuscularEffectSite:
     def test_sugammadex_restores_spontaneous_breathing(self, anesthetized_engine, advance_time):
         engine = anesthetized_engine
         engine.give_drug_bolus("roc", 0.6 * engine.patient.weight)
-        advance_time(engine, 600.0, dt=2.0, monitors=False)
+        advance_time(engine, 600.0, dt=5.0, monitors=False)
         engine.set_drug_rate("propofol", 0.0)
         engine.set_drug_rate("remi", 0.0)
-        advance_time(engine, 600.0, dt=2.0, monitors=False)
+        advance_time(engine, 600.0, dt=5.0, monitors=False)
         assert engine.state.tof < 5.0
         assert engine.resp.state.muscle_factor < 0.5
 
         engine.give_drug_bolus("sugammadex", 4.0 * engine.patient.weight)
-        advance_time(engine, 180.0, dt=2.0, monitors=False)
+        advance_time(engine, 180.0, dt=5.0, monitors=False)
         assert engine.state.tof > 90.0
         assert engine.resp.state.muscle_factor > 0.95
         assert engine.state.roc_cp > engine.pk["roc"].state.c1
         engine.set_vent_power(False)
-        advance_time(engine, 180.0, dt=2.0, monitors=False)
+        advance_time(engine, 180.0, dt=5.0, monitors=False)
         assert engine.resp.state.mv > 3.0
         assert engine.state.mv > 3.0
         assert engine.state.etco2_signal_valid
@@ -1722,27 +1722,33 @@ def test_pk_models_and_tof_handle_extreme_rates_huge_dt_and_nan_temp(engine_fact
 
 @pytest.mark.invariant
 def test_young_adult_crcl_matches_organ_function_validation():
-    """Young-adult Patient.creatinine_clearance aligns with _validate_organ_function."""
-    expected_crcl = 183.0 - 1.34 * 25.0
-    young_default = Patient(age=25.0, weight=70.0, height=175.0, sex="male")
-    assert young_default.creatinine_clearance() == pytest.approx(expected_crcl)
+    """Patient.creatinine_clearance aligns round-trip with _validate_organ_function across sex/size."""
+    for sex, weight, height, age in (
+        ("male", 70.0, 175.0, 25.0),
+        ("female", 60.0, 162.0, 55.0),
+        ("male", 110.0, 180.0, 70.0),
+    ):
+        default_pat = Patient(age=age, weight=weight, height=height, sex=sex)
+        expected_crcl = default_pat._baseline_creatinine_clearance()
+        assert default_pat.creatinine_clearance() == pytest.approx(expected_crcl)
 
-    young_full = Patient(
-        age=25.0, weight=70.0, height=175.0, sex="male", creatinine_clearance_ml_min=expected_crcl,
-    )
-    assert young_full.renal_function == pytest.approx(1.0, rel=1e-9)
+        roundtrip_full = Patient(
+            age=age, weight=weight, height=height, sex=sex, creatinine_clearance_ml_min=expected_crcl,
+        )
+        assert roundtrip_full.renal_function == pytest.approx(1.0, rel=1e-9)
 
-    young_reduced = Patient(
-        age=25.0, weight=70.0, height=175.0, sex="male", creatinine_clearance_ml_min=100.0,
-    )
-    assert young_reduced.renal_function == pytest.approx(100.0 / expected_crcl, rel=1e-6)
-    assert young_reduced.creatinine_clearance() == pytest.approx(100.0)
+        reduced_crcl = 0.7 * expected_crcl
+        reduced_pat = Patient(
+            age=age, weight=weight, height=height, sex=sex, creatinine_clearance_ml_min=reduced_crcl,
+        )
+        assert reduced_pat.renal_function == pytest.approx(0.7, rel=1e-6)
+        assert reduced_pat.creatinine_clearance() == pytest.approx(reduced_crcl)
 
-    young_matched = Patient(
-        age=25.0, weight=70.0, height=175.0, sex="male",
-        renal_function=0.5, creatinine_clearance_ml_min=0.5 * expected_crcl,
-    )
-    assert young_matched.renal_function == pytest.approx(0.5)
+        matched_pat = Patient(
+            age=age, weight=weight, height=height, sex=sex,
+            renal_function=0.5, creatinine_clearance_ml_min=0.5 * expected_crcl,
+        )
+        assert matched_pat.renal_function == pytest.approx(0.5)
 
 
 @pytest.mark.invariant
@@ -1862,3 +1868,84 @@ def test_pk_renal_capacity_temp_cache_cold_hand_nmba_and_m6g_hemorrhage(
     m_ref = m_ctrl.pk["morphine"]
     assert m_hem._m6g_actual * m_hem.v1 < m_ref._m6g_actual * m_ref.v1 * 0.99
     assert abs(m_hem._m6g_actual - m_ref._m6g_actual) < 0.05
+
+
+@pytest.mark.invariant
+def test_sync_pk_state_twitch_recovery_crcl_roundtrip_and_morphine_hypothermic_init(engine_factory):
+    """sync_pk_state recovers depressed state.twitch after pure Phase I / dantrolene washout,
+    RocuroniumPK/SugammadexPK stay identical across imputed-vs-explicit CrCl including domain corners,
+    and MorphinePK applies baseline_temp scaling at init and reset."""
+    from anasim.patient.pd.nmba import _sugammadex_pk
+
+    # 1. sync_pk_state recovers depressed state.twitch when tof == 100.0 after dantrolene/sux washout.
+    for drug_key in ("dantrolene", "succinylcholine"):
+        eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
+        eng.state.tof = 100.0
+        eng.state.twitch = 42.0
+        eng.pk[drug_key].reset()
+        sync_pk_state(eng)
+        assert eng.state.twitch == pytest.approx(100.0, abs=1e-6)
+        assert eng.state.tof == pytest.approx(100.0, abs=1e-6)
+
+    # 2. RocuroniumPK / SugammadexPK imputed-vs-explicit CrCl identity + domain-corner round-trip.
+    identity_patients = (
+        Patient(age=35.0, weight=50.0, height=160.0, sex="female", renal_function=1.0),
+        Patient(age=40.0, weight=70.0, height=170.0, sex="male", renal_function=1.0),
+        Patient(age=50.0, weight=110.0, height=182.0, sex="male", renal_function=1.0),
+        Patient(age=55.0, weight=150.0, height=175.0, sex="male", renal_function=1.0),
+        Patient(age=72.0, weight=65.0, height=165.0, sex="female", renal_function=0.35),
+        Patient(age=28.0, weight=65.0, height=165.0, sex="female", gestational_age_weeks=39.0, renal_function=1.0),
+    )
+    for p_imp in identity_patients:
+        crcl = p_imp.creatinine_clearance()
+        p_exp = Patient(
+            age=p_imp.age,
+            weight=p_imp.weight,
+            height=p_imp.height,
+            sex=p_imp.sex,
+            renal_function=p_imp.renal_function,
+            gestational_age_weeks=p_imp.gestational_age_weeks,
+            creatinine_clearance_ml_min=crcl,
+        )
+        assert p_exp.creatinine_clearance() == pytest.approx(crcl, rel=1e-12)
+        roc_imp, roc_exp = RocuroniumPK(p_imp), RocuroniumPK(p_exp)
+        sug_imp, sug_exp = _sugammadex_pk(p_imp), _sugammadex_pk(p_exp)
+        for m_imp, m_exp in ((roc_imp, roc_exp), (sug_imp, sug_exp)):
+            assert m_imp.v1 == pytest.approx(m_exp.v1, rel=1e-12)
+            assert m_imp.cl1 == pytest.approx(m_exp.cl1, rel=1e-12)
+            assert m_imp.v2 == pytest.approx(m_exp.v2, rel=1e-12)
+            assert m_imp.cl2 == pytest.approx(m_exp.cl2, rel=1e-12)
+
+    # Extreme domain corners clamp imputed CrCl into CREATININE_CLEARANCE_RANGE_ML_MIN so round-tripping never raises.
+    for p_corner in (
+        Patient(age=18.0, weight=180.0, height=200.0, sex="male", renal_function=1.0),
+        Patient(age=85.0, weight=50.0, height=150.0, sex="female", renal_function=0.05),
+        Patient(age=28.0, weight=120.0, height=185.0, sex="female", gestational_age_weeks=39.0, renal_function=1.0),
+    ):
+        crcl_corner = p_corner.creatinine_clearance()
+        p_roundtrip = Patient(
+            age=p_corner.age,
+            weight=p_corner.weight,
+            height=p_corner.height,
+            sex=p_corner.sex,
+            renal_function=p_corner.renal_function,
+            gestational_age_weeks=p_corner.gestational_age_weeks,
+            creatinine_clearance_ml_min=crcl_corner,
+        )
+        assert p_roundtrip.creatinine_clearance() == pytest.approx(crcl_corner, rel=1e-12)
+
+    # 3. MorphinePK(baseline_temp=32.0) applies hypothermic scaling at init and preserves it across reset().
+    m37 = MorphinePK(Patient(baseline_temp=37.0))
+    m37_cooled = MorphinePK(Patient(baseline_temp=37.0))
+    m37_cooled.update_hemodynamics(1.0, 1.0, 1.0, temp_c=32.0)
+    m32 = MorphinePK(Patient(baseline_temp=32.0))
+    cl_init_32 = m32.cl1
+    assert cl_init_32 < m37.cl1 * 0.85
+    assert cl_init_32 == pytest.approx(m37_cooled.cl1, rel=1e-12)
+    assert m32._temp_c == pytest.approx(32.0)
+    m32.step(1.0, 100.0)
+    m32.update_hemodynamics(1.0, 1.0, 1.0, temp_c=37.0)
+    assert m32.cl1 == pytest.approx(m37.cl1, rel=1e-9)
+    m32.reset()
+    assert m32._temp_c == pytest.approx(32.0)
+    assert m32.cl1 == pytest.approx(cl_init_32, rel=1e-12)

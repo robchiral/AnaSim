@@ -46,7 +46,8 @@ class AirwaySensor:
             self._last_decay = math.exp(-self._last_z)
         z = self._last_z
         decay = self._last_decay
-        flow = 60.0 * volume_change / dt
+        slope = volume_change / dt
+        flow = 60.0 * slope
         s1 = self._stage1
         s2 = self._stage2
         f0 = s1[0] - paw
@@ -57,7 +58,7 @@ class AirwaySensor:
         s2[1] = flow + (s2[1] - flow + z * f1) * decay
         # Filter the volume ramp exactly from the interval-mean flow.
         first, second = s1[2], s2[2]
-        start, slope = volume - volume_change, volume_change / dt
+        start = volume - volume_change
         ramp = slope * tau_s
         diff = first - start + ramp
         s1[2] = volume - ramp + diff * decay
@@ -92,28 +93,27 @@ class AirwaySensor:
         last_dt, last_tau = self._last_key
         z = self._last_z
         decay = self._last_decay
+        if tau_s != last_tau:
+            last_tau = tau_s
+            last_dt = -1.0
         s1_0, s1_1, s1_2 = self._stage1
         s2_0, s2_1, s2_2 = self._stage2
         elapsed = 0.0
         next_t = substep_dt - 1e-9
         max_hold = substeps - 1 if substeps > 1 else 0
+        n_waves = 0
         waves_append = waves.append
         for duration, change, sample_paw, _, sample_volume in samples:
             paw = sample_paw * seal_scale if sealed else 0.0
             volume = sample_volume * kept
             volume_change = change * kept
-            if (
-                0.0 < duration < _inf
-                and -_inf < paw < _inf
-                and -_inf < volume < _inf
-                and -_inf < volume_change < _inf
-            ):
-                if duration != last_dt or tau_s != last_tau:
+            if 0.0 < duration < _inf and -_inf < (paw + volume + volume_change) < _inf:
+                if duration != last_dt:
                     last_dt = duration
-                    last_tau = tau_s
                     z = duration / tau_s
                     decay = _exp(-z)
-                flow = 60.0 * volume_change / duration
+                slope = volume_change / duration
+                flow = 60.0 * slope
                 f0 = s1_0 - paw
                 s1_0 = paw + f0 * decay
                 s2_0 = paw + (s2_0 - paw + z * f0) * decay
@@ -121,16 +121,17 @@ class AirwaySensor:
                 s1_1 = flow + f1 * decay
                 s2_1 = flow + (s2_1 - flow + z * f1) * decay
                 start = volume - volume_change
-                ramp = (volume_change / duration) * tau_s
+                ramp = slope * tau_s
                 diff = s1_2 - start + ramp
                 s1_2 = volume - ramp + diff * decay
                 s2_2 = volume - 2.0 * ramp + (s2_2 - start + 2.0 * ramp + z * diff) * decay
                 elapsed += duration
                 if max_hold > 0 and elapsed >= next_t:
                     emitted = (s2_0, s2_1, s2_2)
-                    while len(waves) < max_hold and elapsed >= next_t:
+                    while n_waves < max_hold and elapsed >= next_t:
                         waves_append(emitted)
-                        next_t = (len(waves) + 1) * substep_dt - 1e-9
+                        n_waves += 1
+                        next_t = (n_waves + 1) * substep_dt - 1e-9
         self._last_key = (last_dt, last_tau)
         self._last_z = z
         self._last_decay = decay
@@ -139,7 +140,7 @@ class AirwaySensor:
         s1[0], s1[1], s1[2] = s1_0, s1_1, s1_2
         s2[0], s2[1], s2[2] = s2_0, s2_1, s2_2
         airway_wave = (s2_0, s2_1, s2_2)
-        rem = substeps - len(waves)
+        rem = substeps - n_waves
         if rem > 0:
             waves.extend([airway_wave] * rem)
         return airway_wave, waves

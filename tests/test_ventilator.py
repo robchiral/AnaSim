@@ -503,14 +503,17 @@ def test_awake_simv_synchronizes_existing_efforts_without_adding_a_second_tidal_
     advance_time(engine, 5.0, dt=dt, monitors=True)
     expired = 0.0
     kinds = set()
+    insp_hits = 0
     for _ in range(round(20 / dt)):
         engine.step(dt)
         expired += sum(max(0.0, -sample[1]) for sample in engine.vent.samples)
         b = engine.vent._breath
         kinds.add(b.kind)
         if b.inspiring and b.t > 0.5:
+            insp_hits += 1
             assert engine.state.paw >= 4.5
             assert engine.state.flow >= -0.05
+    assert insp_hits > 0
     assert kinds == {mode.removeprefix("SIMV-")}
     assert engine.state.rr == pytest.approx(12.0, abs=0.1)
     if mode != "SIMV-PC":
@@ -899,7 +902,7 @@ def test_displayed_waveforms_follow_mode_control_and_actual_gas_movement(awake_e
     start_volume, previous_flow = engine.state.volume, engine.state.flow
     integrated, positive_time, rises = 0.0, 0.0, []
     above = engine.state.capno_co2 > 15.0
-    low, high, checked = 60.0, 0.0, 0
+    low, high, checked, washout_hits = 60.0, 0.0, 0, 0
     for _ in range(750):
         engine.step(0.01)
         state, breath = engine.state, engine.vent._breath
@@ -913,6 +916,7 @@ def test_displayed_waveforms_follow_mode_control_and_actual_gas_movement(awake_e
         # Analyzer delay can leave CO2 at the start of inspiration, but a
         # sustained inflow must wash it back to the inspired baseline.
         if positive_time > 0.7:
+            washout_hits += 1
             assert state.capno_co2 < 1.0
         if mode in ("PSV", "CPAP") or not breath.inspiring:
             continue
@@ -924,6 +928,7 @@ def test_displayed_waveforms_follow_mode_control_and_actual_gas_movement(awake_e
             if passive:
                 assert state.flow > -0.05  # Passive pressure breaths fill until cycling.
             checked += 1
+    assert washout_hits > 0
     assert low < 1.0 and high > 20.0
     assert len(rises) >= 2
     assert 60.0 * (len(rises) - 1) / (rises[-1] - rises[0]) == pytest.approx(engine.state.rr, abs=0.2)
@@ -1190,13 +1195,16 @@ def test_interposed_spontaneous_breaths_preserve_va_ppeak_and_etco2(engine_facto
     advance_time(mh, 460.0, dt=1.0, monitors=False)
     advance_time(mh, 20.0, dt=1.0, monitors=True)
     assert mh.vent.monitors.rr_total > 6.5
+    plat_hits = 0
     for _ in range(40):
         mh.step(0.5)
         assert mh.state.va > 1.0
         if not math.isnan(mh.state.paw_plat):
+            plat_hits += 1
             assert mh.state.paw_peak >= mh.state.paw_plat - 0.1
         assert mh.state.alarms["EtCO2"]["high"] is True
         assert mh.state.alarms["EtCO2"]["low"] is False
+    assert plat_hits > 0
 
 
 @pytest.mark.invariant
@@ -2542,3 +2550,59 @@ def test_simv_interrupted_expiration_preserves_true_vte_and_alarms_smoothly(engi
             break
     assert saw_lower_live_auto_peep is True
     assert low_vte_fired is True
+
+
+@pytest.mark.invariant
+def test_ventilator_cpr_elapsed_resets_when_cpr_stops():
+    """AnesthesiaVentilator._cpr_elapsed resets to 0.0 as soon as cpr_active turns off."""
+    lung = RespiratoryMechanics()
+    vent = AnesthesiaVentilator()
+    vent.is_on = True
+    vent.update_settings(mode="VCV", tv=500.0, rr=10.0, peep=5.0, ie_ratio=0.5)
+    for _ in range(20):
+        vent.step(0.1, lung, "vent", cpr_active=True, cpr_rate=110.0)
+    assert vent._cpr_elapsed > 1.5
+    vent.step(0.1, lung, "vent", cpr_active=False, cpr_rate=110.0)
+    assert vent._cpr_elapsed == 0.0
+
+
+@pytest.mark.invariant
+def test_stationary_limit_hold_does_not_infinite_loop():
+    """Stationary paw_hold == cap with dpaw_hold == 0.0 terminates cleanly in MANUAL and VC holds."""
+    # Reproducer 1: bag and spontaneous-triggered manual breaths with spontaneous_peep == bag_p_max and empty reservoir.
+    for mode, trigger_manual in (("bag", False), ("spontaneous", True)):
+        lung = RespiratoryMechanics(compliance=0.05, resistance=10.0)
+        lung.volume = 0.0
+        lung.p2 = 0.0
+        vent = AnesthesiaVentilator()
+        vent.step(
+            2.0,
+            lung,
+            mode,
+            bag=(12.0, 0.5),
+            bag_p_max=10.0,
+            spontaneous_peep=10.0,
+            reservoir_volume=0.0,
+            trigger_manual_breath=trigger_manual,
+        )
+        assert math.isfinite(lung.volume) and math.isfinite(lung.p2)
+        assert math.isfinite(vent.paw) and math.isfinite(vent.flow)
+
+    # Reproducer 2: VC inspiratory pause where recoil == p_max - peep and lung.p2 == 0.0.
+    lung_vc = RespiratoryMechanics(compliance=0.05, resistance=10.0)
+    lung_vc.viscoelastic_ratio = 0.0
+    vent_vc = AnesthesiaVentilator()
+    vent_vc.is_on = True
+    vent_vc.update_settings(mode="VCV", rr=12.0, tv=500.0, peep=5.0, p_max=15.0, ie="1:2", pause=20.0)
+    # Start a VC breath and jump straight into its inspiratory pause at exact recoil == p_max - peep.
+    vent_vc.step(0.01, lung_vc, "vent")
+    assert vent_vc._breath is not None and vent_vc._breath.kind == "VC"
+    vent_vc._breath.t = vent_vc._breath.flow_end
+    vent_vc._breath.delivered = True
+    vent_vc._breath.limited = True
+    lung_vc.volume = (vent_vc.settings.p_max - vent_vc.settings.peep) * lung_vc.compliance
+    lung_vc.p2 = 0.0
+    vent_vc.step(2.0, lung_vc, "vent")
+    assert math.isfinite(lung_vc.volume) and math.isfinite(lung_vc.p2)
+    assert math.isfinite(vent_vc.paw) and math.isfinite(vent_vc.flow)
+    assert not vent_vc.inspiring

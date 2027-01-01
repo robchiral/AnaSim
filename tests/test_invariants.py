@@ -67,7 +67,7 @@ def test_domain_corner_resting_stability(mode: str, label: str, overrides: dict[
     """Starting at any Patient domain corner remains finite, non-arresting, and drift-free over 5 min."""
     cfg = SimulationConfig(mode=mode, dt=1.0, rng_seed=1, maintenance_fluid_ml_hr=0.0)
     engine = engine_factory(config=cfg, start=True, **overrides)
-    lac0 = engine.state.lactate
+    s0 = copy.deepcopy(engine.state)
     advance_time(engine, 300.0, dt=5.0, monitors=False)
     _assert_finite_state(engine)
     s = engine.state
@@ -75,8 +75,17 @@ def test_domain_corner_resting_stability(mode: str, label: str, overrides: dict[
     assert s.co > 1.0, f"{label} ({mode}) collapsed CO={s.co}"
     assert 7.20 <= s.ph <= 7.56, f"{label} ({mode}) pH={s.ph}"
     assert 22.0 <= s.pa_co2 <= 60.0, f"{label} ({mode}) PaCO2={s.pa_co2}"
+    assert abs(s.map - s0.map) < 6.0, f"{label} ({mode}) MAP drifted {s0.map:.2f} -> {s.map:.2f}"
+    assert abs(s.hr - s0.hr) < 5.0, f"{label} ({mode}) HR drifted {s0.hr:.2f} -> {s.hr:.2f}"
+    assert abs(s.co - s0.co) < 0.5, f"{label} ({mode}) CO drifted {s0.co:.2f} -> {s.co:.2f}"
+    assert abs(s.spo2 - s0.spo2) < 3.0, f"{label} ({mode}) SpO2 drifted {s0.spo2:.2f} -> {s.spo2:.2f}"
+    assert abs(s.pa_co2 - s0.pa_co2) < 3.5, f"{label} ({mode}) PaCO2 drifted {s0.pa_co2:.2f} -> {s.pa_co2:.2f}"
+    assert abs(s.ph - s0.ph) < 0.04, f"{label} ({mode}) pH drifted {s0.ph:.4f} -> {s.ph:.4f}"
+    assert abs(s.temp_c - s0.temp_c) < 0.25, f"{label} ({mode}) temp drifted {s0.temp_c:.2f} -> {s.temp_c:.2f}"
+    assert abs(s.glucose - s0.glucose) < 3.0, f"{label} ({mode}) glucose drifted {s0.glucose:.2f} -> {s.glucose:.2f}"
+    assert abs(s.potassium - s0.potassium) < 0.25, f"{label} ({mode}) K+ drifted {s0.potassium:.3f} -> {s.potassium:.3f}"
     # Normoxic rest must not invent lactic acidosis (guards hypothermic resting-pool drift too).
-    assert abs(s.lactate - lac0) < 0.35, f"{label} ({mode}) lactate drifted {lac0} -> {s.lactate}"
+    assert abs(s.lactate - s0.lactate) < 0.20, f"{label} ({mode}) lactate drifted {s0.lactate} -> {s.lactate}"
 
 
 def test_zero_flow_arterial_isolation_across_all_iv_inputs(engine_factory, advance_time):
@@ -398,19 +407,24 @@ def test_composite_scenarios_are_step_size_invariant(
         outcomes.append((eng.state, eng.hemo.coronary.ischemia, eng.thermal.shiver_level))
 
     assert baseline_snap is not None
-    (fine, fine_isch, fine_shiver), (coarse, coarse_isch, _) = outcomes
+    (fine, fine_isch, fine_shiver), (coarse, coarse_isch, coarse_shiver) = outcomes
     if scenario_name == "mh_vcv":
         assert fine.pa_co2 > baseline_snap.pa_co2 + 8.0 and fine.hr > baseline_snap.hr + 20.0
     elif scenario_name == "hemorrhage_resuscitation":
         assert fine.hb_g_dl < baseline_snap.hb_g_dl - 0.8 and abs(fine.map - baseline_snap.map) > 5.0
+        assert abs(coarse.hb_g_dl - fine.hb_g_dl) < 0.05
     elif scenario_name == "anaphylaxis_psv":
         assert fine.map < baseline_snap.map - 15.0 and fine.hr > baseline_snap.hr + 20.0
     elif scenario_name == "vfib_cpr_epi":
         assert fine.lactate > baseline_snap.lactate + 0.15 and fine.epi_ce > 50.0
+        assert abs(coarse.epi_ce - fine.epi_ce) < 0.02 * fine.epi_ce
+        assert abs(coarse.lactate - fine.lactate) < 0.02
     elif scenario_name == "hypothermic_shivering":
         assert fine_shiver > 0.5
+        assert abs(coarse_shiver - fine_shiver) < 0.03
     elif scenario_name == "massive_transfusion_ca":
         assert abs(fine.ionized_calcium - baseline_snap.ionized_calcium) > 0.2
+        assert abs(coarse.ionized_calcium - fine.ionized_calcium) < 0.02
     assert fine_isch >= min_ischemia
     assert abs(coarse_isch - fine_isch) < 0.05
     assert abs(coarse.map - fine.map) < map_tol
@@ -419,7 +433,7 @@ def test_composite_scenarios_are_step_size_invariant(
     assert abs(coarse.pao2 - fine.pao2) < 6.0
     assert abs(coarse.mv - fine.mv) < 0.35
     assert abs(coarse.ph - fine.ph) < 0.02
-    assert abs(coarse.lactate - fine.lactate) < 0.25
+    assert abs(coarse.lactate - fine.lactate) < 0.05
     assert abs(coarse.temp_c - fine.temp_c) < 0.1
 
 
@@ -553,21 +567,31 @@ def test_asystole_to_rosc_blood_o2_conservation_and_zero_flow_pneumoperitoneum_c
         gt = eng.resp.gas_transport
         o2_before_inf = gt.oxygen_l
         hb_before_inf = gt.blood_amount(gt.hb)
+        art_o2_0, art_hb_0, art_base_0, art_co2_0 = gt.oxygen[1], gt.hb[1], gt.base[1], gt.co2[1]
         if give_blood:
             eng.hemo.add_volume(1500.0, hematocrit=0.65, label="blood")
         else:
             eng.hemo.add_volume(3000.0, hematocrit=0.0, label="crystalloid")
         advance_time(eng, 10.0, dt=1.0, monitors=False)
-        if not give_blood:
-            # Zero-flow O2/Hb-free crystalloid must not fabricate O2, Hb, or buffer base via volume reset.
+        # During zero-flow asystole, neither crystalloid nor pRBC can alter the isolated arterial pool
+        # or break total buffer-base accounting against FluidBalance.
+        assert gt.oxygen[1] == pytest.approx(art_o2_0, abs=1e-9)
+        assert gt.hb[1] == pytest.approx(art_hb_0, abs=1e-9)
+        assert gt.base[1] == pytest.approx(art_base_0, abs=1e-9)
+        assert gt.co2[1] == pytest.approx(art_co2_0, abs=1e-9)
+        assert abs(gt.base_meq - eng.hemo.fluids.base_meq) < 0.05
+        if give_blood:
+            assert gt.blood_amount(gt.hb) > hb_before_inf + 25.0
+            assert gt.oxygen_l > o2_before_inf + 0.15
+        else:
+            # Zero-flow O2/Hb-free crystalloid must not fabricate O2 or Hb via volume reset.
             assert gt.oxygen_l == pytest.approx(o2_before_inf, abs=1e-3)
             assert gt.blood_amount(gt.hb) == pytest.approx(hb_before_inf, abs=1e-2)
-            assert abs(gt.base_meq - eng.hemo.fluids.base_meq) < 0.05
         o2_pre_rosc = sum(c * v for c, v in zip(gt.oxygen, gt.volumes, strict=True))
         eng.set_rhythm(RhythmType.SINUS)
         advance_time(eng, 1.0, dt=1.0, monitors=False)
         o2_post_rosc = sum(c * v for c, v in zip(gt.oxygen, gt.volumes, strict=True))
-        assert abs(o2_post_rosc - o2_pre_rosc) < 0.08
+        assert abs(o2_post_rosc - o2_pre_rosc) < 0.015
         assert 65.0 < eng.state.pao2 < 650.0
         assert eng.state.sao2 > 90.0
 
@@ -637,7 +661,7 @@ def test_four_hour_case_stays_stable(engine_factory, advance_time):
         start=True,
         age=45,
     )
-    initial_temp = engine.state.temp_c
+    initial = {name: getattr(engine.state, name) for name in _FOUR_HOUR_MONITORED}
 
     samples: dict[str, list[float]] = {name: [] for name in _FOUR_HOUR_MONITORED}
     for minute in range(240):
@@ -647,16 +671,17 @@ def test_four_hour_case_stays_stable(engine_factory, advance_time):
             assert np.isfinite(value), f"{name} is not finite at {(minute + 1) * 60} s"
             samples[name].append(value)
 
-    assert all(30 <= hr <= 180 for hr in samples["hr"])
-    assert all(20 <= map_ <= 200 for map_ in samples["map"])
-    assert all(90 <= spo2 <= 100 for spo2 in samples["spo2"])
-    assert all(5 <= bis <= 95 for bis in samples["bis"])
-    assert all(32.0 <= temp <= 40.0 for temp in samples["temp_c"])
-    assert abs(samples["temp_c"][120] - initial_temp) < 2.0
-    # Perfusion-coupled EtCO2 can transiently fall below 20 with low CO.
-    assert all(10 <= etco2 <= 60 for etco2 in samples["etco2"])
-    assert all(co > 0.5 for co in samples["co"])
-    assert abs(samples["map"][-1] - np.median(samples["map"])) < 20
+    assert all(abs(hr - initial["hr"]) < 8.0 for hr in samples["hr"])
+    assert all(abs(map_ - initial["map"]) < 10.0 for map_ in samples["map"])
+    assert abs(samples["map"][-1] - np.median(samples["map"])) < 6.0
+    assert all(abs(co - initial["co"]) < 0.6 for co in samples["co"])
+    assert all(abs(spo2 - initial["spo2"]) < 2.0 and 97.0 <= spo2 <= 100.0 for spo2 in samples["spo2"])
+    # Unheated 4 h TIVA cools passively (~2.2 C), deepening BIS and lowering VCO2/EtCO2 modestly.
+    assert all(25.0 <= bis <= 60.0 and abs(bis - initial["bis"]) < 20.0 for bis in samples["bis"])
+    assert all(33.5 <= temp <= initial["temp_c"] + 0.5 for temp in samples["temp_c"])
+    assert abs(samples["temp_c"][120] - initial["temp_c"]) < 2.0
+    assert abs(samples["temp_c"][-1] - initial["temp_c"]) < 3.5
+    assert all(25.0 <= etco2 <= 48.0 and abs(etco2 - initial["etco2"]) < 10.0 for etco2 in samples["etco2"])
 
     # Exercise all routine perturbations over 12 minutes, then run a 20 s full-monitor sweep.
     for sec in range(0, 720, 10):
@@ -1072,6 +1097,27 @@ def test_atomic_setters_and_cross_subsystem_nonfinite_guards(engine_factory):
     assert sample.organized and math.isfinite(sample.measured_hr) and sample.measured_hr > 0.0
 
 
+def _closed_circuit_o2_n2_inventory(eng: SimulationEngine) -> tuple[float, float]:
+    """Total STPD liters of O2 (circuit + dead space + alveolar + blood) and N2 (circuit + dead space + alveolar)."""
+    from anasim.core.projection import DEADSPACE_APNEIC_STPD_L
+
+    c = eng.circuit
+    r = eng.resp
+    circ_vol = c.volume - c.reservoir_capacity + c.reservoir_volume
+    o2_total = (
+        circ_vol * c.composition.fio2
+        + DEADSPACE_APNEIC_STPD_L * eng._tracheal_gas[0]
+        + r.gas_volume_l * r._gas_capacity_per_l * r.state.p_alveolar_o2
+        + r.gas_transport.oxygen_l
+    )
+    n2_total = (
+        circ_vol * c.composition.fin2
+        + DEADSPACE_APNEIC_STPD_L * eng._tracheal_gas[3]
+        + r.gas_volume_l * r._btps_to_stpd * r.alveolar_fn2
+    )
+    return o2_total, n2_total
+
+
 @pytest.mark.parametrize(
     "case",
     ["obstruction_release", "empty_reservoir", "volatile_washin", "last_collapse", "hyperosmolar", "pneumo_co2"],
@@ -1087,9 +1133,16 @@ def test_closed_circuit_o2_n2_conservation_and_fast_transient_dt_invariance(engi
             res_start = eng.circuit.reservoir_volume
             eng.set_fgf(0.0, 0.0, 0.0)
             eng.set_airway_obstruction(1.0)
+            o2_init, n2_init = _closed_circuit_o2_n2_inventory(eng)
+            cons_init = eng.resp.gas_transport.consumed_o2_l
             advance_time(eng, 60.0, dt=dt, monitors=False)
             eng.set_airway_obstruction(0.0)
             advance_time(eng, 30.0, dt=dt, monitors=False)
+            o2_final, n2_final = _closed_circuit_o2_n2_inventory(eng)
+            o2_consumed = eng.resp.gas_transport.consumed_o2_l - cons_init
+            assert o2_consumed > 0.20
+            assert o2_final == pytest.approx(o2_init - o2_consumed, abs=0.005)
+            assert n2_final == pytest.approx(n2_init, abs=0.003)
             res_vols.append(eng.circuit.reservoir_volume)
         assert res_vols[0] < res_start - 0.1
         assert abs(res_vols[0] - res_vols[1]) < 0.02
@@ -1099,10 +1152,17 @@ def test_closed_circuit_o2_n2_conservation_and_fast_transient_dt_invariance(engi
             empty = engine_factory(config=SimulationConfig(mode="steady_state", dt=dt, rng_seed=82), start=True)
             empty.set_fgf(0.0, 0.0, 0.0)
             empty.circuit.reservoir_volume = 0.0
+            o2_init, n2_init = _closed_circuit_o2_n2_inventory(empty)
+            cons_init = empty.resp.gas_transport.consumed_o2_l
             advance_time(empty, 30.0, dt=dt, monitors=False)
+            o2_final, n2_final = _closed_circuit_o2_n2_inventory(empty)
+            o2_consumed = empty.resp.gas_transport.consumed_o2_l - cons_init
+            assert o2_consumed > 0.05
+            assert o2_final == pytest.approx(o2_init - o2_consumed, abs=0.002)
+            assert n2_final == pytest.approx(n2_init, abs=0.001)
             empty_res.append(empty.circuit.reservoir_volume)
             empty_o2.append(empty.resp.gas_transport.oxygen_l)
-            consumed.append(empty.resp.gas_transport.consumed_o2_l)
+            consumed.append(o2_consumed)
         assert consumed[0] > 0.05
         assert abs(empty_res[0] - empty_res[1]) < 0.01
         assert abs(empty_o2[0] - empty_o2[1]) < 0.002
@@ -1201,48 +1261,61 @@ def test_zero_dt_sync_idempotency_and_zero_flow_baro_setpoint(engine_factory, ad
     assert vf.hemo._baro_setpoint == pytest.approx(sp0, abs=1e-4)
 
 
-def test_positions_zeroing_and_phenotypes_invariants(engine_factory, advance_time):
-    """Positions round-trip symmetrically back to supine, steady_state starts stay settled
-    across all 4 phenotypes and non-supine positions, and dt-invariance holds for remimazolam,
-    clevidipine, sitting + brain zeroing, and arrest continuity."""
-    # 1. Position round-trip symmetry (supine -> pos -> supine matches an undisturbed supine control).
+NON_SUPINE_POSITIONS = (
+    "trendelenburg",
+    "reverse_trendelenburg",
+    "prone",
+    "sitting",
+    "left_lateral",
+    "right_lateral",
+)
+
+STARTUP_PHENOTYPE_AND_POSITION_CASES = [
+    pytest.param({"aortic_stenosis": True}, id="aortic_stenosis"),
+    pytest.param({"pulmonary_hypertension": True}, id="pulmonary_hypertension"),
+    pytest.param({"chronic_acei_arb": True}, id="chronic_acei_arb"),
+    pytest.param({"chronic_beta_blocker": True}, id="chronic_beta_blocker"),
+    *(pytest.param({"position": pos}, id=pos) for pos in NON_SUPINE_POSITIONS),
+]
+
+
+@pytest.mark.parametrize("position", NON_SUPINE_POSITIONS)
+def test_position_round_trip_symmetry(engine_factory, advance_time, position: str):
+    """Every non-supine position round-trips symmetrically back to undisturbed supine control."""
     base_pos = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=91), start=True)
     ctrl_pos = copy.deepcopy(base_pos)
     advance_time(ctrl_pos, 420.0, dt=5.0, monitors=False)
-    for pos in ("reverse_trendelenburg", "prone", "sitting"):
-        eng = copy.deepcopy(base_pos)
-        eng.set_position(pos)
-        advance_time(eng, 120.0, dt=5.0, monitors=False)
-        eng.set_position("supine")
-        advance_time(eng, 300.0, dt=5.0, monitors=False)
-        assert eng.hemo._reverse_trend_level == 0.0
-        assert eng.hemo._prone_level == 0.0
-        assert eng.hemo._sitting_level == 0.0
-        assert eng.hemo._sitting_hbe_drive == 0.0
-        assert eng.state.map == pytest.approx(ctrl_pos.state.map, abs=2.0)
-        assert eng.state.co == pytest.approx(ctrl_pos.state.co, rel=0.04)
-        assert eng.resp.frc == pytest.approx(ctrl_pos.resp.frc, rel=0.02)
-        assert eng.cerebral.icp_mmhg == pytest.approx(ctrl_pos.cerebral.icp_mmhg, abs=1.0)
 
-    # 2. Steady-state startup parity for all 4 cardiovascular phenotypes and non-supine positions.
-    for kw in (
-        {"aortic_stenosis": True},
-        {"pulmonary_hypertension": True},
-        {"chronic_acei_arb": True},
-        {"chronic_beta_blocker": True},
-        {"position": "reverse_trendelenburg"},
-        {"position": "prone"},
-        {"position": "sitting"},
-    ):
-        ss = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=92), start=True, **kw)
-        m0, hr0, co0 = ss.state.map, ss.state.hr, ss.state.co
-        advance_time(ss, 60.0, dt=5.0, monitors=False)
-        assert ss.state.map == pytest.approx(m0, abs=1.5)
-        assert ss.state.hr == pytest.approx(hr0, abs=1.5)
-        assert ss.state.co == pytest.approx(co0, rel=0.04)
+    eng = copy.deepcopy(base_pos)
+    eng.set_position(position)
+    advance_time(eng, 120.0, dt=5.0, monitors=False)
+    eng.set_position("supine")
+    advance_time(eng, 300.0, dt=5.0, monitors=False)
+    assert eng.hemo.position == "supine"
+    assert eng.hemo._trendelenburg_level == 0.0
+    assert eng.hemo._reverse_trend_level == 0.0
+    assert eng.hemo._prone_level == 0.0
+    assert eng.hemo._sitting_level == 0.0
+    assert eng.hemo._sitting_hbe_drive == 0.0
+    assert eng.state.map == pytest.approx(ctrl_pos.state.map, abs=2.0)
+    assert eng.state.co == pytest.approx(ctrl_pos.state.co, rel=0.04)
+    assert eng.resp.frc == pytest.approx(ctrl_pos.resp.frc, rel=0.02)
+    assert eng.cerebral.icp_mmhg == pytest.approx(ctrl_pos.cerebral.icp_mmhg, abs=1.0)
 
-    # 3. dt-invariance across fine (0.25 s) vs coarse (2.0 s) steps with remimazolam, clevidipine,
-    # sitting + brain zeroing, and arrest continuity.
+
+@pytest.mark.parametrize("kw", STARTUP_PHENOTYPE_AND_POSITION_CASES)
+def test_phenotype_and_position_steady_state_startup(engine_factory, advance_time, kw: dict[str, Any]):
+    """Steady-state startup remains settled across all 4 cardiovascular phenotypes and 6 non-supine positions."""
+    ss = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=92), start=True, **kw)
+    m0, hr0, co0 = ss.state.map, ss.state.hr, ss.state.co
+    advance_time(ss, 60.0, dt=5.0, monitors=False)
+    assert ss.state.map == pytest.approx(m0, abs=1.5)
+    assert ss.state.hr == pytest.approx(hr0, abs=1.5)
+    assert ss.state.co == pytest.approx(co0, rel=0.04)
+
+
+def test_remimazolam_clevidipine_sitting_brain_zeroing_dt_invariance(engine_factory, advance_time):
+    """Fine (0.25 s) vs coarse (2.0 s) stepping agrees for remimazolam, clevidipine, and sitting + brain zeroing."""
     snaps = []
     for dt in (0.25, 2.0):
         e = engine_factory(
@@ -1269,7 +1342,9 @@ def test_positions_zeroing_and_phenotypes_invariants(engine_factory, advance_tim
     assert snaps[0][3] == pytest.approx(snaps[1][3], rel=0.03)
     assert snaps[0][4] == pytest.approx(snaps[1][4], abs=3.0)
 
-    # Arrest continuity under sitting + brain zeroing keeps art_map non-negative and finite.
+
+def test_sitting_brain_zeroing_arrest_continuity(engine_factory, advance_time):
+    """Arrest continuity under sitting + brain zeroing keeps art_map non-negative and finite."""
     arr = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=94, arterial_line_enabled=True),
         start=True, aortic_stenosis=True,

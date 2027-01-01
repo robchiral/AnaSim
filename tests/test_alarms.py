@@ -523,7 +523,7 @@ def test_psv_apnea_backup_raises_and_clears_apnea_backup_alarm(engine_factory, a
 @pytest.mark.invariant
 def test_display_int_and_display_tenths_match_js_half_up_rounding():
     """display_int uses display_tenths (half-up) so Python alarms match JS Math.round(_num(x, 1))."""
-    for n in range(0, 301):
+    for n in range(301):
         val = n + 0.45
         assert display_int(val) == n + 1
     assert display_tenths(35.95) == 36.0

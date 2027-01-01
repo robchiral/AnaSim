@@ -25,7 +25,7 @@ def airway_closure_low_vq(patient: Patient) -> float:
     bmi_32_50 = max(0.0, min(patient.bmi, 50.0) - 32.0) * ob_copd_keep
     return max(
         0.0,
-        0.0019 * max(0.0, patient.age - 30.0)
+        0.00215 * max(0.0, patient.age - 30.0)
         + 0.0025 * bmi_below25
         + 0.0040 * bmi_25_32
         + 0.0014 * bmi_32_50,
@@ -84,6 +84,16 @@ class LungAeration:
     CLOSURE_SHUNT_TAU_OFF = 600.0  # s
     CLOSURE_SHUNT_TAU_OPEN = 180.0  # s, faster clearance when PEEP >= opening pressure or awake
     _CLOSURE_SIG0 = 1.0 / (1.0 + math.exp(-CLOSURE_SHUNT_FN2_MID / CLOSURE_SHUNT_FN2_WIDTH))
+    # Reversible high-FiO2 absorption shunt in dependent low-V/Q units under general anesthesia
+    # (Dantzker 1975; Rothen 1995; Edmark 2003; Gunnarsson 1991; Hedenstierna 2020).
+    HYPEROX_SHUNT_MAX = 0.060
+    HYPEROX_FN2_MID = 0.34
+    HYPEROX_FN2_WIDTH = 0.08
+    HYPEROX_PEEP_REF = 12.0
+    HYPEROX_TAU_ON = 900.0  # s
+    HYPEROX_TAU_OFF = 600.0  # s
+    HYPEROX_TAU_OPEN = 180.0  # s, faster clearance on emergence
+    _HYPEROX_SIG0 = 1.0 / (1.0 + math.exp(-HYPEROX_FN2_MID / HYPEROX_FN2_WIDTH))
     # Gas-independent compressive recollapse above BMI 30 when end-expiratory pressure falls below
     # closing pressure (Reinius 2009; Talab 2009; Santesson 1976; Eichenberger 2002; Hedenstierna 2020).
     OBESITY_COLLAPSE_RATE = 0.0055  # /s at full closing-pressure deficit
@@ -216,6 +226,16 @@ class LungAeration:
         self._anesthetized = 0.0
         self.ppv_stent_share = 0.0
         self.closure_absorption_shunt = 0.0
+        self.hyperoxic_absorption_shunt = 0.0
+        # Age and BMI susceptibility to hyperoxic absorption collapse (Gunnarsson 1991; Hedenstierna 2020),
+        # attenuated in COPD hyperinflation where obesity-driven collapse is offset (Ora 2009).
+        self._hyperox_suscept = clamp(
+            0.15
+            + 0.022 * max(0.0, patient.age - 26.0)
+            + 0.06 * max(0.0, patient.bmi - 24.0) * ob_copd_keep,
+            0.15,
+            1.0,
+        )
         self.lung_water = 0.0  # mL/kg predicted body weight above normal
         self.flooded = 0.0
         self.extra_shunt = 0.0  # Optional parenchymal shunt (e.g. severe ARDS), 0-0.95
@@ -248,9 +268,14 @@ class LungAeration:
         self._sm_c_open: float = 0.05
         self._inert_exp_frac: float = self.inert_fraction
         self._inert_exp_val: float = math.exp(-self.INERT_GAS_PROTECTION * self.inert_fraction)
+        self._inert_sig_frac: float = -1.0
+        self._inert_closure_sig: float = 0.0
+        self._inert_hyperox_sig: float = 0.0
 
     @property
     def aerated(self) -> float:
+        if self.flooded == 0.0 and self.pleural_collapse == 0.0 and self.one_lung_ventilated_fraction == 1.0:
+            return self.recruited
         pc = self.pleural_collapse
         pc_c = (pc if pc < 1.0 else 1.0) if pc > 0.0 else 0.0
         ol = self.one_lung_ventilated_fraction
@@ -259,7 +284,15 @@ class LungAeration:
 
     @property
     def relaxed_volume(self) -> float:
-        scale = clamp_finite(self.position_frc_scale, 0.5, 2.5, 1.0)
+        ps = self.position_frc_scale
+        if (
+            ps == 1.0
+            and self.flooded == 0.0
+            and self.pleural_collapse == 0.0
+            and self.one_lung_ventilated_fraction == 1.0
+        ):
+            return self.reference_volume * self.recruited
+        scale = ps if 0.5 <= ps <= 2.5 else clamp_finite(ps, 0.5, 2.5, 1.0)
         return self.reference_volume * scale * self.aerated
 
     @property
@@ -288,9 +321,11 @@ class LungAeration:
             else 0.0
         )
         prone_shunt_keep = 1.0 - 0.36 * prone_vq
+        atel = clamp01(self.atelectatic)
+        flood = clamp01(self.flooded)
         base_shunt = (
-            self.atelectasis_shunt * self.atelectatic * vaso_atel_mult * prone_shunt_keep
-            + (1.0 - self.atelectatic) * self.flooded * hpv_shunt_mult * prone_shunt_keep
+            self.atelectasis_shunt * atel * vaso_atel_mult * prone_shunt_keep
+            + (1.0 - atel) * flood * hpv_shunt_mult * prone_shunt_keep
         )
         if self.collapse_deficit > 0.36:
             eff_collapse = clamp01((clamp01(self.collapse_deficit) - 0.36) / 0.54)
@@ -301,6 +336,9 @@ class LungAeration:
         if self.closure_absorption_shunt > 0.0:
             closure_shunt = clamp01(self.closure_absorption_shunt * vaso_atel_mult * prone_shunt_keep)
             base_shunt = min(0.75, base_shunt + (1.0 - base_shunt) * closure_shunt)
+        if self.hyperoxic_absorption_shunt > 0.0:
+            hyperox_shunt = clamp01(self.hyperoxic_absorption_shunt * vaso_atel_mult * prone_shunt_keep)
+            base_shunt = min(0.75, base_shunt + (1.0 - base_shunt) * hyperox_shunt)
         if self.bronch_absorption_shunt > 0.0:
             bronch_shunt = clamp01(self.bronch_absorption_shunt * hpv_shunt_mult)
             base_shunt = min(0.75, base_shunt + (1.0 - base_shunt) * bronch_shunt)
@@ -330,10 +368,20 @@ class LungAeration:
         elapsed: float,
         zero_floor: float = 0.0,
     ) -> float:
+        if fraction <= 0.20:
+            if target == cur:
+                return cur
+            if target > cur:
+                if pulm_circ <= 0.0:
+                    return cur
+                drive_rate = pulm_circ / tau_on
+            else:
+                drive_rate = 1.0 / (tau_off_fast + (tau_off_slow - tau_off_fast) * slow_weight)
+            eq_shunt = (drive_rate * target) / drive_rate
+            nxt = eq_shunt + (cur - eq_shunt) * math.exp(-elapsed * drive_rate)
+            return nxt if nxt > zero_floor else 0.0
         rec_raw = (fraction - 0.20) / 0.15
-        recruit_rate = cls.OPENING_RATE * fraction * ((rec_raw if rec_raw < 1.0 else 1.0) if rec_raw > 0.0 else 0.0)
-        if target == cur and recruit_rate <= 0.0:
-            return cur
+        recruit_rate = cls.OPENING_RATE * fraction * (rec_raw if rec_raw < 1.0 else 1.0)
         if target > cur:
             drive_rate = (pulm_circ / tau_on) if pulm_circ > 0.0 else 0.0
         elif target < cur:
@@ -360,12 +408,17 @@ class LungAeration:
         elapsed = self.elapsed + dt
         self.elapsed = elapsed
         self.pressure_area += pressure_area
-        if end_expiratory_pressure is None or math.isnan(end_expiratory_pressure):
-            self._eep_area += pressure_area if pressure_area > 0.0 else 0.0
+        if end_expiratory_pressure is None:
+            if pressure_area > 0.0:
+                self._eep_area += pressure_area
+        elif 0.0 <= end_expiratory_pressure <= 200.0:
+            self._eep_area += end_expiratory_pressure * dt
+        elif math.isnan(end_expiratory_pressure):
+            if pressure_area > 0.0:
+                self._eep_area += pressure_area
         else:
             eep_f = float(end_expiratory_pressure)
-            eep_val = 200.0 if eep_f > 200.0 else (0.0 if eep_f < 0.0 else eep_f)
-            self._eep_area += eep_val * dt
+            self._eep_area += (200.0 if eep_f > 200.0 else 0.0) * dt
         if elapsed < self.INTERVAL - 1e-12:
             return False
         exp_fn = math.exp
@@ -381,7 +434,8 @@ class LungAeration:
         recruited = self.recruited
         target = min_rec + (1.0 - min_rec) * fraction
         opening = self.OPENING_RATE if target > recruited else 0.0
-        unconscious = clamp_finite(self.unconscious, 0.0, 1.0, 0.0)
+        u_raw = self.unconscious
+        unconscious = float(u_raw) if 0.0 <= u_raw <= 1.0 else clamp_finite(u_raw, 0.0, 1.0, 0.0)
         if self.glottic_intact:
             sb = float(self.spontaneous_breathing)
             spont_w = (sb if sb < 1.0 else 1.0) if sb > 0.0 else 0.0
@@ -468,8 +522,11 @@ class LungAeration:
         pulm_circ = (pc_raw if pc_raw < 1.0 else 1.0) if pc_raw > 0.0 else 0.0
         c_add = self.closing_pressure_add
         closing_add = float(c_add) if (-20.0 < c_add < math.inf) else 0.0
-        eff_closing_p = max(1.5, self.closing_pressure + closing_add)
-        inert_f = clamp_finite(self.inert_fraction, 0.0, 1.0, 0.0)
+        eff_closing_p = self.closing_pressure + closing_add
+        if eff_closing_p < 1.5:
+            eff_closing_p = 1.5
+        if_raw = self.inert_fraction
+        inert_f = float(if_raw) if 0.0 <= if_raw <= 1.0 else clamp_finite(if_raw, 0.0, 1.0, 0.0)
         deficit_frac = (
             min(1.0, (eff_closing_p - eep_pressure) / eff_closing_p)
             if (eep_pressure < eff_closing_p and eff_closing_p > 0.0)
@@ -564,27 +621,77 @@ class LungAeration:
             self.flooded *= exp_fn(-self.FLOOD_RATE * elapsed)
         if unconscious > self._anesthetized:
             self._anesthetized = unconscious
-        closed_airway = max(unconscious, self._postoperative_closure * self._anesthetized)
-        ppv_stent = clamp_finite(self.ppv_stent_share, 0.0, 1.0, 0.0)
-        eep_closure = eep_pressure + 1.8 * ppv_stent * clamp01((5.0 - eep_pressure) / 5.0)
+        postop_c = self._postoperative_closure * self._anesthetized
+        closed_airway = unconscious if unconscious >= postop_c else postop_c
+        ps_raw = self.ppv_stent_share
+        ppv_stent = float(ps_raw) if 0.0 <= ps_raw <= 1.0 else clamp_finite(ps_raw, 0.0, 1.0, 0.0)
+        if ppv_stent > 0.0 and eep_pressure < 5.0:
+            stent_w = (5.0 - eep_pressure) / 5.0
+            if stent_w > 1.0:
+                stent_w = 1.0
+            eep_closure = eep_pressure + 1.8 * ppv_stent * stent_w
+        else:
+            eep_closure = eep_pressure
         aop_add = self.airway_opening_pressure_add
         eff_aop = self._airway_opening_pressure + (
             float(aop_add) if (0.0 < aop_add < math.inf) else 0.0
         )
-        closure_frac = closed_airway * clamp01(1.0 - eep_closure / eff_aop)
+        c_raw = 1.0 - eep_closure / eff_aop
+        closure_frac = closed_airway * ((c_raw if c_raw < 1.0 else 1.0) if c_raw > 0.0 else 0.0)
         active_closure_vq = closure_frac * self._low_vq_closure
-        c_cur = clamp_finite(self.closure_absorption_shunt, 0.0, 1.0, 0.0)
-        if c_cur != self.closure_absorption_shunt:
+        c_shunt_raw = self.closure_absorption_shunt
+        c_cur = float(c_shunt_raw) if 0.0 <= c_shunt_raw <= 1.0 else clamp_finite(c_shunt_raw, 0.0, 1.0, 0.0)
+        if c_cur != c_shunt_raw:
             self.closure_absorption_shunt = c_cur
-        if active_closure_vq > 0.0 or c_cur > 0.0:
-            sig_arg = clamp((inert_f - self.CLOSURE_SHUNT_FN2_MID) / self.CLOSURE_SHUNT_FN2_WIDTH, -700.0, 700.0)
-            sig = 1.0 / (1.0 + exp_fn(sig_arg))
-            closure_target = active_closure_vq * self.CLOSURE_SHUNT_MAX_FRAC * (sig / self._CLOSURE_SIG0)
-            self.closure_absorption_shunt = self._step_absorption_shunt(
-                c_cur, closure_target, fraction,
-                self.CLOSURE_SHUNT_TAU_ON, self.CLOSURE_SHUNT_TAU_OPEN, self.CLOSURE_SHUNT_TAU_OFF,
-                closure_frac, pulm_circ, elapsed, zero_floor=1e-12,
-            )
+        h_shunt_raw = self.hyperoxic_absorption_shunt
+        h_cur = float(h_shunt_raw) if 0.0 <= h_shunt_raw <= 1.0 else clamp_finite(h_shunt_raw, 0.0, 1.0, 0.0)
+        if h_cur != h_shunt_raw:
+            self.hyperoxic_absorption_shunt = h_cur
+        need_closure = active_closure_vq > 0.0 or c_cur > 0.0
+        need_hyperox = unconscious > 0.0 or h_cur > 0.0
+        if (need_closure or need_hyperox) and inert_f != self._inert_sig_frac:
+            sig_arg = (inert_f - self.CLOSURE_SHUNT_FN2_MID) / self.CLOSURE_SHUNT_FN2_WIDTH
+            if sig_arg > 700.0:
+                sig_arg = 700.0
+            elif sig_arg < -700.0:
+                sig_arg = -700.0
+            self._inert_closure_sig = (1.0 / (1.0 + exp_fn(sig_arg))) / self._CLOSURE_SIG0
+            h_sig_arg = (inert_f - self.HYPEROX_FN2_MID) / self.HYPEROX_FN2_WIDTH
+            if h_sig_arg > 700.0:
+                h_sig_arg = 700.0
+            elif h_sig_arg < -700.0:
+                h_sig_arg = -700.0
+            self._inert_hyperox_sig = (1.0 / (1.0 + exp_fn(h_sig_arg))) / self._HYPEROX_SIG0
+            self._inert_sig_frac = inert_f
+        if need_closure:
+            closure_target = active_closure_vq * self.CLOSURE_SHUNT_MAX_FRAC * self._inert_closure_sig
+            if not (closure_target == c_cur and fraction <= 0.20):
+                self.closure_absorption_shunt = self._step_absorption_shunt(
+                    c_cur, closure_target, fraction,
+                    self.CLOSURE_SHUNT_TAU_ON, self.CLOSURE_SHUNT_TAU_OPEN, self.CLOSURE_SHUNT_TAU_OFF,
+                    closure_frac, pulm_circ, elapsed, zero_floor=1e-12,
+                )
+        if need_hyperox:
+            peep_floor = eff_closing_p - 5.0
+            if peep_floor < 5.0:
+                peep_floor = 5.0
+            peep_ref = eff_closing_p + 2.0
+            if peep_ref < self.HYPEROX_PEEP_REF:
+                peep_ref = self.HYPEROX_PEEP_REF
+            peep_over = eep_pressure - peep_floor
+            if peep_over > 0.0:
+                peep_span = peep_ref - peep_floor
+                pk_raw = 1.0 - peep_over / (peep_span if peep_span > 1.0 else 1.0)
+                peep_keep = 0.15 if pk_raw < 0.15 else (1.0 if pk_raw > 1.0 else pk_raw)
+            else:
+                peep_keep = 1.0
+            hyperox_target = self.HYPEROX_SHUNT_MAX * self._hyperox_suscept * unconscious * self._inert_hyperox_sig * peep_keep
+            if not (hyperox_target == h_cur and fraction <= 0.20):
+                self.hyperoxic_absorption_shunt = self._step_absorption_shunt(
+                    h_cur, hyperox_target, fraction,
+                    self.HYPEROX_TAU_ON, self.HYPEROX_TAU_OPEN, self.HYPEROX_TAU_OFF,
+                    unconscious, pulm_circ, elapsed, zero_floor=1e-12,
+                )
         if self.bronchospasm > 0.25 or self.bronch_absorption_shunt > 0.0:
             if self.bronchospasm > 0.25:
                 sev_raw = (self.bronchospasm - 0.25) / 0.75
@@ -678,6 +785,10 @@ class LungAeration:
     @property
     def effective_chest_wall_stiffness(self) -> float:
         """Total elastance ratio combining baseline, multiplicative, and additive chest-wall elastance."""
+        ecw_add = self.chest_wall_elastance_add
+        if not (0.0 < ecw_add < math.inf) and not (math.isinf(ecw_add) and ecw_add > 0.0):
+            cw_s = self.chest_wall_stiffness
+            return ((cw_s if cw_s > 0.2 else 0.2) if math.isfinite(cw_s) else 1.0) * self.baseline_chest_wall_stiffness
         return self._chest_wall_stiffness_for(self._open_compliance)
 
     @property

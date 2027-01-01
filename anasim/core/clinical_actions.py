@@ -1194,6 +1194,7 @@ def check_drug_administration(
             ))
     spec = DRUGS_BY_KEY.get(key)
     if spec is not None and spec.max_c1 is not None and key in engine.pk:
+        engine.sync_pk_hemodynamics_for_check(key)
         pk_model = engine.pk.peek(key)
         if key == "adenosine":
             adeno_pk = engine._pk_adenosine
@@ -1394,7 +1395,7 @@ def check_ecmo_volatile(engine: SimulationEngine, sweep_sevo_percent: float) -> 
 def note_nmba_administration(engine: SimulationEngine) -> None:
     """Arm deferred awake-block reassessment when an NMBA is given before adequate hypnosis.
 
-    Covers both clearly awake induction sequences (P(LOC) < 0.10 with ongoing hypnotic
+    Covers both awake induction sequences (P(LOC) < 0.10 with ongoing hypnotic
     onset) and intermediate sedation (0.10 <= P(LOC) < 0.50) so developing paralysis
     without adequate hypnosis is always caught on reassessment.
     """
@@ -1531,7 +1532,8 @@ def _time_to_induction_hypnosis(
         if mb_ce > 0.0
         else 1.0
     )
-    prop_div = max(0.5, mb_prop_scale) * engine.patient.pregnancy.propofol_c50_factor
+    mb_div = max(0.5, mb_prop_scale)
+    prop_div = mb_div * engine.patient.pregnancy.propofol_c50_factor
     remim_denom = remim_tol
     if flum_eff > 0.0:
         remim_denom *= 1.0 + flum_eff / FLUMAZENIL_REMIMAZOLAM_KB_NG_ML
@@ -1544,14 +1546,14 @@ def _time_to_induction_hypnosis(
         prop_target = max(0.0, float(tci_prop.target))
         prop_eff_frac = max(0.0, float(pk_prop.effect_input_fraction))
         prop_ce_resp = max(0.0, float(pk_prop.state.ce_response))
-        eff_prop_target = (prop_target * prop_eff_frac) / prop_div
+        eff_prop_target = (prop_target * prop_eff_frac) / mb_div
         c50_prop = max(0.5, float(engine.bis.c50))
         if (
             prop_target > 0.0
             and prop_ce_resp < 0.85 * prop_target * prop_eff_frac
             and eff_prop_target >= 0.95 * c50_prop
         ):
-            frac_rem = max(0.0, 1.0 - (prop_ce_resp / max(1e-6, prop_div * 0.95 * c50_prop)))
+            frac_rem = max(0.0, 1.0 - (prop_ce_resp / max(1e-6, mb_div * 0.95 * c50_prop)))
             tci_t_loc = 45.0 * frac_rem
     if circ_ok and tci_remim is not None:
         remim_target = max(0.0, float(tci_remim.target))
@@ -2055,7 +2057,6 @@ _MONITORED_OVERLAP_INFUSIONS: tuple[str, ...] = tuple(dict.fromkeys((
     *(key for rule in _DRUG_HAZARD_RULES if rule.ongoing_message is not None for key in rule.keys),
     "epi",
     "heparin",
-    "propofol",
 )))
 
 
@@ -2068,6 +2069,7 @@ def has_monitored_overlap_inputs(engine: SimulationEngine) -> bool:
         or engine.hemo.compressions
         or engine.pacemaker.is_on
         or engine.extracorporeal.is_cpb
+        or engine.event_active("last_crisis")
     ):
         return True
     if engine.circuit.fgf_n2o > 1e-6 or engine.neuraxial.epidural_infusion_ml_hr > 0.0:
@@ -2076,9 +2078,12 @@ def has_monitored_overlap_inputs(engine: SimulationEngine) -> bool:
         return True
     rates = engine.infusion_rates
     tci = engine.tci
-    for key in _MONITORED_OVERLAP_INFUSIONS:
-        if rates.get(key, 0.0) > 1e-9:
-            return True
-        if key in tci and tci[key].target > 1e-9:
-            return True
+    if tci:
+        for key in _MONITORED_OVERLAP_INFUSIONS:
+            if rates.get(key, 0.0) > 1e-9 or (key in tci and tci[key].target > 1e-9):
+                return True
+    else:
+        for key in _MONITORED_OVERLAP_INFUSIONS:
+            if rates.get(key, 0.0) > 1e-9:
+                return True
     return False

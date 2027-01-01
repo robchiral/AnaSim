@@ -14,11 +14,11 @@ configuration, units, and scripted runs.
 
 | Module | Responsibility |
 |--------|----------------|
-| [`engine.py`](../anasim/core/engine.py) | Builds the models, applies user controls, advances the clock, and records simulation output |
-| [`runtime.py`](../anasim/core/runtime.py) | Runs the per-step model sequence |
+| [`engine.py`](../anasim/core/engine.py), [`recorder.py`](../anasim/core/recorder.py), and [`action_log.py`](../anasim/core/action_log.py) | Build the models, apply user controls, advance the clock, and record simulation CSV and action-log outputs |
+| [`runtime.py`](../anasim/core/runtime.py) and [`numerics.py`](../anasim/core/numerics.py) | Run the per-step model sequence and shared numerical helpers |
 | [`projection.py`](../anasim/core/projection.py) and [`state.py`](../anasim/core/state.py) | Copy model outputs into `SimulationState` and define its fields |
 | [`initialization.py`](../anasim/core/initialization.py) | Initializes awake and steady-state maintenance sessions |
-| [`patient/`](../anasim/patient/) and [`drug_registry.py`](../anasim/core/drug_registry.py) | Define patient parameters, drug models, units, pump and UI display rate limits, and metadata |
+| [`patient/`](../anasim/patient/), [`drug_registry.py`](../anasim/core/drug_registry.py), [`drug_api.py`](../anasim/core/drug_api.py), [`tci.py`](../anasim/core/tci.py), and [`units.py`](../anasim/core/units.py) | Define patient parameters, drug models, TCI control, units, pump and UI display rate limits, and metadata |
 | [`physiology/`](../anasim/physiology/) | Models circulation, resuscitation, pacing, fluids, glucose and insulin, anticoagulation and dilutional hemostasis, neuraxial anesthesia, respiration, gas exchange, clinical crises, and temperature |
 | [`extracorporeal/`](../anasim/extracorporeal/) | Models VV ECMO, VA ECMO, cardiopulmonary bypass circuits, and cardioplegia delivery |
 | [`machine/`](../anasim/machine/) | Models medical gas supply (pipelines and backup cylinders), breathing circuit, vaporizer, and ventilator |
@@ -40,25 +40,28 @@ Each call to `SimulationEngine.step()` runs these stages in order:
 3. Update pharmacokinetic (PK) covariates for blood volume, cardiac output,
    renal perfusion, core temperature, and drug interactions, then step
    target-controlled infusion (TCI) controllers.
-4. Update airway complications, the vaporizer, and the breathing circuit.
+4. Update airway complications, pleural airway leaks, medical gas supply, the
+   vaporizer, and the breathing circuit.
 5. Advance lipid emulsion, inhaled and intravenous PK, neuromuscular block,
    anticoagulation, and circuit drug sequestration. Step active crisis models
    and apply their metabolic, mechanical, and shunt effects.
-6. Advance respiratory mechanics, lung and oxygenator gas exchange, metabolic
-   models, and extracorporeal myocardial/vascular states. Apply temporary
-   pacing, step cardiac tamponade, coupled hemodynamics with coronary
-   perfusion, and fluid balance, update regional arterial ECMO/CPB gas mixing,
-   and refresh pacing and cardiac rhythm.
+6. Advance respiratory mechanics, lung and oxygenator gas exchange,
+   metabolism, and extracorporeal cardiac states. Apply temporary pacing, then
+   step cardiac tamponade, hemodynamics with coronary perfusion, and fluid
+   balance. Update regional arterial gas mixing and refresh pacing and cardiac
+   rhythm.
 7. Update core temperature, refresh post-temperature respiratory gases and
    coagulation state, copy physiology outputs into `SimulationState`, and
    update cerebral oxygenation and function.
-8. Update monitor measurements and alarms, check for cardiac arrest, and clear
-   any completed finite stimuli.
+8. Update monitor measurements and alarms, check for cardiac arrest, evaluate
+   1 Hz runtime clinical advisories, and clear any completed finite stimuli.
 
 PK and circuit updates use the cardiac output and ventilation from the start of
 the step, and the physiology models compute updated values for the next step.
 After the model sequence finishes, the engine advances the clock, trims the
-20-second waveform buffer, and logs a CSV row when recording is active.
+20-second waveform buffer, and logs a CSV row when recording is active. `step()`
+stops at the 12-hour limit (`43200` s), sets `running` to `False`, and flushes
+a final CSV row.
 
 When a TCI rate update falls inside a step, PK advances up to that boundary
 before the controller chooses the next rate.
@@ -82,8 +85,8 @@ dynamics, sampling intervals, and averaging. Pressure displays and case
 objectives follow whichever blood pressure monitor is in use, arterial line
 or noninvasive cuff (NIBP). CSV recordings capture both underlying physiology
 and monitor measurements. Every `SimulationState` field and its units are
-defined in `state.py`, and additional recorded device and crisis columns live
-in `recorder.py`.
+defined in [`state.py`](../anasim/core/state.py), and additional recorded
+device and crisis columns live in [`recorder.py`](../anasim/core/recorder.py).
 
 ### Initialization
 
@@ -99,11 +102,11 @@ patient's actual concentrations rather than the initial pump settings, and
 vasopressors start at zero.
 
 Slow-onset cases and emergence add a hidden pre-case simulation phase on top of
-this baseline (`preroll_scenario` in `scenarios/base.py`). That phase advances
-the physiology with lightweight scalar monitor updates, finishes with a brief
-full-rate settle so waveforms and alarms latch cleanly, records negative-time
-trend history for the Trends display, and resets the visible clock, buffers,
-and action log back to 0:00.
+this baseline (`preroll_scenario` in `scenarios/base.py`). During that phase,
+the engine advances physiology without generating full waveforms, then runs a
+brief normal-rate settle so waveforms and alarms initialize cleanly. It saves
+negative-time history for the Trends display and resets the visible clock,
+waveform buffers, and action log to 0:00.
 
 ## Browser app
 
@@ -130,14 +133,14 @@ objective checks, and action rules.
 
 ### Session transport
 
-Both the local and hosted apps share `web_assets/` and
+Both the local and hosted apps share [`anasim/web_assets/`](../anasim/web_assets/) and
 [`WebSession`](../anasim/web.py), which handles JSON commands and returns
 snapshots of measurements, waveforms, controls, and case state. Snapshots omit
 unchanged `controls` payloads in both transports and include learner actions
 for the trends timeline without hidden case events. Commands run in order, and
 the simulation speed multiplies elapsed wall time into simulated time.
 `WebSession` steps the engine in 0.05-second increments up to 4x speed and
-coarser steps (up to 0.5 seconds) at higher speeds, stopping at scheduled
+coarser steps (up to 0.5 seconds) at higher speeds. It stops at scheduled
 events, trend boundaries, and recording intervals while monitors continue to
 sample waveforms every 10 ms.
 
@@ -153,24 +156,25 @@ a recording triggers a CSV download. On load, `worker.js` imports
 immediately while NumPy, `anasim.web`, and the lazy-loaded session UI modules in
 `app.js` finish loading in the background before session creation.
 
-During playback, the worker calls `advance_packed()`, `command_packed()`,
-`take_wave_buffer()`, and `take_download_path()` to transfer the seven waveform
-channels as a contiguous `float32` `ArrayBuffer` and stream CSV exports
-directly from the Pyodide filesystem in 4 MiB transferable `Uint8Array` chunks
-instead of JSON strings (passing the small companion JSONL action log as text,
-and retaining `take_download_buffer()` for compatibility). `monitor.js` renders
-waveform sweeps incrementally on the canvas on the main UI thread.
+During playback, the worker transfers the seven waveform channels as a packed
+`float32` `ArrayBuffer` via `advance_packed()`, `command_packed()`, and
+`take_wave_buffer()` instead of JSON strings. Completed CSV recordings stream
+out of the Pyodide filesystem in 4 MiB `Uint8Array` chunks via
+`take_download_path()`, while the small companion JSONL action log stays plain
+text. `monitor.js` draws waveform sweeps incrementally on the main UI thread.
 [`build_web.py`](../scripts/build_web.py) assembles the hosted bundle, and
 [pages.yml](../.github/workflows/pages.yml) publishes it.
 
 ## Validation
 
 Automated tests check published equations, gas and drug conservation, monitor
-behavior, cross-module invariants (`tests/test_invariants.py`), published
-clinical trial benchmarks (`pytest -m clinical`), and teaching
-cases in native Python and in Pyodide. The intubation hemodynamic benchmark can
-also be run directly with `python -m tests.intubation_replays` (pass
-`--sensitivity` for loading-history checks).
+behavior, validation helpers (`tests/test_*_validation.py`), and teaching cases
+in native Python and Pyodide. Targeted runs cover cross-module invariants
+(`pytest -m invariant`) and clinical trial benchmarks (`pytest -m clinical`),
+while `node --test tests/test_*.mjs` tests the browser JavaScript modules. The
+intubation hemodynamic benchmark can also be run directly with
+`python -m tests.intubation_replays`, or with `--sensitivity` for
+loading-history checks.
 
 Clinical evaluation and calibration scripts live under `validation/`:
 

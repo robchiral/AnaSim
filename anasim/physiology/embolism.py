@@ -130,7 +130,7 @@ class PulmonaryEmbolismModel:
 
     @property
     def pvr_factor(self) -> float:
-        """Calibrated PVR multiplier (1.0-11.0); sharp rise above 25-40% obstruction (McIntyre and Sasahara 1971)."""
+        """Calibrated PVR multiplier (1.0-9.7); sharp rise above 25-40% obstruction (McIntyre and Sasahara 1971)."""
         obs = self.total_obstruction
         if obs <= 0.0:
             return 1.0
@@ -139,7 +139,7 @@ class PulmonaryEmbolismModel:
 
     @property
     def alveolar_deadspace(self) -> float:
-        """Synchronous parallel alveolar dead space fraction (0-0.76; Eriksson 1989)."""
+        """Synchronous parallel alveolar dead space fraction (0-0.74; Eriksson 1989)."""
         obs = self.total_obstruction
         if obs <= 0.0:
             return 0.0
@@ -147,7 +147,7 @@ class PulmonaryEmbolismModel:
 
     @property
     def extra_shunt(self) -> float:
-        """Reflex V/Q redistribution and microvascular edema shunt (0-0.30)."""
+        """Reflex V/Q redistribution and microvascular edema shunt (0-0.28)."""
         obs = self.total_obstruction
         if obs <= 0.0:
             return 0.0

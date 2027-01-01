@@ -119,7 +119,7 @@ def test_last_suppresses_lidocaine_antiarrhythmic_effect():
 def test_sodium_block_widens_qrs_without_implying_ischemic_p_wave_loss():
     waveforms = []
     for block in (0, 0.8):
-        clock, ecg = CardiacCycle(), ECGMonitor(np.random.default_rng(1))
+        clock, ecg = CardiacCycle(np.random.default_rng(1)), ECGMonitor(np.random.default_rng(1))
         sample = clock.seed(70, RhythmType.SINUS)
         ecg.step(0.01, sample, sodium_block=block)
         qrs = []

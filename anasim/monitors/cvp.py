@@ -41,19 +41,19 @@ _A_AREA = _A_AMP * _A_WIDTH
 _EXP = math.exp
 _INF = math.inf
 
-# 1-entry cache for beat-invariant CVP geometry (rr_prev, rr_curr, a_weight, x_scale, y_scale).
-_LAST_RR_PREV: float = -1.0
-_LAST_RR_CURR: float = -1.0
-_LAST_A_WEIGHT: float = -1.0
-_LAST_X_SCALE: float = -1.0
-_LAST_Y_SCALE: float = -1.0
-_LAST_X_PEAK: float = 0.0
-_LAST_X_AMP: float = 0.0
-_LAST_V_PEAK: float = 0.0
-_LAST_Y_PEAK: float = 0.0
-_LAST_Y_AMP: float = 0.0
-_LAST_Y_MAX: float = 0.0
-_LAST_MEAN_OFFSET: float = 0.0
+# 1-entry scalar cache for beat-invariant CVP geometry.
+_LAST_RR_PREV = -1.0
+_LAST_RR_CURR = -1.0
+_LAST_A_WEIGHT = -1.0
+_LAST_X_SCALE = -1.0
+_LAST_Y_SCALE = -1.0
+_LAST_X_PEAK = 0.0
+_LAST_X_AMP = 0.0
+_LAST_V_PEAK = 0.0
+_LAST_Y_PEAK = 0.0
+_LAST_Y_AMP = 0.0
+_LAST_Y_MAX = 0.0
+_LAST_MEAN_OFFSET = 0.0
 
 
 def _systolic_waves_fast(
@@ -80,64 +80,19 @@ def _systolic_waves_fast(
     return total
 
 
-def cvp_pressure(
-    mean_mmhg: float,
-    organized: bool,
+def cvp_pressure_raw(
+    mean: float,
+    scale: float,
     elapsed_s: float,
-    rr_interval_s: float,
-    preceding_rr_s: float | None,
-    *,
-    atrial: bool,
-    atrial_scale: float | None = None,
-    mechanical_scale: float = 1.0,
-    compression_pulse: float = 0.0,
-    x_descent_scale: float = 1.0,
-    y_descent_scale: float = 1.0,
+    rr_curr: float,
+    rr_prev: float,
+    a_weight: float,
+    x_scale: float,
+    y_scale: float,
 ) -> float:
-    """Return CVP (mmHg) at elapsed_s after the R peak.
-
-    Without organized atrial activity the a wave disappears and the x descent
-    shrinks, as in atrial fibrillation or hyperkalemic atrial standstill.
-    Cardiac tamponade accentuates the systolic x descent and blunts the
-    diastolic y descent (absent y descent in classic tamponade, Shabetai 2004).
-    """
+    """Fast positional CVP evaluation for pre-sanitized organized-beat monitor samples."""
     global _LAST_RR_PREV, _LAST_RR_CURR, _LAST_A_WEIGHT, _LAST_X_SCALE, _LAST_Y_SCALE
     global _LAST_X_PEAK, _LAST_X_AMP, _LAST_V_PEAK, _LAST_Y_PEAK, _LAST_Y_AMP, _LAST_Y_MAX, _LAST_MEAN_OFFSET
-    mean = float(mean_mmhg) if -_INF < mean_mmhg < _INF else 0.0
-    comp = float(compression_pulse) if (0.0 < compression_pulse < _INF) else 0.0
-    comp_add = COMPRESSION_TRANSMISSION * comp
-    if -_INF < mechanical_scale < _INF:
-        mech = 0.0 if mechanical_scale <= 0.0 else (1.0 if mechanical_scale >= 1.0 else float(mechanical_scale))
-    else:
-        mech = 1.0 if mechanical_scale > 0.0 else 0.0
-    if (
-        not organized
-        or mech <= 0.0
-        or not (-_INF < elapsed_s < _INF)
-        or not (0.0 < rr_interval_s < _INF)
-    ):
-        return mean + comp_add
-    rr_curr = float(rr_interval_s)
-    rr_prev = (
-        float(preceding_rr_s)
-        if (preceding_rr_s is not None and 0.0 < preceding_rr_s < _INF)
-        else rr_curr
-    )
-    if atrial_scale is not None and -_INF < atrial_scale < _INF:
-        a_weight = 0.0 if atrial_scale <= 0.0 else (1.0 if atrial_scale >= 1.0 else float(atrial_scale))
-    else:
-        a_weight = 1.0 if atrial else 0.0
-    x_scale = (
-        1.0
-        if not (-_INF < x_descent_scale < _INF)
-        else (0.0 if x_descent_scale <= 0.0 else (2.0 if x_descent_scale >= 2.0 else float(x_descent_scale)))
-    )
-    y_scale = (
-        1.0
-        if not (-_INF < y_descent_scale < _INF)
-        else (0.0 if y_descent_scale <= 0.0 else (2.0 if y_descent_scale >= 2.0 else float(y_descent_scale)))
-    )
-
     if (
         rr_prev == _LAST_RR_PREV
         and rr_curr == _LAST_RR_CURR
@@ -176,13 +131,7 @@ def cvp_pressure(
         _LAST_Y_MAX = y_max
         _LAST_MEAN_OFFSET = mean_offset
 
-    mean_norm = mean * 0.125
-    if mean_norm < 0.0:
-        mean_norm = 0.0
-    elif mean_norm > 1.0:
-        mean_norm = 1.0
-    scale = mech * (0.5 + 0.5 * mean_norm)
-    t = float(elapsed_s) % rr_curr
+    t = elapsed_s if 0.0 <= elapsed_s < rr_curr else (elapsed_s % rr_curr)
 
     # Sum current beat and prior-beat tails (v/y wrap past R at HR >= 120 bpm).
     wave = 0.0
@@ -215,5 +164,73 @@ def cvp_pressure(
             a_sum += _A_AMP * _EXP(_A_COEFF * da2 * da2)
         wave += a_weight * a_sum
     # Subtract analytical periodic cycle mean so fast HR does not drift mean CVP upward.
-    val = mean + scale * (wave - mean_offset) + comp_add
+    val = mean + scale * (wave - mean_offset)
     return val if val > -5.0 else -5.0
+
+
+def cvp_pressure(
+    mean_mmhg: float,
+    organized: bool,
+    elapsed_s: float,
+    rr_interval_s: float,
+    preceding_rr_s: float | None,
+    *,
+    atrial: bool,
+    atrial_scale: float | None = None,
+    mechanical_scale: float = 1.0,
+    compression_pulse: float = 0.0,
+    x_descent_scale: float = 1.0,
+    y_descent_scale: float = 1.0,
+) -> float:
+    """Return CVP (mmHg) at elapsed_s after the R peak.
+
+    Without organized atrial activity the a wave disappears and the x descent
+    shrinks, as in atrial fibrillation or hyperkalemic atrial standstill.
+    Cardiac tamponade accentuates the systolic x descent and blunts the
+    diastolic y descent (absent y descent in classic tamponade, Shabetai 2004).
+    """
+    mean = float(mean_mmhg) if -_INF < mean_mmhg < _INF else 0.0
+    comp = float(compression_pulse) if (0.0 < compression_pulse < _INF) else 0.0
+    comp_add = COMPRESSION_TRANSMISSION * comp
+    if -_INF < mechanical_scale < _INF:
+        mech = 0.0 if mechanical_scale <= 0.0 else (1.0 if mechanical_scale >= 1.0 else float(mechanical_scale))
+    else:
+        mech = 1.0 if mechanical_scale > 0.0 else 0.0
+    if (
+        not organized
+        or mech <= 0.0
+        or not (-_INF < elapsed_s < _INF)
+        or not (0.0 < rr_interval_s < _INF)
+    ):
+        return mean + comp_add
+    rr_curr = float(rr_interval_s)
+    rr_prev = (
+        float(preceding_rr_s)
+        if (preceding_rr_s is not None and 0.0 < preceding_rr_s < _INF)
+        else rr_curr
+    )
+    if atrial_scale is not None and -_INF < atrial_scale < _INF:
+        a_weight = 0.0 if atrial_scale <= 0.0 else (1.0 if atrial_scale >= 1.0 else float(atrial_scale))
+    else:
+        a_weight = 1.0 if atrial else 0.0
+    x_scale = (
+        1.0
+        if not (-_INF < x_descent_scale < _INF)
+        else (0.0 if x_descent_scale <= 0.0 else (2.0 if x_descent_scale >= 2.0 else float(x_descent_scale)))
+    )
+    y_scale = (
+        1.0
+        if not (-_INF < y_descent_scale < _INF)
+        else (0.0 if y_descent_scale <= 0.0 else (2.0 if y_descent_scale >= 2.0 else float(y_descent_scale)))
+    )
+    mean_norm = mean * 0.125
+    if mean_norm < 0.0:
+        mean_norm = 0.0
+    elif mean_norm > 1.0:
+        mean_norm = 1.0
+    scale = mech * (0.5 + 0.5 * mean_norm)
+    if comp_add == 0.0:
+        return cvp_pressure_raw(mean, scale, float(elapsed_s), rr_curr, rr_prev, a_weight, x_scale, y_scale)
+    # With a positive compression pulse, apply the -5.0 floor after adding comp_add.
+    val = cvp_pressure_raw(mean + comp_add, scale, float(elapsed_s), rr_curr, rr_prev, a_weight, x_scale, y_scale)
+    return val

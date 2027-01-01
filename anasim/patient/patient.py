@@ -144,11 +144,7 @@ class Patient:
                 "creatinine_clearance_ml_min", self.creatinine_clearance_ml_min,
                 *CREATININE_CLEARANCE_RANGE_ML_MIN, unit="mL/min",
             )
-            normal_crcl = (
-                self._baseline_creatinine_clearance()
-                * ((self.lean_weight_kg() / 70.0) ** 0.75)
-                * self.pregnancy.filtration
-            )
+            normal_crcl = self._baseline_creatinine_clearance() * self.pregnancy.filtration
             lo, hi = RENAL_FUNCTION_RANGE
             inferred = min(hi, max(lo, self.creatinine_clearance_ml_min / normal_crcl))
             if self.renal_function == 1.0:
@@ -366,19 +362,27 @@ class Patient:
         return self.renal_function * self.pregnancy.filtration
 
     def _baseline_creatinine_clearance(self) -> float:
-        """Nonpregnant baseline creatinine clearance (mL/min) from Kleijn 2011's adult imputation."""
-        return max(1.0, 183.0 - 1.34 * self.age)
+        """Nonpregnant baseline creatinine clearance (mL/min), unified with lean body size.
+
+        Follows Kleijn 2011's adult age imputation (``183 - 1.34 * age``, equal to
+        129.4 mL/min at age 40) scaled allometrically by lean weight
+        (``(lean_weight_kg / 70)^0.75``) so that ``creatinine_clearance()``,
+        ``_validate_organ_function()``, and ``FurosemidePK`` share one reference and
+        round-trip consistently with ``renal_function``.
+        """
+        return max(1.0, (183.0 - 1.34 * self.age) * ((self.lean_weight_kg() / 70.0) ** 0.75))
 
     def creatinine_clearance(self) -> float:
-        """Absolute creatinine clearance (mL/min) for Kleijn's covariates.
+        """Absolute creatinine clearance (mL/min) for renally cleared drug models.
 
         A supplied measurement already includes renal and pregnancy effects.
-        Otherwise use Kleijn 2011's adult imputation, scaled by renal function
-        and pregnancy filtration.
+        Otherwise uses the lean-weight, sex, and age baseline scaled by renal
+        function and pregnancy filtration, clamped to Kleijn 2011's valid range.
         """
         if self.creatinine_clearance_ml_min is not None:
             return self.creatinine_clearance_ml_min
-        return self._baseline_creatinine_clearance() * self.renal_clearance_factor
+        lo, hi = CREATININE_CLEARANCE_RANGE_ML_MIN
+        return min(hi, max(lo, self._baseline_creatinine_clearance() * self.renal_clearance_factor))
 
     def estimate_blood_volume(self) -> float:
         """Estimate total blood volume in mL using Nadler's formula."""

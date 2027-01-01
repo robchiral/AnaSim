@@ -275,7 +275,7 @@ class ExtracorporealSystem:
         self._sync_zero_flow_outputs()
         if fresh:
             self._last_pass = None
-            self.oxygenator._vv_warm_start = None
+            self.oxygenator.reset_warm_start()
             self.sequestration.reset()
             self.cardioplegia.reset(
                 core_temp_c=core_temp_c,
@@ -529,7 +529,7 @@ class ExtracorporealSystem:
         preserve_myo = self.cardioplegia.myocardial_temp_tracked
         prev_vasoplegia = self.state.post_cpb_vasoplegia
         self._last_pass = None
-        self.oxygenator._vv_warm_start = None
+        self.oxygenator.reset_warm_start()
         self.sequestration.reset()
         self.cardioplegia.reset(core_temp_c=core_temp_c, preserve_myocardial_temp=preserve_myo)
         self.state = ExtracorporealState(
@@ -740,13 +740,15 @@ class ExtracorporealSystem:
                 pre_so2 = float(sat_pre * frac_scale * 100.0)
                 pre_pco2_37 = float(p_pre_co2)
                 pre_ph_37 = float(p_pre_ph)
+        o2_transfer_l_min = lp.o2_transfer_l_min * w
+        co2_removal_l_min = lp.co2_removal_l_min * w
         self._last_pass = OxygenatorPassResult(
             co2_out_mmol_l=co2_blend,
             o2_out_l_l=o2_blend,
             pco2_out_37=float(pco2_37),
             ph_out_37=float(ph_37),
-            o2_transfer_l_min=lp.o2_transfer_l_min,
-            co2_removal_l_min=lp.co2_removal_l_min,
+            o2_transfer_l_min=o2_transfer_l_min,
+            co2_removal_l_min=co2_removal_l_min,
             pre_po2=pre_po2,
             pre_so2=pre_so2,
             post_po2=float(po2_out),
@@ -754,6 +756,8 @@ class ExtracorporealSystem:
             pre_pco2_37=pre_pco2_37,
             pre_ph_37=pre_ph_37,
         )
+        self.state.o2_transfer_ml_min = o2_transfer_l_min * 1000.0
+        self.state.co2_removal_ml_min = co2_removal_l_min * 1000.0
         self.state.pre_oxy_po2 = pre_po2
         self.state.pre_oxy_so2 = pre_so2
         self.state.post_oxy_po2 = float(po2_out)

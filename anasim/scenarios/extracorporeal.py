@@ -718,7 +718,7 @@ _PROTAMINE_TARGET_MG_KG = 2.1
 
 
 def _prepare_protamine_reversal(engine) -> None:
-    """Recently separated from a 60-min CPB run with ~200 U/kg residual circulating heparin on ~50% air/O₂."""
+    """Recently separated from a 60-min CPB run with ~185 U/kg residual circulating heparin on ~50% air/O₂."""
     engine.config.arterial_line_enabled = True
     engine.set_fgf(1.0, 1.0, 0.0)
     engine.set_vent_power(True)
@@ -729,7 +729,7 @@ def _prepare_protamine_reversal(engine) -> None:
     )
     engine.give_drug_bolus("heparin", 300.0 * engine.patient.weight)
     # 58 min of nonlinear heparin clearance + 2 min preroll loads the peripheral heparin
-    # compartment and leaves ~195-200 U/kg in plasma without stepping 7,000 idle lung substeps.
+    # compartment and leaves ~185 U/kg in plasma without stepping 7,000 idle lung substeps.
     heparin_pk = engine.pk["heparin"]
     for _ in range(232):
         heparin_pk.update_nonlinear_clearance()

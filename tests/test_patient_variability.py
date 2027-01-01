@@ -111,7 +111,7 @@ def test_sampled_opioid_c25_scales_engine_respiratory_rate_depression(engine_fac
 def test_sampled_bolus_inductions_vary_within_clinical_limits(engine_factory, advance_time):
     """Propofol 2 mg/kg after fentanyl in 12 sampled adults. A few slow responders
     need more propofol, MAP falls stay within routine clinical induction bounds
-    (VitalDB TIVA median -33%, IQR -40% to -25%), and the typical patient sits
+    (VitalDB TIVA median -32%, IQR -40% to -24%), and the typical patient sits
     mid-population."""
     typical_onset, typical_fall = _bolus_induction(None, engine_factory, advance_time)
     results = [_bolus_induction(seed, engine_factory, advance_time) for seed in range(1, 13)]

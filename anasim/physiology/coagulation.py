@@ -2037,9 +2037,16 @@ class CoagulationModel:
             pv_eff, bv_eff, prev_t_pv, prev_t_bv = self._prepare_effective_volumes(
                 plasma_volume_ml, blood_volume_ml,
             )
+            leak_target = (
+                max(0.0, float(capillary_leak_ml))
+                if math.isfinite(capillary_leak_ml)
+                else None
+            )
             pv_mix = self._pv_mix_ml
             bv_mix = self._bv_mix_ml
             assert pv_mix is not None and bv_mix is not None
+            leak_mix = self._last_capillary_leak_ml
+            prev_t_leak = self._last_target_leak_ml
             if circ >= 1.0:
                 next_pv = max(
                     500.0,
@@ -2048,6 +2055,20 @@ class CoagulationModel:
                 next_bv = max(
                     1000.0,
                     bv_eff if bv_mix == prev_t_bv else clamp(bv_mix + (bv_eff - prev_t_bv), min(bv_mix, bv_eff), max(bv_mix, bv_eff)),
+                )
+                next_leak = (
+                    max(
+                        0.0,
+                        leak_target
+                        if leak_mix == prev_t_leak
+                        else clamp(
+                            leak_mix + (leak_target - prev_t_leak),
+                            min(leak_mix, leak_target),
+                            max(leak_mix, leak_target),
+                        ),
+                    )
+                    if leak_target is not None
+                    else None
                 )
             else:
                 k_dt = (dt * circ / 15.0) if (math.isfinite(dt) and dt > 0.0) else 0.0
@@ -2063,9 +2084,27 @@ class CoagulationModel:
                     if abs(bv_eff - prev_t_bv) > 1e-6
                     else bv_mix
                 )
-            self._scale_mixing_volumes(next_pv, next_bv)
+                next_leak = (
+                    (
+                        max(
+                            0.0,
+                            clamp(
+                                leak_mix + (leak_target - prev_t_leak) * ramp_gain,
+                                min(leak_mix, leak_target),
+                                max(leak_mix, leak_target),
+                            ),
+                        )
+                        if abs(leak_target - prev_t_leak) > 1e-6
+                        else leak_mix
+                    )
+                    if leak_target is not None
+                    else None
+                )
+            self._scale_mixing_volumes(next_pv, next_bv, next_leak_ml=next_leak)
             self._last_target_pv_ml = pv_eff
             self._last_target_bv_ml = bv_eff
+            if leak_target is not None:
+                self._last_target_leak_ml = leak_target
         st = self.state
         self._refresh_act_and_hemostasis(
             st, temp_c, ph, hematocrit, baseline_hct, ionized_calcium_mmol_l,

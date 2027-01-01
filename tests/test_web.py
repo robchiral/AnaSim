@@ -2496,3 +2496,58 @@ def test_recording_actions_sidecar_read_error_preserves_files_for_retry(tmp_path
     delivered = cmd(s2, "record", active=False)
     assert delivered is not None and "csv" in delivered and "actions_jsonl" not in delivered
     assert "was missing" in (s2.snapshot()["notice"] or "")
+
+
+@pytest.mark.invariant
+def test_web_neuraxial_ceiling_bolus_only_rate_target_stop_maintenance_and_stop_events():
+    """Neuraxial lidocaine commands bypass the IV bolus c1 ceiling, bolus-only drug_rate rejects
+    rate=0, drug_target=0 on a manual infusion reports 'infusion stopped', maintenance_fluid clears
+    stale feedback, and stop_events resets crises."""
+    from anasim.core.drug_registry import DRUGS_BY_KEY
+
+    # 1. Neuraxial spinal/epidural lidocaine commands are not falsely blocked by IV drug_model_ceiling.
+    lido_max = DRUGS_BY_KEY["lidocaine"].max_c1
+    assert lido_max is not None
+    for action, args in (
+        ("neuraxial_spinal", {"drug": "lidocaine", "dose_mg": 75.0, "baricity": "hyperbaric"}),
+        ("neuraxial_epidural_bolus", {"drug": "lidocaine", "volume_ml": 15.0, "concentration_pct": 2.0}),
+        ("neuraxial_epidural_rate", {"ml_hr": 10.0, "drug": "lidocaine", "concentration_pct": 2.0}),
+    ):
+        sess = WebSession({**PATIENT, "mode": "awake"})
+        sess.engine.pk["lidocaine"].state.c1 = lido_max - 2.0
+        # An IV bolus of 100 mg exceeds max_c1 and is blocked, but neuraxial dosing must not be.
+        iv_res = cmd(sess, "drug_bolus", key="lidocaine", amount=100.0)
+        assert iv_res["feedback"]["level"] == "blocked"
+        assert iv_res["feedback"]["code"] == "drug_model_ceiling"
+        nx_res = cmd(sess, action, **args)
+        assert nx_res.get("medication") is not None
+        assert nx_res.get("feedback") is None or nx_res["feedback"]["code"] != "drug_model_ceiling"
+
+    # 2. _cmd_drug_rate rejects bolus-only drugs even at rate=0.
+    sess = WebSession({**PATIENT, "mode": "awake", "tci_enabled": True})
+    with pytest.raises(ValueError, match="has no infusion"):
+        cmd(sess, "drug_rate", key="atropine", rate=0.0)
+
+    # 3. _cmd_drug_target(..., target=0) on a manual infusion emits "infusion stopped", while TCI emits "TCI stopped".
+    cmd(sess, "drug_rate", key="propofol", rate=100.0)
+    stop_manual = cmd(sess, "drug_target", key="propofol", target=0.0)
+    assert "infusion stopped" in stop_manual["medication"]["text"].lower()
+    cmd(sess, "drug_target", key="propofol", target=3.0)
+    stop_tci = cmd(sess, "drug_target", key="propofol", target=0.0)
+    assert "tci stopped" in stop_tci["medication"]["text"].lower()
+
+    # 4. _cmd_maintenance_fluid returns clinical result dict clearing stale feedback.
+    sess._clinical_feedback = {"code": "stale_warn", "level": "warning", "message": "stale"}
+    maint_res = cmd(sess, "maintenance_fluid", ml_hr=0.0)
+    assert maint_res == {"feedback": None}
+    assert sess._clinical_feedback is None
+
+    # 5. Open-sim stop_events command clears active crises and produces a valid snapshot.
+    open_sess = WebSession({**PATIENT, "mode": "steady_state"})
+    open_sess.engine.start()
+    cmd(open_sess, "pneumothorax", active=True, severity=0.8)
+    open_sess.engine.step(0.5)
+    assert open_sess.engine.pneumothorax.active
+    cmd(open_sess, "stop_events")
+    assert not open_sess.engine.pneumothorax.active
+    assert parse(json.dumps(open_sess.snapshot()))["controls"] is not None

@@ -1194,6 +1194,7 @@ def test_emergence_ett_bucking_and_remifentanil_lidocaine_suppression(engine_fac
     assert base.resp_mech.resistance < r_before_extub - 5.0
 
 
+@pytest.mark.clinical
 @pytest.mark.invariant
 def test_opioid_free_propofol_maintenance_does_not_spuriously_buck(engine_factory, advance_time):
     """Surgical-depth opioid-free propofol maintenance (Sato 2005 protocol: 2.5 mg/kg +

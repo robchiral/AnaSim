@@ -24,7 +24,7 @@ from anasim.patient.pk_models import (
 def test_effect_site_tci_infuses_through_arrest(engine_factory, advance_time):
     """The pump does not detect arrest. Propofol pools in plasma and reaches the
     effect site once compressions restore flow."""
-    engine = engine_factory(config=SimulationConfig(tci_enabled=True), start=True)
+    engine = engine_factory(config=SimulationConfig(tci_enabled=True, rng_seed=1), start=True)
     engine.enable_tci("propofol", 3.0)
     advance_time(engine, 300.0, dt=1.0, monitors=False)
     engine.set_rhythm("VFIB")

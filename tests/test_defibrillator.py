@@ -107,7 +107,7 @@ def test_r_on_t_risk_follows_rendered_t_wave_including_irregular_rr(rhythm, shoc
 @pytest.mark.invariant
 @pytest.mark.parametrize("dt", [0.01, 0.1, 1.0])
 def test_sync_fires_on_next_r_at_waveform_resolution(engine_factory, advance_time, monkeypatch, dt):
-    engine = engine_factory(start=True)
+    engine = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     engine.set_rhythm("SVT")
     engine.charge_defibrillator()
     advance_time(engine, 5.0, dt=1.0, monitors=False)
@@ -136,7 +136,7 @@ def test_sync_fires_on_next_r_at_waveform_resolution(engine_factory, advance_tim
 
 
 def test_pending_sync_can_be_cancelled_and_does_not_fire_on_vf_or_compressions(engine_factory, advance_time):
-    engine = engine_factory(start=True)
+    engine = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     engine.charge_defibrillator()
     advance_time(engine, CHARGE_TIME_S - 0.5, dt=0.5, monitors=False)
     assert engine.defibrillate() == ShockResult.NOT_READY

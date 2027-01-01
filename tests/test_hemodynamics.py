@@ -105,10 +105,10 @@ def test_urine_output_tapers_with_pressure_and_preserves_fluid_balance(renal_fun
         model = HemodynamicModel(patient)
         model._prev_map = pressure
         before = model.blood_volume
-        model.step(1.0, 0, 0, 0, -2, 40, 95)
+        model.step(0.5, 0, 0, 0, -2, 40, 95)
         urine = model.total_urine_out_ml
         assert before - model.blood_volume == pytest.approx(urine)
-        rates.append(urine * 3600 / patient.weight)
+        rates.append(urine * 7200 / patient.weight)
     assert rates[0] == 0.0
     assert rates[0] < rates[1] < rates[2] < rates[3]
     assert 0.4 * renal_function < rates[2] < 0.5 * renal_function
@@ -123,7 +123,7 @@ def test_crystalloid_distribution_pressure_age_and_component_conservation():
     Blood loss removes mixed cells and Hb, while water exchange preserves them.
     """
     outcomes = {}
-    for age, pressure, dt in ((30, 50, 1.0), (30, 100, 1.0), (70, 100, 1.0), (30, 100, 0.2)):
+    for age, pressure, dt in ((30, 50, 0.5), (30, 100, 0.5), (70, 100, 0.5), (30, 100, 0.2)):
         model = HemodynamicModel(Patient(age=age), HemodynamicConfig(uop_ml_kg_hr=0.0, third_space_refill_tau_hr=0.0))
         baseline = model.blood_volume
         hemoglobin, cells = model.hb_mass, model.red_cell_volume_ml
@@ -138,16 +138,16 @@ def test_crystalloid_distribution_pressure_age_and_component_conservation():
         assert model.get_hematocrit() * model.blood_volume == pytest.approx(cells)
         outcomes[age, pressure, dt] = blood_gain, model.total_urine_out_ml
         # Redistribution persists after the infusion stops.
-        if dt == 1.0:
-            for _ in range(1800):
+        if dt == 0.5:
+            for _ in range(3600):
                 model._prev_map = pressure
-                model.step(1.0, 0, 0, 0, -2, 40, 95)
+                model.step(0.5, 0, 0, 0, -2, 40, 95)
             assert model.blood_volume - baseline < blood_gain
-    assert outcomes[30, 50, 1.0][1] < 0.1 * outcomes[30, 100, 1.0][1]
-    assert outcomes[30, 50, 1.0][0] > outcomes[30, 100, 1.0][0] + 100.0
-    assert outcomes[70, 100, 1.0][1] < 0.4 * outcomes[30, 100, 1.0][1]
+    assert outcomes[30, 50, 0.5][1] < 0.1 * outcomes[30, 100, 0.5][1]
+    assert outcomes[30, 50, 0.5][0] > outcomes[30, 100, 0.5][0] + 100.0
+    assert outcomes[70, 100, 0.5][1] < 0.4 * outcomes[30, 100, 0.5][1]
     # Infusion enters at the start of each step, giving a half-step timing error.
-    assert outcomes[30, 100, 0.2] == pytest.approx(outcomes[30, 100, 1.0], abs=0.3)
+    assert outcomes[30, 100, 0.2] == pytest.approx(outcomes[30, 100, 0.5], abs=0.3)
 
 
 @pytest.mark.invariant
@@ -1430,7 +1430,7 @@ def test_sync_unstim_rate_accounts_for_disturbance_hr():
 
 @pytest.mark.invariant
 def test_hemodynamic_substepping_preserves_ph37_ionized_calcium(engine_factory, advance_time):
-    """HemodynamicModel.step() forwards ph_37 during dt > 1.0 substepping."""
+    """HemodynamicModel.step() forwards ph_37 during dt > 0.5 substepping."""
     results = []
     for dt in (0.5, 2.0):
         engine = engine_factory(
@@ -1444,6 +1444,7 @@ def test_hemodynamic_substepping_preserves_ph37_ionized_calcium(engine_factory, 
     assert results[1][1] == pytest.approx(results[0][1], abs=1e-4)
 
 
+@pytest.mark.clinical
 @pytest.mark.invariant
 def test_su_2023_propofol_remifentanil_steady_map():
     """Su 2023 model response surface: stepped propofol 0 -> 1.5 -> 3.5 -> 6.0 mcg/mL monotonically
@@ -2768,3 +2769,125 @@ def test_pulmonary_vascular_obstructive_shock_and_evlw_invariants(engine_factory
     hm_evlw.lung_water_ml = 800.0
     hm_evlw.fluids.ecf_l += 0.8
     assert hm_evlw.systemic_interstitial_l == pytest.approx(hm_ctrl.systemic_interstitial_l, abs=1e-6)
+
+
+@pytest.mark.invariant
+def test_hemo_substepping_antagonist_parity_and_large_dt_cap():
+    """HemodynamicModel.step matches across dt=0.5, 0.51, and 1.0 s with active ce_atropine
+    antagonist substepping, and caps substep count cleanly for dt > 1800 s."""
+    traces = {}
+    for dt in (0.5, 0.51, 1.0):
+        hm = HemodynamicModel(Patient())
+        hm.initialize_steady_state(0.0, 0.0, 0.0)
+        elapsed = 0.0
+        while elapsed < 30.0 - 1e-9:
+            step_dt = min(dt, 30.0 - elapsed)
+            st = hm.step(
+                step_dt, 4.0, 2.0, 0.0, -1.4, 40.0, 95.0,
+                mac_sevo=1.2, ce_atropine=10.0,
+            )
+            elapsed += step_dt
+        traces[dt] = (st.map, st.hr, st.co, hm._vagal_block)
+    for dt in (0.51, 1.0):
+        assert traces[dt][0] == pytest.approx(traces[0.5][0], abs=0.05)
+        assert traces[dt][1] == pytest.approx(traces[0.5][1], abs=0.05)
+        assert traces[dt][2] == pytest.approx(traces[0.5][2], abs=0.005)
+        assert traces[dt][3] == pytest.approx(traces[0.5][3], abs=1e-4)
+
+    # dt > 1800 s hits the 3600-substep cap without hanging and matches 2 x 1800 s closely.
+    hm_big = HemodynamicModel(Patient())
+    hm_ref = HemodynamicModel(Patient())
+    hm_big.initialize_steady_state(0.0, 0.0, 0.0)
+    hm_ref.initialize_steady_state(0.0, 0.0, 0.0)
+    st_big = hm_big.step(3600.0, 3.0, 1.0, 0.0, -1.4, 40.0, 95.0)
+    hm_ref.step(1800.0, 3.0, 1.0, 0.0, -1.4, 40.0, 95.0)
+    st_ref = hm_ref.step(1800.0, 3.0, 1.0, 0.0, -1.4, 40.0, 95.0)
+    assert math.isfinite(st_big.map) and math.isfinite(st_big.co)
+    assert st_big.map == pytest.approx(st_ref.map, abs=0.5)
+    assert st_big.co == pytest.approx(st_ref.co, abs=0.05)
+
+
+@pytest.mark.invariant
+def test_initialize_steady_state_step_continuity_across_extreme_regimes():
+    """initialize_steady_state transitions smoothly into step(0.5) across severe acidosis + propofol,
+    HFrEF + high-dose NE, severe anemia + vasodilatory refill, and floor-clamped vasodilation + NE."""
+    # (a) Severe acidosis + propofol
+    hm_a = HemodynamicModel(Patient())
+    sa0 = hm_a.initialize_steady_state(3.5, 2.0, 0.0, pit=-1.4, ph=6.95)
+    sv_tone_a0 = hm_a.sv_tone
+    sa1 = hm_a.step(0.5, 3.5, 2.0, 0.0, -1.4, 40.0, 95.0, ph=6.95)
+    assert hm_a.sv_tone == pytest.approx(sv_tone_a0, abs=0.05)
+    assert sa1.svr == pytest.approx(sa0.svr, abs=0.02)
+    assert sa1.hr == pytest.approx(sa0.hr, abs=0.05)
+    assert sa1.map == pytest.approx(sa0.map, abs=0.6)
+
+    # (b) HFrEF + high-dose NE (150 ng/mL)
+    hm_b = HemodynamicModel(Patient(heart_failure="hfref"))
+    sb0 = hm_b.initialize_steady_state(3.5, 2.0, 150.0, pit=-1.4)
+    sv_tone_b0 = hm_b.sv_tone
+    sb1 = hm_b.step(0.5, 3.5, 2.0, 150.0, -1.4, 40.0, 95.0)
+    assert hm_b.sv_tone == pytest.approx(sv_tone_b0, abs=0.05)
+    assert sb1.svr == pytest.approx(sb0.svr, abs=0.02)
+    assert sb1.hr == pytest.approx(sb0.hr, abs=0.05)
+    assert sb1.map == pytest.approx(sb0.map, abs=1.2)
+
+    # (c) Severe anemia (Hb 7.0) + vasodilatory refill
+    hm_c = HemodynamicModel(Patient(baseline_hb=7.0, baseline_hct=0.21))
+    sc0 = hm_c.initialize_steady_state(3.5, 2.0, 0.0, pit=-1.4)
+    assert hm_c._vasodil_refill_ml > 100.0
+    sc1 = hm_c.step(0.5, 3.5, 2.0, 0.0, -1.4, 40.0, 95.0)
+    assert sc1.map == pytest.approx(sc0.map, abs=0.05)
+    assert sc1.co == pytest.approx(sc0.co, abs=0.01)
+    assert sc1.hr == pytest.approx(sc0.hr, abs=0.05)
+    assert sc1.svr == pytest.approx(sc0.svr, abs=0.02)
+
+    # (d) Floor-clamped vasodilation + active NE (vasc_pre_rescue_z path)
+    hm_d = HemodynamicModel(
+        Patient(age=75, weight=70, height=170, sex="male", chronic_acei_arb=True, baseline_hb=7.0, baseline_hct=0.21),
+    )
+    sd0 = hm_d.initialize_steady_state(10.0, 5.0, 40.0, pit=-1.4, paco2=95.0, mac_sevo=3.0, ph=6.85)
+    endog_d = (
+        hm_d.tpr_tone
+        * hm_d._drug_tpr
+        * hm_d._co2_tpr_factor
+        * hm_d._hct_viscosity_tpr
+        * hm_d._acidosis_vasodilation
+        * hm_d._alkalosis_vasodilation
+    )
+    assert endog_d < hm_d._tpr_floor
+    assert hm_d.delta_tpr_vasopressors > 0.0
+    sd1 = hm_d.step(0.5, 10.0, 5.0, 40.0, -1.4, 95.0, 95.0, mac_sevo=3.0, ph=6.85)
+    assert sd1.svr == pytest.approx(sd0.svr, abs=1e-4)
+    assert sd1.map == pytest.approx(sd0.map, abs=0.1)
+    assert sd1.hr == pytest.approx(sd0.hr, abs=0.05)
+    assert sd1.co == pytest.approx(sd0.co, abs=0.01)
+
+
+@pytest.mark.clinical
+@pytest.mark.invariant
+def test_v2701_prop_sevo_overlap_subadditivity_and_elderly_prop_cv_kinetics():
+    """Default prop_sevo_overlap_p = 1.65 yields sub-additive propofol-sevoflurane vasodilation,
+    and prop_cv_half_time_by_age slows elderly cardiovascular propofol equilibration."""
+    from anasim.physiology.hemo_drugs import compute_anesthetic_factors
+
+    cfg = HemodynamicConfig()
+    assert cfg.prop_sevo_overlap_p == pytest.approx(1.65)
+    tpr_prop, sv_prop, _ = compute_anesthetic_factors(cfg, 3.0, 0.0, 0.0, 0.0, 1.0, cfg.emax_prop_sv_typ)
+    tpr_sevo, sv_sevo, _ = compute_anesthetic_factors(cfg, 0.0, 0.0, 1.0, 0.0, 1.0, cfg.emax_prop_sv_typ)
+    tpr_both, sv_both, _ = compute_anesthetic_factors(cfg, 3.0, 0.0, 1.0, 0.0, 1.0, cfg.emax_prop_sv_typ)
+    cfg_linear = replace(cfg, prop_sevo_overlap_p=1.0)
+    tpr_lin, sv_lin, _ = compute_anesthetic_factors(cfg_linear, 3.0, 0.0, 1.0, 0.0, 1.0, cfg.emax_prop_sv_typ)
+    # Deeper than either agent alone, yet strictly less deep than linear (p=1.0) stacking.
+    assert tpr_lin < tpr_both < min(tpr_prop, tpr_sevo)
+    assert sv_lin < sv_both < min(sv_prop, sv_sevo)
+
+    # Elderly (78 yr) cardiovascular propofol half-time (~23.7 min) equilibrates slower than young (30 yr, ~13.2 min).
+    hm_young = HemodynamicModel(Patient(age=30, weight=70, height=170, sex="male"))
+    hm_elderly = HemodynamicModel(Patient(age=78, weight=70, height=170, sex="male"))
+    assert hm_elderly._ke0_prop_cv < 0.65 * hm_young._ke0_prop_cv
+    hm_young.initialize_steady_state(0.0, 0.0, 0.0)
+    hm_elderly.initialize_steady_state(0.0, 0.0, 0.0)
+    for _ in range(5):
+        hm_young.step(60.0, 3.0, 0.0, 0.0, -1.4, 40.0, 95.0)
+        hm_elderly.step(60.0, 3.0, 0.0, 0.0, -1.4, 40.0, 95.0)
+    assert 0.0 < hm_elderly.ce_prop_cv < hm_young.ce_prop_cv - 0.20

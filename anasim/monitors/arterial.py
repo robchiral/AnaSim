@@ -50,10 +50,12 @@ class ArterialWaveformConfig:
     compliance_female_age_max_add: float = 0.10
     compliance_age_min_factor: float = 0.5
     compliance_age_max_factor: float = 1.0
-    # Compliance rises as MAP falls around 93 mmHg (Langewouters 1984); exponent 0.5
-    # widens SBP-to-DBP fall (~2x; Ebert 1992; Jeleazcov 2015) without drifting pressor fits.
+    # Compliance rises as MAP falls around 93 mmHg (Langewouters 1984); exponent 0.5 below 93 mmHg
+    # widens SBP-to-DBP fall (~2x; Ebert 1992; Jeleazcov 2015), while steeper stiffening (0.75) above
+    # 93 mmHg captures nonlinear collagen engagement at high distending pressures without drifting hypotension.
     compliance_pressure_ref_mmhg: float = 93.0
     compliance_pressure_exponent: float = 0.5
+    compliance_high_pressure_exponent: float = 0.75
     # Compliance grows sub-proportionally to BSA above BMI 25 (net BMI^0.245 vs SV ~ BMI^0.425; Zebekakis 2005).
     compliance_bmi_ref_kg_m2: float = 25.0
     compliance_bmi_exponent: float = 0.18
@@ -90,6 +92,8 @@ class ArterialWaveformConfig:
             raise ValueError("compliance_pressure_ref_mmhg must be positive and finite")
         if finite_number("compliance_pressure_exponent", self.compliance_pressure_exponent) < 0.0:
             raise ValueError("compliance_pressure_exponent must be non-negative and finite")
+        if finite_number("compliance_high_pressure_exponent", self.compliance_high_pressure_exponent) < 0.0:
+            raise ValueError("compliance_high_pressure_exponent must be non-negative and finite")
         if finite_number("compliance_bmi_ref_kg_m2", self.compliance_bmi_ref_kg_m2) <= 0.0:
             raise ValueError("compliance_bmi_ref_kg_m2 must be greater than zero")
         bmi_exp = finite_number("compliance_bmi_exponent", self.compliance_bmi_exponent)
@@ -254,6 +258,7 @@ class ArterialWaveformRenderer:
         self._pressure = 0.0
         self._shape_mean_cache: tuple[float, float, float] | None = None
         self._ref_pp_cache: tuple[float, float, float, float, float, float, float, float, float, bool] | None = None
+        self._ref_pp_cache_prev: tuple[float, float, float, float, float, float, float, float, float, bool] | None = None
 
     def _diastolic_normalized_integral(self) -> float:
         cfg = self.config
@@ -308,7 +313,11 @@ class ArterialWaveformRenderer:
         cfg = self.config
         safe_p = clamp_finite(mean_pressure, 20.0, 1000.0, cfg.compliance_pressure_ref_mmhg)
         ratio = cfg.compliance_pressure_ref_mmhg / safe_p
-        exp = cfg.compliance_pressure_exponent
+        exp = (
+            cfg.compliance_high_pressure_exponent
+            if safe_p > cfg.compliance_pressure_ref_mmhg
+            else cfg.compliance_pressure_exponent
+        )
         return self.arterial_compliance * (math.sqrt(ratio) if exp == 0.5 else ratio**exp)
 
     def _shape_mean(self, rr_interval_s: float, hr: float) -> float:
@@ -345,7 +354,7 @@ class ArterialWaveformRenderer:
         pulse_pressure_factor: float,
         static_pressure: float,
     ) -> tuple[float, float, float, float, bool]:
-        """Return (pp, shape_mean, floor_p, mean_pressure, active) with 1-slot cache."""
+        """Return (pp, shape_mean, floor_p, mean_pressure, active) with 2-slot cache."""
         cached = self._ref_pp_cache
         if (
             cached is not None
@@ -356,6 +365,18 @@ class ArterialWaveformRenderer:
             and cached[4] == static_pressure
         ):
             return cached[5], cached[6], cached[7], cached[8], cached[9]
+        prev = self._ref_pp_cache_prev
+        if (
+            prev is not None
+            and prev[0] == map_value
+            and prev[1] == stroke_volume_ml
+            and prev[2] == hr
+            and prev[3] == pulse_pressure_factor
+            and prev[4] == static_pressure
+        ):
+            self._ref_pp_cache = prev
+            self._ref_pp_cache_prev = cached
+            return prev[5], prev[6], prev[7], prev[8], prev[9]
         floor_p = clamp_finite(static_pressure, 0.0, 1e4, 0.0)
         mean_pressure = clamp_finite(map_value, 0.0, 1e4, 0.0)
         sv_ml = clamp_finite(stroke_volume_ml, 0.0, 1e4, 0.0)
@@ -368,6 +389,7 @@ class ArterialWaveformRenderer:
                 mean_pressure, floor_p, sv_ml, hr_val, ppf,
             )
             active = True
+        self._ref_pp_cache_prev = cached
         self._ref_pp_cache = (
             map_value, stroke_volume_ml, hr, pulse_pressure_factor, static_pressure,
             pp, shape_mean, floor_p, mean_pressure, active,
@@ -949,15 +971,18 @@ class ArterialLineMonitor:
                     self._running_max = pressure
                 if not self._pulse_confirmed:
                     upstroke = pressure - self._running_min
-                    if upstroke > self._best_upstroke:
+                    best_up = self._best_upstroke
+                    if upstroke > best_up:
                         self._best_upstroke = upstroke
                         self._upstroke_sbp = pressure
                         self._best_downstroke = 0.0
-                    elif self._best_upstroke >= MIN_PULSE_PRESSURE_MMHG:
+                    elif best_up >= MIN_PULSE_PRESSURE_MMHG:
                         downstroke = self._upstroke_sbp - pressure
-                        if downstroke > self._best_downstroke:
-                            self._best_downstroke = downstroke
-                        if self._best_downstroke >= min(MIN_PULSE_PRESSURE_MMHG, 0.25 * self._best_upstroke):
+                        best_down = self._best_downstroke
+                        if downstroke > best_down:
+                            best_down = self._best_downstroke = downstroke
+                        thresh_down = 0.25 * best_up
+                        if best_down >= (MIN_PULSE_PRESSURE_MMHG if MIN_PULSE_PRESSURE_MMHG < thresh_down else thresh_down):
                             self._pulse_confirmed = True
                             self._since_last_pulse_s = 0.0
                             self._pulsatile_rr_s = rr_interval_s
@@ -969,33 +994,31 @@ class ArterialLineMonitor:
                     self._latest_dbp = self._running_min
                     self._latest_map = self._beat_integral / self._beat_duration
 
-        pulsatile_rr = self._pulsatile_rr_s
-        if organized and pulsatile_rr > 0.0:
-            t_cand = pulsatile_rr + _PULSE_ALLOWANCE_S
-            if t_cand < NO_PULSE_TIMEOUT_S:
-                timeout_s = NO_PULSE_TIMEOUT_S
-            elif t_cand > MAX_PULSE_TIMEOUT_S:
-                timeout_s = MAX_PULSE_TIMEOUT_S
+        if self._since_last_pulse_s + 1e-9 >= NO_PULSE_TIMEOUT_S:
+            pulsatile_rr = self._pulsatile_rr_s
+            if organized and pulsatile_rr > 0.0:
+                t_cand = pulsatile_rr + _PULSE_ALLOWANCE_S
+                if t_cand < NO_PULSE_TIMEOUT_S:
+                    timeout_s = NO_PULSE_TIMEOUT_S
+                elif t_cand > MAX_PULSE_TIMEOUT_S:
+                    timeout_s = MAX_PULSE_TIMEOUT_S
+                else:
+                    timeout_s = t_cand
             else:
-                timeout_s = t_cand
-        else:
-            timeout_s = NO_PULSE_TIMEOUT_S
-        if self._since_last_pulse_s + 1e-9 >= timeout_s:
-            self._recent_beats.clear()
-            self._beats_duration = 0.0
-            self._beats_sbp_weighted = 0.0
-            self._beats_dbp_weighted = 0.0
-            self._beats_map_integral = 0.0
-            self._clear_pending()
-            self._pulsatile_rr_s = 0.0
-            self._early_pulse_active = False
-            self._latest_sbp = math.nan
-            self._latest_dbp = math.nan
+                timeout_s = NO_PULSE_TIMEOUT_S
+            if self._since_last_pulse_s + 1e-9 >= timeout_s:
+                self._recent_beats.clear()
+                self._beats_duration = 0.0
+                self._beats_sbp_weighted = 0.0
+                self._beats_dbp_weighted = 0.0
+                self._beats_map_integral = 0.0
+                self._clear_pending()
+                self._pulsatile_rr_s = 0.0
+                self._early_pulse_active = False
+                self._latest_sbp = math.nan
+                self._latest_dbp = math.nan
 
-        if self._latest_sbp != self._latest_sbp:
-            self._nonpulsatile_map_dirty = True
-        else:
-            self._nonpulsatile_map_dirty = False
+        self._nonpulsatile_map_dirty = self._latest_sbp != self._latest_sbp
 
         self._previous_pressure = pressure
         return pressure

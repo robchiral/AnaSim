@@ -888,7 +888,7 @@ def test_ventilation_requirement_scales_with_body_size(engine_factory, advance_t
     # Under anesthetized IPPV parallel alveolar dead space (Nunn and Hill 1960; Fletcher and Jonson 1984),
     # fixed VCV 500 mL x 12 (6.0 L/min) holds a 70 kg adult near normocapnia (Sprung 2002)
     # while overventilating a 50 kg adult and underventilating a 100 kg adult.
-    assert small < 36.0 < 38.0 < typical < 44.0
+    assert small < 36.0 and 38.0 < typical < 44.0
     assert large > typical + 4.0
 
 
@@ -1741,8 +1741,8 @@ def test_sevoflurane_and_midazolam_potentiate_morphine_respiratory_depression(
         if give_morphine:
             eng.give_drug_bolus("morphine", 10.0)
         min_mv = eng.state.mv
-        for _ in range(300):
-            advance_time(eng, 2.0, dt=2.0, monitors=False)
+        for _ in range(120):
+            advance_time(eng, 5.0, dt=5.0, monitors=False)
             min_mv = min(min_mv, eng.state.mv)
         return float(min_mv)
 
@@ -1895,3 +1895,42 @@ def test_respiration_extreme_inputs_huge_dt_and_blood_gas_nonfinite_content(pati
             po2_and_sat_from_content(bad_content, 14.0, 27.0, 40.0)
     assert po2_and_sat_from_content(0.0, 14.0, 27.0, 40.0) == (0.0, 0.0)
     assert po2_and_sat_from_content(-0.01, 14.0, 27.0, 40.0) == (0.0, 0.0)
+
+
+@pytest.mark.clinical
+@pytest.mark.invariant
+def test_moderate_vq_o2_responsiveness_copd_bmi_blunting_cap_and_share_conservation():
+    """moderate_vq_awake (AWAKE_VQ_RATIO=0.30) responds better to FiO2 0.35-0.40 than LOW_VQ_RATIO=0.05,
+    obesity V/Q scaling is blunted by COPD and capped at BMI 50, and denom > 0.85 conserves 3-unit shares."""
+    # 1. At identical total V/Q share, moderate_vq_awake (V/Q=0.30) yields higher PaO2 at FiO2 0.35-0.40.
+    base_pt = Patient(age=40.0, weight=70.0, height=170.0, sex="male")
+    for fio2 in (0.35, 0.40):
+        rm_mod = RespiratoryModel(base_pt)
+        rm_low = RespiratoryModel(base_pt)
+        rm_mod.moderate_vq_awake, rm_mod.low_vq_awake = 0.12, 0.0
+        rm_low.moderate_vq_awake, rm_low.low_vq_awake = 0.0, 0.12
+        rm_mod.equilibrate_oxygen(fio2)
+        rm_low.equilibrate_oxygen(fio2)
+        assert rm_mod.state.p_arterial_o2 > rm_low.state.p_arterial_o2 + 12.0
+
+    # 2. COPD blunts obesity-driven awake V/Q mismatch and BMI scaling caps at 50 kg/m^2.
+    rm_ob = RespiratoryModel(Patient(age=40.0, weight=130.0, height=170.0, sex="male", copd_severity=0.0))
+    rm_ob_copd = RespiratoryModel(Patient(age=40.0, weight=130.0, height=170.0, sex="male", copd_severity=1.0))
+    assert rm_ob_copd.moderate_vq_awake < rm_ob.moderate_vq_awake - 0.015
+    assert rm_ob_copd.low_vq_awake < rm_ob.low_vq_awake - 0.003
+
+    rm_bmi50 = RespiratoryModel(Patient(age=40.0, weight=144.5, height=170.0, sex="male"))  # BMI 50.0
+    rm_bmi58 = RespiratoryModel(Patient(age=40.0, weight=167.62, height=170.0, sex="male"))  # BMI 58.0
+    assert rm_bmi58.moderate_vq_awake == pytest.approx(rm_bmi50.moderate_vq_awake, abs=1e-12)
+    assert rm_bmi58.low_vq_awake == pytest.approx(rm_bmi50.low_vq_awake, abs=1e-12)
+
+    # 3. When denom > 0.85, low_vq_fraction clamps at 0.85 and 3-unit shares still sum to _low_vq_share <= 1.0.
+    rm_cap = RespiratoryModel(base_pt)
+    rm_cap.moderate_vq_awake = 0.50
+    rm_cap.low_vq_copd = 0.40
+    rm_cap.low_vq_awake = 0.25
+    rm_cap.shunt_fraction = 0.05
+    rm_cap._set_low_vq(unconscious=1.0, airway_pressure=0.0, vq_mismatch=0.5)
+    assert rm_cap.low_vq_fraction == pytest.approx(0.85, abs=1e-12)
+    assert 0.0 < rm_cap._low_vq_share <= 1.0
+    assert sum(u.share for u in rm_cap._low_vq_units) == pytest.approx(rm_cap._low_vq_share, abs=1e-12)

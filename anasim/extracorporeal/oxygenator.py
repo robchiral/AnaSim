@@ -230,12 +230,20 @@ class MembraneOxygenator:
         if isinstance(area_m2, bool):
             raise ValueError("area_m2 must be a number, not bool")
         self.area_m2 = clamp_finite(float(area_m2), 0.2, 10.0, 1.8)
-        self._last_out_pco2 = 35.0
-        self._stage_warm: list[tuple[float, float, float, float, float]] = [
-            (35.0, 7.42, 400.0, 0.98, 0.0) for _ in range(self.STAGES)
-        ]
+        self._last_out_pco2: float = 35.0
+        self._stage_warm: list[tuple[float, float, float, float, float]] = []
         self._vv_warm_start: tuple[float, float] | None = None
         self._last_vv_pre: tuple[float, float, float] | None = None
+        self.reset_warm_start()
+
+    def reset_warm_start(self) -> None:
+        """Reset cross-step oxygenator solver warm-start caches."""
+        self._last_out_pco2 = 35.0
+        self._stage_warm = [
+            (35.0, 7.42, 400.0, 0.98, 0.0) for _ in range(self.STAGES)
+        ]
+        self._vv_warm_start = None
+        self._last_vv_pre = None
 
     @staticmethod
     def _stage_constants(

@@ -458,8 +458,8 @@ def test_joris_1993_and_tan_1992_pneumoperitoneum_hemodynamics_and_gas_exchange(
     """Joris 1993 (n=15, 14 mmHg CO2 pneumoperitoneum): MAP rises, CI falls ~15-25%, SVR and PVR
     climb, RAP and PCWP/LAP rise with intrathoracic pressure, and airway pressures increase;
     Fahy 1995: respiratory compliance falls ~25-35%; Tan 1992 / Mullett 1993: peritoneal CO2
-    absorption raises venous CO2 load ~30% without raising O2 consumption; VitalDB labs:
-    PaCO2-EtCO2 widens ~2 mmHg; over-insufflation (22 mmHg) compresses the IVC and lowers CO."""
+    absorption raises venous CO2 load ~30% without raising O2 consumption; Kazama 1996 /
+    Nguyen 2004: alveolar dead space widens PaCO2-EtCO2; over-insufflation (22 mmHg) compresses the IVC and lowers CO."""
     eng = engine_factory(
         config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=2.0, rng_seed=1),
         start=True,

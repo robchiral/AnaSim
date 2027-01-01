@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import sys
 import weakref
 from dataclasses import astuple, replace
@@ -23,6 +24,41 @@ DEFAULT_PATIENT: dict[str, Any] = dict(age=40, weight=70, height=170, sex="male"
 _STEADY_STATE_CACHE: dict[tuple[Any, ...], SimulationEngine | None] = {}
 _SCENARIO_PREPARE_CACHE: dict[tuple[Any, ...], tuple[SimulationEngine, tuple[tuple[str, bool, Any], ...]]] = {}
 _SEED0_ARR_STATE = np.random.default_rng([0, 2]).bit_generator.state
+_TEST_RNG_STATE: list[int] | None = None
+
+
+def _next_test_seed() -> int | None:
+    """Return the next deterministic per-test seed while a pytest test is active."""
+    if _TEST_RNG_STATE is None:
+        return None
+    base_seed, offset = _TEST_RNG_STATE
+    _TEST_RNG_STATE[1] = offset + 1
+    return (base_seed + offset) & 0x7FFFFFFF
+
+
+@pytest.fixture(autouse=True)
+def _deterministic_test_rng_scope(request):
+    """Give unseeded engines and WebSessions a reproducible per-test seed stream."""
+    global _TEST_RNG_STATE
+    digest = hashlib.blake2b(request.node.nodeid.encode("utf-8"), digest_size=4).digest()
+    prev = _TEST_RNG_STATE
+    _TEST_RNG_STATE = [int.from_bytes(digest, "little") & 0x7FFFFFFF, 0]
+    try:
+        yield
+    finally:
+        _TEST_RNG_STATE = prev
+
+
+def _build_uncached_engine(patient: Patient, config: SimulationConfig) -> SimulationEngine:
+    """Build an uncached engine using a deterministic test seed when rng_seed is None."""
+    if config.rng_seed is not None:
+        return SimulationEngine(patient, config)
+    seed = _next_test_seed()
+    if seed is None:
+        return SimulationEngine(patient, config)
+    engine = SimulationEngine(patient, replace(config, rng_seed=seed))
+    engine.config = copy.deepcopy(config)
+    return engine
 
 
 def _reseed_engine_rngs(clone: SimulationEngine, seed: int | None = None) -> None:
@@ -42,7 +78,7 @@ def _build_engine(patient: Patient, config: SimulationConfig) -> SimulationEngin
         or config.patient_variability
         or patient.baseline_temp < 29.5
     ):
-        return SimulationEngine(patient, config)
+        return _build_uncached_engine(patient, config)
     from anasim.core import monitors as monitor_core
 
     normalized = replace(
@@ -65,12 +101,12 @@ def _build_engine(patient: Patient, config: SimulationConfig) -> SimulationEngin
     if key in _STEADY_STATE_CACHE:
         template = _STEADY_STATE_CACHE[key]
         if template is None:
-            return SimulationEngine(patient, config)
+            return _build_uncached_engine(patient, config)
     else:
         template = SimulationEngine(copy.deepcopy(patient), copy.deepcopy(normalized))
         if template.arrhythmias.rng.bit_generator.state != _SEED0_ARR_STATE:
             _STEADY_STATE_CACHE[key] = None
-            return SimulationEngine(patient, config)
+            return _build_uncached_engine(patient, config)
         _STEADY_STATE_CACHE[key] = template
     clone = copy.deepcopy(template)
     clone.config = copy.deepcopy(config)
@@ -82,7 +118,8 @@ def _build_engine(patient: Patient, config: SimulationConfig) -> SimulationEngin
     )
     clone.state.fluid_warmer = bool(config.fluid_warmer_enabled)
     clone.set_continuous_fluid_rate(config.maintenance_fluid_ml_hr)
-    _reseed_engine_rngs(clone, config.rng_seed)
+    clone._maintenance_fluid_explicit = False
+    _reseed_engine_rngs(clone, config.rng_seed if config.rng_seed is not None else _next_test_seed())
     monitor_core.refresh_instant_alarms(clone)
     return clone
 
@@ -118,6 +155,8 @@ def _cache_web_steady_state_engines():
         template = _SCENARIO_PREPARE_CACHE.get(key)
         closure = getattr(self.setup_engine, "__closure__", None) or ()
         if template is None:
+            if engine.config.rng_seed is None:
+                _reseed_engine_rngs(engine, 0)
             orig_prepare(self, engine)
             closure_state = []
             for cell in closure:
@@ -129,11 +168,13 @@ def _cache_web_steady_state_engines():
                 else:
                     closure_state.append(("value", False, copy.deepcopy(val)))
             _SCENARIO_PREPARE_CACHE[key] = (copy.deepcopy(engine), tuple(closure_state))
+            if engine.config.rng_seed is None:
+                _reseed_engine_rngs(engine, _next_test_seed())
             return
         cached_engine, saved_closure = template
         clone = copy.deepcopy(cached_engine)
         if engine.config.rng_seed is None:
-            _reseed_engine_rngs(clone)
+            _reseed_engine_rngs(clone, _next_test_seed())
         engine.__dict__.clear()
         engine.__dict__.update(clone.__dict__)
         engine._rebind_owners()

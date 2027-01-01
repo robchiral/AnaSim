@@ -298,6 +298,26 @@ def test_cardiac_cycle_rate_transitions(
         assert lo < max_hr < hi
 
 
+@pytest.mark.invariant
+def test_cardiac_cycle_subthreshold_hr_stays_disorganized_and_recovers():
+    """HR in (0, 1e-3) stays disorganized without _restart() thrashing or phantom beats, then recovers cleanly."""
+    for pre_seed in (False, True):
+        cycle = CardiacCycle(np.random.default_rng(11))
+        if pre_seed:
+            cycle.seed(70.0, RhythmType.SINUS)
+        for _ in range(50):
+            sample = cycle.step(0.01, 5e-4, RhythmType.SINUS)
+            assert not sample.organized
+            assert not sample.beat_started
+            assert sample.measured_hr == 0.0
+            assert sample.display_hr == 0.0
+            assert cycle._last_beat_events == []
+        recovered = cycle.step(0.01, 60.0, RhythmType.SINUS)
+        assert recovered.organized
+        assert recovered.beat_started
+        assert recovered.measured_hr == pytest.approx(60.0)
+
+
 def test_spo2_cpr_invalidation_and_cold_vasoconstriction_dropout(engine_factory, advance_time):
     """CPR invalidates numeric SpO2, and 30 C hypothermia plus phenylephrine drops pleth."""
     cpr = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)

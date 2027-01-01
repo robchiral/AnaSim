@@ -217,29 +217,37 @@ class SpO2Monitor:
         self._pending_pulse_t = (self._clock + (delay_s - el)) if self._beat_pending else None
         self._has_pulse = True
 
-    def _advance_transit_stages(self, step_dt: float, target: float, delay_scale: float, n_sub: int = 1) -> float:
-        """Advance the 4-stage circulatory transit lag pipeline in place and return stage 3."""
-        transit = self._transit
-        assert transit is not None
+    def transit_coeffs(self, dt: float, delay_scale: float) -> tuple[float, float, float, float, float]:
+        """Precompute (eff_delay, c0, c1, c2, c3) for a step-invariant dt and delay_scale."""
         ds = delay_scale if delay_scale > 0.5 else 0.5
-        eff_delay = clamp(self.transport_delay_s * ds, 0.0, 120.0)
+        raw_delay = self.transport_delay_s * ds
+        eff_delay = 0.0 if raw_delay <= 0.0 else (120.0 if raw_delay >= 120.0 else raw_delay)
         if eff_delay <= 0.0:
-            transit[0] = transit[1] = transit[2] = transit[3] = target
-            return target
-        if transit[0] == target and transit[1] == target and transit[2] == target and transit[3] == target:
-            return target
+            return 0.0, 1.0, 0.0, 0.0, 0.0
         stage_tau = eff_delay * 0.25
-        if step_dt != self._transit_dt or stage_tau != self._transit_tau:
-            self._transit_dt = step_dt
+        if dt != self._transit_dt or stage_tau != self._transit_tau:
+            self._transit_dt = dt
             self._transit_tau = stage_tau
-            z = step_dt / stage_tau
+            z = dt / stage_tau
             decay = math.exp(-z)
             c1 = decay * z
             c2 = 0.5 * c1 * z
             c3 = c2 * z / 3.0
             self._transit_coeffs = (decay, c1, c2, c3)
         c0, c1, c2, c3 = self._transit_coeffs
+        return eff_delay, c0, c1, c2, c3
+
+    def _advance_transit_stages(self, step_dt: float, target: float, delay_scale: float, n_sub: int = 1) -> float:
+        """Advance the 4-stage circulatory transit lag pipeline in place and return stage 3."""
+        transit = self._transit
+        assert transit is not None
+        eff_delay, c0, c1, c2, c3 = self.transit_coeffs(step_dt, delay_scale)
+        if eff_delay <= 0.0:
+            transit[0] = transit[1] = transit[2] = transit[3] = target
+            return target
         t0, t1, t2, t3 = transit
+        if t0 == target and t1 == target and t2 == target and t3 == target:
+            return target
         for _ in range(n_sub):
             u0 = t0 - target
             u1 = t1 - target
@@ -249,14 +257,19 @@ class SpO2Monitor:
             t1 = target + c0 * u1 + c1 * u0
             t2 = target + c0 * u2 + c1 * u1 + c2 * u0
             t3 = target + c0 * u3 + c1 * u2 + c2 * u1 + c3 * u0
-        if (
-            abs(t0 - target) <= 1e-10
-            and abs(t1 - target) <= 1e-10
-            and abs(t2 - target) <= 1e-10
-            and abs(t3 - target) <= 1e-10
-        ):
-            t0 = t1 = t2 = t3 = target
-        transit[0], transit[1], transit[2], transit[3] = t0, t1, t2, t3
+        d0 = t0 - target
+        if -1e-10 <= d0 <= 1e-10:
+            d1 = t1 - target
+            if -1e-10 <= d1 <= 1e-10:
+                d2 = t2 - target
+                if -1e-10 <= d2 <= 1e-10:
+                    d3 = t3 - target
+                    if -1e-10 <= d3 <= 1e-10:
+                        t0 = t1 = t2 = t3 = target
+        transit[0] = t0
+        transit[1] = t1
+        transit[2] = t2
+        transit[3] = t3
         return t3
 
     def _handle_signal_loss(self, organized: bool, cpr_artifact: bool, *, clear_pending: bool = False) -> None:
@@ -316,9 +329,53 @@ class SpO2Monitor:
         n_sub = max(1, math.ceil(dt / 0.25))
         sub_dt = dt / n_sub
         if not usable:
-            if organized and perf > 0.0 and not cpr_artifact:
-                self._advance_transit_stages(sub_dt, target, delay_scale, n_sub=n_sub)
-            self._handle_signal_loss(organized, cpr_artifact, clear_pending=True)
+            if organized and not cpr_artifact:
+                if perf > 0.0:
+                    self._advance_transit_stages(sub_dt, target, delay_scale, n_sub=n_sub)
+                if self._beat_pending:
+                    prev_rr = self._beat_rr_s if (self._beat_rr_s is not None and self._beat_rr_s > 0.0) else rr_interval_s
+                    if self._pending_pulse_t is not None:
+                        t_pend = self._pending_pulse_t
+                    elif prev_rr > 0.0 and math.isfinite(prev_rr):
+                        prev_delay = min(self.peripheral_delay_s, 0.5 * prev_rr)
+                        el_start = (float(elapsed_s) - dt) % prev_rr if math.isfinite(elapsed_s) else 0.0
+                        t_pend = t_start + max(0.0, prev_delay - el_start)
+                    else:
+                        t_pend = t_start
+                    if t_pend <= self._clock + 1e-12:
+                        self._beat_pending = False
+                        self._pending_pulse_t = None
+                        self._has_pulse = True
+                for b_off, b_rr, b_stroke in beat_events:
+                    b_delay = (
+                        min(self.peripheral_delay_s, 0.5 * b_rr)
+                        if (b_rr > 0.0 and math.isfinite(b_rr))
+                        else self.peripheral_delay_s
+                    )
+                    t_pulse = t_start + b_off + b_delay
+                    b_amp = max(0.0, float(b_stroke)) if math.isfinite(b_stroke) else 0.0
+                    if t_pulse <= self._clock + 1e-12:
+                        self._beat_pending = False
+                        self._pending_pulse_t = None
+                        self._has_pulse = True
+                    else:
+                        self._beat_pending = True
+                        self._pending_pulse_t = t_pulse
+                    self._beat_amplitude = b_amp
+                    self._beat_perf = perf
+                    if b_rr > 0.0 and math.isfinite(b_rr):
+                        self._beat_rr_s = b_rr
+                if not beat_events and not self._beat_pending and rr_interval_s > 0.0 and math.isfinite(rr_interval_s):
+                    self._beat_amplitude = stroke_fraction
+                    self._beat_perf = perf
+                    self._beat_rr_s = rr_interval_s
+                    delay_now = min(self.peripheral_delay_s, 0.5 * rr_interval_s)
+                    el_now = float(elapsed_s) % rr_interval_s if math.isfinite(elapsed_s) else 0.0
+                    if el_now + 1e-9 >= delay_now:
+                        self._has_pulse = True
+                self._handle_signal_loss(organized, cpr_artifact, clear_pending=False)
+            else:
+                self._handle_signal_loss(organized, cpr_artifact, clear_pending=True)
             return self.display_saturation
 
         if self._beat_pending:
@@ -415,6 +472,7 @@ class SpO2Monitor:
         target: float,
         perf: float,
         delay_scale: float,
+        transit_coeffs: tuple[float, float, float, float, float] | None = None,
         *,
         cpr_artifact: bool = False,
     ) -> tuple[float, float]:
@@ -483,7 +541,34 @@ class SpO2Monitor:
         t0, t1, t2, t3 = transit
         if organized and perf > 0.0 and not cpr_artifact:
             if t0 != target or t1 != target or t2 != target or t3 != target:
-                t3 = self._advance_transit_stages(dt, target, delay_scale)
+                if transit_coeffs is not None:
+                    eff_delay, c0, c1, c2, c3 = transit_coeffs
+                else:
+                    eff_delay, c0, c1, c2, c3 = self.transit_coeffs(dt, delay_scale)
+                if eff_delay <= 0.0:
+                    t0 = t1 = t2 = t3 = target
+                else:
+                    u0 = t0 - target
+                    u1 = t1 - target
+                    u2 = t2 - target
+                    u3 = t3 - target
+                    t0 = target + c0 * u0
+                    t1 = target + c0 * u1 + c1 * u0
+                    t2 = target + c0 * u2 + c1 * u1 + c2 * u0
+                    t3 = target + c0 * u3 + c1 * u2 + c2 * u1 + c3 * u0
+                    d0 = t0 - target
+                    if -1e-10 <= d0 <= 1e-10:
+                        d1 = t1 - target
+                        if -1e-10 <= d1 <= 1e-10:
+                            d2 = t2 - target
+                            if -1e-10 <= d2 <= 1e-10:
+                                d3 = t3 - target
+                                if -1e-10 <= d3 <= 1e-10:
+                                    t0 = t1 = t2 = t3 = target
+                transit[0] = t0
+                transit[1] = t1
+                transit[2] = t2
+                transit[3] = t3
 
         if not (organized and perf >= 0.08 and not cpr_artifact):
             self._handle_signal_loss(organized, cpr_artifact)
@@ -502,20 +587,30 @@ class SpO2Monitor:
 
         finger_sat = t3
         reacq = self._reacquire_s
-        if reacq > 0.0:
-            tau = _REACQUIRE_TAU_S
-            rem = reacq - dt
-            self._reacquire_s = rem if rem > 0.0 else 0.0
-        else:
-            tau = self.response_tau_s * (1.0 + 2.0 * (1.0 - perf))
         disp = self.display_saturation
-        if finger_sat != disp:
-            if dt != self._resp_dt or tau != self._resp_tau:
-                self._resp_dt = dt
+        if reacq > 0.0:
+            re_dt = dt if dt <= reacq else reacq
+            rem_reacq = reacq - re_dt
+            self._reacquire_s = rem_reacq if rem_reacq > 0.0 else 0.0
+            if finger_sat != disp:
+                if re_dt != self._resp_dt or _REACQUIRE_TAU_S != self._resp_tau:
+                    self._resp_dt = re_dt
+                    self._resp_tau = _REACQUIRE_TAU_S
+                    self._resp_alpha = -math.expm1(-re_dt / _REACQUIRE_TAU_S)
+                disp += self._resp_alpha * (finger_sat - disp)
+            rem_dt = dt - re_dt
+        else:
+            rem_dt = dt
+        if rem_dt > 0.0 and finger_sat != disp:
+            tau = self.response_tau_s * (1.0 + 2.0 * (1.0 - perf))
+            if rem_dt != self._resp_dt or tau != self._resp_tau:
+                self._resp_dt = rem_dt
                 self._resp_tau = tau
-                self._resp_alpha = -math.expm1(-dt / tau)
+                self._resp_alpha = -math.expm1(-rem_dt / tau)
             disp += self._resp_alpha * (finger_sat - disp)
-            if abs(disp - finger_sat) <= 1e-10:
+        if disp != self.display_saturation:
+            d_disp = disp - finger_sat
+            if -1e-10 <= d_disp <= 1e-10:
                 disp = finger_sat
             self.display_saturation = disp
         return pleth_voltage, disp

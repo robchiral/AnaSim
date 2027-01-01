@@ -729,8 +729,17 @@ def test_hfref_caps_anaphylaxis_unloading_co_rise(engine_factory, advance_time):
     base_co = anaph.state.co
     for eng in (anaph, normal):
         eng.start_anaphylaxis()
-        advance_time(eng, 180.0, dt=5.0, monitors=False)
-    assert base_co < anaph.state.co < 1.45 * base_co
+        advance_time(eng, 120.0, dt=5.0, monitors=False)
+    # Early distributive vasodilation unloads HFrEF below the normal-heart CO rise.
+    co_120 = anaph.state.co
+    map_120 = anaph.state.map
+    assert base_co < co_120 < 1.45 * base_co
+    assert co_120 < normal.state.co
+    # Continuing unresuscitated anaphylaxis progresses to distributive/preload-limited shock.
+    for eng in (anaph, normal):
+        advance_time(eng, 60.0, dt=5.0, monitors=False)
+    assert anaph.state.co < co_120
+    assert anaph.state.map < map_120
     assert anaph.state.co < normal.state.co
 
 

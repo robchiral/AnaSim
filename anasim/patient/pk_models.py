@@ -806,11 +806,6 @@ def _eleveld_ffm(age: float, weight: float, height: float, male: bool) -> float:
     return maturation * janmahasatian_ffm(weight, height, male)
 
 
-def _lean_weight_kg(patient: Patient) -> float:
-    """Lean-scaled equivalent body weight (kg) from Janmahasatian FFM (obesity LBW principle: Ingrande and Lemmens 2010)."""
-    return patient.lean_weight_kg()
-
-
 def _pregnancy_v1(patient: Patient, v1: float) -> float:
     """Expand central volume V1 for gestational blood-volume and ECF expansion (Dallmann 2017)."""
     bv = patient.pregnancy.blood_volume
@@ -1038,14 +1033,14 @@ class MorphinePK(MammillaryPK):
         self._hepatic_function = patient.hepatic_function
         self._renal_capacity = patient.renal_clearance_factor
         self._baseline_temp = patient.baseline_temp
-        self._temp_c = patient.baseline_temp
-        self._last_hemo_args = None
         self._m6g_actual = 0.0
         self._m6g_normal = 0.0
         self._m6g_ce_actual = 0.0
         self._m6g_ce_normal = 0.0
         self._histamine_adapted = 0.0
         self._histamine_level = 0.0
+        if self._baseline_temp != 37.0:
+            self._apply_hemodynamics(1.0, 1.0, temp_c=self._baseline_temp, rescale_c1=False)
 
     @property
     def m6g_excess_ce(self) -> float:
@@ -1083,14 +1078,14 @@ class MorphinePK(MammillaryPK):
 
     def reset(self) -> None:
         super().reset()
-        self._temp_c = self._baseline_temp
-        self._last_hemo_args = None
         self._m6g_actual = 0.0
         self._m6g_normal = 0.0
         self._m6g_ce_actual = 0.0
         self._m6g_ce_normal = 0.0
         self._histamine_adapted = 0.0
         self._histamine_level = 0.0
+        if self._baseline_temp != 37.0:
+            self._apply_hemodynamics(1.0, 1.0, temp_c=self._baseline_temp, rescale_c1=False)
 
     def _apply_hemodynamics(
         self, v_ratio: float, co_ratio: float, renal_perfusion: float = 1.0,
@@ -1244,7 +1239,7 @@ class AtropinePK(MammillaryPK):
     """
 
     def __init__(self, patient: Patient):
-        lean_size = _lean_weight_kg(patient) / 72.3
+        lean_size = patient.lean_weight_kg() / 72.3
         params = _from_rate_constants(19.1 * lean_size, 1.175 / 19.1, 0.56, 0.0557, 0.0, 0.0)
         params["v1"] = _pregnancy_v1(patient, params["v1"])
         clearance_scale, renal_fraction = renal_capacity_scaling(patient, 0.568)
@@ -1270,7 +1265,7 @@ class EphedrinePK(MammillaryPK):
     """
 
     def __init__(self, patient: Patient):
-        lean_w = _lean_weight_kg(patient)
+        lean_w = patient.lean_weight_kg()
         lean_size = lean_w / 70.0
         clearance_scale, renal_fraction = renal_capacity_scaling(patient, 0.70)
         super().__init__(
@@ -1517,7 +1512,7 @@ class MidazolamPK(MammillaryPK):
     """
 
     def __init__(self, patient: Patient):
-        lean_size = _lean_weight_kg(patient) / 78.0
+        lean_size = patient.lean_weight_kg() / 78.0
         tbw_size = patient.weight / 78.0
         years = clamp((patient.age - 26.0) / 45.0, 0.0, 1.0)
         v1_lean = 7.9 * lean_size
@@ -1826,7 +1821,7 @@ class EtomidatePK(MammillaryPK):
 
     def __init__(self, patient: Patient):
         w, age = patient.weight, patient.age
-        lean_w = _lean_weight_kg(patient)
+        lean_w = patient.lean_weight_kg()
         lean_flow = (lean_w / 70.0) ** 0.75
         cl_ml_kg_min = max(8.0, 20.3 - 0.2 * (age - 56.7))
         super().__init__(
@@ -1856,7 +1851,7 @@ class KetaminePK(MammillaryPK):
     """
 
     def __init__(self, patient: Patient):
-        lean_size = _lean_weight_kg(patient) / 70.0
+        lean_size = patient.lean_weight_kg() / 70.0
         tbw_size = patient.weight / 70.0
         cl1 = 84.0 / 60.0 * lean_size**0.75 * organ_clearance_scaler(patient, hepatic_fraction=0.9)
         super().__init__(
@@ -1890,7 +1885,7 @@ class DexmedetomidinePK(MammillaryPK):
     """
 
     def __init__(self, patient: Patient):
-        lean_w = _lean_weight_kg(patient)
+        lean_w = patient.lean_weight_kg()
         vol_w = lean_w + 0.293 * max(0.0, patient.weight - lean_w)
         lean_size = lean_w / 70.0
         vol_size = vol_w / 70.0
@@ -1951,7 +1946,7 @@ class AmiodaronePK(MammillaryPK):
 
     def __init__(self, patient: Patient):
         w = patient.weight
-        lean_w = _lean_weight_kg(patient)
+        lean_w = patient.lean_weight_kg()
         lean_flow = (lean_w / 70.0) ** 0.75
         super().__init__(
             v1=_pregnancy_v1(patient, 0.30 * lean_w), v2=10.0 * w,
@@ -2182,7 +2177,7 @@ class NaloxonePK(MammillaryPK):
     """
 
     def __init__(self, patient: Patient):
-        lean_size = _lean_weight_kg(patient) / 70.0
+        lean_size = patient.lean_weight_kg() / 70.0
         super().__init__(
             v1=_pregnancy_v1(patient, 12.1 * lean_size),
             v2=102.0 * lean_size,
@@ -2204,7 +2199,7 @@ class FlumazenilPK(MammillaryPK):
     """
 
     def __init__(self, patient: Patient):
-        lean_size = _lean_weight_kg(patient) / 70.0
+        lean_size = patient.lean_weight_kg() / 70.0
         super().__init__(
             v1=_pregnancy_v1(patient, 22.0 * lean_size),
             v2=52.0 * lean_size,
@@ -2226,7 +2221,7 @@ class MethyleneBluePK(MammillaryPK):
     """
 
     def __init__(self, patient: Patient):
-        lean_size = _lean_weight_kg(patient) / 70.0
+        lean_size = patient.lean_weight_kg() / 70.0
         clearance_scale, renal_fraction = renal_capacity_scaling(
             patient, 0.35, hepatic_fraction=0.65,
         )
@@ -2253,7 +2248,7 @@ class TranexamicAcidPK(MammillaryPK):
     """
 
     def __init__(self, patient: Patient):
-        lean_size = _lean_weight_kg(patient) / 70.0
+        lean_size = patient.lean_weight_kg() / 70.0
         v1_base = 9.0 * lean_size
         v1 = _pregnancy_v1(patient, v1_base)
         v2 = v1_base * (0.018 / 0.021)
@@ -2343,7 +2338,7 @@ class NorepinephrinePK(MammillaryPK):
     PROPOFOL_CL_THETA = -3.57
 
     def __init__(self, patient: Patient):
-        lean_size = _lean_weight_kg(patient) / 70.0
+        lean_size = patient.lean_weight_kg() / 70.0
         age = patient.age
         self.endogenous_ug_min = 0.4977 * lean_size**0.75
         super().__init__(
@@ -2420,7 +2415,7 @@ class EpinephrinePK(MammillaryPK):
     AGE_CL_SLOPE = -0.0053  # Esler 1995: 2.24 vs 2.80 L/min from 20-30 to 60-75 yr.
 
     def __init__(self, patient: Patient):
-        lean_w = _lean_weight_kg(patient)
+        lean_w = patient.lean_weight_kg()
         # Esler: 2.80 L/min (~40 mL/kg/min at 70 kg); Ensinger 1992a Table 2: 51 mL/kg/min.
         # Keep linear per-kg scaling up to 70 kg (matching Takahashi 2002a) and
         # allometric lean scaling above 70 kg to prevent supraphysiologic obesity CL.
@@ -2447,7 +2442,7 @@ class PhenylephrinePK(MammillaryPK):
     """
 
     def __init__(self, patient: Patient):
-        lean_size = _lean_weight_kg(patient) / 70.0
+        lean_size = patient.lean_weight_kg() / 70.0
         lean_flow = lean_size**0.75
         super().__init__(
             v1=_pregnancy_v1(patient, 4.8 * lean_size),
@@ -2464,7 +2459,7 @@ class VasopressinPK(MammillaryPK):
     """DailyMed 2025 vasopressin label: Vd 0.14 L/kg, CL 9-25 mL/min/kg (midpoint 17)."""
 
     def __init__(self, patient: Patient):
-        lean_w = _lean_weight_kg(patient)
+        lean_w = patient.lean_weight_kg()
         lean_flow = (lean_w / 70.0) ** 0.75
         super().__init__(
             v1=_pregnancy_v1(patient, 0.14 * lean_w), cl1=0.017 * 70.0 * lean_flow, ke0=0.25, cl1_co_exponent=0.5,
@@ -2476,7 +2471,7 @@ class DobutaminePK(MammillaryPK):
 
     def __init__(self, patient: Patient):
         super().__init__(
-            v1=_pregnancy_v1(patient, 0.20 * _lean_weight_kg(patient)),
+            v1=_pregnancy_v1(patient, 0.20 * patient.lean_weight_kg()),
             cl1=2.35 * patient.bsa,
             ke0=0.7,
             cl1_co_exponent=0.3,
@@ -2490,7 +2485,7 @@ class MilrinonePK(MammillaryPK):
     """
 
     def __init__(self, patient: Patient):
-        lean_w = _lean_weight_kg(patient)
+        lean_w = patient.lean_weight_kg()
         lean_flow = (lean_w / 70.0) ** 0.75
         clearance_scale, renal_fraction = renal_capacity_scaling(patient, 0.9)
         super().__init__(
@@ -2516,7 +2511,7 @@ class NitroglycerinPK(MammillaryPK):
     """
 
     def __init__(self, patient: Patient):
-        lean_w = _lean_weight_kg(patient)
+        lean_w = patient.lean_weight_kg()
         lean_size = lean_w / 70.0
         lean_flow = lean_size ** 0.75
         super().__init__(
@@ -2547,7 +2542,7 @@ class NicardipinePK(MammillaryPK):
 
     def __init__(self, patient: Patient):
         w = patient.weight
-        lean_w = _lean_weight_kg(patient)
+        lean_w = patient.lean_weight_kg()
         lean_size = lean_w / 70.0
         lean_flow = lean_size ** 0.75
         clearance_scale, renal_fraction = renal_capacity_scaling(
@@ -2583,7 +2578,7 @@ class ClevidipinePK(MammillaryPK):
     """
 
     def __init__(self, patient: Patient):
-        lean_size = _lean_weight_kg(patient) / 70.0
+        lean_size = patient.lean_weight_kg() / 70.0
         lean_flow = lean_size ** 0.75
         # Ericsson 1999a Table 1: whole-blood esterase hydrolysis follows
         # k(T) = k37 * exp(0.102 * (T - 37)) (Q10 ~2.77) down to 18 °C.
@@ -2619,16 +2614,14 @@ class FurosemidePK(MammillaryPK):
     """
 
     def __init__(self, patient: Patient):
-        lean_w = _lean_weight_kg(patient)
+        lean_w = patient.lean_weight_kg()
         lean_size = lean_w / 70.0
         lean_flow = lean_size ** 0.75
         # Active proximal tubular secretion scales linearly with creatinine clearance
-        # (normalized to 40-yr 70 kg lean adult reference 183 - 1.34*40 = 129.4 mL/min;
-        # scale imputed age-only CrCl allometrically with lean body size), while nonrenal
-        # clearance stays flat with age (Andreasen 1983; Van Wart 2014).
+        # (normalized to the 40-yr 70 kg lean adult Kleijn reference 129.4 mL/min;
+        # Patient.creatinine_clearance() already incorporates allometric lean-weight
+        # scaling), while nonrenal clearance stays flat with age (Andreasen 1983; Van Wart 2014).
         crcl_scale = patient.creatinine_clearance() / 129.4
-        if patient.creatinine_clearance_ml_min is None:
-            crcl_scale *= lean_flow
         cl_renal = 0.1134 * crcl_scale
         cl_nonrenal = 0.0486 * lean_flow * patient.hepatic_function
         cl1_total = max(1e-6, cl_renal + cl_nonrenal)
@@ -2689,7 +2682,7 @@ class AdenosinePK(MammillaryPK):
     _K_RBC_BASE_PER_SEC = math.log(2.0) / 1.2
 
     def __init__(self, patient: Patient):
-        lean_size = _lean_weight_kg(patient) / 70.0
+        lean_size = patient.lean_weight_kg() / 70.0
         v1 = _pregnancy_v1(patient, 4.5 * lean_size)
         k10_per_min = self._K_RBC_BASE_PER_SEC * 60.0
         self._transit = [0.0] * self._TRANSIT_STAGES
@@ -2865,7 +2858,7 @@ class EsmololPK(MammillaryPK):
     """
 
     def __init__(self, patient: Patient):
-        lean_w = _lean_weight_kg(patient)
+        lean_w = patient.lean_weight_kg()
         vc = 0.413
         cl = 0.163
         alpha = math.log(2.0) / 1.34
@@ -2894,7 +2887,7 @@ class LabetalolPK(MammillaryPK):
 
     def __init__(self, patient: Patient):
         w = patient.weight
-        lean_w = _lean_weight_kg(patient)
+        lean_w = patient.lean_weight_kg()
         lean_flow = (lean_w / 70.0) ** 0.75
         cl_ml_min_kg = max(8.0, 19.4 - 0.157 * (patient.age - 32.0))
         cl1 = cl_ml_min_kg / 1000.0 * 70.0 * lean_flow * organ_clearance_scaler(patient, hepatic_fraction=0.9)
@@ -2914,7 +2907,7 @@ class GlycopyrrolatePK(MammillaryPK):
     """
 
     def __init__(self, patient: Patient):
-        lean_size = _lean_weight_kg(patient) / 61.3
+        lean_size = patient.lean_weight_kg() / 61.3
         clearance_scale, renal_fraction = renal_capacity_scaling(patient, 0.7)
         super().__init__(
             v1=_pregnancy_v1(patient, 10.38 * lean_size),
@@ -2942,7 +2935,7 @@ class NeostigminePK(MammillaryPK):
     """
 
     def __init__(self, patient: Patient):
-        lean_w = _lean_weight_kg(patient)
+        lean_w = patient.lean_weight_kg()
         lean_flow = (lean_w / 70.0) ** 0.75
         clearance_scale, renal_fraction = renal_capacity_scaling(patient, 0.53)
         super().__init__(
@@ -2976,7 +2969,7 @@ class HeparinPK(MammillaryPK):
     KM_SAT_U_L = 160.0  # 0.16 U/mL Michaelis-Menten constant for saturable clearance
 
     def __init__(self, patient: Patient):
-        lean_w = _lean_weight_kg(patient)
+        lean_w = patient.lean_weight_kg()
         lean_flow = (lean_w / 70.0) ** 0.75
         lin_scale, self._lin_renal_frac = renal_capacity_scaling(patient, 0.7)
         self._cl_linear_base = 0.006 * lean_flow * lin_scale
@@ -3051,7 +3044,7 @@ class ProtaminePK(MammillaryPK):
     """
 
     def __init__(self, patient: Patient):
-        lean_w = _lean_weight_kg(patient)
+        lean_w = patient.lean_weight_kg()
         lean_flow = (lean_w / 70.0) ** 0.75
         v1 = _pregnancy_v1(patient, 0.077 * lean_w)
         # 0.693 * 5.4 / 0.83 ~= 4.5 min elimination half-life at 70 kg.
@@ -3082,7 +3075,7 @@ class InsulinPK(MammillaryPK):
     """
 
     def __init__(self, patient: Patient):
-        lean_w = _lean_weight_kg(patient)
+        lean_w = patient.lean_weight_kg()
         v1_base = 0.045 * lean_w
         v2 = 0.017 * lean_w
         v3 = 0.095 * lean_w
@@ -3125,7 +3118,7 @@ class AlbuterolPK:
     _K_SYS_ELIM_PER_MIN = math.log(2.0) / 180.0
 
     def __init__(self, patient: Patient):
-        self._size_scale = 70.0 / max(30.0, _lean_weight_kg(patient))
+        self._size_scale = 70.0 / max(30.0, patient.lean_weight_kg())
         self.lung_depot: float = 0.0
         self._sys_depot: float = 0.0
         self.ce: float = 0.0

@@ -753,11 +753,10 @@ def _run_hidden_settle(
     for step_dt, collect_capno in step_plan:
         runtime_core.update_shivering(engine, step_dt)
         thermal = engine.thermal
-        thermal.depth_index, thermal.metabolic_factor = thermal.depth_and_metabolism(
+        thermal.update_depth(
             engine.patient.baseline_temp,
             projection_core.thermal_hypnotic_ce(engine),
             projection_core.thermal_mac(engine),
-            shiver_level=thermal.shiver_level,
             ce_dex=engine._pk_dexmedetomidine.state.ce_response,
             met_prop_ce=projection_core.metabolic_hypnotic_ce(engine),
         )
@@ -865,8 +864,9 @@ def _run_hidden_settle(
     engine.hemo.total_osmotic_plasma_shift_ml = 0.0
     engine.vent.breath_count = 0
     engine.state.time = saved_time
-    # Refresh hemodynamic caches, pulmonary pressures, cerebral baseline, BIS, and
-    # arterial monitors after clearing acute hidden-settle accumulators.
+    # Refresh hemodynamic caches, pulmonary pressures, and cerebral baseline
+    # after clearing acute hidden-settle accumulators; sync_state_from_models
+    # re-derives BIS, LOC, and arterial monitor baselines right after startup.
     for _ in range(2):
         engine.hemo.invalidate_state_cache()
         engine._sync_pulmonary_pressures(settle_pulmonary_transit=False)
@@ -886,44 +886,6 @@ def _run_hidden_settle(
         sao2=engine.state.sao2,
         temp_c=engine.state.temp_c,
         volatile_luxury=clamp01(engine.state.mac_sevo + 0.5 * engine.state.mac_n2o),
-    )
-    prop_bis, adj_bis, eto_bis, midaz_bis, remim_bis = projection_core.bis_hypnotic_inputs(engine)
-    drug_bis = engine.bis.compute_bis(
-        engine.bis._effective_hypnotic_ce(
-            prop_bis, adj_bis, eto_bis, midaz_bis, mac_sevo=engine.state.mac_sevo,
-            ce_dex=engine.state.dexmedetomidine_ce, ce_opioid=engine.state.opioid_ce,
-            ce_remimazolam=remim_bis,
-        ),
-        engine.state.mac_sevo,
-        engine.state.ketamine_ce,
-        engine.state.opioid_ce,
-        temp_c=engine.state.temp_c,
-    )
-    nx_scale = 1.0 - 0.55 * engine.neuraxial.unconsciousness
-    eff_cortical = engine.cerebral.cortical_function * nx_scale
-    engine.bis.initialize(
-        drug_bis,
-        cortical_function=eff_cortical,
-        ce_prop=prop_bis,
-        ce_adjunct=adj_bis,
-        ce_etomidate=eto_bis,
-        ce_midazolam=midaz_bis,
-        ce_remimazolam=remim_bis,
-        mac_sevo=engine.state.mac_sevo,
-        ce_ketamine=engine.state.ketamine_ce,
-        ce_opioid=engine.state.opioid_ce,
-        temp_c=engine.state.temp_c,
-        ce_dex=engine.state.dexmedetomidine_ce,
-    )
-    bis_stim = runtime_core.stimulus_effects(engine, 0.0).bis if engine.disturbance_active else 0.0
-    bis_val = float(clamp((drug_bis + bis_stim) * eff_cortical, 0.0, 100.0))
-    engine.state.bis = bis_val
-    engine.smooth_bis = bis_val
-    engine._bis_noise = 0.0
-    engine.state.display_bis = bis_val
-    engine.state.loc = float(projection_core.loss_of_response(engine))
-    projection_core.seed_arterial_monitors(
-        engine, hs_post, hr=engine.state.hr, map_mmhg=engine.state.map, sv_ml=engine.state.sv,
     )
 
 

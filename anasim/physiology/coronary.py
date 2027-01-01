@@ -188,37 +188,59 @@ class CoronaryModel:
         """
         if not math.isfinite(dt) or dt < 0.0:
             return
-        dt = min(dt, 86400.0)
-        if math.isfinite(hr + lap + hb + saturation + venous_pressure + cardioplegia_protection + temp_c):
-            hr = clamp(hr, 0.0, 400.0)
-            lap = clamp(lap, 0.0, 100.0)
-            hb = clamp(hb, 0.0, 30.0)
-            saturation = clamp(saturation, 0.0, 100.0)
-            venous_pressure = clamp(venous_pressure, 0.0, 100.0)
-            cardioplegia_protection = clamp01(cardioplegia_protection)
-            temp_c = clamp(temp_c, 15.0, 42.0)
-        else:
-            hr = clamp_finite(hr, 0.0, 400.0, 0.0)
-            lap = clamp_finite(lap, 0.0, 100.0, 8.0)
-            hb = clamp_finite(hb, 0.0, 30.0, 14.0)
-            saturation = clamp_finite(saturation, 0.0, 100.0, 98.0)
-            venous_pressure = clamp_finite(venous_pressure, 0.0, 100.0, 13.0)
-            cardioplegia_protection = clamp_finite(cardioplegia_protection, 0.0, 1.0, 0.0)
-            temp_c = clamp_finite(temp_c, 15.0, 42.0, 37.0)
-        hypoxia = clamp01(hypoxia)
-        sbp_val = self._nonneg_pressure(sbp, self._last_sbp)
-        dbp_val = self._nonneg_pressure(dbp, self._last_dbp)
+        if dt > 86400.0:
+            dt = 86400.0
+        if not (
+            0.0 <= hr <= 400.0
+            and 0.0 <= lap <= 100.0
+            and 0.0 <= hb <= 30.0
+            and 0.0 <= saturation <= 100.0
+            and 0.0 <= venous_pressure <= 100.0
+            and 0.0 <= cardioplegia_protection <= 1.0
+            and 15.0 <= temp_c <= 42.0
+        ):
+            if math.isfinite(hr + lap + hb + saturation + venous_pressure + cardioplegia_protection + temp_c):
+                hr = clamp(hr, 0.0, 400.0)
+                lap = clamp(lap, 0.0, 100.0)
+                hb = clamp(hb, 0.0, 30.0)
+                saturation = clamp(saturation, 0.0, 100.0)
+                venous_pressure = clamp(venous_pressure, 0.0, 100.0)
+                cardioplegia_protection = clamp01(cardioplegia_protection)
+                temp_c = clamp(temp_c, 15.0, 42.0)
+            else:
+                hr = clamp_finite(hr, 0.0, 400.0, 0.0)
+                lap = clamp_finite(lap, 0.0, 100.0, 8.0)
+                hb = clamp_finite(hb, 0.0, 30.0, 14.0)
+                saturation = clamp_finite(saturation, 0.0, 100.0, 98.0)
+                venous_pressure = clamp_finite(venous_pressure, 0.0, 100.0, 13.0)
+                cardioplegia_protection = clamp_finite(cardioplegia_protection, 0.0, 1.0, 0.0)
+                temp_c = clamp_finite(temp_c, 15.0, 42.0, 37.0)
+        if hypoxia != 0.0:
+            hypoxia = clamp01(hypoxia)
+        sbp_val = float(sbp) if 0.0 <= sbp <= 1e6 else self._nonneg_pressure(sbp, self._last_sbp)
+        dbp_val = float(dbp) if 0.0 <= dbp <= 1e6 else self._nonneg_pressure(dbp, self._last_dbp)
         self._last_sbp = sbp_val
         self._last_dbp = dbp_val
-        active_sbp = sbp_val if intrinsic_sbp is None else self._nonneg_pressure(intrinsic_sbp, sbp_val)
+        if intrinsic_sbp is None or intrinsic_sbp == sbp:
+            active_sbp = sbp_val
+        elif 0.0 <= intrinsic_sbp <= 1e6:
+            active_sbp = float(intrinsic_sbp)
+        else:
+            active_sbp = self._nonneg_pressure(intrinsic_sbp, sbp_val)
         # Chitwood 1979 (canine K+-arrested LV): MVO2 falls down to 15 °C (reported Q10 = 2.1).
         temp_q10 = clamp(TEMP_METABOLIC_COEFFICIENT ** (37.0 - temp_c), 0.17, 1.50) if temp_c != 37.0 else 1.0
-        ecpr_w = (
-            clamp_finite(float(cpr_weight), 0.0, 1.0, 0.0)
-            if (compressions and cpr_weight is not None and not math.isnan(cpr_weight))
-            else None
-        )
-        cpr_eff = (ecpr_w > 0.0) if ecpr_w is not None else compressions
+        if compressions:
+            ecpr_w = (
+                clamp_finite(float(cpr_weight), 0.0, 1.0, 0.0)
+                if (cpr_weight is not None and not math.isnan(cpr_weight))
+                else None
+            )
+            cpr_eff = (ecpr_w > 0.0) if ecpr_w is not None else True
+            cpr_w = ecpr_w if ecpr_w is not None else 1.0
+        else:
+            ecpr_w = None
+            cpr_eff = False
+            cpr_w = 0.0
         if cardioplegia_arrest:
             # Cold diastolic cardioplegic arrest lowers basal myocardial VO2 >85-90%
             # and extends safe cross-clamp tolerance well past 60-90 min (Nissinen 2009; Al-Sarraf 2011).
@@ -230,7 +252,7 @@ class CoronaryModel:
         else:
             # Basal and activation metabolism persist when mechanical work falls (isolated canine heart data in Harasawa 1992).
             lv_add = (
-                clamp_finite(float(lv_pressure_add_mmhg), 0.0, 220.0, 0.0)
+                (float(lv_pressure_add_mmhg) if lv_pressure_add_mmhg <= 220.0 else clamp_finite(float(lv_pressure_add_mmhg), 0.0, 220.0, 0.0))
                 if lv_pressure_add_mmhg > 0.0
                 else 0.0
             )
@@ -238,13 +260,18 @@ class CoronaryModel:
             activation_hr = hr / self._reference_hr
             if cpr_eff and activation_hr > 1.5:
                 activation_hr += clamp01((35.0 - active_sbp) / 15.0) * (1.5 - activation_hr)
-            fever_work_scale = 0.75 + 0.25 * max(1.0, temp_q10)
-            demand = max(work * fever_work_scale, (0.35 + 0.30 * activation_hr) * temp_q10)
-        if nonpulsatile_weight is not None:
-            np_w = clamp_finite(float(nonpulsatile_weight), 0.0, 1.0, 0.0)
-        else:
+            fever_work_scale = 0.75 + 0.25 * (temp_q10 if temp_q10 > 1.0 else 1.0)
+            basal_demand = (0.35 + 0.30 * activation_hr) * temp_q10
+            work_demand = work * fever_work_scale
+            demand = work_demand if work_demand > basal_demand else basal_demand
+        if nonpulsatile_weight is None:
             np_w = 1.0 if nonpulsatile_perfusion else 0.0
-        cpr_w = ecpr_w if ecpr_w is not None else (1.0 if compressions else 0.0)
+        elif nonpulsatile_weight == 0.0:
+            np_w = 0.0
+        elif 0.0 <= nonpulsatile_weight <= 1.0:
+            np_w = float(nonpulsatile_weight)
+        else:
+            np_w = clamp_finite(float(nonpulsatile_weight), 0.0, 1.0, 0.0)
         if aortic_cross_clamp:
             pressure = 0.0
             diastolic_fraction = 1.0
@@ -307,9 +334,9 @@ class CoronaryModel:
                 diastolic_fraction = native_df
                 pressure = native_p
         stenosis_weight = 1.0 - cpr_w
-        epi_dil = clamp01(epicardial_dilation) if math.isfinite(epicardial_dilation) else 0.0
-        micro_dil = clamp01(microvascular_dilation) if math.isfinite(microvascular_dilation) else 0.0
-        adeno_dil = clamp01(adenosine_hyperemia) if math.isfinite(adenosine_hyperemia) else 0.0
+        epi_dil = 0.0 if epicardial_dilation == 0.0 else (clamp01(epicardial_dilation) if math.isfinite(epicardial_dilation) else 0.0)
+        micro_dil = 0.0 if microvascular_dilation == 0.0 else (clamp01(microvascular_dilation) if math.isfinite(microvascular_dilation) else 0.0)
+        adeno_dil = 0.0 if adenosine_hyperemia == 0.0 else (clamp01(adenosine_hyperemia) if math.isfinite(adenosine_hyperemia) else 0.0)
         stenosis = clamp01((2.5 - self._reserve) / 1.5) if self._reserve < 2.5 else 0.0
         epi_cad = clamp01((2.5 - self._epicardial_reserve) / 1.5) if self._epicardial_reserve < 2.5 else 0.0
         dbp_knee = min(60.0, 0.85 * self._ref_dbp)
@@ -349,7 +376,12 @@ class CoronaryModel:
             # (Ogilby 1992; Takeishi 1994).
             if adeno_dil > 0.0 and epi_cad > 0.0 and stenosis_weight > 0.0:
                 pressure *= 1.0 - 0.22 * (epi_cad ** 1.3) * stenosis_weight * adeno_dil
-        po2_val = clamp_finite(float(po2), 0.0, 760.0, 0.0) if (po2 is not None and not math.isnan(po2)) else None
+        if po2 is None:
+            po2_val = None
+        elif 0.0 <= po2 <= 760.0:
+            po2_val = float(po2)
+        else:
+            po2_val = None if math.isnan(po2) else clamp_finite(float(po2), 0.0, 760.0, 0.0)
         dissolved_excess_hb_eq = (
             0.0031 * max(0.0, po2_val - 110.0) / 1.34
             if po2_val is not None

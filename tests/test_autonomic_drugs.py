@@ -761,13 +761,13 @@ def test_nitroglycerin_venoselective_icp_hpv_and_tolerance(engine_factory, advan
     assert high.cerebral.icp_mmhg > icp0 + 3.0
     assert high.resp.state.p_arterial_o2 < pao2_0 - 15.0
 
-    # Continuous 6 h infusion builds tolerance and attenuates the MAP fall (dt=1 s avoids >1 s substepping).
+    # Continuous 6 h infusion builds tolerance and attenuates the MAP fall.
     hemo_tol = HemodynamicModel(Patient())
     hemo_tol.initialize_steady_state(3.5, 2.0, 0.0)
-    for _ in range(900):
-        st_15m = hemo_tol.step(1.0, 3.5, 2.0, 0.0, -1.4, 40.0, 95.0, ce_ntg=15.0)
-    for _ in range(21600):
-        st_6h = hemo_tol.step(1.0, 3.5, 2.0, 0.0, -1.4, 40.0, 95.0, ce_ntg=15.0)
+    for _ in range(15):
+        st_15m = hemo_tol.step(60.0, 3.5, 2.0, 0.0, -1.4, 40.0, 95.0, ce_ntg=15.0)
+    for _ in range(360):
+        st_6h = hemo_tol.step(60.0, 3.5, 2.0, 0.0, -1.4, 40.0, 95.0, ce_ntg=15.0)
     assert hemo_tol._ntg_tolerance_state > 0.30
     assert st_6h.map > st_15m.map + 2.5
 

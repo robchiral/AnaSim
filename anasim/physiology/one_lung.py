@@ -56,10 +56,6 @@ HPV_HUMAN_ED50_MMHG = 62.0
 HPV_HUMAN_HILL = 3.2
 
 
-def _smoothstep01(x: float) -> float:
-    return smoothstep01(x)
-
-
 @dataclass(slots=True)
 class _LungSideState:
     """Per-lung gas collapse, recruitment, and biphasic HPV state."""
@@ -627,7 +623,7 @@ class OneLungModel:
             return
         # Murphy-eye single-lumen ETT partially ventilates the left mainstem over the first
         # ~0-1.5 cm past the carina and seals off the left lung by ~2.0 cm (Ezri 2006).
-        self.isolation_strength = _smoothstep01(penetration / 2.0)
+        self.isolation_strength = smoothstep01(penetration / 2.0)
         # Right mainstem length averages 15-19 mm (Benumof 1987); deep advancement occludes RUL.
         self.rul_occlusion = clamp01((penetration - 2.5) / 2.0)
         self.active_nonvent_lung = "left"
@@ -958,7 +954,7 @@ class OneLungModel:
         self._last_o2_available = bool(o2_supply_available)
         ptx_keep = right_ptx_keep if self.active_nonvent_lung == "right" else 1.0
         cpap_eff = self.delivered_nondep_cpap_cmh2o * ptx_keep
-        cpap_gate = _smoothstep01(cpap_eff / 1.0)
+        cpap_gate = smoothstep01(cpap_eff / 1.0)
         pao2_vent = clamp_finite(p_alv_o2_mmhg, 20.0, 700.0, 100.0)
         fn2_vent = clamp_finite(alv_fn2, 0.0, 1.0, 0.75)
         fn2o_vent = clamp_finite(alv_fn2o, 0.0, 0.85, 0.0)
@@ -978,8 +974,8 @@ class OneLungModel:
                 # so collapsed-lung recruitment requires reinflation or high CPAP without a 3->4 cmH2O cliff.
                 open_target_low = min(open_target_full, 0.20 + 0.016 * min(cpap_eff, 7.5))
                 recruit_blend = max(
-                    _smoothstep01((open0 - 0.35) / 0.10),
-                    _smoothstep01((cpap_eff - 7.5) / 2.0),
+                    smoothstep01((open0 - 0.35) / 0.10),
+                    smoothstep01((cpap_eff - 7.5) / 2.0),
                 )
                 open_target = open_target_low + recruit_blend * (open_target_full - open_target_low)
                 open_tau_full = 20.0 if open_target_full >= open0 else 45.0
@@ -1000,7 +996,7 @@ class OneLungModel:
                 # Passive recoil (open-chest OLV) + gas-solubility absorption (Ko 2009; ovine Pfitzner 2001),
                 # blended smoothly from two-lung ventilation over iso in [0, 0.5] so partial
                 # mainstem entry has no step cliff while occluded lungs (>= 0.5) desaturate fully.
-                iso_eff = _smoothstep01(iso / 0.50)
+                iso_eff = smoothstep01(iso / 0.50)
                 if self.is_intentional_olv and gas_p > 0.22:
                     gas_p -= (gas_p - 0.22) * (-math.expm1(-sub_dt * iso_eff / 45.0))
                 # Blood-borne gas absorption pauses at zero pulmonary flow.

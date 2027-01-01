@@ -50,7 +50,7 @@ from anasim.physiology.toxicity import (
 
 from .constants import CMH2O_TO_MMHG
 from .enums import PULSELESS_RHYTHMS, RhythmType
-from .state import AirwayType, SimulationState
+from .state import AirwayStatus, AirwayType, SimulationState
 from .utils import bounded_saturation_pool, clamp, clamp01, clamp_finite, hill_function
 
 _COMP_MEAN_FRAC = 2.0 * COMPRESSION_DUTY / math.pi
@@ -104,6 +104,202 @@ class PhysiologyStepState:
     arterial_ph_37: float | None = None
     arterial_ica: float | None = None
     upper_ica: float | None = None
+
+
+@dataclass(slots=True, repr=False, eq=False)
+class _RespStepContext:
+    """Step-invariant respiratory inputs hoisted across substeps in step_physiology."""
+
+    hct: float
+    hb: float
+    mix_bv_ml: float
+    circ: float
+    ecmo_active: bool
+    pulm_flow: float | None
+    esophageal: bool
+    sealed: bool
+    airway: AirwayStatus
+    upper_eff: float
+    ce_roc_eff: float
+    neuromuscular_strength: float
+    nal_dr: float
+    remi_resp: float
+    fent_resp: float
+    morph_resp: float
+    hydro_resp: float
+    morph_rr: float
+    hydro_rr: float
+    has_morph_hydro: bool
+    has_dex: bool
+    ce_dex: float
+    central_drive_fraction: float
+    ketamine_cp: float
+    ketamine_ce: float
+    metabolic_factor: float
+    temp_c: float
+    embolic_alveolar_deadspace: float
+    exogenous_co2_ml_min: float
+    methb_fraction: float
+    arterial_methb_fraction: float
+    mac_sevo: float
+    mac_n2o: float
+    ce_prop_resp: float
+    morph_hydro_hvr: float
+    morph_hydro_ctrl: float
+    morph_hydro_rate: float
+    resp_unconscious: float
+    ga_unconscious: float
+    adenosine_noc_add: float
+
+
+def build_resp_step_context(
+    engine: SimulationEngine,
+    cardiac_output: float,
+    *,
+    pulmonary_flow_override: float | None = None,
+) -> _RespStepContext:
+    """Precompute step-invariant respiratory inputs once across multi-substep physiology ticks."""
+    state = engine.state
+    hemo = engine.hemo
+    hct = hemo.get_hematocrit()
+    hb = hemo.hb_conc
+    ecmo = engine.extracorporeal
+    ecmo_active = ecmo.is_active
+    pulm_flow = (
+        (pulmonary_flow_override if pulmonary_flow_override is not None else hemo.state.pulmonary_flow)
+        if ecmo_active
+        else None
+    )
+    mix_bv_ml = hemo.blood_volume
+    circ = hemo.circulation_fraction(cardiac_output)
+    esophageal = is_esophageal_intubation(engine)
+    sealed = circuit_connected(engine) and not esophageal
+    airway = engine.airway_status
+    airway_tuning = engine.airway_tuning
+    upper_eff = max(
+        airway_tuning.vent_efficiency_min,
+        1.0 - airway_tuning.vent_efficiency_upper_weight * (1.0 - clamp01(airway.patency)),
+    )
+    morphine_pk = engine._pk_morphine
+    m6g_excess = morphine_pk.m6g_excess_ce
+    ce_roc_eff, sux_strength, phase2_central = _central_nmba_components(engine)
+    neuromuscular_strength = (
+        sux_strength
+        * phase2_central
+        * magnesium_muscle_strength(hemo.effective_magnesium)
+        * engine.malignant_hyperthermia.respiratory_excursion_fraction
+        * engine.neuraxial.respiratory_muscle_strength
+    )
+    exp = hypnotic_exposure(engine)
+    prop_resp = engine._pk_propofol.state.ce_resp / exp.mb_div
+    midaz_eff = exp.midaz_ce if state.midazolam_ce == exp.midaz_raw else effective_midazolam_ce(engine, state.midazolam_ce)
+    remim_eff = exp.remim_ce if state.remimazolam_ce == exp.remim_raw else effective_remimazolam_ce(engine, state.remimazolam_ce)
+    ce_prop_resp = (
+        max(0.0, prop_resp)
+        if state.etomidate_ce <= 0.0 and midaz_eff <= 0.0 and remim_eff <= 0.0
+        else hypnotic_equivalent(
+            prop_resp, state.etomidate_ce, midaz_eff, engine.midazolam_c50, ventilation=True,
+            mac_sevo=state.mac_sevo, ce_remimazolam=remim_eff, remimazolam_c50=engine.remimazolam_c50,
+        )
+    )
+    nal_dr = naloxone_dose_ratio(engine)
+    remi_resp = engine._pk_remi.state.ce_resp
+    fent_resp = state.fentanyl_ce
+    morph_resp = morphine_pk.state.ce_resp + m6g_excess
+    hydro_state = engine._pk_hydromorphone.state
+    hydro_resp = hydro_state.ce_resp
+    morph_rr = morphine_pk.state.ce_rr + m6g_excess
+    hydro_rr = hydro_state.ce_rr
+    if nal_dr > 1.0:
+        remi_resp /= nal_dr
+        fent_resp /= nal_dr
+        morph_resp /= nal_dr
+        hydro_resp /= nal_dr
+        morph_rr /= nal_dr
+        hydro_rr /= nal_dr
+    has_morph_hydro = morph_resp > 0.0 or hydro_resp > 0.0 or morph_rr > 0.0 or hydro_rr > 0.0
+    if has_morph_hydro:
+        opioid_c50_factor = engine.resp._anesthetic_opioid_c50_factor(ce_prop_resp, state.mac_sevo)
+        morph_hydro_hvr = opioid_controller_fraction(morph_resp, hydro_resp)
+        morph_hydro_ctrl = (
+            morph_hydro_hvr
+            if opioid_c50_factor == 1.0
+            else opioid_controller_fraction(morph_resp, hydro_resp, c50_factor=opioid_c50_factor)
+        )
+        morph_hydro_rate = opioid_rate_fraction(
+            morph_rr, hydro_rr,
+            variability=engine.patient.variability.opioid_rate,
+            c50_factor=opioid_c50_factor,
+        )
+    else:
+        morph_hydro_hvr = 1.0
+        morph_hydro_ctrl = 1.0
+        morph_hydro_rate = 1.0
+    ce_dex = engine._pk_dexmedetomidine.state.ce_response
+    has_dex = ce_dex > 0.0
+    resp_unconscious = loss_of_response(engine, dexmedetomidine=False) if has_dex else state.loc
+    ga_unconscious = loss_of_response(engine, dex_sedation=False) if has_dex else state.loc
+    adenosine_noc_add = (
+        0.65
+        * hill_function(state.adenosine_ce, 0.14, 1.5)
+        * (1.0 - 0.85 * clamp01(resp_unconscious))
+        * (1.0 - 0.40 * hill_function(ce_dex, 0.50, 1.5) if has_dex else 1.0)
+        if state.adenosine_ce > 0.0
+        else 0.0
+    )
+    emb_alv_ds = 1.0 - (
+        (1.0 - engine.embolism.alveolar_deadspace)
+        * (1.0 - engine.pneumoperitoneum.alveolar_deadspace)
+        * (
+            1.0
+            - 0.015
+            * hemo.trendelenburg_level
+            * (1.0 + 0.8 * clamp01(engine.pneumoperitoneum.iap_mmhg / 15.0))
+        )
+        * (1.0 - 0.045 * hemo.sitting_level)
+    )
+    return _RespStepContext(
+        hct=hct,
+        hb=hb,
+        mix_bv_ml=mix_bv_ml,
+        circ=circ,
+        ecmo_active=ecmo_active,
+        pulm_flow=pulm_flow,
+        esophageal=esophageal,
+        sealed=sealed,
+        airway=airway,
+        upper_eff=upper_eff,
+        ce_roc_eff=ce_roc_eff,
+        neuromuscular_strength=neuromuscular_strength,
+        nal_dr=nal_dr,
+        remi_resp=remi_resp,
+        fent_resp=fent_resp,
+        morph_resp=morph_resp,
+        hydro_resp=hydro_resp,
+        morph_rr=morph_rr,
+        hydro_rr=hydro_rr,
+        has_morph_hydro=has_morph_hydro,
+        has_dex=has_dex,
+        ce_dex=ce_dex,
+        central_drive_fraction=engine.cerebral.respiratory_drive * engine.toxicity.respiratory_drive,
+        ketamine_cp=engine._pk_ketamine.state.c1 * circ,
+        ketamine_ce=state.ketamine_ce,
+        metabolic_factor=max(0.12, engine.thermal.metabolic_factor),
+        temp_c=state.temp_c,
+        embolic_alveolar_deadspace=emb_alv_ds,
+        exogenous_co2_ml_min=engine.pneumoperitoneum.co2_absorption_for_bsa_ml_min(engine.patient.bsa),
+        methb_fraction=engine.methemoglobin.methb_fraction,
+        arterial_methb_fraction=engine.methemoglobin.arterial_methb_fraction,
+        mac_sevo=state.mac_sevo,
+        mac_n2o=state.mac_n2o,
+        ce_prop_resp=ce_prop_resp,
+        morph_hydro_hvr=morph_hydro_hvr,
+        morph_hydro_ctrl=morph_hydro_ctrl,
+        morph_hydro_rate=morph_hydro_rate,
+        resp_unconscious=resp_unconscious,
+        ga_unconscious=ga_unconscious,
+        adenosine_noc_add=adenosine_noc_add,
+    )
 
 
 def is_esophageal_intubation(engine: SimulationEngine) -> bool:
@@ -488,7 +684,6 @@ class HypnoticExposure:
     prop_div: float
     no_adj: bool
     mac_sevo: float
-    bis_overridden: bool
     response_overridden: bool
     bis_inputs: tuple[float, float, float, float, float]
     cardio_propofol_ce: float
@@ -512,7 +707,6 @@ class RegionalArterialBlood:
     ph_37: float
     hb_g_dl: float
     methb_fraction: float
-    is_regional: bool = False
     is_cardioplegia: bool = False
 
 
@@ -617,7 +811,6 @@ def _build_hypnotic_exposure(
         prop_div=prop_div,
         no_adj=no_adj,
         mac_sevo=sevo_val,
-        bis_overridden=bis_overridden,
         response_overridden=response_overridden,
         bis_inputs=bis_inputs,
         cardio_propofol_ce=cardio_prop,
@@ -815,11 +1008,6 @@ def effective_remimazolam_ce(
     if flum_ce > 0.0:
         denom *= 1.0 + flum_ce / FLUMAZENIL_REMIMAZOLAM_KB_NG_ML
     return raw_remim_ce / denom if denom > 1.0 else raw_remim_ce
-
-
-def effective_remimazolam_bis_ce(engine: SimulationEngine) -> float:
-    """Remimazolam BIS effect-site concentration after flumazenil antagonism and CNS7054 acute tolerance."""
-    return hypnotic_exposure(engine).remim_bis_ce
 
 
 def pulse_ox_target_spo2(engine: SimulationEngine) -> float:
@@ -1206,7 +1394,6 @@ def regional_arterial_blood(
             ph_37=float(st.coronary_ph_37),
             hb_g_dl=float(engine.hemo.hb_conc) * (1.0 - rec.crystalloid_fraction),
             methb_fraction=float(engine.methemoglobin.methb_fraction),
-            is_regional=True,
             is_cardioplegia=True,
         )
     sao2, pao2, paco2_37, ph_37 = regional_arterial_gases(engine, bed)
@@ -1222,7 +1409,6 @@ def regional_arterial_blood(
         ph_37=ph_37,
         hb_g_dl=art_hb,
         methb_fraction=art_methb,
-        is_regional=bool(ecmo.is_arterial_support or has_pools),
         is_cardioplegia=False,
     )
 
@@ -1580,6 +1766,7 @@ def sync_pk_state(
         and engine.hemo.effective_magnesium == tof_pd.effective_magnesium_mmol_l
         and state.nicardipine_ce == tof_pd.nicardipine_ce
         and state.tof == 100.0
+        and state.twitch == 100.0
     ):
         sync_neuromuscular_state(engine)
     prop_state = engine._pk_propofol.state
@@ -1939,12 +2126,13 @@ def project_tamponade(engine: SimulationEngine) -> None:
 
 def sync_thermal_metabolism(engine: SimulationEngine) -> None:
     """Refresh thermal depth and combined metabolic multiplier from current drugs and crises."""
+    therm_ce, met_ce = _thermal_and_metabolic_hypnotic_ce(engine)
     engine.thermal.update_depth(
         engine.state.temp_c,
-        thermal_hypnotic_ce(engine),
+        therm_ce,
         thermal_mac(engine),
         ce_dex=engine._pk_dexmedetomidine.state.ce_response,
-        met_prop_ce=metabolic_hypnotic_ce(engine),
+        met_prop_ce=met_ce,
     )
     engine.thermal.metabolic_factor *= engine.toxicity.metabolic_factor
     engine.thermal.metabolic_factor += (
@@ -2286,42 +2474,53 @@ def step_respiration(
     nociceptive_drive: float | None = None,
     sync_fluids: bool = True,
     pulmonary_flow_override: float | None = None,
+    step_ctx: _RespStepContext | None = None,
 ) -> RespState:
     """Advance the respiratory model; dt 0 evaluates the current state without advancing it."""
     state = engine.state
     hemo = engine.hemo
-    hct = hemo.get_hematocrit()
     ecmo = engine.extracorporeal
-    ecmo_active = ecmo.is_active
-    pulm_flow = (
-        (pulmonary_flow_override if pulmonary_flow_override is not None else hemo.state.pulmonary_flow)
-        if ecmo_active
-        else None
-    )
-    mix_bv_ml = hemo.blood_volume
-    circ = hemo.circulation_fraction(cardiac_output)
-    if sync_fluids:
+    if step_ctx is not None:
+        hct = step_ctx.hct
+        hb = step_ctx.hb
+        ecmo_active = step_ctx.ecmo_active
+        pulm_flow = step_ctx.pulm_flow
+        mix_bv_ml = step_ctx.mix_bv_ml
+        circ = step_ctx.circ
+        sealed = step_ctx.sealed
+        airway = step_ctx.airway
+        upper_eff = step_ctx.upper_eff
+    else:
+        hct = hemo.get_hematocrit()
         hb = hemo.hb_conc
-        bv_ml = hemo.blood_volume
-        if _resp_fluid_sync_unchanged(engine, hb, hct, bv_ml, circ, pulm_flow):
+        ecmo_active = ecmo.is_active
+        pulm_flow = (
+            (pulmonary_flow_override if pulmonary_flow_override is not None else hemo.state.pulmonary_flow)
+            if ecmo_active
+            else None
+        )
+        mix_bv_ml = hemo.blood_volume
+        circ = hemo.circulation_fraction(cardiac_output)
+        esophageal = is_esophageal_intubation(engine)
+        sealed = circuit_connected(engine) and not esophageal
+        airway = engine.airway_status
+        airway_tuning = engine.airway_tuning
+        upper_eff = max(
+            airway_tuning.vent_efficiency_min,
+            1.0 - airway_tuning.vent_efficiency_upper_weight * (1.0 - clamp01(airway.patency)),
+        )
+    if sync_fluids:
+        if _resp_fluid_sync_unchanged(engine, hb, hct, mix_bv_ml, circ, pulm_flow):
             engine.resp._fluid_synced_for_step = True
         else:
             engine.resp.update_fluid_balance(
                 hb,
                 hct,
-                bv_ml,
+                mix_bv_ml,
                 circulation=circ,
                 pulmonary_flow=pulm_flow,
             )
-            record_resp_fluid_sync(engine, hb, hct, bv_ml, circ, pulm_flow)
-    esophageal = is_esophageal_intubation(engine)
-    sealed = circuit_connected(engine) and not esophageal
-    airway = engine.airway_status
-    airway_tuning = engine.airway_tuning
-    upper_eff = max(
-        airway_tuning.vent_efficiency_min,
-        1.0 - airway_tuning.vent_efficiency_upper_weight * (1.0 - clamp01(airway.patency)),
-    )
+            record_resp_fluid_sync(engine, hb, hct, mix_bv_ml, circ, pulm_flow)
     vd_peep = engine.resp.vd_deadspace + 0.0025 * max(0.0, engine.resp_mech.peep - 12.0)
     # Gas exchange uses recent exhaled breaths, so it lags at least one breath.
     if sealed:
@@ -2382,36 +2581,6 @@ def step_respiration(
         if sealed
         else 0.0
     )
-    morphine_pk = engine._pk_morphine
-    m6g_excess = morphine_pk.m6g_excess_ce
-    ce_roc_eff, sux_strength, phase2_central = _central_nmba_components(engine)
-    exp = hypnotic_exposure(engine)
-    prop_resp = engine._pk_propofol.state.ce_resp / exp.mb_div
-    midaz_eff = exp.midaz_ce if state.midazolam_ce == exp.midaz_raw else effective_midazolam_ce(engine, state.midazolam_ce)
-    remim_eff = exp.remim_ce if state.remimazolam_ce == exp.remim_raw else effective_remimazolam_ce(engine, state.remimazolam_ce)
-    ce_prop_resp = (
-        max(0.0, prop_resp)
-        if state.etomidate_ce <= 0.0 and midaz_eff <= 0.0 and remim_eff <= 0.0
-        else hypnotic_equivalent(
-            prop_resp, state.etomidate_ce, midaz_eff, engine.midazolam_c50, ventilation=True,
-            mac_sevo=state.mac_sevo, ce_remimazolam=remim_eff, remimazolam_c50=engine.remimazolam_c50,
-        )
-    )
-    nal_dr = naloxone_dose_ratio(engine)
-    remi_resp = engine._pk_remi.state.ce_resp
-    fent_resp = state.fentanyl_ce
-    morph_resp = morphine_pk.state.ce_resp + m6g_excess
-    hydro_state = engine._pk_hydromorphone.state
-    hydro_resp = hydro_state.ce_resp
-    morph_rr = morphine_pk.state.ce_rr + m6g_excess
-    hydro_rr = hydro_state.ce_rr
-    if nal_dr > 1.0:
-        remi_resp /= nal_dr
-        fent_resp /= nal_dr
-        morph_resp /= nal_dr
-        hydro_resp /= nal_dr
-        morph_rr /= nal_dr
-        hydro_rr /= nal_dr
     cached_exchange = (
         cache.exchange
         if (
@@ -2423,34 +2592,158 @@ def step_respiration(
         )
         else None
     )
-    if morph_resp > 0.0 or hydro_resp > 0.0 or morph_rr > 0.0 or hydro_rr > 0.0:
-        opioid_c50_factor = engine.resp._anesthetic_opioid_c50_factor(ce_prop_resp, state.mac_sevo)
-        morph_hydro_hvr = opioid_controller_fraction(morph_resp, hydro_resp)
-        morph_hydro_ctrl = (
-            morph_hydro_hvr
-            if opioid_c50_factor == 1.0
-            else opioid_controller_fraction(morph_resp, hydro_resp, c50_factor=opioid_c50_factor)
-        )
-        morph_hydro_rate = opioid_rate_fraction(
-            morph_rr, hydro_rr,
-            variability=engine.patient.variability.opioid_rate,
-            c50_factor=opioid_c50_factor,
-        )
+    if step_ctx is not None:
+        ce_roc_eff = step_ctx.ce_roc_eff
+        nm_strength = step_ctx.neuromuscular_strength
+        nal_dr = step_ctx.nal_dr
+        remi_resp = step_ctx.remi_resp
+        fent_resp = step_ctx.fent_resp
+        has_dex = step_ctx.has_dex
+        ce_dex = step_ctx.ce_dex
+        central_drive = step_ctx.central_drive_fraction
+        ket_cp = step_ctx.ketamine_cp
+        ket_ce = step_ctx.ketamine_ce
+        met_factor = step_ctx.metabolic_factor
+        temp_c = step_ctx.temp_c
+        emb_alv_ds = step_ctx.embolic_alveolar_deadspace
+        exog_co2 = step_ctx.exogenous_co2_ml_min
+        methb = step_ctx.methb_fraction
+        art_methb = step_ctx.arterial_methb_fraction
+        if state.mac_sevo == step_ctx.mac_sevo and state.mac_n2o == step_ctx.mac_n2o:
+            ce_prop_resp = step_ctx.ce_prop_resp
+            morph_hydro_hvr = step_ctx.morph_hydro_hvr
+            morph_hydro_ctrl = step_ctx.morph_hydro_ctrl
+            morph_hydro_rate = step_ctx.morph_hydro_rate
+            resp_unconscious = step_ctx.resp_unconscious
+            ga_unconscious = step_ctx.ga_unconscious
+            adenosine_noc_add = step_ctx.adenosine_noc_add
+        else:
+            exp = hypnotic_exposure(engine)
+            prop_resp = engine._pk_propofol.state.ce_resp / exp.mb_div
+            midaz_eff = exp.midaz_ce if state.midazolam_ce == exp.midaz_raw else effective_midazolam_ce(engine, state.midazolam_ce)
+            remim_eff = exp.remim_ce if state.remimazolam_ce == exp.remim_raw else effective_remimazolam_ce(engine, state.remimazolam_ce)
+            ce_prop_resp = (
+                max(0.0, prop_resp)
+                if state.etomidate_ce <= 0.0 and midaz_eff <= 0.0 and remim_eff <= 0.0
+                else hypnotic_equivalent(
+                    prop_resp, state.etomidate_ce, midaz_eff, engine.midazolam_c50, ventilation=True,
+                    mac_sevo=state.mac_sevo, ce_remimazolam=remim_eff, remimazolam_c50=engine.remimazolam_c50,
+                )
+            )
+            if step_ctx.has_morph_hydro:
+                opioid_c50_factor = engine.resp._anesthetic_opioid_c50_factor(ce_prop_resp, state.mac_sevo)
+                morph_hydro_hvr = opioid_controller_fraction(step_ctx.morph_resp, step_ctx.hydro_resp)
+                morph_hydro_ctrl = (
+                    morph_hydro_hvr
+                    if opioid_c50_factor == 1.0
+                    else opioid_controller_fraction(step_ctx.morph_resp, step_ctx.hydro_resp, c50_factor=opioid_c50_factor)
+                )
+                morph_hydro_rate = opioid_rate_fraction(
+                    step_ctx.morph_rr, step_ctx.hydro_rr,
+                    variability=engine.patient.variability.opioid_rate,
+                    c50_factor=opioid_c50_factor,
+                )
+            else:
+                morph_hydro_hvr = 1.0
+                morph_hydro_ctrl = 1.0
+                morph_hydro_rate = 1.0
+            resp_unconscious = loss_of_response(engine, dexmedetomidine=False) if has_dex else state.loc
+            ga_unconscious = loss_of_response(engine, dex_sedation=False) if has_dex else state.loc
+            adenosine_noc_add = (
+                0.65
+                * hill_function(state.adenosine_ce, 0.14, 1.5)
+                * (1.0 - 0.85 * clamp01(resp_unconscious))
+                * (1.0 - 0.40 * hill_function(ce_dex, 0.50, 1.5) if has_dex else 1.0)
+                if state.adenosine_ce > 0.0
+                else 0.0
+            )
     else:
-        morph_hydro_hvr = 1.0
-        morph_hydro_ctrl = 1.0
-        morph_hydro_rate = 1.0
-    has_dex = engine._pk_dexmedetomidine.state.ce_response > 0.0
-    resp_unconscious = (
-        loss_of_response(engine, dexmedetomidine=False)
-        if has_dex
-        else state.loc
-    )
-    ga_unconscious = (
-        loss_of_response(engine, dex_sedation=False)
-        if has_dex
-        else state.loc
-    )
+        morphine_pk = engine._pk_morphine
+        m6g_excess = morphine_pk.m6g_excess_ce
+        ce_roc_eff, sux_strength, phase2_central = _central_nmba_components(engine)
+        nm_strength = (
+            sux_strength
+            * phase2_central
+            * magnesium_muscle_strength(hemo.effective_magnesium)
+            * engine.malignant_hyperthermia.respiratory_excursion_fraction
+            * engine.neuraxial.respiratory_muscle_strength
+        )
+        exp = hypnotic_exposure(engine)
+        prop_resp = engine._pk_propofol.state.ce_resp / exp.mb_div
+        midaz_eff = exp.midaz_ce if state.midazolam_ce == exp.midaz_raw else effective_midazolam_ce(engine, state.midazolam_ce)
+        remim_eff = exp.remim_ce if state.remimazolam_ce == exp.remim_raw else effective_remimazolam_ce(engine, state.remimazolam_ce)
+        ce_prop_resp = (
+            max(0.0, prop_resp)
+            if state.etomidate_ce <= 0.0 and midaz_eff <= 0.0 and remim_eff <= 0.0
+            else hypnotic_equivalent(
+                prop_resp, state.etomidate_ce, midaz_eff, engine.midazolam_c50, ventilation=True,
+                mac_sevo=state.mac_sevo, ce_remimazolam=remim_eff, remimazolam_c50=engine.remimazolam_c50,
+            )
+        )
+        nal_dr = naloxone_dose_ratio(engine)
+        remi_resp = engine._pk_remi.state.ce_resp
+        fent_resp = state.fentanyl_ce
+        morph_resp = morphine_pk.state.ce_resp + m6g_excess
+        hydro_state = engine._pk_hydromorphone.state
+        hydro_resp = hydro_state.ce_resp
+        morph_rr = morphine_pk.state.ce_rr + m6g_excess
+        hydro_rr = hydro_state.ce_rr
+        if nal_dr > 1.0:
+            remi_resp /= nal_dr
+            fent_resp /= nal_dr
+            morph_resp /= nal_dr
+            hydro_resp /= nal_dr
+            morph_rr /= nal_dr
+            hydro_rr /= nal_dr
+        if morph_resp > 0.0 or hydro_resp > 0.0 or morph_rr > 0.0 or hydro_rr > 0.0:
+            opioid_c50_factor = engine.resp._anesthetic_opioid_c50_factor(ce_prop_resp, state.mac_sevo)
+            morph_hydro_hvr = opioid_controller_fraction(morph_resp, hydro_resp)
+            morph_hydro_ctrl = (
+                morph_hydro_hvr
+                if opioid_c50_factor == 1.0
+                else opioid_controller_fraction(morph_resp, hydro_resp, c50_factor=opioid_c50_factor)
+            )
+            morph_hydro_rate = opioid_rate_fraction(
+                morph_rr, hydro_rr,
+                variability=engine.patient.variability.opioid_rate,
+                c50_factor=opioid_c50_factor,
+            )
+        else:
+            morph_hydro_hvr = 1.0
+            morph_hydro_ctrl = 1.0
+            morph_hydro_rate = 1.0
+        ce_dex = engine._pk_dexmedetomidine.state.ce_response
+        has_dex = ce_dex > 0.0
+        resp_unconscious = loss_of_response(engine, dexmedetomidine=False) if has_dex else state.loc
+        ga_unconscious = loss_of_response(engine, dex_sedation=False) if has_dex else state.loc
+        central_drive = engine.cerebral.respiratory_drive * engine.toxicity.respiratory_drive
+        ket_cp = engine._pk_ketamine.state.c1 * circ
+        ket_ce = state.ketamine_ce
+        met_factor = max(0.12, engine.thermal.metabolic_factor)
+        temp_c = state.temp_c
+        emb_alv_ds = 1.0 - (
+            (1.0 - engine.embolism.alveolar_deadspace)
+            * (1.0 - engine.pneumoperitoneum.alveolar_deadspace)
+            * (
+                1.0
+                - 0.015
+                * hemo.trendelenburg_level
+                * (1.0 + 0.8 * clamp01(engine.pneumoperitoneum.iap_mmhg / 15.0))
+            )
+            * (1.0 - 0.045 * hemo.sitting_level)
+        )
+        exog_co2 = engine.pneumoperitoneum.co2_absorption_for_bsa_ml_min(engine.patient.bsa)
+        methb = engine.methemoglobin.methb_fraction
+        art_methb = engine.methemoglobin.arterial_methb_fraction
+        adenosine_noc_add = (
+            0.65
+            * hill_function(state.adenosine_ce, 0.14, 1.5)
+            * (1.0 - 0.85 * clamp01(resp_unconscious))
+            * (1.0 - 0.40 * hill_function(ce_dex, 0.50, 1.5) if has_dex else 1.0)
+            if state.adenosine_ce > 0.0
+            else 0.0
+        )
+    base_noc = nociceptive_respiratory_drive(engine, dt) if nociceptive_drive is None else nociceptive_drive
     resp_state = engine.resp.step(
         dt,
         ce_prop=ce_prop_resp,
@@ -2462,13 +2755,7 @@ def step_respiration(
         mech_vent_mv=assisted_rr * assisted_vt_l,
         fio2=tracheal_fio2,
         ce_roc=ce_roc_eff,
-        neuromuscular_strength=(
-            sux_strength
-            * phase2_central
-            * magnesium_muscle_strength(engine.hemo.effective_magnesium)
-            * engine.malignant_hyperthermia.respiratory_excursion_fraction
-            * engine.neuraxial.respiratory_muscle_strength
-        ),
+        neuromuscular_strength=nm_strength,
         muscle_fatigue=engine.resp_mech.effort.muscle.fatigue,
         mac_sevo=state.mac_sevo,
         mech_rr=assisted_rr,
@@ -2480,15 +2767,15 @@ def step_respiration(
         airway_patency=airway.patency,
         ventilation_efficiency=airway.ventilation_efficiency,
         vq_mismatch=airway.vq_mismatch,
-        hb_g_dl=engine.hemo.hb_conc,
+        hb_g_dl=hb,
         hematocrit=hct,
         blood_volume_ml=mix_bv_ml,
         cardiac_output=cardiac_output,
-        metabolic_factor=max(0.12, engine.thermal.metabolic_factor),
+        metabolic_factor=met_factor,
         unconscious=resp_unconscious,
         lung_volume_l=lung_volume_l,
         shunt_fraction=engine.aeration.shunt_fraction,
-        temp_c=state.temp_c,
+        temp_c=temp_c,
         # Calibrated +1.8 cmH2O end-expiratory distension at ZEEP (tapering off by PEEP 5),
         # reflecting intrinsic ventilator PEEP (~2.5 cmH2O in Weingarten 2010).
         airway_pressure=(
@@ -2496,10 +2783,10 @@ def step_respiration(
             + 1.8 * supported_share * clamp01((5.0 - engine.resp_mech.peep) / 5.0)
         ),
         # Brainstem drive persists until cerebral failure is nearly complete or CO2 narcosis is extreme.
-        central_drive_fraction=engine.cerebral.respiratory_drive * engine.toxicity.respiratory_drive,
-        ketamine_cp=engine._pk_ketamine.state.c1 * circ,
-        ketamine_ce=state.ketamine_ce,
-        ce_dex=engine._pk_dexmedetomidine.state.ce_response,
+        central_drive_fraction=central_drive,
+        ketamine_cp=ket_cp,
+        ketamine_ce=ket_ce,
+        ce_dex=ce_dex,
         mac_n2o=state.mac_n2o,
         n2o_uptake_l_min=agent_uptake,
         fin2=inspired_fn2,
@@ -2509,45 +2796,14 @@ def step_respiration(
         exchange=cached_exchange,
         pulmonary_flow=pulm_flow,
         extracorporeal=ecmo if ecmo_active else None,
-        embolic_alveolar_deadspace=1.0 - (
-            (1.0 - engine.embolism.alveolar_deadspace)
-            * (1.0 - engine.pneumoperitoneum.alveolar_deadspace)
-            * (
-                1.0
-                - 0.015
-                * engine.hemo.trendelenburg_level
-                * (1.0 + 0.8 * clamp01(engine.pneumoperitoneum.iap_mmhg / 15.0))
-            )
-            * (1.0 - 0.045 * engine.hemo.sitting_level)
-        ),
+        embolic_alveolar_deadspace=emb_alv_ds,
         ppv_alveolar_deadspace=engine.resp.ppv_alveolar_deadspace * clamp01(ga_unconscious) * supported_share,
-        exogenous_co2_ml_min=engine.pneumoperitoneum.co2_absorption_for_bsa_ml_min(engine.patient.bsa),
-        methb_fraction=engine.methemoglobin.methb_fraction,
-        arterial_methb_fraction=engine.methemoglobin.arterial_methb_fraction,
+        exogenous_co2_ml_min=exog_co2,
+        methb_fraction=methb,
+        arterial_methb_fraction=art_methb,
         extracorporeal_flow_l_min=extracorporeal_flow_l_min,
         naloxone_dr=nal_dr,
-        nociceptive_drive=(
-            min(
-                1.0,
-                (
-                    nociceptive_respiratory_drive(engine, dt)
-                    if nociceptive_drive is None
-                    else nociceptive_drive
-                )
-                + (
-                    0.65
-                    * hill_function(state.adenosine_ce, 0.14, 1.5)
-                    * (1.0 - 0.85 * clamp01(resp_unconscious))
-                    * (
-                        1.0 - 0.40 * hill_function(engine._pk_dexmedetomidine.state.ce_response, 0.50, 1.5)
-                        if has_dex
-                        else 1.0
-                    )
-                    if state.adenosine_ce > 0.0
-                    else 0.0
-                ),
-            )
-        ),
+        nociceptive_drive=min(1.0, base_noc + adenosine_noc_add),
         closure_shunt=engine.aeration.closure_absorption_shunt,
         airway_opening_pressure_add=engine.aeration.airway_opening_pressure_add,
     )
@@ -2759,6 +3015,21 @@ def reference_arterial_pressures(
     include_tamponade: bool = False,
 ) -> tuple[float, float]:
     """Return reference (SBP, DBP) mmHg including CPR envelope or pulseless stasis."""
+    if (
+        not hemo_state.compressions
+        and hemo_state.pump_flow <= 0.0
+        and hemo_state.rhythm_type is RhythmType.SINUS
+        and hemo_state.co > 0.0
+        and hemo_state.hr > 0.0
+        and not (include_tamponade and engine.tamponade.is_present)
+    ):
+        return engine.arterial_waveform.reference_pressures(
+            hemo_state.map,
+            hemo_state.sv,
+            hemo_state.hr,
+            pulse_pressure_factor=hemo_state.pulse_pressure_factor,
+            static_pressure=float(hemo_state.venous_pressure),
+        )
     arterial_static = arterial_static_pressure(hemo_state)
     comp_press = physical_compression_pressures(engine, hemo_state)
     if comp_press is not None and comp_press[3]:
@@ -2987,18 +3258,22 @@ def step_coronary_from_state(
         and ecmo.state.cardioplegia_active_infusion
         and not ecmo.cardioplegia.infusion_stalled
     )
-    coronary_blood = regional_arterial_blood(engine, "coronary", include_cardioplegia=True)
-    coronary_hb = coronary_blood.hb_g_dl
     coronary_po2: float | None
-    if coronary_blood.is_cardioplegia:
-        coronary_sao2 = coronary_blood.sao2_pct
-        coronary_po2 = coronary_blood.pao2_invivo
-    elif ecmo.is_arterial_support and hemo_state.pump_flow > 0.0:
-        coronary_po2 = coronary_blood.pao2_invivo
-    elif engine.resp.has_regional_arterial_pools:
-        coronary_po2 = coronary_blood.pao2_invivo
-    else:
+    if not ecmo.is_arterial_support and not engine.resp.has_regional_arterial_pools:
+        coronary_hb = float(engine.resp._arterial_hb)
         coronary_po2 = float(engine.resp.state.p_arterial_o2)
+    else:
+        coronary_blood = regional_arterial_blood(engine, "coronary", include_cardioplegia=True)
+        coronary_hb = coronary_blood.hb_g_dl
+        if coronary_blood.is_cardioplegia:
+            coronary_sao2 = coronary_blood.sao2_pct
+            coronary_po2 = coronary_blood.pao2_invivo
+        elif ecmo.is_arterial_support and hemo_state.pump_flow > 0.0:
+            coronary_po2 = coronary_blood.pao2_invivo
+        elif engine.resp.has_regional_arterial_pools:
+            coronary_po2 = coronary_blood.pao2_invivo
+        else:
+            coronary_po2 = float(engine.resp.state.p_arterial_o2)
     coronary = hemo.coronary
     before = (
         coronary.ischemia,
@@ -3007,7 +3282,11 @@ def step_coronary_from_state(
         coronary.injury,
         coronary.energy_failure,
     )
-    coronary_temp = effective_myocardial_temp_c(engine)
+    coronary_temp = (
+        effective_myocardial_temp_c(engine)
+        if (ecmo.is_cpb or ecmo.cardioplegia.myocardial_temp_tracked)
+        else float(engine.state.temp_c)
+    )
     cpg_prot = ecmo.state.cardioplegia_protection if ecmo.is_cpb else 1.0
     # Use transmural LV back-pressure so positive pleural and abdominal pressures
     # do not double-count against CO*SVR DBP; coronary.py separately enforces

@@ -141,3 +141,18 @@ def test_local_server_rejects_cross_origin_and_unscoped_requests(server):
         with pytest.raises(HTTPError) as err:
             OPENER.open(req, timeout=3)
         assert err.value.code == expected_status
+
+
+def test_local_server_rejects_oversized_malformed_and_missing_client_posts(server):
+    headers = {"Content-Type": "application/json", "Origin": server.origin}
+    oversized = b'{"type":"init","client":"browser","pad":"' + (b"x" * 65537) + b'"}'
+    for body in (
+        oversized,
+        b"{not-valid-json",
+        b"[1, 2, 3]",
+        b'{"type": "init"}',
+    ):
+        req = Request(server.url + "api", body, headers)
+        with pytest.raises(HTTPError) as err:
+            OPENER.open(req, timeout=3)
+        assert err.value.code == 400

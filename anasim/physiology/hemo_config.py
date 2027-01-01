@@ -88,7 +88,7 @@ class HemodynamicConfig:
     ec50_prop_tpr: float = 3.21
     emax_prop_tpr: float = -0.50
     gamma_prop: float = 1.83
-    ec50_prop_sv: float = 0.739
+    ec50_prop_sv: float = 0.73
     emax_prop_sv_typ: float = -0.15
     # Kazama 1999 found similar propofol SBP sensitivity from 20 to 69 years
     # after equilibration; Su's 0.033 overstates the older SV effect.
@@ -110,7 +110,7 @@ class HemodynamicConfig:
     # Opioids equilibrate at remifentanil's rate and level off above the saturation
     # concentration, since Sjøen 2024 and Billard 1994 found equal falls at
     # 2-8 ng/mL remifentanil and 2-4 mcg/kg fentanyl.
-    prop_cv_half_time_by_age: tuple[tuple[float, float], ...] = ((30.0, 11.59), (50.0, 11.06), (65.0, 11.06), (77.5, 20.86))
+    prop_cv_half_time_by_age: tuple[tuple[float, float], ...] = ((30.0, 13.17), (50.0, 12.57), (65.0, 12.57), (77.5, 23.70))
     prop_cv_potency_by_age: tuple[tuple[float, float], ...] = ((65.0, 1.0), (77.5, 1.44))
     prop_autonomic_half_time: float = 2.8
     prop_tachy_c50: float = 1.55  # mcg/mL cardiac baroreflex (Sato 2005: ~25% at 1.3, 65-73% at 5.0; Ebert and Muzi 1994: 42% at ~2.6, 63% at ~4.4)
@@ -120,10 +120,10 @@ class HemodynamicConfig:
     # Direct propofol cardiac sympatholysis on sinus rate (analogous to sevo_emax_hr;
     # driven by fast autonomic Ce, Ebert 2005; Win 2005; Sato 2005), jointly calibrated
     # against the 10-study unpremedicated opioid-free propofol HR panel and VitalDB TIVA.
-    prop_symp_hr_emax: float = -0.0627
+    prop_symp_hr_emax: float = -0.0545
     prop_symp_hr_c50: float = 1.2
     prop_symp_hr_gamma: float = 1.8
-    opioid_cv_half_time: float = 2.74
+    opioid_cv_half_time: float = 2.85
     # Antimuscarinic-reversible central vagal/sympatholytic bradycardia: stronger
     # for remifentanil than equianalgesic fentanyl (Komatsu 2007; Vettorello 2008;
     # Billard 1994; Kazama 1997; Stanley and Webster 1978; Poterman 2017; Sjøen 2024).
@@ -140,9 +140,9 @@ class HemodynamicConfig:
     # sympatholysis ceiling (int_tpr = 0.54) preserves post-ROSC vasomotor tone while
     # keeping induction SVR monotonically flat-to-lower across remifentanil doses.
     int_tpr: float = 0.54
-    int_hr: float = -0.0239
+    int_hr: float = -0.0022
     ec50_int_hr: float = 2.0
-    int_sv: float = -0.121
+    int_sv: float = -0.1123
     # Su 2023 uses its direct SV EC50 (0.44 mcg/mL) for the interaction; a higher
     # EC50 makes the stroke-volume interaction grow with propofol dose, as the
     # higher-dose trials fall further.
@@ -182,15 +182,15 @@ class HemodynamicConfig:
     # vasodilation and better SV/CO preservation than propofol, mild direct HR
     # slowing, and sub-additive central sympatholysis overlap during
     # propofol-to-sevoflurane induction handoff.
-    ke0_sevo: float = 0.065
-    sevo_emax_tpr: float = -0.552
+    ke0_sevo: float = 0.0767
+    sevo_emax_tpr: float = -0.536
     sevo_ec50_tpr: float = 0.95
     sevo_gamma_tpr: float = 2.10
     sevo_emax_sv: float = -0.45
     sevo_ec50_sv: float = 0.62
     sevo_emax_hr: float = -0.115
     sevo_ec50_hr: float = 0.5
-    prop_sevo_overlap_p: float = 2.14
+    prop_sevo_overlap_p: float = 1.65
     sevo_opioid_tpr_overlap: float = 0.35
 
     # Blood volume, preload, and fluid balance.
@@ -217,7 +217,7 @@ class HemodynamicConfig:
     # output and filling pressure (mean systemic filling pressure -32%, Zucker
     # 2022; Sjøen 2024; delayed cardiac output decline in Fairfield 1991). It follows
     # plasma depth with this half-time (min); epinephrine's alpha tone reverses it.
-    propofol_sympathetic_pooling: float = 0.329
+    propofol_sympathetic_pooling: float = 0.342
     propofol_sympathetic_half_time: float = 5.0
     propofol_sympathetic_cp: float = 3.0  # Plasma mcg/mL for full depth
     # Sub-additive L_p overlap when neuraxial sympathetic block and propofol/adjunct

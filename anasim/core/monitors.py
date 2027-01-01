@@ -15,7 +15,7 @@ from anasim.monitors.alarms import extreme_low_limit
 from anasim.monitors.arterial import MIN_PULSE_PRESSURE_MMHG, ArterialPressureSample
 from anasim.monitors.capno import step_capno_batch
 from anasim.monitors.cardiac_cycle import CardiacCycleSample
-from anasim.monitors.cvp import cvp_pressure
+from anasim.monitors.cvp import cvp_pressure, cvp_pressure_raw
 from anasim.monitors.ecg import JUNCTIONAL_FAILURE, atrial_standstill_factor
 from anasim.monitors.nibp import NIBPReading
 from anasim.patient.pd.nmba import (
@@ -75,6 +75,7 @@ _ATRIAL_RHYTHMS = (RhythmType.SINUS, RhythmType.SINUS_BRADY)
 _TWO_PI = 2.0 * math.pi
 _INV_2PI = 1.0 / (2.0 * math.pi)
 _INV_4PI = 1.0 / (4.0 * math.pi)
+_INF = math.inf
 _COS_DECAY_CACHE: dict[float, tuple[float, float, float, float, float]] = {}
 
 
@@ -374,13 +375,15 @@ def _cold_delay_factor(temp_c: float) -> float:
     return max(0.10, 1.0 / (1.0 + 0.85 * cold_drop ** 1.35))
 
 
-def _has_deliverable_mandatory_backup(engine: SimulationEngine, *, vent_active: bool | None = None) -> bool:
+def _has_deliverable_mandatory_backup(
+    engine: SimulationEngine, *, vent_active: bool | None = None, sealed: bool | None = None,
+) -> bool:
     """Whether the ventilator is delivering mandatory or PSV apnea-backup breaths above RR_min."""
     vent = engine.vent
     mode = vent.settings.mode
     if (
         not (ventilator_active(engine) if vent_active is None else vent_active)
-        or not circuit_connected(engine)
+        or not (circuit_connected(engine) if sealed is None else sealed)
         or is_esophageal_intubation(engine)
         or engine.airway_status.patency <= 0.0
         or mode == "CPAP"
@@ -429,20 +432,20 @@ def _project_pulse_oximetry(state, spo2_mon) -> None:
     state.perfusion_index = float(spo2_mon.perfusion_index) if valid and state.pulse_rate > 0.0 else 0.0
 
 
-def _co2_apnea_monitored(engine: SimulationEngine) -> bool:
+def _co2_apnea_monitored(engine: SimulationEngine, *, sealed: bool | None = None) -> bool:
     """Whether the capnograph is watching for breaths, which includes disconnection during ventilation."""
     if _capno_sampling_possible(engine):
         return True
     state = engine.state
     mask_off = state.airway_mode == AirwayType.MASK and effective_mask_seal(engine) < 0.05
-    disconnected = not circuit_connected(engine) or mask_off
+    disconnected = not (circuit_connected(engine) if sealed is None else sealed) or mask_off
     return not disconnected or engine.vent.is_on or engine.bag_mask_active
 
 
-def update_apnea_timer(engine: SimulationEngine, dt: float) -> None:
+def update_apnea_timer(engine: SimulationEngine, dt: float, *, sealed: bool | None = None) -> None:
     """Advance the time since the monitor's last detected breath, by capnography or thoracic impedance."""
     state = engine.state
-    if _co2_apnea_monitored(engine):
+    if _co2_apnea_monitored(engine, sealed=sealed):
         engine._impedance_apnea_s = 0.0
         state.apnea_s = float(engine.etco2_readout._age_s)
         return
@@ -684,6 +687,46 @@ def step_cardiac_monitors(
             paced_wide_flag, spikes_tuple, ionized_calcium, adeno_av_block,
         )
         art_zero = arterial_transducer_offset_mmhg(engine)
+        has_art_zero = art_zero != 0.0
+        has_phases = phases_out is not None
+        phases_append = phases_out.append if phases_out is not None else None
+        has_perfusion = perfusion_co > 0.0
+        spo2_transit_coeffs = spo2_mon.transit_coeffs(substep_dt, safe_delay)
+        if central_line:
+            cvp_mean = venous_mean if -_INF < venous_mean < _INF else 0.0
+            if -_INF < cvp_mech_scale < _INF:
+                cvp_mech = 0.0 if cvp_mech_scale <= 0.0 else (1.0 if cvp_mech_scale >= 1.0 else float(cvp_mech_scale))
+            else:
+                cvp_mech = 1.0 if cvp_mech_scale > 0.0 else 0.0
+            cvp_mean_norm = cvp_mean * 0.125
+            if cvp_mean_norm < 0.0:
+                cvp_mean_norm = 0.0
+            elif cvp_mean_norm > 1.0:
+                cvp_mean_norm = 1.0
+            cvp_scale = cvp_mech * (0.5 + 0.5 * cvp_mean_norm)
+            if atrial_cvp_scale is not None and -_INF < atrial_cvp_scale < _INF:
+                cvp_a_weight = (
+                    0.0
+                    if atrial_cvp_scale <= 0.0
+                    else (1.0 if atrial_cvp_scale >= 1.0 else float(atrial_cvp_scale))
+                )
+            else:
+                cvp_a_weight = 1.0 if atrial_cvp else 0.0
+            cvp_x_scale = (
+                1.0
+                if not (-_INF < tamp_x_scale < _INF)
+                else (0.0 if tamp_x_scale <= 0.0 else (2.0 if tamp_x_scale >= 2.0 else float(tamp_x_scale)))
+            )
+            cvp_y_scale = (
+                1.0
+                if not (-_INF < tamp_y_scale < _INF)
+                else (0.0 if tamp_y_scale <= 0.0 else (2.0 if tamp_y_scale >= 2.0 else float(tamp_y_scale)))
+            )
+            cvp_active = cvp_mech > 0.0
+        else:
+            cvp_active = False
+            cvp_mean = venous_mean
+            cvp_scale = cvp_a_weight = cvp_x_scale = cvp_y_scale = 0.0
         beat_started = False
         art_p = art_sbp = art_dbp = art_mean = 0.0
         spo2_val = fallback_sat
@@ -705,8 +748,14 @@ def step_cardiac_monitors(
                 safe_map, safe_sv, substep_dt, safe_static, safe_pp_factor,
             )
             filt_p = line_adv_raw(substep_dt, cc_org, beat_started, cc_rr, art_p, art_coeffs)
-            art_wave_p = max(0.0, filt_p - art_zero) if art_zero != 0.0 else filt_p
+            if has_art_zero:
+                art_wave_p = filt_p - art_zero
+                if art_wave_p < 0.0:
+                    art_wave_p = 0.0
+            else:
+                art_wave_p = filt_p
             cc_rhythm = cardiac_cycle._rhythm_type
+            cc_prev_rr = cardiac_cycle._previous_rr_s
             ecg_voltage = ecg_step_raw(
                 substep_dt, cc_org, beat_started, cc_elapsed, cc_rr, cc_rhythm,
                 safe_st, safe_cond, sodium_block, potassium, hyperk_block, magnesium_block,
@@ -714,14 +763,14 @@ def step_cardiac_monitors(
                 None if batch_ecg_noise is None else batch_ecg_noise[index],
                 0.0,
                 ionized_calcium,
-                cardiac_cycle._previous_rr_s,
+                cc_prev_rr,
                 adeno_av_block,
-                invariants_dirty=ecg_invariants_dirty or cc_rhythm is not rhythm,
-                atrial_hr=atrial_hr,
+                ecg_invariants_dirty or cc_rhythm is not rhythm,
+                atrial_hr,
             )
             if cc_org and cc_rhythm is rhythm:
                 ecg_invariants_dirty = False
-            if perfusion_co > 0.0:
+            if has_perfusion:
                 if art_sbp != last_sbp or art_dbp != last_dbp:
                     last_sbp = art_sbp
                     last_dbp = art_dbp
@@ -730,20 +779,25 @@ def step_cardiac_monitors(
                 spo2_perfusion = 0.0
             pleth, spo2_val = spo2_step_raw(
                 substep_dt, cc_org, beat_started, cc_elapsed, cc_rr, cc_stroke,
-                safe_sao2, spo2_perfusion, safe_delay,
+                safe_sao2, spo2_perfusion, safe_delay, spo2_transit_coeffs,
             )
-            cvp_val = (
-                cvp_pressure(
-                    venous_mean, cc_org, cc_elapsed, cc_rr, cardiac_cycle._previous_rr_s,
-                    atrial=atrial_cvp, atrial_scale=atrial_cvp_scale, mechanical_scale=cvp_mech_scale,
-                    x_descent_scale=tamp_x_scale, y_descent_scale=tamp_y_scale,
+            if cvp_active and cc_org and 0.0 < cc_rr < _INF:
+                cvp_val = cvp_pressure_raw(
+                    cvp_mean,
+                    cvp_scale,
+                    cc_elapsed,
+                    cc_rr,
+                    cc_prev_rr if (cc_prev_rr is not None and 0.0 < cc_prev_rr < _INF) else cc_rr,
+                    cvp_a_weight,
+                    cvp_x_scale,
+                    cvp_y_scale,
                 )
-                if central_line
-                else venous_mean
-            )
+            else:
+                cvp_val = cvp_mean
             waves_append((ecg_voltage, pleth, art_wave_p, cvp_val))
-            if phases_out is not None:
-                phases_out.append((cc_elapsed / cc_rr, cc_rr) if (cc_org and cc_rr > 1e-6) else (-1.0, 0.0))
+            if has_phases:
+                assert phases_append is not None
+                phases_append((cc_elapsed / cc_rr, cc_rr) if (cc_org and cc_rr > 1e-6) else (-1.0, 0.0))
         cardiac_sample = cardiac_cycle._sample(beat_started=beat_started)
         arterial_sample = ArterialPressureSample(art_p, art_sbp, art_dbp, art_mean)
         _commit_cardiac_monitor_state(engine, dt, arterial_sample, art_zero, venous_mean, waves[-1], spo2_val)
@@ -1035,7 +1089,7 @@ def _finish_monitor_alarms(
 ) -> None:
     """Update apnea timing and evaluate live threshold and instantaneous monitor alarms."""
     bypass_silence = _is_bypass_silence(engine)
-    update_apnea_timer(engine, dt)
+    update_apnea_timer(engine, dt, sealed=sealed)
     if vent_active is None:
         vent_active = ventilator_active(engine)
     alarm_values = _compute_alarm_values(
@@ -1165,27 +1219,39 @@ def step_monitors(
             _COS_DECAY_CACHE[substep_dt] = decays
         inv_sub_dt_60, decay_track, decay_release, decay_co2_active, decay_co2_release = decays
         ihold_paw_thresh = eff_peep + 2.5
+        eff_peep_lo = eff_peep - 0.09
+        eff_peep_hi = eff_peep + 0.09
+        has_pbf = pbf_frac > 0.0
+        allow_ihold_pbf = allow_ihold and has_pbf
+        inv_018 = 1.0 / 0.18
+        inv_15 = 1.0 / 1.5
+        inv_ihold_flow2 = -1.0 / (0.45 * 0.45)
+        v_target_coeff = (1.16 / 60.0) * pbf_frac * kept
+        dpaw_coeff = 0.48 * pbf_frac
+        co2_coeff = 0.095 * pbf_frac * kept
+        c_cos1 = -(0.78 * _INV_2PI)
+        c_cos2 = -(0.28 * _INV_4PI)
         _exp = math.exp
         _sin = math.sin
         _cos = math.cos
         for idx in range(substeps):
             paw_i, flow_i, vol_i = airway_waves[idx]
-            if -0.65 <= flow_i <= 0.02 and abs(paw_i - eff_peep) <= 0.09:
+            if -0.65 <= flow_i <= 0.02 and eff_peep_lo <= paw_i <= eff_peep_hi:
                 quiet_s += substep_dt
             else:
                 quiet_s = 0.0
-            if pbf_frac > 0.0:
+            if has_pbf:
                 if quiet_s > 0.12:
-                    exp_gate = (quiet_s - 0.12) / 0.18
+                    exp_gate = (quiet_s - 0.12) * inv_018
                     if exp_gate > 1.0:
                         exp_gate = 1.0
                 else:
                     exp_gate = 0.0
-                if allow_ihold and paw_i > ihold_paw_thresh and -12.3 < flow_i < 12.3:
-                    ihold_p = (paw_i - ihold_paw_thresh) / 1.5
+                if allow_ihold_pbf and paw_i > ihold_paw_thresh and -12.3 < flow_i < 12.3:
+                    ihold_p = (paw_i - ihold_paw_thresh) * inv_15
                     if ihold_p > 1.0:
                         ihold_p = 1.0
-                    ihold_gate = ihold_p * _exp(-((flow_i / 0.45) ** 2))
+                    ihold_gate = ihold_p * _exp(flow_i * flow_i * inv_ihold_flow2)
                 else:
                     ihold_gate = 0.0
             else:
@@ -1195,24 +1261,26 @@ def step_monitors(
                 phi, rr_s = cos_phases[idx]
                 if phi >= 0.0 and rr_s > 0.1:
                     ang = _TWO_PI * phi
-                    w_phi = 0.78 * _sin(ang) + 0.28 * _sin(2.0 * ang)
+                    sin_a = _sin(ang)
+                    cos_a = _cos(ang)
+                    w_phi = 0.78 * sin_a + 0.56 * sin_a * cos_a
                     if exp_gate > 0.0:
                         # Analytic zero-mean periodic integral of w_phi so volume oscillates
                         # symmetrically around vol_i (~±2.5 mL) with zero DC drift.
-                        v_shape = -(0.78 * _INV_2PI) * _cos(ang) - (0.28 * _INV_4PI) * _cos(2.0 * ang)
+                        v_shape = c_cos1 * cos_a + c_cos2 * (2.0 * cos_a * cos_a - 1.0)
                         rr_eff = 0.35 if rr_s < 0.35 else (1.5 if rr_s > 1.5 else rr_s)
-                        v_target = (1.16 / 60.0) * rr_eff * pbf_frac * kept * exp_gate * v_shape
+                        v_target = v_target_coeff * rr_eff * exp_gate * v_shape
                         v_next = v_target + (prev_v_cos - v_target) * decay_track
                     elif prev_v_cos != 0.0:
                         v_next = prev_v_cos * decay_release
-                        if abs(v_next) < 1e-9:
+                        if -1e-9 < v_next < 1e-9:
                             v_next = 0.0
                     else:
                         v_next = 0.0
                     dflow = (v_next - prev_v_cos) * inv_sub_dt_60
                     prev_v_cos = v_next
                     if exp_gate > 0.0:
-                        paw_p = paw_i / 1.5
+                        paw_p = paw_i * inv_15
                         if paw_p <= 0.0:
                             paw_p = 0.0
                         elif paw_p >= 1.0:
@@ -1220,26 +1288,27 @@ def step_monitors(
                         paw_press_gate = paw_p * exp_gate + ihold_gate
                     else:
                         paw_press_gate = ihold_gate
-                    dpaw = 0.48 * pbf_frac * paw_press_gate * w_phi
+                    dpaw = dpaw_coeff * paw_press_gate * w_phi
                     airway_waves[idx] = (paw_i + dpaw, flow_i + dflow, vol_i + v_next)
-                    if exp_gate > 0.0 and capno_waves[idx] > 5.0:
+                    cap_i = capno_waves[idx]
+                    if exp_gate > 0.0 and cap_i > 5.0:
                         w_half = 0.5 * (1.0 + w_phi)
                         if w_half <= 0.0:
                             w_half = 0.0
                         elif w_half >= 1.0:
                             w_half = 1.0
-                        co2_target = 0.095 * pbf_frac * kept * exp_gate * w_half
+                        co2_target = co2_coeff * exp_gate * w_half
                         cos_co2_frac = co2_target + (cos_co2_frac - co2_target) * decay_co2_active
                     elif cos_co2_frac != 0.0:
                         cos_co2_frac *= decay_co2_release
                         if cos_co2_frac < 1e-6:
                             cos_co2_frac = 0.0
-                    if cos_co2_frac > 0.0 and capno_waves[idx] > 2.0:
-                        capno_waves[idx] *= 1.0 - cos_co2_frac
+                    if cos_co2_frac > 0.0 and cap_i > 2.0:
+                        capno_waves[idx] = cap_i * (1.0 - cos_co2_frac)
                     continue
             if prev_v_cos != 0.0:
                 v_next = prev_v_cos * decay_release
-                if abs(v_next) < 1e-9:
+                if -1e-9 < v_next < 1e-9:
                     v_next = 0.0
                 dflow = (v_next - prev_v_cos) * inv_sub_dt_60
                 prev_v_cos = v_next
@@ -1491,7 +1560,7 @@ def _compute_alarm_values(
     vals["EtCO2"] = None if bypass_silence else etco2_alarm
     vals["RR"] = None if bypass_silence else (
         display_int(displayed_rr(engine))
-        if not _has_deliverable_mandatory_backup(engine, vent_active=vent_active)
+        if not _has_deliverable_mandatory_backup(engine, vent_active=vent_active, sealed=sealed)
         else None
     )
     vals["Temp"] = display_tenths(state.temp_c)
@@ -1503,11 +1572,6 @@ def _compute_alarm_values(
     vals["FiO2"] = fio2_alarm
     vals["Apnea"] = None if bypass_silence else display_int(state.apnea_s)
     return vals
-
-
-_BYPASS_SILENCED_KEYS = (
-    "HR", "HRExtreme", "ST", "EtCO2", "RR", "SpO2", "SpO2Desat", "Ppeak", "MV", "VTe", "FiO2", "Apnea", "ApneaBackup",
-)
 
 
 def _is_bypass_silence(engine: SimulationEngine) -> bool:
@@ -1526,31 +1590,39 @@ def _apply_instant_alarms(
     engine: SimulationEngine, bypass_silence: bool, *, vent_active: bool | None = None,
 ) -> None:
     state = engine.state
-    if engine.extracorporeal.is_cpb and engine.extracorporeal.state.reservoir_low_alarm:
-        state.alarms["ReservoirLow"] = {"low": True, "high": False}
-    if engine.extracorporeal.is_active and engine.extracorporeal.state.venous_suction_alarm:
-        state.alarms["VenousSuction"] = {"low": True, "high": False}
-    if engine.extracorporeal.is_active and engine.extracorporeal.state.rewarming_gradient_alarm:
-        state.alarms["RewarmGradient"] = {"low": False, "high": True}
-    if engine.extracorporeal.is_cpb and engine.extracorporeal.state.coronary_sinus_high_alarm:
-        state.alarms["CSPressure"] = {"low": False, "high": True}
+    alarms = state.alarms
+    ec = engine.extracorporeal
+    if ec.is_active:
+        ec_state = ec.state
+        if ec.is_cpb:
+            if ec_state.reservoir_low_alarm:
+                alarms["ReservoirLow"] = {"low": True, "high": False}
+            if ec_state.coronary_sinus_high_alarm:
+                alarms["CSPressure"] = {"low": False, "high": True}
+        if ec_state.venous_suction_alarm:
+            alarms["VenousSuction"] = {"low": True, "high": False}
+        if ec_state.rewarming_gradient_alarm:
+            alarms["RewarmGradient"] = {"low": False, "high": True}
     gas_supply = engine.circuit.gas_supply
-    if not gas_supply.o2.available:
-        state.alarms["O2Supply"] = {"low": True, "high": False}
-    if gas_supply.o2.pipeline_low:
-        state.alarms["O2Pipeline"] = {"low": True, "high": False}
-    if gas_supply.o2.cylinder_low:
-        state.alarms["O2Cylinder"] = {"low": True, "high": False}
-    if gas_supply.air.pipeline_low:
-        state.alarms["AirPipeline"] = {"low": True, "high": False}
-    if gas_supply.air.cylinder_low:
-        state.alarms["AirCylinder"] = {"low": True, "high": False}
-    if gas_supply.n2o.pipeline_low:
-        state.alarms["N2OPipeline"] = {"low": True, "high": False}
-    if gas_supply.n2o.cylinder_low:
-        state.alarms["N2OCylinder"] = {"low": True, "high": False}
+    o2 = gas_supply.o2
+    if not o2.available:
+        alarms["O2Supply"] = {"low": True, "high": False}
+    if o2.pipeline_low:
+        alarms["O2Pipeline"] = {"low": True, "high": False}
+    if o2.cylinder_low:
+        alarms["O2Cylinder"] = {"low": True, "high": False}
+    air = gas_supply.air
+    if air.pipeline_low:
+        alarms["AirPipeline"] = {"low": True, "high": False}
+    if air.cylinder_low:
+        alarms["AirCylinder"] = {"low": True, "high": False}
+    n2o = gas_supply.n2o
+    if n2o.pipeline_low:
+        alarms["N2OPipeline"] = {"low": True, "high": False}
+    if n2o.cylinder_low:
+        alarms["N2OCylinder"] = {"low": True, "high": False}
     if engine.vent.is_on and not gas_supply.vent_drive_available:
-        state.alarms["VentDrive"] = {"low": True, "high": False}
+        alarms["VentDrive"] = {"low": True, "high": False}
     # A failed cuff cycle has no pressure to grade, so its MAP alarm stays medium priority.
     arterial_line = engine.config.arterial_line_enabled
     if (
@@ -1559,38 +1631,37 @@ def _apply_instant_alarms(
         and display_int(state.art_map if arterial_line else state.nibp_map)
         < extreme_low_limit("MAP", engine.alarms.thresholds["MAP_min"])
     ):
-        state.alarms["MAPExtreme"] = {"low": True, "high": False}
-    rhythm = engine.hemo.state.rhythm_type
+        alarms["MAPExtreme"] = {"low": True, "high": False}
     if not bypass_silence:
-        if rhythm == RhythmType.ASYSTOLE:
-            state.alarms["Asystole"] = {"low": False, "high": True}
-        elif rhythm == RhythmType.VFIB:
-            state.alarms["VFIB"] = {"low": False, "high": True}
-        elif rhythm == RhythmType.VTACH:
-            state.alarms["VTACH"] = {"low": False, "high": True}
+        rhythm = engine.hemo.state.rhythm_type
+        if rhythm is RhythmType.ASYSTOLE:
+            alarms["Asystole"] = {"low": False, "high": True}
+        elif rhythm is RhythmType.VFIB:
+            alarms["VFIB"] = {"low": False, "high": True}
+        elif rhythm is RhythmType.VTACH:
+            alarms["VTACH"] = {"low": False, "high": True}
         elif _low_alarm(state, "HR") and display_int(state.display_hr) < extreme_low_limit(
             "HR", engine.alarms.thresholds["HR_min"]
         ):
-            state.alarms["HRExtreme"] = {"low": True, "high": False}
+            alarms["HRExtreme"] = {"low": True, "high": False}
         # IEC 60601-1-8 / ISO 80601-2-61: severe valid-signal hypoxemia (< min(85%, SpO2_min))
         # escalates to high-priority SpO2Desat; moderate SpO2 low (85-89%) and probe loss stay medium.
-        spo2_alarm = state.alarms.get("SpO2")
-        desat_thresh = min(85.0, float(engine.alarms.thresholds.get("SpO2_min", 90.0)))
+        spo2_alarm = alarms.get("SpO2")
         if (
             isinstance(spo2_alarm, dict)
             and spo2_alarm.get("low")
             and state.spo2_signal_valid
-            and display_int(state.display_spo2) < desat_thresh
+            and display_int(state.display_spo2) < min(85.0, float(engine.alarms.thresholds.get("SpO2_min", 90.0)))
         ):
-            state.alarms["SpO2Desat"] = {"low": True, "high": False}
+            alarms["SpO2Desat"] = {"low": True, "high": False}
         if (
-            (ventilator_active(engine) if vent_active is None else vent_active)
+            engine.vent._backup
             and engine.vent.settings.mode == "PSV"
-            and engine.vent._backup
+            and (ventilator_active(engine) if vent_active is None else vent_active)
             and engine.vent.settings.rr >= MIN_DELIVERABLE_RR
             and engine.vent.settings.p_insp >= MIN_DELIVERABLE_PRESSURE_CMH2O
         ):
-            state.alarms["ApneaBackup"] = {"low": True, "high": False}
+            alarms["ApneaBackup"] = {"low": True, "high": False}
 
 
 def refresh_instant_alarms(engine: SimulationEngine) -> None:
@@ -1611,9 +1682,6 @@ def refresh_instant_alarms(engine: SimulationEngine) -> None:
         vent_active=vent_active,
     )
     state.alarms = engine.alarms.update(values, dt=0.0)
-    if bypass_silence:
-        for key in _BYPASS_SILENCED_KEYS:
-            state.alarms.pop(key, None)
     _apply_instant_alarms(engine, bypass_silence, vent_active=vent_active)
 
 
